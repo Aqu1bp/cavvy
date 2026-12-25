@@ -7,12 +7,13 @@
 import { createEffect, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { ArrowRight, Check, ExternalLink, Folder, FolderOpen, KeyRound } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
-import { app, noModel, reportError, rpc, serversUi } from "../state/app";
+import { app, noModel, rpc, serversUi } from "../state/app";
+import { reportError } from "../state/toasts";
 import { chooseProject, openProject } from "../state/actions";
 import { activeTheme, prefs } from "../state/prefs";
 import { setSettingsTab, setSetupOpen, setupOpen, setWelcome, terminalActions } from "../state/ui";
 import { accountOf, addKey, checkCli, cliProviders, clis, connectWanted, install, keepFirstFolder, loginEnded, ready, setWanted, signIn, signInAct, tilesUp, wanted } from "../state/setup";
-import { ago, tildify } from "../lib/format";
+import { ago, tildify } from "@words/format";
 import { isElectron, openExternal } from "../lib/platform";
 import { now } from "../lib/clock";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -429,7 +430,7 @@ function Project(p: { first: boolean }) {
 }
 
 let skyDrawn: () => void;
-/** The first run's sky is on its canvas (state/app.ts brings the window up on it). */
+/** The first run's sky is on its canvas (state/events.ts brings the window up on it). */
 export const drawn = new Promise<void>((done) => (skyDrawn = done));
 
 /**
@@ -475,5 +476,5 @@ export default function Setup(p: { instant?: boolean }) {
     );
 }
 
-// For state/app.ts: how a sign-in started here goes, heard through the window's events, and the folder to start in.
+// For state/events.ts: how a sign-in started here goes, heard through the window's events, and the folder to start in.
 export { firstFolder, onCliSignIn } from "../state/setup";

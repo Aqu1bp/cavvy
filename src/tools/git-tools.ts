@@ -4,12 +4,12 @@
 // audited remotes); pull requests are read and watched through `gh`.
 
 import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
-import { canonical } from "../agent/checkpoints";
+import { canonical } from "../util/files";
 import type { Tool, ToolContext, ToolDisplay } from "./types";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
-import { gitCommit } from "../server/git-commit";
-import { gitChanges } from "../server/git-changes";
-import { currentGithubRepo, gitPrState, gitPublish, gitPublishInfo, gitPushTarget, runGh } from "../server/git-publish";
+import { gitCommit } from "../git/commit";
+import { gitChanges } from "../git/changes";
+import { currentGithubRepo, gitPrState, gitPublish, gitPublishInfo, gitPushTarget, runGh } from "../git/publish";
 import type { GitPrInfo } from "../server/protocol";
 import { isTrusted } from "../config/trust";
 import { gitBranch, gitRoot } from "../util/git";

@@ -18,7 +18,7 @@ const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { App } = await import("../src/ui/app");
 const { KeyParser } = await import("../src/ui/keys");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 const { runCommand } = await import("../src/commands/index");
 const { FileHistory } = await import("../src/agent/checkpoints");
 const { readdirSync, readFileSync, writeFileSync, existsSync } = await import("fs");
@@ -398,7 +398,7 @@ describe("the terminal app", () => {
         app.session = Session.create(app.cwd, { persist: false });
         app.session.setSystem("test system prompt");
         (app as any).notifier.notify = async () => {};
-        return { app, printed, top: () => (app as any).dialogs.at(-1) };
+        return { app, printed, top: () => (app as any).requests.dialogs.at(-1) };
     }
     function type(d: { onKey(k: any): void }, raw: string) {
         const p = new KeyParser();
@@ -408,7 +408,7 @@ describe("the terminal app", () => {
 
     test("a masked prompt with the name and purpose; typed or pasted, the value never renders", async () => {
         const { app, top } = testApp();
-        const asking = (app as any).requestSecret("TUI_TOKEN", "To log in to the registry.", new AbortController().signal);
+        const asking = (app as any).requests.requestSecret("TUI_TOKEN", "To log in to the registry.", new AbortController().signal);
         await Bun.sleep(10);
         const d = top();
         type(d, "test-secret-");
@@ -427,7 +427,7 @@ describe("the terminal app", () => {
 
     test("a password keeps its spaces, typed or pasted; a pasted line break goes", async () => {
         const { app, top } = testApp();
-        const asking = (app as any).requestSecret("PASS_PHRASE", "To unlock the key.", new AbortController().signal);
+        const asking = (app as any).requests.requestSecret("PASS_PHRASE", "To unlock the key.", new AbortController().signal);
         await Bun.sleep(10);
         type(top(), " correct ");
         type(top(), "\x1b[200~horse battery\n\x1b[201~");
@@ -437,7 +437,7 @@ describe("the terminal app", () => {
 
     test("a command run with secrets says which ones in its permission prompt", async () => {
         const { app, top } = testApp();
-        const asking = (app as any).permissionDialog({ tool: BashTool, input: { command: "./deploy.sh" }, title: "RunWithSecrets(DEPLOY_TOKEN)", decision: { behavior: "ask", suggestions: [] }, secrets: ["DEPLOY_TOKEN", "NPM_TOKEN"] });
+        const asking = (app as any).requests.permissionDialog({ tool: BashTool, input: { command: "./deploy.sh" }, title: "RunWithSecrets(DEPLOY_TOKEN)", decision: { behavior: "ask", suggestions: [] }, secrets: ["DEPLOY_TOKEN", "NPM_TOKEN"] });
         await Bun.sleep(50);
         const out = stripAnsi(top().render(100).join("\n"));
         expect(out).toContain("Bash command with secrets");
@@ -450,7 +450,7 @@ describe("the terminal app", () => {
 
     test("too short stays open with a reason; Esc declines; an interrupt withdraws it", async () => {
         const { app, top } = testApp();
-        const asking = (app as any).requestSecret("TUI_TOKEN", "Testing.", new AbortController().signal);
+        const asking = (app as any).requests.requestSecret("TUI_TOKEN", "Testing.", new AbortController().signal);
         await Bun.sleep(10);
         type(top(), "abc\r");
         expect(stripAnsi(top().render(80).join("\n"))).toContain("too short");
@@ -458,12 +458,12 @@ describe("the terminal app", () => {
         expect(await asking).toBeUndefined();
 
         const ac = new AbortController();
-        const withdrawn = (app as any).requestSecret("TUI_TOKEN", "Testing.", ac.signal);
+        const withdrawn = (app as any).requests.requestSecret("TUI_TOKEN", "Testing.", ac.signal);
         await Bun.sleep(10);
         type(top(), "test-secret-123");
         ac.abort();
         expect(await withdrawn).toBeUndefined();
-        expect((app as any).dialogs).toHaveLength(0);
+        expect((app as any).requests.dialogs).toHaveLength(0);
     });
 
     test("/secrets lists names only, and forgets one", async () => {

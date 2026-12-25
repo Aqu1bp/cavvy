@@ -6,7 +6,7 @@ import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
 const { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } = await import("../src/server/tool-images");
-const { resultImages, resultText } = await import("../src/backends/claude-code");
+const { resultImages, resultText } = await import("../src/backends/claude-items");
 
 afterAll(() => iso.cleanup());
 

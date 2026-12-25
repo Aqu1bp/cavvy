@@ -60,11 +60,18 @@ export function tail(s: string, max: number): string {
 
 /**
  * Object.assign for patches. On the wire an unset field is null (JSON has no
- * undefined), so null means "clear it".
+ * undefined), so null means "clear it". Never what the object is made from (its prototype).
  */
 export function assign<T extends object>(target: T, patch: Partial<T>): void {
     const t = target as Record<string, unknown>;
-    for (const [k, v] of Object.entries(patch)) t[k] = v === null ? undefined : v;
+    for (const [k, v] of Object.entries(patch)) if (k !== "__proto__") t[k] = v === null ? undefined : v;
+}
+
+/** The same for a block: a text one of its kind always has is empty where it's cleared. */
+function change(b: Block, patch: Partial<Block>): void {
+    assign(b, patch);
+    if (b.t === "shell") b.output ??= "";
+    if (b.t === "compact") b.summary ??= "";
 }
 
 /** JSON.stringify replacer: an explicitly cleared field travels as null. */
@@ -72,13 +79,17 @@ export function wireReplacer(_key: string, value: unknown): unknown {
     return value === undefined ? null : value;
 }
 
+/** A session state's lists, always there. */
+const STATE_LISTS = ["todos", "queued", "queueIds", "interactions", "mcp", "shells", "secrets", "schedules"] as const satisfies (keyof SessionState)[];
+
 /**
  * A session state as it arrives in a snapshot: its unset fields are null on the wire (wireReplacer),
- * and unset (undefined) for everything that reads them, as in `assign`.
+ * and unset (undefined) for everything that reads them, as in `assign`. A list left out is empty.
  */
 export function fromWireState(state: SessionState): SessionState {
     const out = { ...state } as Record<string, unknown>;
     for (const [k, v] of Object.entries(out)) if (v === null) out[k] = undefined;
+    for (const k of STATE_LISTS) out[k] ??= [];
     return out as unknown as SessionState;
 }
 
@@ -89,6 +100,17 @@ export function fromWireState(state: SessionState): SessionState {
 export function fromWireLimits(limits: PlanLimits): PlanLimits {
     const unset = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null)) as T;
     return { ...unset(limits), windows: (limits.windows ?? []).map(unset) };
+}
+
+/** The fields that grow as they're written: no other is added to. */
+const GROWS = new Set<string>(["text", "progress", "output"] satisfies Extract<SessionOp, { op: "append" }>["field"][]);
+
+/** Adds to what's being written; live output keeps its end. */
+function grow(b: Block | undefined, op: { field: string; text: string }): void {
+    if (!b || !GROWS.has(op.field)) return;
+    const rec = b as unknown as Record<string, unknown>;
+    const next = String(rec[op.field] ?? "") + op.text;
+    rec[op.field] = op.field === "progress" ? tail(next, PROGRESS_LIMIT) : op.field === "output" ? tail(next, OUTPUT_LIMIT) : next;
 }
 
 export function applyOp(view: SessionView, op: SessionOp): void {
@@ -127,7 +149,7 @@ export function applyOp(view: SessionView, op: SessionOp): void {
         case "block.patch": {
             const t = findTurn(view, op.turnId);
             const b = t && findBlock(t, op.blockId, op.parent);
-            if (b) assign(b, op.patch as Partial<Block>);
+            if (b) change(b, op.patch);
             return;
         }
         case "block.remove": {
@@ -139,11 +161,7 @@ export function applyOp(view: SessionView, op: SessionOp): void {
         }
         case "append": {
             const t = findTurn(view, op.turnId);
-            const b = t && findBlock(t, op.blockId);
-            if (!b) return;
-            const rec = b as unknown as Record<string, unknown>;
-            const next = String(rec[op.field] ?? "") + op.text;
-            rec[op.field] = op.field === "progress" ? tail(next, PROGRESS_LIMIT) : op.field === "output" ? tail(next, OUTPUT_LIMIT) : next;
+            grow(t && findBlock(t, op.blockId), op);
             return;
         }
         case "reset":
@@ -181,15 +199,11 @@ export function applyOp(view: SessionView, op: SessionOp): void {
         }
         case "agent.block.patch": {
             const b = findAgent(view, op.id)?.blocks.find((x) => x.id === op.blockId);
-            if (b) assign(b, op.patch as Partial<Block>);
+            if (b) change(b, op.patch);
             return;
         }
         case "agent.append": {
-            const b = findAgent(view, op.id)?.blocks.find((x) => x.id === op.blockId);
-            if (!b) return;
-            const rec = b as unknown as Record<string, unknown>;
-            const next = String(rec[op.field] ?? "") + op.text;
-            rec[op.field] = op.field === "progress" ? tail(next, PROGRESS_LIMIT) : next;
+            grow(findAgent(view, op.id)?.blocks.find((x) => x.id === op.blockId), op);
             return;
         }
     }

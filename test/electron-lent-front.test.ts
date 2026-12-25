@@ -24,6 +24,14 @@ describe("the proxy's certificate", () => {
         // Trusted is only the one this run's proxy presents.
         expect(isFrontCert(c.pem)).toBe(false);
     });
+
+    test("its number never starts with a zero byte, which OpenSSL can refuse as padding", () => {
+        for (let i = 0; i < 40; i++) {
+            const first = parseInt(new X509Certificate(makeCert().pem).serialNumber.padStart(32, "0").slice(0, 2), 16);
+            expect(first).toBeGreaterThanOrEqual(0x40);
+            expect(first).toBeLessThan(0x80);
+        }
+    });
 });
 
 describe("what's passed on", () => {
@@ -48,7 +56,7 @@ describe("through a SOCKS forward", () => {
             let step = 0;
             c.on("error", () => undefined);
             c.on("data", (d) => {
-                buf = Buffer.concat([buf, d]);
+                buf = Buffer.concat([buf, d as Buffer]);
                 if (step === 0 && buf.length >= 3) {
                     buf = buf.subarray(3);
                     step = 1;

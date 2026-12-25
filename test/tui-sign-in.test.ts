@@ -22,7 +22,7 @@ writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ signIns: recipes
 const { App } = await import("../src/ui/app");
 const { Session } = await import("../src/agent/session");
 const { KeyParser } = await import("../src/ui/keys");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 const { runCommand } = await import("../src/commands/index");
 const { SignInDialog } = await import("../src/ui/sign-in-dialog");
 import type { SignInAnswer } from "../src/agent/sign-ins";
@@ -39,7 +39,7 @@ function testApp() {
     app.session = Session.create(app.cwd, { persist: false });
     app.session.setSystem("test system prompt");
     (app as any).notifier.notify = async () => {};
-    const top = () => (app as any).dialogs.at(-1) as InstanceType<typeof SignInDialog> | undefined;
+    const top = () => (app as any).requests.dialogs.at(-1) as InstanceType<typeof SignInDialog> | undefined;
     const text = () => (top() ? stripAnsi(top()!.render(100).join("\n")) : "");
     const shows = async (what: string | RegExp) => {
         const end = Date.now() + 8000;
@@ -50,7 +50,7 @@ function testApp() {
         }
         throw new Error(`never showed ${what}; showing:\n${text()}`);
     };
-    const ask = (target: string, signal = new AbortController().signal): Promise<SignInAnswer> => (app as any).requestSignIn({ targets: [{ target }] }, signal);
+    const ask = (target: string, signal = new AbortController().signal): Promise<SignInAnswer> => (app as any).requests.requestSignIn({ targets: [{ target }] }, signal);
     return { app, printed, top, text, shows, ask };
 }
 
@@ -71,7 +71,7 @@ describe("the terminal app's sign-in prompt", () => {
         expect(code).toContain("Enter it at https://acme.example/device");
         acme.approve("me@example.com");
         expect((await answer).text).toBe("Signed in to Acme as me@example.com.");
-        expect((x.app as any).dialogs).toHaveLength(0);
+        expect((x.app as any).requests.dialogs).toHaveLength(0);
     });
 
     test("a token is typed hidden; a bad one says why and stays; esc goes back to the question", async () => {
@@ -137,7 +137,7 @@ describe("the terminal app's sign-in prompt", () => {
         await x.shows("Sign in to Acme Paste?");
         type(x.top(), "\x1b");
         expect((await answer).text).toContain("the user chose Later");
-        expect((x.app as any).dialogs).toHaveLength(0);
+        expect((x.app as any).requests.dialogs).toHaveLength(0);
         expect(x.app.toolState.watchers!.size).toBe(1);
         await runCommand(x.app, "/sign-in");
         // Past the question: it goes straight to what it needs.
@@ -159,7 +159,7 @@ describe("the terminal app's sign-in prompt", () => {
         await x.shows("Sign in to Acme?");
         stop.abort();
         expect((await answer).text).toContain("interrupted");
-        expect((x.app as any).dialogs).toHaveLength(0);
+        expect((x.app as any).requests.dialogs).toHaveLength(0);
     });
 });
 

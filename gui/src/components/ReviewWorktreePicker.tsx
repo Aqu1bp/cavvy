@@ -9,7 +9,7 @@ import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
 import { Bot, Check, MessageSquare, Search } from "lucide-solid";
 import type { SessionWorktreeInfo } from "@shared/protocol";
 import { app } from "../state/app";
-import { plural, since, tildify } from "../lib/format";
+import { plural, since, tildify } from "@words/format";
 import { worktreeStanding, type WorktreeWork } from "../lib/worktree-work";
 import { Dialog } from "./ui/Dialog";
 

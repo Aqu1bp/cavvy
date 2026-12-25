@@ -1,11 +1,12 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { CornerDownRight, GripVertical, Paperclip, Pencil, Send, X } from "lucide-solid";
 import type { SessionState } from "@shared/protocol";
-import { reportError, rpc, toast } from "../state/app";
+import { reportError, toast } from "../state/toasts";
+import { rpc } from "../state/app";
 import { clampDrag, dragTarget, joiningRow, moved, movedAnnouncement, queueRow, settleMs, slotOf, stepTarget } from "../lib/queue";
-import { splitComments } from "../lib/review-comments";
+import { splitComments } from "@words/review-comments";
 import { tagsFor } from "../lib/tags-slot";
-import { plural } from "../lib/format";
+import { plural } from "@words/format";
 
 /**
  * A reorder in progress. `ids` is the queue when it began; `from` and `to` are places in it. While it's

@@ -2,6 +2,7 @@
 // the same search at the same time as this machine's own, and what it found is said to be its (machine).
 
 import { validNote } from "../agent/suggestion-note";
+import { fits, HIT } from "./shape";
 import type { ServersTrash, SessionSearchHit, SessionSearchResult, SuggestionList, SuggestionSort, SuggestionRow, TrashedSessionSummary } from "./protocol";
 
 /**
@@ -20,23 +21,6 @@ export interface SearchAsk {
     ask(method: "sessions.search", params: Record<string, unknown>, ms?: number): Promise<unknown>;
 }
 
-/** A hit as a window shows one: every field it reads, of its kind. */
-function isHit(h: unknown): h is SessionSearchHit {
-    const x = h as Record<string, unknown> | null;
-    return (
-        !!x &&
-        typeof x === "object" &&
-        ["id", "title", "cwd", "projectName", "snippet"].every((k) => typeof x[k] === "string") &&
-        ["seg", "index"].every((k) => typeof x[k] === "number") &&
-        // A time a date can be made of.
-        typeof x.at === "number" &&
-        Number.isFinite(new Date(x.at).getTime()) &&
-        (x.role === "user" || x.role === "assistant") &&
-        typeof x.archived === "boolean" &&
-        (x.match === undefined || (Array.isArray(x.match) && x.match.length === 2 && x.match.every((n) => Number.isInteger(n) && n >= 0)))
-    );
-}
-
 /**
  * What each server found, by its name. One that doesn't answer in time, or answers in another shape, found nothing;
  * the search is partial only when a server's own search ran out of time (asked again, it goes on from there).
@@ -46,7 +30,7 @@ export function searchServers(servers: Map<string, SearchAsk>, params: { query: 
         [...servers].map(async ([name, w]) => {
             const r = (await w.ask("sessions.search", { query: params.query, limit: params.limit, ...(params.archived === undefined ? {} : { archived: params.archived }), ...(params.alone ? { alone: true } : {}) }, ms).catch(() => undefined)) as Partial<SessionSearchResult> | undefined;
             if (!r || typeof r !== "object" || r.stale === true || !Array.isArray(r.hits)) return { hits: [], partial: false };
-            return { hits: r.hits.filter(isHit).map((h) => ({ ...h, machine: name })), partial: r.partial === true };
+            return { hits: r.hits.filter((h) => fits(h, HIT)).map((h) => ({ ...h, machine: name })), partial: r.partial === true };
         }),
     );
 }

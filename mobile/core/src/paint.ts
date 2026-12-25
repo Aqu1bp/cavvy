@@ -1,7 +1,7 @@
 // The window's own highlighter (gui/src/lib/highlight-core.ts), alone in a script of its own: Swift runs it on a
 // thread of its own, as the window runs it in a worker, so colouring a long file holds nothing up.
 
-import { langOf } from "../../../gui/src/lib/format";
+import { langOf } from "@words/format";
 import { highlightLines, limits } from "../../../gui/src/lib/highlight-core";
 
 limits.line = 5000;

@@ -3,9 +3,10 @@ import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { planLimitKey, type AccountInfo } from "../../src/server/protocol";
-import { limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowLine } from "../../gui/src/lib/limits";
+import { limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowLine } from "../../src/words/limits";
 import { contextView } from "../../gui/src/lib/context";
-import { cost, tokens } from "../../gui/src/lib/format";
+import { cliOf, sessionAccount } from "../../gui/src/lib/account-pick";
+import { cost, tokens } from "../../src/words/format";
 
 const source = (path: string) => readFileSync(new URL(`../../gui/src/${path}`, import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 const accounts: AccountInfo[] = ["default", "work"].map((id) => ({ id, name: id === "default" ? "Default" : "Work", folder: `/fake/${id}`, managed: id !== "default", signedIn: true }));
@@ -38,7 +39,7 @@ function mount(options: { plan?: number; reached?: boolean; unknown?: boolean; h
         app: { settings: { autoCompact: options.autoCompact ?? false }, providers: [{ id: "cli", name: "CLI", agentCli: { plan: "Pro", defaultAccount: "work", get accounts() { return catalog(); } } }], get limits() { return limits(); }, get activeId() { return activeId(); } },
         handleFor: () => ({ view: { get state() { return state(); } } }), contextCardOpen: open, setContextCardOpen: setOpen, keysHere: (pane: { focused: () => boolean }) => pane.focused(), usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }),
         rpc: { call: (...args: any[]) => { calls.push(args); return args[0] === "accounts.list" ? pending.promise : Promise.resolve(); } },
-        now: () => timestamp, planLimitKey, limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, servedFor: () => ({}), windowLine, contextView, cost, tokens,
+        now: () => timestamp, cliOf, sessionAccount, planLimitKey, limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, servedFor: () => ({}), windowLine, contextView, cost, tokens,
         // Another machine's session has that machine's providers and limits, asked over the connection to it.
         providersFor: () => (options.away === undefined ? [{ id: "cli", name: "CLI", agentCli: { plan: "Pro", defaultAccount: "work", get accounts() { return catalog(); } } }] : options.machineProviders ?? []),
         limitsFor: () => (options.away === undefined ? limits() : options.machineLimits ?? {}),

@@ -5,9 +5,10 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { CliSessionInfo, CliSourceInfo, PlanLimits } from "../src/server/protocol";
 import { componentCode, elements, type Element } from "./gui-component-harness";
-import { ago } from "../gui/src/lib/format";
+import { ago } from "../src/words/format";
+import { sessionAccount } from "../gui/src/lib/account-pick";
 import { branchName, projectFolder } from "../gui/src/lib/home-project";
-import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../gui/src/lib/limits";
+import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../src/words/limits";
 
 const node = (tag: any, props: Record<string, any> | null, ...children: any[]): any => (typeof tag === "function" ? tag({ ...(props ?? {}), children: children.length === 1 ? children[0] : children }) : { tag, props: props ?? {}, children });
 // Keyed, its child gets the value; otherwise an accessor, as Solid's does.
@@ -459,7 +460,7 @@ test("the branch a worktree of its own starts from is picked in the card, by its
 
 // ---- The limit pill ---------------------------------------------------------------------------------
 
-const limits = (windows: PlanLimits["windows"], o: Partial<PlanLimits> = {}): PlanLimits => ({ at: Date.now(), windows, ...o }) as PlanLimits;
+const limits = (windows: Omit<PlanLimits["windows"][number], "id">[], o: Partial<PlanLimits> = {}): PlanLimits => ({ provider: "claude-code", at: Date.now(), windows: windows.map((w) => ({ id: w.label, ...w })), ...o });
 
 test("the limit for Home's pill and the account's badge: the fullest window from 80%, or the reached one that lifts last", () => {
     const at = (l: PlanLimits) => nearLimit(meterOf(l, Date.now()));
@@ -510,7 +511,7 @@ function meter(home: boolean, used?: number, sessionId?: string, o: { windows?: 
     const ComposerMeter = componentCode("ComposerMeter", {
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createEffect: stub, createMemo: (f: () => unknown) => f, createUniqueId: () => "u", on: stub, onCleanup: stub,
-        planLimitKey,
+        planLimitKey, sessionAccount,
         app: { providers: [{ id: provider, name: "Claude Code", agentCli: { plan: "Claude subscription" } }], limits: {}, settings: {} },
         handleFor: () => (sessionId ? { view: { state: { model: { provider }, cost: 0, tokensIn: 0, tokensOut: 0 } } } : undefined),
         awayMachine: () => undefined, reportError: stub, rpc: {}, rpcFor: () => ({}), toast: stub,

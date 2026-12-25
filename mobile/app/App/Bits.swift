@@ -72,7 +72,7 @@ struct Fade: View {
     var body: some View { LinearGradient(stops: [.init(color: p.ground.opacity(0), location: 0), .init(color: p.ground.opacity(0.82), location: 0.42), .init(color: p.ground.opacity(0.96), location: 1)], startPoint: .top, endPoint: .bottom).padding(.top, -34).ignoresSafeArea().allowsHitTesting(false) }
 }
 
-/// As the Mac's list says it (gui/src/lib/format.ts `ago`): to the nearest, and a date past a week.
+/// As the Mac's list says it (src/words/format.ts `ago`): to the nearest, and a date past a week.
 func ago(_ d: Date, _ now: Date = .now) -> String {
     let s = max(0, now.timeIntervalSince(d).rounded()), n = { (by: Double) in Int((s / by).rounded()) }
     if s < 45 { return "now" }

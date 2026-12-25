@@ -1,10 +1,10 @@
 // Sort, on the Suggested page: an agent goes over the tasks there, on a model picked here (engine.ts suggestions.sort).
 import { createMemo, createSignal } from "solid-js";
 import type { EffortLevel, SuggestionRow } from "@shared/protocol";
-import { plural } from "../lib/format";
+import { plural } from "@words/format";
 import { machine } from "../lib/platform";
 import { pickerSlot } from "../lib/picker-slot";
-import { reportError } from "../state/app";
+import { reportError } from "../state/toasts";
 import { prefs, setPrefs } from "../state/prefs";
 import { awayKey, chooseEffort, defaultsOf, listsOn, modelsOf } from "../state/suggestions";
 import { sortTasks } from "../state/suggested";

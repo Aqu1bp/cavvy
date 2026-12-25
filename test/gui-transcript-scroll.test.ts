@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { anchoredTop, atBottom, firstBelow, positionCache, restoredShown, type TranscriptPosition } from "../gui/src/lib/transcript-scroll";
-import { duration, turnDuration } from "../src/server/duration";
+import { duration, turnDuration } from "../src/util/duration";
 import { fileURLToPath } from "node:url";
 
 const saved = (turnId = "5"): TranscriptPosition => ({ bottom: false, top: 120, anchor: { turnId, offset: -23 }, openWork: [turnId] });

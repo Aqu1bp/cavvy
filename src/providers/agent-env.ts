@@ -18,7 +18,7 @@ import { agentCli, baseCli } from "../backends/defs";
 import { registerSecret } from "../util/redact";
 import { ProviderError } from "./types";
 import { providerLabel, readAgentConfig, readProvidersFile, readProvidersFileForUpdate, removeAgentConfig, writeProvidersFile } from "./registry";
-import { envNameProblem } from "../server/env-names";
+import { envNameProblem } from "../util/env-names";
 import { accountEnv } from "./accounts";
 
 /** A variable as Settings shows and saves it. A secret's value is never sent out: left out, the saved one stays. */

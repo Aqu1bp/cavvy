@@ -8,12 +8,16 @@
 import { batch, createEffect, createMemo, createSignal, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from "solid-js";
 import { Archive, ArchiveRestore, Check, CheckCheck, CircleDot, GitPullRequestArrow, ChevronsDownUp, ChevronRight, ChevronsUpDown, Folder, FolderOpen, FolderPlus, Lightbulb, ListFilter, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Square, SquarePen, Trash2, Undo2, Unplug, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
-import { activate, app, handleFor, isUnread, refreshSessions, reportError, warmFor } from "../state/app";
+import { activate, warmFor } from "../state/navigation";
+import { app } from "../state/app";
+import { handleFor } from "../state/handles";
+import { isUnread, refreshSessions } from "../state/sessions";
+import { reportError } from "../state/toasts";
 import { archive, archiveSessions, chooseProject, deleteSessions, newSession, openProject, openWaiting, pin, rename, settle, settleSessions, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
 import { github, onGithub, openGithub, agentFocus, railFree, requestComposerFocus, setDeletedOpen, setPaletteOpen, setRailDrag, setSettingsTab, settingsTab } from "../state/ui";
 import { frameDrag } from "../lib/drag";
-import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
+import { ago, monogram, projectColor, since, wakeTime } from "@words/format";
 import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
 import { awayOf, sessionStatus } from "../lib/session-status";
 import { groupCounts, inFront, needsRowLine, needsYou } from "../lib/rail";

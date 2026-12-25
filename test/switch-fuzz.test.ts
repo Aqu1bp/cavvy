@@ -265,7 +265,7 @@ function accountMissing(w: World, s: FuzzSession): boolean {
     return isCli(model) && !selected(w, s, cliOf(model)).folder;
 }
 /** What the session holds for the user to send: its queue (#410's held messages). */
-const heldText = (w: World, s: FuzzSession): string => ((rtOf(w, s) as any)?.queued ?? []).map((q: { text: string }) => q.text).join("\n");
+const heldText = (w: World, s: FuzzSession): string => ((rtOf(w, s) as any)?.queue.items ?? []).map((q: { text: string }) => q.text).join("\n");
 const pendingResume = (w: World, s: FuzzSession) => Boolean(rtOf(w, s)?.schedules.scheduler.list().some((j) => j.kind === "resume"));
 function allIdle(w: World): boolean {
     return w.sessions.every((s) => {
@@ -283,7 +283,7 @@ async function settle(w: World, what: string) {
                 const rt = rtOf(w, s) as any;
                 if (!rt || (rt.idle && !rt.busy)) return "";
                 const tasks = (rt.agent?.backgroundTasks() ?? []).filter((t: any) => t.status === "running").map((t: any) => `${t.provider}:${t.kind}:${t.label}`);
-                return `s${i} busy=${rt.busy} status=${rt.status} queued=${Boolean(rt.nextQueued())} pending=${rt.pending?.size} switching=${Boolean(rt.switching)} goal=${rt.goal?.pending?.()} tasks=[${tasks.join(", ")}] delegated=${(rt.agent?.delegatedTasks ?? []).length}`;
+                return `s${i} busy=${rt.busy} status=${rt.status} queued=${Boolean(rt.sending.nextQueued())} pending=${rt.interactions.size} switching=${Boolean(rt.models.switching)} goal=${rt.goal?.pending?.()} tasks=[${tasks.join(", ")}] delegated=${(rt.agent?.delegatedTasks ?? []).length}`;
             }).filter(Boolean);
             throw new Violation("5 wedged", `not idle ${IDLE_BOUND_MS} ms after ${what}: ${busy.join("; ")}`);
         }
@@ -331,7 +331,7 @@ function candidates(w: World, r: ReturnType<typeof prng>): [number, Op | Op[]][]
     if (w.sessions.length > 1) out.push([2, { k: "focus", s: r.pick(w.sessions.map((_, i) => i).filter((i) => i !== s)) }]);
     const behind = Boolean(cli && stale(w, sess, cli));
     if (rt.session.messages.length >= 2) out.push([behind ? 5 : 2, { k: "compact", s, idle: r.next() < 0.4 }]);
-    if (rt.rewindTargets().length) out.push([2, { k: "rewind", s, pick: r.next() }]);
+    if (rt.rewinds.targets().length) out.push([2, { k: "rewind", s, pick: r.next() }]);
     if (cli) {
         const hows: FailHow[] = [...(rt.session.backends.has(cli) ? (["gone"] as const) : []), ...(cli === "codex" ? (["spawn", "limit", "signedout"] as const) : (["spawn", "auth", "limit"] as const))];
         if (hows.length) out.push([3, { k: "fail", s, how: r.pick(hows) }]);

@@ -4,7 +4,7 @@
 // commit is on a remote branch; the server checks it all again.
 
 import { createSignal, For, onCleanup, Show } from "solid-js";
-import { tildify } from "../lib/format";
+import { tildify } from "@words/format";
 import { app, rpc } from "../state/app";
 import { archivedWithWorktree } from "../state/actions";
 import { archiveRequest, setArchiveRequest } from "../state/ui";

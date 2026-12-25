@@ -22,17 +22,24 @@ export function encodeBrowserFrame(frame: Omit<BrowserImageFrame, "data">, data:
     return packet;
 }
 
-export function decodeBrowserFrame(packet: ArrayBuffer): BrowserImageFrame | undefined {
+/** A packet's header, with what every picture has, and its picture; undefined when it isn't one. */
+function readFrame(packet: ArrayBuffer) {
     if (packet.byteLength < 5) return;
     const length = new DataView(packet).getUint32(0);
     if (length > MAX_HEADER || 4 + length >= packet.byteLength) return;
     try {
         const h = JSON.parse(decoder.decode(new Uint8Array(packet, 4, length)));
-        if (typeof h.sessionId !== "string" || typeof h.frameId !== "string" ||
-            !Number.isSafeInteger(h.tab) || !Number.isSafeInteger(h.width) || !Number.isSafeInteger(h.height) ||
-            h.width < 1 || h.height < 1 || h.width > 16000 || h.height > 16000) return;
-        return { sessionId: h.sessionId, frameId: h.frameId, tab: h.tab, width: h.width, height: h.height, data: new Uint8Array(packet, 4 + length) };
-    } catch { return; }
+        const side = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 1 && (n as number) <= 16000;
+        if (typeof h.sessionId !== "string" || typeof h.frameId !== "string" || !side(h.width) || !side(h.height)) return;
+        return { h, frame: { sessionId: h.sessionId as string, frameId: h.frameId as string, width: h.width as number, height: h.height as number, data: new Uint8Array(packet, 4 + length) } };
+    } catch {
+        return;
+    }
+}
+
+export function decodeBrowserFrame(packet: ArrayBuffer): BrowserImageFrame | undefined {
+    const got = readFrame(packet);
+    return got && Number.isSafeInteger(got.h.tab) && got.h.tab >= 0 ? { ...got.frame, tab: got.h.tab } : undefined;
 }
 
 /** A picture of a session's simulator screen, on the same socket: told apart from a browser frame by its header's `simulator`. */
@@ -50,16 +57,8 @@ export function encodeSimulatorFrame(frame: Omit<SimulatorImageFrame, "data">, d
     return encodeBrowserFrame({ ...frame, tab: -1, simulator: true } as Omit<BrowserImageFrame, "data">, data);
 }
 
-/** A simulator picture, or undefined when the packet isn't one. */
-export function decodeSimulatorFrame(packet: ArrayBuffer): SimulatorImageFrame | undefined {
-    if (packet.byteLength < 5) return;
-    const length = new DataView(packet).getUint32(0);
-    if (length > MAX_HEADER || 4 + length >= packet.byteLength) return;
-    try {
-        const h = JSON.parse(decoder.decode(new Uint8Array(packet, 4, length)));
-        if (h.simulator !== true || typeof h.sessionId !== "string" || typeof h.frameId !== "string" || !Number.isSafeInteger(h.width) || !Number.isSafeInteger(h.height) || h.width < 1 || h.height < 1 || h.width > 16000 || h.height > 16000) return;
-        return { sessionId: h.sessionId, frameId: h.frameId, width: h.width, height: h.height, data: new Uint8Array(packet, 4 + length) };
-    } catch {
-        return;
-    }
+/** A simulator picture, or undefined when the packet isn't one. A video's frame isn't: only who asked for a video gets those (the phone, which reads them itself). */
+export function decodeSimulatorFrame(packet: ArrayBuffer): Omit<SimulatorImageFrame, "video"> | undefined {
+    const got = readFrame(packet);
+    return got?.h.simulator === true && !got.h.video ? got.frame : undefined;
 }

@@ -12,11 +12,14 @@ const dir = mkdtempSync(join(tmpdir(), "cavvy-core-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 test("every method is asked by the phone or left out on purpose", async () => {
-    const protocol = readFileSync(join(root, "src/server/protocol.ts"), "utf8");
-    const methods = [...protocol.slice(protocol.indexOf("export interface Methods {")).matchAll(/^    "([a-zA-Z.]+)": \{/gm)].map((m) => m[1]!);
+    const methods = [...new Bun.Glob("*.ts").scanSync(join(root, "src/server/protocol"))].flatMap((f) => {
+        const source = readFileSync(join(root, "src/server/protocol", f), "utf8");
+        return [...source.matchAll(/^export interface \w*Methods \{\n([\s\S]*?)^\}/gm)].flatMap((i) => [...i[1]!.matchAll(/^    "([a-zA-Z.]+)": \{/gm)].map((m) => m[1]!));
+    });
     expect(methods.length).toBeGreaterThan(200);
     const core = readFileSync((await buildCore({ outdir: dir })).path, "utf8");
-    const asked = (m: string) => core.includes(`"${m}"`);
+    // A key of the tables that what the server sends is checked against isn't a call.
+    const asked = (m: string) => new RegExp(`"${m.replaceAll(".", "\\.")}"(?!\\s*:)`).test(core);
     expect(methods.filter((m) => !asked(m) && !NOT_ON_PHONE[m])).toEqual([]);
     // Nothing listed that's gone, or that the phone has since come to ask.
     expect(Object.keys(NOT_ON_PHONE).filter((m) => !methods.includes(m) || asked(m))).toEqual([]);

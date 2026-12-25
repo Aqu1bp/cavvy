@@ -277,7 +277,7 @@ describe("paced pipes", () => {
             perTurn.set(turn, (perTurn.get(turn) ?? 0) + b.length);
             total += b.length;
         });
-        p.stderr.resume();
+        p.stderr!.resume();
         // What the command left is read as it ends, not at the next poll: in a turn that has already read, that's a second chunk.
         let ended = -1;
         p.child.once("close", () => (ended = turn));
@@ -327,7 +327,7 @@ describe("paced pipes", () => {
             bytes += b.length;
             p.stdout.pause();
         });
-        p.stderr.resume();
+        p.stderr!.resume();
         await Bun.sleep(300);
         // Old (Bun's pipe): read on regardless of pause, into memory, and the command finished.
         expect(existsSync(marker)).toBe(false);

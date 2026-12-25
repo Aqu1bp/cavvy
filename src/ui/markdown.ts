@@ -3,7 +3,8 @@
 // incrementally) and tables (buffered until the table ends, to size columns).
 // Line breaks inside paragraphs are kept, which reads better in a terminal.
 
-import { bold, dim, italic, strike, underline, theme, width, wrapLine, truncate, padEnd, stripAnsi } from "./ansi";
+import { bold, dim, italic, strike, underline, theme, width, wrapLine, truncate, padEnd } from "./ansi";
+import { stripAnsi } from "../util/ansi-text";
 import { Highlighter } from "./highlight";
 import { redact } from "../util/redact";
 

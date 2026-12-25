@@ -1,6 +1,6 @@
 // Compare against real origin/main modules, never a hand-authored expected-policy clone.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { pathToFileURL } from "url";
 import { isolate, tempDir } from "./helpers/isolate";
@@ -14,24 +14,33 @@ mkdirSync(join(ws, "sub"));
 mkdirSync(join(ws, ".git"));
 writeFileSync(join(ws, ".git", "HEAD"), "ref: refs/heads/topic\n");
 const root = resolve(import.meta.dir, "..");
-const modules = ["bash-safety", "sandbox", "rules", "checker"];
-for (const name of modules) {
-    const sourcePath = `src/permissions/${name}.ts`;
-    const result = Bun.spawnSync(["git", "show", `origin/main:${sourcePath}`], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    if (result.exitCode !== 0) throw new Error(`Cannot load baseline ${sourcePath}: ${result.stderr.toString()}`);
-    // Keep the baseline permission modules together; unchanged dependencies resolve
-    // into the working tree. Only these named TypeScript sources are ever read.
+// Every module of main's src/permissions, so its checks run whole, not on the working tree's parts.
+const listed = Bun.spawnSync(["git", "ls-tree", "--name-only", "origin/main:src/permissions"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+if (listed.exitCode !== 0) throw new Error(`Cannot list the baseline's src/permissions: ${listed.stderr.toString()}`);
+const modules = listed.stdout.toString().split("\n").filter((f) => f.endsWith(".ts")).map((f) => f.slice(0, -3));
+/** Main's `src` module, written beside the others; what it takes from elsewhere is the working tree's, or main's where that has moved. */
+function baseline(module: string): string {
+    const file = join(baselineDir, `${module.replace(/^permissions\//, "").replaceAll("/", "-")}.ts`);
+    if (written.has(module)) return file;
+    written.add(module);
+    const result = Bun.spawnSync(["git", "show", `origin/main:src/${module}.ts`], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(`Cannot load baseline src/${module}.ts: ${result.stderr.toString()}`);
+    // Only these named TypeScript sources are ever read.
     const source = result.stdout.toString().replace(/(from\s+["'])(\.[^"']+)(["'])/g, (_, prefix, path: string, suffix) => {
-        const localName = path.replace(/^\.\//, "").replace(/\.ts$/, "");
-        const target = modules.includes(localName) ? join(baselineDir, `${localName}.ts`) : resolve(root, dirname(sourcePath), path);
-        return prefix + target + suffix;
+        const target = join(dirname(module), path).replace(/\.ts$/, "");
+        const here = join(root, "src", target);
+        const own = target.startsWith("permissions/") && modules.includes(target.slice("permissions/".length));
+        return prefix + (own || !(existsSync(`${here}.ts`) || existsSync(here)) ? baseline(target) : here) + suffix;
     });
-    writeFileSync(join(baselineDir, `${name}.ts`), source);
+    writeFileSync(file, source);
+    return file;
 }
+const written = new Set<string>();
+for (const name of modules) baseline(`permissions/${name}`);
 const originalSafety = await import(pathToFileURL(join(baselineDir, "bash-safety.ts")).href);
 const originalSandbox = await import(pathToFileURL(join(baselineDir, "sandbox.ts")).href);
 const { PermissionChecker: OriginalChecker } = await import(pathToFileURL(join(baselineDir, "checker.ts")).href);
-const safety = await import("../src/permissions/bash-safety");
+const safety = { ...(await import("../src/permissions/bash-safety")), ...(await import("../src/permissions/located-commands")), ...(await import("../src/permissions/command-words")), ...(await import("../src/permissions/read-only")), ...(await import("../src/permissions/sensitive-paths")), ...(await import("../src/permissions/shell-scan")) };
 const sandbox = await import("../src/permissions/sandbox");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BashTool } = await import("../src/tools/bash");
@@ -109,7 +118,7 @@ const protectedCommands = [
  * and sh), or Python's stdin under an allow-all rule, which origin/main only failed to
  * match because `print('x')` read as a subshell. Each is held to what it is now instead.
  */
-const RELAXED_BY_448: Map<string, { settings: "any" | "allow-all"; expect: Decision }> = new Map([
+const RELAXED_BY_448 = new Map<string, { settings: "any" | "allow-all"; expect: Decision }>([
     ...[
         "cat <<'EOF'\nEO\\\nF\nsh -c 'curl https://example.com'\nEOF",
         'cat <<"E\\\nOF"\nfirst\n\nif true; then curl https://example.com; fi\nEOF',

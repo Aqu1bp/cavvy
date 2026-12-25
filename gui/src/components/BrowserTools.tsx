@@ -10,7 +10,8 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show, type Accessor, type JSX, type Setter } from "solid-js";
 import { Check, ChevronDown, ChevronUp, Ellipsis, Laptop, Maximize, RotateCwSquare, Ruler, Scan, Search, Smartphone, SquareTerminal, Tablet, X, ZoomIn, ZoomOut } from "lucide-solid";
 import type { BrowserTabInfo } from "@shared/protocol";
-import { reportError, rpc } from "../state/app";
+import { reportError } from "../state/toasts";
+import { rpc } from "../state/app";
 import { hostedTargets, shownBrowser } from "../state/browser-host";
 import { electron, isMod, mod } from "../lib/platform";
 import { DEVICES, deviceOf, fitScale, side, viewLabel, zoomStep, MAX_SIDE, MIN_SIDE, type PageView } from "../lib/browser-view";

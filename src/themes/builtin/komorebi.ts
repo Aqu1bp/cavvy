@@ -2,7 +2,7 @@
 // agent works, a bird's shadow flits past now and then.
 
 import type { Layer, Theme } from "../format";
-import { blurDef, frames, moving, round, seeded, still, svg, vertical } from "./draw";
+import { blurDef, frames, moving, round, seeded, still, svg } from "./draw";
 
 const W = 1600;
 const H = 1000;

@@ -3,7 +3,7 @@
 import { createSignal, type JSX } from "solid-js";
 import { tagKey } from "../../../src/agent/suggestion-tags";
 import type { SuggestionMatch } from "@shared/protocol";
-import type { TextPiece } from "./commands";
+import type { TextPiece } from "@words/commands";
 
 export interface Tag {
     start: number;

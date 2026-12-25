@@ -4,7 +4,7 @@ import { join } from "path";
 import { isolate } from "./helpers/isolate";
 
 const iso = isolate();
-const { gitCommit, gitCommitTiming } = await import("../src/server/git-commit");
+const { gitCommit, gitCommitTiming } = await import("../src/git/commit");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
 

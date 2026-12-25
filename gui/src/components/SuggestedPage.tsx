@@ -4,11 +4,13 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { ArrowLeft, Bug, Check, ChevronRight, Eye, FlaskConical, FolderGit2, Gauge, Hand, Lightbulb, MessageCircleWarning, PackageX, Search, ShieldAlert, X } from "lucide-solid";
 import type { SuggestionCard, SuggestionNote, SuggestionRow } from "@shared/protocol";
-import { activate, app, reportError, toast } from "../state/app";
+import { activate } from "../state/navigation";
+import { app } from "../state/app";
+import { reportError, toast } from "../state/toasts";
 import { prefs } from "../state/prefs";
 import { focusComposer, setSettingsTab } from "../state/ui";
 import { isDesktop, os } from "../lib/platform";
-import { since } from "../lib/format";
+import { since } from "@words/format";
 import { now } from "../lib/clock";
 import { boxName, openStarted } from "../state/suggestions";
 import { apart, askAbout, asks, cardOf, dismiss, failed, FOLDED, follow, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sectioned, sessionTitle, silent, sorting, startedFrom, together, togetherCalls, waiting, waitingSignature, type Age, type Section } from "../state/suggested";

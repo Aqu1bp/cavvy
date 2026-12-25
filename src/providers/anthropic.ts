@@ -11,7 +11,7 @@
 import { apiFastModeInfo } from "./fast-mode";
 import Anthropic from "@anthropic-ai/sdk";
 import type { ProviderDef } from "./registry";
-import { resolveBaseUrl } from "./registry";
+import { isAnthropicItself, resolveBaseUrl } from "./registry";
 import {
     ProviderError,
     type AssistantContent,
@@ -35,8 +35,6 @@ type BetaParams = Anthropic.Beta.Messages.MessageCreateParamsStreaming;
 type BetaMessageParam = Anthropic.Beta.Messages.BetaMessageParam;
 type BetaContentBlock = Anthropic.Beta.Messages.BetaContentBlock;
 
-const OFFICIAL = /^https:\/\/api\.anthropic\.com$/;
-
 // Features that an endpoint rejected; disabled for the rest of the process.
 const disabledFeatures = new Set<string>();
 
@@ -57,7 +55,7 @@ export class AnthropicProvider implements ProviderClient {
         apiKey: string,
     ) {
         const baseURL = resolveBaseUrl(def);
-        this.official = OFFICIAL.test(baseURL);
+        this.official = isAnthropicItself(def);
         this.client = new Anthropic({
             apiKey,
             baseURL,

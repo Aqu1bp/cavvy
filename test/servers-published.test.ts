@@ -34,7 +34,7 @@ const host = Bun.serve({
         const path = new URL(req.url).pathname;
         asked.push(path);
         const body = files.get(path);
-        return body === undefined ? new Response("not found", { status: 404 }) : new Response(body);
+        return body === undefined ? new Response("not found", { status: 404 }) : new Response(body as BodyInit);
     },
 });
 const url = `http://127.0.0.1:${host.port}/dl`;

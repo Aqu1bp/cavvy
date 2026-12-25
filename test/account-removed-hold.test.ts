@@ -18,7 +18,10 @@ const { clientFor, forgetClient } = await import("../src/providers/models");
 const { Engine } = await import("../src/server/engine");
 const { App } = await import("../src/ui/app");
 const { Session } = await import("../src/agent/session");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { loadQueue, saveQueue } = await import("../src/agent/queue-store");
+const { addInstance, removeInstance } = await import("../src/providers/instances");
+const { accountCommand } = await import("../src/commands/accounts");
+const { stripAnsi } = await import("../src/util/ansi-text");
 const { backendModel } = await import("../src/backends/types");
 
 // Bypass mode, so Codex's command runs without asking.
@@ -156,13 +159,13 @@ for (const provider of ["claude-code", "codex"] as const) for (const live of [tr
             expect(sent("HELD-410")).toBe(0);
             expect(text()).toContain(held(provider, work.id));
             expect(text()).not.toContain("Unexpected error");
-            expect(a.heldForAccount.drafts.map((d: { text: string }) => d.text)).toEqual(["HELD-410 please"]);
+            expect(a.hold.heldForAccount.drafts.map((d: { text: string }) => d.text)).toEqual(["HELD-410 please"]);
 
             await app.setAccount(provider, "default");
             await until(() => !app.busy && stored(app.session, "HELD-410") === 1, "the held message");
             expect(sent("HELD-410")).toBe(1);
             expect(app.session.backendPlace(provider)?.folder).toBe(defaultFolder(provider));
-            expect(a.heldForAccount).toBeUndefined();
+            expect(a.hold.heldForAccount).toBeUndefined();
 
             await app.setAccount(provider, next.id);
             await app.submitText("AFTER-410");
@@ -179,6 +182,94 @@ for (const provider of ["claude-code", "codex"] as const) for (const live of [tr
     }, 60_000);
 });
 
+// A named instance (claude-code@router) runs on its CLI's accounts: they're picked, and gone, for it too.
+for (const provider of ["claude-code", "codex"] as const) describe(`${provider}, on a named instance`, () => {
+    const setUp = async (id: string) => {
+        const on = await addInstance(provider, { name: `Router ${id}`, path: fakes[provider] });
+        return { on, cwd: realpathSync(tempDir("account-instance-")), work: addAccount(provider, { id: `${id}-work`, name: "Work", folder: tempDir("account-instance-work-") }) };
+    };
+
+    test("desktop: another account's thread, process and window aren't gone on with; one removed holds the next message until another is picked", async () => {
+        const { on, cwd, work } = await setUp("rt");
+        const engine = new Engine({ startCwd: cwd, listModels: async () => [] });
+        const client = { subs: new Set<string>(), send() {} };
+        const rt = await engine.createSession(cwd, { model: `${on}:default`, mode: "bypassPermissions" });
+        const setAccount = (id: string) => engine.handle(client, "session.setAccount", { id: rt.id, provider, accountId: id });
+        const send = (text: string) => engine.handle(client, "session.send", { id: rt.id, text }) as Promise<{ queued: boolean }>;
+        const done = (tag: string) => until(() => !rt.busy && stored(rt.session, tag) === 1 && !rt.snapshot().state.queued.length, tag);
+        try {
+            await send("ONE-inst on default");
+            await done("ONE-inst");
+            expect(rt.session.backendPlace(on)?.folder).toBe(defaultFolder(provider));
+            const listed = rt.agent!.listed.contextWindow;
+            rt.agent!.windowReported(777_000);
+            expect(rt.agent!.backend.ranOn(provider)).toBe(true);
+
+            await setAccount(work.id);
+            expect([rt.agent!.model.contextWindow, rt.agent!.backend.ranOn(on)]).toEqual([listed, true]);
+            // Its thread is Default's: set aside for it, and there again when it's picked.
+            expect([rt.session.backends.has(on), rt.session.parkedBackends(on).length]).toEqual([false, 1]);
+            await send("TWO-inst on work");
+            await done("TWO-inst");
+            expect(rt.session.backendPlace(on)?.folder).toBe(realpathSync(work.folder));
+
+            await engine.handle(client, "accounts.remove", { provider, id: work.id, confirmedFolder: work.folder });
+            expect(await send("HELD-inst please")).toEqual({ queued: true });
+            expect(rt.snapshot().state).toMatchObject({ queuedModes: ["held"], accountNeeded: provider, queuedWhy: [held(provider, work.id)] });
+            expect(sent("HELD-inst")).toBe(0);
+            await setAccount("default");
+            await done("HELD-inst");
+            expect(sent("HELD-inst")).toBe(1);
+            expect(rt.session.backendPlace(on)?.folder).toBe(defaultFolder(provider));
+            expect(rt.snapshot().state.accountNeeded).toBeUndefined();
+            // Read back, it's on the same thread, where that lives.
+            const read = Session.load(rt.session.path);
+            expect([read.backends.get(on)?.id, read.backendPlace(on)]).toEqual([rt.session.backends.get(on)?.id, rt.session.backendPlace(on)]);
+        } finally {
+            await engine.stop();
+            await removeInstance(on);
+            rmSync(cwd, { recursive: true, force: true });
+        }
+    }, 60_000);
+
+    test("terminal: the same, picked with /account alone; and a new session starts from the window as listed", async () => {
+        const { on, cwd, work } = await setUp("tui");
+        const { app, a, text } = await terminal(on, cwd);
+        try {
+            await app.submitText("ONE-inst on default");
+            const listed = app.agent!.listed.contextWindow;
+            app.agent!.windowReported(777_000);
+            app.modelUsed(undefined);
+            expect(app.model!.contextWindow).toBe(777_000);
+            app.newSession();
+            expect([app.model!.contextWindow, app.agent!.model.contextWindow]).toEqual([listed, listed]);
+
+            await accountCommand(app, work.id);
+            await app.submitText("TWO-inst on work");
+            expect(app.session.backendPlace(on)?.folder).toBe(realpathSync(work.folder));
+            removeAccount(provider, work.id, work.folder, [cwd]);
+            await app.submitText("HELD-inst please");
+            expect(sent("HELD-inst")).toBe(0);
+            expect(text()).toContain(held(provider, work.id));
+            await accountCommand(app, "default");
+            await until(() => !app.busy && stored(app.session, "HELD-inst") === 1, "the held message");
+            expect(sent("HELD-inst")).toBe(1);
+            expect(a.hold.heldForAccount).toBeUndefined();
+            expect(app.session.backendPlace(on)?.folder).toBe(defaultFolder(provider));
+        } finally {
+            await app.agent?.dispose();
+            await removeInstance(on);
+            rmSync(cwd, { recursive: true, force: true });
+        }
+    }, 60_000);
+});
+
+test("what waits for an account is kept by its CLI: one an earlier version kept under a named instance too", () => {
+    const file = join(root, "s.jsonl");
+    saveQueue(file, "s", [{ text: "a", mode: "queue", account: "codex@router" }, { text: "b", mode: "queue", account: "claude-code" }, { text: "c", mode: "queue", account: "grok" }]);
+    expect(loadQueue(file, "s").map((q) => q.account)).toEqual(["codex", "claude-code", undefined]);
+});
+
 /** A terminal app on the fake CLI, with the screen kept as text. */
 async function terminal(provider: string, cwd: string, live = true, persist = false) {
     const app = new App({ cwd, trusted: true, mode: "bypassPermissions", allowBypass: true, startupNotes: [] });
@@ -193,6 +284,24 @@ async function terminal(provider: string, cwd: string, live = true, persist = fa
     app.makeAgent();
     return { app, a: app as any, text: () => printed.map(stripAnsi).join("\n") };
 }
+
+test("terminal: the window the CLI said for a model goes with the account it said it for", async () => {
+    const cwd = realpathSync(tempDir("account-window-"));
+    const work = addAccount("claude-code", { id: "cc-window", name: "Work" });
+    const { app } = await terminal("claude-code", cwd);
+    try {
+        const listed = app.model!.contextWindow;
+        app.agent!.windowReported(777_000);
+        app.modelUsed(undefined);
+        expect(app.model!.contextWindow).toBe(777_000);
+        await app.setAccount("claude-code", work.id);
+        expect(app.model!.contextWindow).toBe(listed);
+    } finally {
+        await app.agent?.dispose();
+        removeAccount("claude-code", work.id, work.folder, [cwd]);
+        rmSync(cwd, { recursive: true, force: true });
+    }
+});
 
 for (const provider of ["claude-code", "codex"] as const) {
     const tag = provider === "codex" ? "cx" : "cc";
@@ -296,7 +405,7 @@ test("terminal: a session loaded from disk whose account was removed holds its m
         expect(app.session.messages).toEqual(before);
         expect(sent("LOADED-410")).toBe(0);
         expect(text()).toContain(held(provider, work.id));
-        expect(a.heldForAccount.drafts).toHaveLength(1);
+        expect(a.hold.heldForAccount.drafts).toHaveLength(1);
         await app.setAccount(provider, "default");
         await until(() => !app.busy && stored(app.session, "LOADED-410") === 1, "the held message");
         expect(sent("LOADED-410")).toBe(1);
@@ -309,7 +418,6 @@ test("terminal: a session loaded from disk whose account was removed holds its m
 
 // ---- Review of #419: a restart, the order of what's released, another model, and the same account added again.
 
-const { loadQueue } = await import("../src/agent/queue-store");
 const { sendsAccountPick } = await import("../gui/src/lib/account-pick");
 /** The session's user messages that carry one of `tags`, by tag, in order. */
 const order = (session: { messages: { role: string; content: unknown }[] }, tags: string[]) =>
@@ -368,7 +476,7 @@ test("terminal: the hold survives a restart, each message on its own (not merged
         removeAccount(provider, work.id, work.folder, [cwd]);
         await one.app.submitText("TRS-A-410");
         await one.app.submitText("TRS-B-410");
-        expect(one.a.heldForAccount.drafts).toHaveLength(2);
+        expect(one.a.hold.heldForAccount.drafts).toHaveLength(2);
     } finally {
         await one.app.agent?.dispose();
     }
@@ -376,7 +484,7 @@ test("terminal: the hold survives a restart, each message on its own (not merged
     const two = await terminal(provider, cwd);
     try {
         two.app.resume(path);
-        expect(two.a.heldForAccount.drafts.map((d: { text: string }) => d.text)).toEqual(["TRS-A-410", "TRS-B-410"]);
+        expect(two.a.hold.heldForAccount.drafts.map((d: { text: string }) => d.text)).toEqual(["TRS-A-410", "TRS-B-410"]);
         expect(two.a.editor.text).toBe("");
         expect(loadQueue(path, id)).toEqual([{ text: "TRS-A-410", mode: "queue", account: provider }, { text: "TRS-B-410", mode: "queue", account: provider }]);
         expect(two.text()).toContain("Pick one with /account");
@@ -475,7 +583,7 @@ test("terminal: switching the model to another provider sends what was held ther
         expect(order(app.session, ["TMD-A-410", "TMD-B-410"])).toEqual(["TMD-A-410", "TMD-B-410"]);
         expect([sent("TMD-A-410"), sent("TMD-B-410")]).toEqual([1, 1]);
         expect(app.session.backends.has("codex")).toBe(true);
-        expect(a.heldForAccount).toBeUndefined();
+        expect(a.hold.heldForAccount).toBeUndefined();
     } finally {
         await app.agent?.dispose();
         rmSync(cwd, { recursive: true, force: true });

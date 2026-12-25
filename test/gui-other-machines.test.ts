@@ -86,10 +86,10 @@ test("grouped by project, a folder at the same path on two machines is two proje
 
 test("nothing of other machines is loaded or asked for unless this Cavvy has servers, or the window is on one", () => {
     const read = (f: string) => readFileSync(new URL(`../gui/src/${f}`, import.meta.url), "utf8");
-    const app = read("state/app.ts");
+    const app = read("state/events.ts");
     expect(app).toContain("if (machine || app.hello?.servers) void serversUi().then((m) => m.connected());");
     // Only through the servers code, which is fetched when asked for.
-    for (const f of ["state/app.ts", "state/actions.ts", "components/Sidebar.tsx", "lib/rpc.ts", "lib/session-order.ts"]) {
+    for (const f of ["state/app.ts", "state/events.ts", "state/handles.ts", "state/home.ts", "state/machines.ts", "state/navigation.ts", "state/notifications.ts", "state/sessions.ts", "state/toasts.ts", "state/actions.ts", "components/Sidebar.tsx", "lib/rpc.ts", "lib/session-order.ts"]) {
         // Named in a comment at most: never brought in.
         expect(/from "[^"]*(OtherMachines|machine-rows)"/.test(read(f))).toBe(false);
     }

@@ -12,7 +12,9 @@ Object.assign(globalThis, {
     }),
 });
 
-const { start, rpc, openSession } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc } = await import("../../gui/src/state/app");
+const { openSession } = await import("../../gui/src/state/navigation");
 const { useGitChanges } = await import("../../gui/src/state/changes");
 const snapshot = { seq: 0, state: { id: "session", cwd: "/project", filesChanged: 1, busy: false }, turns: [], agents: [] };
 const hunk = { oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [{ t: "add", text: "x", b: 1 }] };

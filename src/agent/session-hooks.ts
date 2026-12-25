@@ -14,14 +14,14 @@ const MEMORY_TYPE = { user: "User", project: "Project", local: "Local" } as cons
 export function sessionStartHooks(settings: Settings, session: Session, source: string, cwd: string, warn: HookNotice, services?: HookServices, extra: Record<string, unknown> = {}): Promise<void> {
     const started = run(settings, session, source, cwd, warn, services, extra);
     // The session's next turn waits for them, so the first prompt gets their context however soon it's sent.
-    session.hooksStarting = started.catch(() => {});
+    session.waitsForHooks(started);
     return started;
 }
 
 async function run(settings: Settings, session: Session, source: string, cwd: string, warn: HookNotice, services: HookServices | undefined, { model = session.model, ...extra }: Record<string, unknown>): Promise<void> {
     const common = { session_id: session.meta.id, ...extra };
     const h = await fireHooks(settings, "SessionStart", { ...common, source, ...(model ? { model } : {}) }, cwd, warn, services);
-    if (h?.additionalContext) session.hookContext.push(`Context from a SessionStart hook:\n${h.additionalContext}`);
+    if (h?.additionalContext) session.addHookContext(`Context from a SessionStart hook:\n${h.additionalContext}`);
     if (h?.watchPaths) session.hookWatchPaths = h.watchPaths;
     await instructionsLoadedHooks(settings, session, source, cwd, warn, services, extra);
 }
@@ -60,7 +60,7 @@ export function sessionHookServices(o: { session: () => Session; warn: HookNotic
         onAsync: (h) => {
             for (const m of h.errors) o.warn(m);
             for (const m of h.messages) o.warn(m, "info");
-            if (h.additionalContext) o.session().hookContext.push(`Context from a background hook:\n${h.additionalContext}`);
+            if (h.additionalContext) o.session().addHookContext(`Context from a background hook:\n${h.additionalContext}`);
         },
     };
 }

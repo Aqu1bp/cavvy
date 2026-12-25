@@ -392,6 +392,9 @@ export function baseCli<T extends string | undefined>(provider: T): T {
     return (at > 0 ? provider.slice(0, at) : provider) as T;
 }
 
+/** Whether two provider ids run the same CLI: they share its accounts (accounts.ts). */
+export const sameCli = (a: string | undefined, b: string | undefined): boolean => a !== undefined && baseCli(a) === baseCli(b);
+
 /** Between a CLI's id and an instance's own name in the instance's provider id. */
 export const INSTANCE_SEPARATOR = "@";
 

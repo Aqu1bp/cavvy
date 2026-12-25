@@ -15,7 +15,7 @@ const store = (value?: string) => {
 const luna = { ref: "codex:gpt-6-luna", effortLevels: ["low", "medium", "high"] as const, supportsFastMode: true };
 const haiku = { ref: "claude-code:haiku", effortLevels: ["medium", "high"] as const };
 const plain = { ref: "grok:fast" };
-const models = [luna, haiku, plain].map((m) => ({ ...m, effortLevels: "effortLevels" in m ? [...m.effortLevels] : undefined }));
+const models = ([luna, haiku, plain] as const).map((m) => ({ ...m, effortLevels: "effortLevels" in m ? [...m.effortLevels] : undefined }));
 
 test("what a window leaves with is the pick as its composer shows it, and never the permission mode", () => {
     expect(pickedOf({ model: "codex:gpt-6-luna", effort: "high", fastMode: true, defaultMode: "bypassPermissions" }, models)).toEqual({ model: "codex:gpt-6-luna", effort: "high", fastMode: true });
@@ -72,7 +72,7 @@ test("only the servers code carries what a window leaves with; it leaves with it
     // (the machine couldn't be reached) goes on with it.
     expect(machines).toContain("const picked = !session && !app.activeId ? (pickedOf(app.settings, app.models.flatMap((g) => g.models)) ?? pendingPicked()) : undefined;");
     expect(machines).toMatch(/if \(picked\) sessionStorage\.setItem\(PICKED_KEY, JSON\.stringify\(picked\)\);\s+else sessionStorage\.removeItem\(PICKED_KEY\);/);
-    expect(read("gui/src/state/app.ts")).not.toContain("picked-leaving");
+    expect(read("gui/src/state/events.ts")).not.toContain("picked-leaving");
 });
 
 // The page that loads, driven against a server that answers as one would (test/fixtures/gui-picked-flow.ts).

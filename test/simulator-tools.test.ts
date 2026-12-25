@@ -1,3 +1,4 @@
+/// <reference path="../src/simulator/swift.d.ts" />
 // The Simulator tools (src/tools/simulator-tools.ts) without a Mac: what they accept, how the permission rules treat
 // them, the session's states with simctl faked, the names Claude Code and Codex call them by, the pane's input as
 // the server checks it, and the setting.
@@ -14,7 +15,7 @@ const { PermissionChecker } = await import("../src/permissions/checker");
 const { SimulatorSession, resetSimulators } = await import("../src/simulator/session");
 const { outline } = await import("../src/simulator/outline");
 const simctl = await import("../src/simulator/simctl");
-const { parseSimulatorInput } = await import("../src/server/engine");
+const { parseSimulatorInput } = await import("../src/server/rpc/args");
 const { loadSettings, simulatorEnabled } = await import("../src/config/settings");
 const { paths } = await import("../src/config/paths");
 
@@ -984,8 +985,8 @@ for await (const line of console) {
     });
 
     test.each([
-        ["the agent's", (s: SimulatorSession) => s.button("lock")],
-        ["the pane's", (s: SimulatorSession) => s.input({ kind: "button", name: "lock" })],
+        ["the agent's", (s: InstanceType<typeof SimulatorSession>) => s.button("lock")],
+        ["the pane's", (s: InstanceType<typeof SimulatorSession>) => s.input({ kind: "button", name: "lock" })],
     ])("taking the input back waits for a button press from another session, %s", async (_, press) => {
         writeFileSync(HELD, "");
         cut = disconnected("ExternalKeyboardService");
@@ -1534,7 +1535,7 @@ test("any settings file can turn the simulator off; none can turn it back on", (
 });
 
 test("typed text shows whole in its prompt when it fits, and is cut inside its quotes when it doesn't", async () => {
-    const { oneLineSummary } = await import("../src/agent/agent");
+    const { oneLineSummary } = await import("../src/agent/turn-notes");
     const heading = async (text: string) => oneLineSummary(await SimulatorActTool.preview!({ action: "type", ref: "e12", text } as never, {} as never))!.summary!;
     // As long as fits in the prompt's 200 is shown whole.
     const fits = `${"a".repeat(164)}END`;

@@ -9,7 +9,7 @@
 // keeps its label, which is right for a frame of the old size still arriving as the page is resized. At the browser's
 // own scale the two are the same.
 
-import { imageSize } from "../ui/images";
+import { imageSize } from "../util/image-size";
 import { BROWSER_SCALE } from "./chrome";
 import type { Viewport } from "./page";
 

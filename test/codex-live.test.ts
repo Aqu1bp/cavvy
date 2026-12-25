@@ -344,7 +344,7 @@ describe("one app-server per session", () => {
         if (said === "only that it took it") process.env.FAKE_STEER_NO_ACK = "1";
         if (said === "nothing") process.env.FAKE_CODEX_SILENT = "turn/steer";
         const a = await makeAgent();
-        const tasks = (a.agent as any).tasks();
+        const tasks = (a.agent as any).subagents.tasks();
         let ended = 0;
         tasks.endWaits = () => void ended++;
         const stop = new AbortController();
@@ -491,6 +491,18 @@ describe("background terminals", () => {
         expect(pids()).toHaveLength(1);
     });
 
+    test("a command that goes on past its turn has stopped only when Codex's list can be read and doesn't have it", async () => {
+        Object.assign(process.env, { FAKE_CODEX_SCENARIOS: "bg,cmd", FAKE_BG_MS: "never" });
+        for (const [list, status] of [["{}", "running"], ['{"data":[{"processId":true}]}', "running"], ['{"data":[]}', "stopped"]] as const) {
+            process.env.FAKE_TERMINALS_LIST = list;
+            const a = await makeAgent();
+            expect(await a.run("start the build")).toBe("done");
+            expect(calls("thread/backgroundTerminals/list").length).toBeGreaterThan(0);
+            await Bun.sleep(1300);
+            expect(a.task("exec-turn-1-1")?.status).toBe(status);
+        }
+    });
+
     // Codex 0.167 gives a command it asked about first no process id, and runs it on past its turn (measured with the
     // real CLI on macOS and Linux): only its list of what it's running names it.
     test("a command Codex asked about first, its turn stopped at once: named from Codex's list, and ended with the turn", async () => {
@@ -514,8 +526,8 @@ describe("background terminals", () => {
         expect([a.task("hang-turn-1"), a.wakes]).toEqual([undefined, []]);
     });
 
-    test("a stopped turn's command that Codex won't end is a background task after all: listed, stoppable, and its end is no news", async () => {
-        Object.assign(process.env, { FAKE_SCENARIO: "hang", FAKE_HANG_ASK: "1", FAKE_HANG_MS: "20000", FAKE_TERMINATE_LATE: "refuse-once" });
+    for (const answer of ["refuse-once", "unsaid"]) test(`a stopped turn's command that Codex won't end (${answer}) is a background task after all: listed, stoppable, and its end is no news`, async () => {
+        Object.assign(process.env, { FAKE_SCENARIO: "hang", FAKE_HANG_ASK: "1", FAKE_HANG_MS: "20000", FAKE_TERMINATE_LATE: answer });
         const a = await makeAgent({ mode: "default", ask: async () => ({ allow: true }) as any });
         const stop = new AbortController();
         const running = a.run("go", stop.signal);
@@ -1102,7 +1114,7 @@ describe("forks, rewinds and compactions across a wake", () => {
         process.env.FAKE_BG_MS = "1000";
         const a = await makeAgent();
         expect(await a.run("start it")).toBe("done");
-        expect(await a.agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await a.agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(calls("thread/compact/start")).toHaveLength(1);
         expect(a.task("exec-turn-1-1")?.status).toBe("running");
         const w = await a.nextWake();
@@ -1138,7 +1150,7 @@ describe("forks, rewinds and compactions across a wake", () => {
         await a.run("plan it");
         const fork = forkSession(session, { cut: session.messages.length });
         try {
-            await a.agent.compact({ auto: false, signal: new AbortController().signal });
+            await a.agent.context.compact({ auto: false, signal: new AbortController().signal });
             expect(calls("thread/fork")[0]).toMatchObject({ approvalPolicy: "untrusted", sandbox: "read-only" });
         } finally {
             fork.release();
@@ -1325,10 +1337,10 @@ describe("review round 2 (#293)", () => {
         expect(a.wakes).toEqual([]);
     });
 
-    test("a stop Codex refuses because the command failed by itself first: its failure and output stand, not a user stop", async () => {
+    for (const answer of ["fail", "unsaid-fail"]) test(`a stop Codex refuses (${answer}) because the command failed by itself first: its failure and output stand, not a user stop`, async () => {
         process.env.FAKE_CODEX_SCENARIOS = "bg,cmd";
         process.env.FAKE_BG_MS = "never";
-        process.env.FAKE_TERMINATE_LATE = "fail";
+        process.env.FAKE_TERMINATE_LATE = answer;
         const a = await makeAgent();
         expect(await a.run("start it")).toBe("done");
         expect(await a.agent.stopBackground(["exec-turn-1-1"])).toEqual({ "exec-turn-1-1": "ended" });
@@ -1338,10 +1350,10 @@ describe("review round 2 (#293)", () => {
         expect(turnTexts().at(-1)).not.toContain("The user stopped");
     });
 
-    test("a stop Codex refuses for a command already leaving its list: the end that comes after is how it ended", async () => {
+    for (const answer of ["after", "unsaid-after"]) test(`a stop Codex refuses (${answer}) for a command already leaving its list: the end that comes after is how it ended`, async () => {
         process.env.FAKE_CODEX_SCENARIOS = "bg,cmd";
         process.env.FAKE_BG_MS = "never";
-        process.env.FAKE_TERMINATE_LATE = "after";
+        process.env.FAKE_TERMINATE_LATE = answer;
         const a = await makeAgent();
         expect(await a.run("start it")).toBe("done");
         expect(await a.agent.stopBackground(["exec-turn-1-1"])).toEqual({ "exec-turn-1-1": "ended" });
@@ -1359,6 +1371,14 @@ describe("review round 2 (#293)", () => {
         const before = a.events.length;
         await until(() => a.task("thr-bg-1")?.status === "done", "the sub-agent's end");
         await until(() => JSON.stringify(a.events.slice(before)).includes("Tests failed; do not deploy"), "its report");
+    });
+
+    test("a background sub-agent whose turn ends in words we don't know didn't finish its work", async () => {
+        Object.assign(process.env, { FAKE_CODEX_SCENARIOS: "bgagent,cmd", FAKE_CHILD_END: "expired" });
+        const a = await makeAgent();
+        expect(await a.run("watch the build")).toBe("done");
+        await until(() => a.task("thr-bg-1")?.status !== "running", "the sub-agent's end");
+        expect(a.task("thr-bg-1")?.status).toBe("failed");
     });
 
     test("a disposed agent passes on no wake its backend still reports (a new session took its place)", async () => {
@@ -1452,7 +1472,7 @@ describe("#439: Esc after turn/start is answered, before the turn is active", ()
 
     /** A CodexTurn whose Codex answers turn/interrupt with `answer` (a refusal when it throws). */
     async function interrupter(answer: (n: number) => void) {
-        const { CodexTurn } = await import("../src/backends/codex");
+        const { CodexTurn } = await import("../src/backends/codex-turn");
         const sent: { threadId: string; turnId: string }[] = [];
         const turn = new CodexTurn(registry.getProvider("codex")!, {} as never) as any;
         turn.rpc = {
@@ -1464,7 +1484,7 @@ describe("#439: Esc after turn/start is answered, before the turn is active", ()
                 return {};
             },
         };
-        return { turn, sent, settle: () => Bun.sleep(5) };
+        return { turn: turn.modes, sent, settle: () => Bun.sleep(5) };
     }
     const refuse = () => {
         throw new Error("Codex: no active turn to interrupt");
@@ -1612,7 +1632,7 @@ describe("#438: a steer Codex accepted but hadn't taken when Esc came", () => {
 
         test(`${how}: a call that comes between Codex's answer and its taking the steer doesn't wait; one after it does`, async () => {
             const { a, stop, running } = await steered(live, "papaya", { FAKE_STEER_TAKE_MS: "600" });
-            const tasks = (a.agent as any).tasks();
+            const tasks = (a.agent as any).subagents.tasks();
             try {
                 await until(() => tasks.mark() === -1, "its answer");
                 expect(logLines().some((l) => l.steerTaken)).toBe(false);
@@ -1626,7 +1646,7 @@ describe("#438: a steer Codex accepted but hadn't taken when Esc came", () => {
 
         test(`${how}: a turn that starts again for a stricter mode, the steer it dropped in its prompt: calls wait again`, async () => {
             const { a, stop, running } = await steered(live, "guava");
-            const tasks = (a.agent as any).tasks();
+            const tasks = (a.agent as any).subagents.tasks();
             try {
                 await until(() => tasks.mark() === -1, "its answer");
                 const before = turnTexts().length;
@@ -1705,20 +1725,20 @@ describe("#451 review: delivered only once Codex takes it, and back whole when i
     beforeEach(() => rmSync(join(process.env.CODEX_HOME!, "sessions"), { recursive: true, force: true }));
 
     test("one userMessage item (no clientId) takes one steer, though its started and completed both come and two wait with its words", async () => {
-        const { CodexTurn } = await import("../src/backends/codex");
+        const { CodexTurn } = await import("../src/backends/codex-turn");
         const turn = new CodexTurn(registry.getProvider("codex")!, { signal: new AbortController().signal } as never) as any;
         turn.threadId = "thr";
         turn.rpc = { closed: false, request: async () => ({}) };
         const taken: number[] = [];
         const dropped: number[] = [];
-        for (const n of [1, 2]) await turn.steerTurn("turn-1", [{ type: "text", text: "same words" }], "same words", { taken: async () => void taken.push(n), dropped: () => void dropped.push(n) });
+        for (const n of [1, 2]) await turn.steers.steerTurn("turn-1", [{ type: "text", text: "same words" }], "same words", { taken: async () => void taken.push(n), dropped: () => void dropped.push(n) });
         const item = { type: "userMessage", id: "user-9", clientId: null, content: [{ type: "text", text: "same words", text_elements: [] }] };
-        turn.steerTaken(item);
-        turn.steerTaken(item);
+        turn.steers.steerTaken(item);
+        turn.steers.steerTaken(item);
         await Bun.sleep(5);
         expect(taken).toEqual([1]);
-        turn.steersDropped("turn-1");
-        await turn.steering;
+        turn.steers.steersDropped("turn-1");
+        await turn.steers.steering;
         expect(dropped).toEqual([2]);
     });
 

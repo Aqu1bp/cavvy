@@ -139,7 +139,8 @@ describe("the normal path", () => {
         expect(requests).toHaveLength(3);
         expect(result).toMatchObject({ result: "parent answer", num_turns: 2, total_cost_usd: .0369,
             usage: { input_tokens: 180, output_tokens: 60, cache_read_input_tokens: 120, cache_creation_input_tokens: 0 } });
-        const { findSession, Session } = await import("../src/agent/session");
+        const { Session } = await import("../src/agent/session");
+const { findSession } = await import("../src/agent/session-list");
         const sessionId = await q.sessionId;
         const file = findSession(cwd, sessionId)!;
         const session = Session.load(file);
@@ -186,7 +187,7 @@ describe("the normal path", () => {
         const other = project();
         const q = query({ prompt: "x", options: { cwd: other, model: MODEL, persistSession: false } });
         await collect(q);
-        const { listSessions } = await import("../src/agent/session");
+        const { listSessions } = await import("../src/agent/session-list");
         expect(listSessions(other)).toEqual([]);
     });
 
@@ -592,6 +593,17 @@ describe("streaming input", () => {
         expect(results(ms)).toHaveLength(1);
         expect(await q.steer("too late")).toBe(false);
     });
+
+    test("steer() says yes only to what will run, right as the input ends too", async () => {
+        const cwd = project();
+        script = () => ({ text: "ran" });
+        async function* none() {}
+        const q = query({ prompt: none(), options: { cwd, model: MODEL, persistSession: false } });
+        const reading = collect(q);
+        await q.sessionId;
+        const taken = await q.steer("first prompt");
+        expect(results(await reading)).toHaveLength(taken ? 1 : 0);
+    });
 });
 
 // #222: a steered message's UserPromptSubmit hooks run while it's still queued.
@@ -727,7 +739,7 @@ describe("found in review", () => {
         const first = query({ prompt: "keep me", options: { cwd, model: MODEL } });
         await collect(first);
         const id = await first.sessionId;
-        const { findSession } = await import("../src/agent/session");
+        const { findSession } = await import("../src/agent/session-list");
         const file = findSession(cwd, id)!;
         const before = readFileSync(file, "utf-8");
         const again = await collect(query({ prompt: "don't save me", options: { cwd, model: MODEL, resume: id, persistSession: false } }));
@@ -1050,7 +1062,7 @@ describe("found in the Codex review", () => {
         const cwd = project();
         const first = query({ prompt: "keep me", options: { cwd, model: MODEL } });
         await collect(first);
-        const { findSession } = await import("../src/agent/session");
+        const { findSession } = await import("../src/agent/session-list");
         const file = findSession(cwd, await first.sessionId)!;
         // What a crash mid-tool-call leaves: the call, with no result.
         writeFileSync(file, readFileSync(file, "utf-8") + JSON.stringify({ t: "msg", m: { role: "assistant", content: [{ type: "tool_call", id: "dangling", name: "Bash", input: { command: "true" } }] } }) + "\n");
@@ -1069,7 +1081,8 @@ describe("found in the Codex review", () => {
             const first = query({ prompt: "hello", options: { cwd, model: "claude-code:default", canUseTool: () => ({ behavior: "deny" }) } });
             await collect(first);
             const id = await first.sessionId;
-            const { findSession, Session } = await import("../src/agent/session");
+            const { Session } = await import("../src/agent/session");
+const { findSession } = await import("../src/agent/session-list");
             const file = findSession(cwd, id)!;
             const s = Session.load(file);
             const native = s.backendSession("claude-code", s.backendPlace("claude-code"))?.id;

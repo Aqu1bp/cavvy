@@ -232,7 +232,7 @@ function serveReleases(o: { tag?: string; files: Record<string, Uint8Array | str
             const m = /^\/latest\/download\/(.+)$/.exec(p);
             if (m) return o.latest?.(m[1]!) ?? (o.tag ? new Response(null, { status: 302, headers: { location: `/download/${o.tag}/${m[1]}` } }) : new Response("Not Found", { status: 404 }));
             const f = o.files[p];
-            return f === undefined ? new Response("Not Found", { status: 404 }) : new Response(f);
+            return f === undefined ? new Response("Not Found", { status: 404 }) : new Response(f as BodyInit);
         },
     });
     return { server, base: `http://127.0.0.1:${server.port}` };

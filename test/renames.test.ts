@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { tmpdir } from "os";
 import { pairRenames, type RenameSide } from "../src/agent/renames";
-import { blobId } from "../src/server/git-changes";
+import { blobId } from "../src/git/changes";
 import { gitArgv, gitEnv } from "../src/util/git";
 
 const root = join(tmpdir(), `cavvy-renames-${process.pid}`);

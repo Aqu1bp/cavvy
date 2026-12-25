@@ -1,10 +1,10 @@
-// File links in the GUI's markdown (gui/src/lib/markdown.ts): which text
+// File links in the GUI's markdown (src/words/markdown.ts): which text
 // becomes a link, that URLs and code are left alone, and that a path is a
 // link only once it's known to be a file.
 
 import { describe, expect, test } from "bun:test";
 
-const { MarkdownRenderer, parsePathRef } = await import("../gui/src/lib/markdown");
+const { MarkdownRenderer, parsePathRef } = await import("../src/words/markdown");
 
 const ROOT = "/Users/me/proj";
 const FILES = new Set(["src/server/engine.ts", "README.md", "/Users/me/proj/src/a.ts", "src/My File.ts", "./src/a.ts", "_config.ts", "config.ts", "src/café.ts", "Makefile", "src/file", "src/file-123", "src/file-L123", "/Users/me/proj/logs/run-42"]);

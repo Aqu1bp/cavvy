@@ -11,7 +11,7 @@ const { saveAgentConfig } = await import("../src/providers/registry");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const { sandboxPolicy, sandboxArgv, sandboxKind, seatbeltProfile } = await import("../src/permissions/sandbox");
-const { accountTarget } = await import("../src/permissions/bash-safety");
+const { accountTarget } = await import("../src/permissions/sensitive-paths");
 const checker = new PermissionChecker(() => ({}), workspace);
 const tool = (name: string) => BUILTIN_TOOLS.find((t) => t.name === name)!;
 const check = (name: string, input: unknown, mode: PermissionMode = "auto", cwd = workspace) => checker.check(tool(name), input, mode, cwd);
@@ -103,7 +103,7 @@ describe("CLI account folder protections", () => {
 
 test("only effective Default credentials are protected, including symlinked missing homes", async () => {
     const { accountFolders } = await import("../src/providers/accounts");
-    const { claudePermissions } = await import("../src/backends/claude-code");
+    const { claudePermissions } = await import("../src/backends/claude-policy");
     const previous = [process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME];
     const link = join(workspace, "default-homes");
     symlinkSync(outside, link);
@@ -228,7 +228,7 @@ test("copy destinations and archive outputs do not recursively read account ance
 });
 
 test("Claude Code's plan is named from its tier: the one that was Max 20x is Ultra", async () => {
-    const { claudePlan } = await import("../src/backends/claude-code");
+    const { claudePlan } = await import("../src/backends/claude-account");
     // `claude auth status --json` on 2.1.325: subscriptionType "max", planTier "max_20x".
     expect(claudePlan("max", "max_20x")).toBe("ultra");
     expect(claudePlan("max", "max_5x")).toBe("max");

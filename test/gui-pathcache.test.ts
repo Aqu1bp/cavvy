@@ -7,7 +7,7 @@
 
 import { describe, expect, test } from "bun:test";
 
-const { MarkdownRenderer } = await import("../gui/src/lib/markdown");
+const { MarkdownRenderer } = await import("../src/words/markdown");
 const { PathCache, mayCreateFiles } = await import("../gui/src/lib/pathcache");
 
 type Cache = InstanceType<typeof PathCache>;

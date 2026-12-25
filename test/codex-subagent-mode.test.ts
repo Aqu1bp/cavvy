@@ -17,7 +17,7 @@ const { SessionBackground } = await import("../src/agent/background");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
-const { liveCodexRpcs } = await import("../src/backends/codex");
+const { liveCodexRpcs } = await import("../src/backends/codex-account");
 const { stopTiming } = await import("../src/backends/cli");
 
 type Mode = import("../src/permissions/modes").PermissionMode;

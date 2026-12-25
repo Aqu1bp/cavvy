@@ -2,9 +2,9 @@
 
 import { describe, expect, test } from "bun:test";
 import { checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, readIn, refOf, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
-import { buildComment } from "../gui/src/lib/review-comments";
-import { parsePatch } from "../src/server/github/patch";
-import type { GhCheck, GhEvent, GhFile, GhPull, GhPullRow, GhThread } from "../src/server/github/types";
+import { buildComment } from "../src/words/review-comments";
+import { parsePatch } from "../src/github/patch";
+import type { GhCheck, GhEvent, GhFile, GhPull, GhPullRow, GhThread } from "../src/github/types";
 
 const pr = (number: number, over: Partial<GhPullRow> = {}): GhPullRow => ({ number, title: `t${number}`, state: "open", author: { login: "ann" }, head: `b${number}`, base: "main", labels: [], added: 0, removed: 0, files: 0, comments: 0, updatedAt: 0, ...over });
 

@@ -14,7 +14,7 @@ const row = (id: string, updatedAt: number, title = id) => ({ id, title, cwd: `/
 /** One machine's own sessions: what it was asked, and the sessions it has. */
 function machine(rows: ReturnType<typeof row>[]) {
     const sent: { id: string; text: string; from: { id: string; title: string; mode: string } }[] = [];
-    const started: { o: Record<string, unknown>; from: { id: string; title: string; mode: string } }[] = [];
+    const started: { o: Parameters<Ops["start"]>[0]; from: { id: string; title: string; mode: string } }[] = [];
     const ops: Ops = {
         start: async (o, from) => {
             if (o.cwd === "/nowhere") throw new PeerError("/nowhere isn't a folder");
@@ -124,11 +124,11 @@ test("a server answers its sessions for the user's computer, and asks it about t
     const client = { subs: new Set<string>(), send: (e: any) => void events.push(e) };
     engine.clients.add(client as never);
     try {
-        const none = engine.farPeers()!;
+        const none = engine.peers.farPeers()!;
         await expect(none.list({ limit: 5 })).rejects.toThrow("isn't connected to this server right now");
         await expect(none.read(`${HOME_NAME}/x`)).rejects.toThrow("isn't connected to this server right now");
         await engine.handle(client as never, "peers.hub", {});
-        const far = engine.farPeers()!;
+        const far = engine.peers.farPeers()!;
         const listing = far.list({ limit: 5 });
         await Bun.sleep(0);
         const call = events.find((e) => e.type === "peers.call");
@@ -142,6 +142,29 @@ test("a server answers its sessions for the user's computer, and asks it about t
         await expect(reading).rejects.toThrow("went away before it answered");
         // Its own sessions, asked by the computer: none here.
         expect(await engine.handle(client as never, "peers.list", { limit: 5 })).toEqual([]);
+        // One of them read back through the same requests: `before` pages to the turns ahead of it, and what isn't a number is left out.
+        const { Session } = await import("../src/agent/session");
+        const kept = Session.create("/tmp");
+        for (const n of [1, 2, 3]) {
+            kept.push({ role: "user", content: [{ type: "text", text: `ask ${n}` }], meta: { kind: "prompt" } });
+            kept.push({ role: "assistant", content: [{ type: "text", text: `answer ${n}` }], provider: "mock", model: "m", stopReason: "end_turn" } as never);
+        }
+        const read = (more: Record<string, unknown>) => engine.handle(client as never, "peers.read", { id: kept.meta.id, ...more }) as Promise<{ text: string; turns: number; first: number }>;
+        const latest = await read({ turns: 1 });
+        expect(latest.text).toContain("answer 3");
+        expect(latest.text).not.toContain("answer 2");
+        const earlier = await read({ turns: 1, before: latest.first });
+        expect(earlier.text).toContain("answer 2");
+        expect(earlier.text).not.toMatch(/answer [13]/);
+        expect((await read({ turns: 1, before: "3" })).text).toBe(latest.text);
+        await expect(engine.handle(client as never, "peers.read", { id: 5 })).rejects.toThrow("id");
+        // A session that starts or messages one here says what mode it runs in: what's missing or unknown isn't guessed.
+        for (const mode of [undefined, "bypass", true]) {
+            const from = { id: `${HOME_NAME}/m1`, title: "On the Mac", mode };
+            await expect(engine.handle(client as never, "peers.send", { id: kept.meta.id, message: "hello", from })).rejects.toThrow("what mode its session runs in");
+            await expect(engine.handle(client as never, "peers.start", { cwd: "/tmp", prompt: "hello", from })).rejects.toThrow("what mode its session runs in");
+        }
+        expect(engine.runtimes.size).toBe(0);
     } finally {
         await engine.stop();
     }

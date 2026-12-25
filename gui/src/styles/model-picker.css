@@ -132,6 +132,7 @@
     box-shadow: inset 0 0 0 4px var(--text), 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 
+[data-unset] .effort-track:focus-visible,
 .effort-track:focus-visible .effort-thumb {
     outline: 2px solid var(--focus);
     outline-offset: 2px;

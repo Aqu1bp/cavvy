@@ -6,7 +6,8 @@ import { createStore, reconcile } from "solid-js/store";
 import type { SimulatorState } from "@shared/protocol";
 import type { Rpc } from "../lib/rpc";
 import { AGENT_ACTIVE_MS } from "../lib/simulator";
-import { app, rpc, toast } from "./app";
+import { app, rpc } from "./app";
+import { toast } from "./toasts";
 import { setPrefs } from "./prefs";
 import { setInspectorPane } from "./ui";
 

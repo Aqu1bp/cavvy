@@ -14,12 +14,13 @@ const iso = isolate();
 const restoreSecrets = await secretsSnapshot();
 const registry = await import("../src/providers/registry");
 const { clientFor, forgetClient } = await import("../src/providers/models");
-const { Agent, backendOwnedHooks, CLAUDE_CODE_HOOK_EVENTS } = await import("../src/agent/agent");
+const { Agent } = await import("../src/agent/agent");
+const { backendOwnedHooks, CLAUDE_CODE_HOOK_EVENTS } = await import("../src/agent/backend-events");
 const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
-const { createWorktreeWithHooks, planRemoval, runRemoval, listWorktrees } = await import("../src/server/worktrees");
+const { createWorktreeWithHooks, planRemoval, runRemoval, listWorktrees } = await import("../src/git/worktrees");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 const { textOf } = await import("../src/providers/types");
 
@@ -133,13 +134,13 @@ describe("Claude Code runs Cavvy's tool hooks itself", () => {
         const settings = { hooks: { SessionStart: [{ command: `${record(seen)}; echo 'the codeword is PELICAN'` }] } };
         const { run, agent, session } = await makeAgent("claude-code", settings);
         expect(await run("go")).toBe("done");
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         await Bun.sleep(200);
         const answers = logLines().find((l) => l.hookAnswers?.event === "SessionStart")?.hookAnswers.answers;
         expect(answers).toEqual([{ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "the codeword is PELICAN" } }]);
         expect(jsonl(seen).map((l) => l.source)).toEqual(["compact"]);
         // Not again with the next prompt: Claude Code has it.
-        expect(session.hookContext).toEqual([]);
+        expect((session as any).hookContext).toEqual([]);
     });
 
     test("prompt hooks go to Claude Code in its settings, so it asks its own model; no callback for them", async () => {

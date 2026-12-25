@@ -356,7 +356,7 @@ describe("OAuth", () => {
         const client = { subs: new Set<string>(), send() {} };
         engine.clients.add(client as never);
         const asked: string[] = [];
-        (engine as any).serverLinks = { stopWatching() {}, connectedServers: () => new Map([["box", { ask: async (m: string, p: { query: string }) => (asked.push(p.query), (await server.handle(client as never, m as never, p as never)) as object) }], ["old", { ask: () => Promise.reject(new Error("Unknown method mcp.callback")) }], ["busy", { ask: () => Promise.reject(new Error("timed out")) }]]) };
+        (engine as any).machines.serverLinks = { stopWatching() {}, connectedServers: () => new Map([["box", { ask: async (m: string, p: { query: string }) => (asked.push(p.query), (await server.handle(client as never, m as never, p as never)) as object) }], ["old", { ask: () => Promise.reject(new Error("Unknown method mcp.callback")) }], ["busy", { ask: () => Promise.reject(new Error("timed out")) }]]) };
         // The server's own Cavvy (this process too).
         const server = new Engine({ away: true });
         const probe = Bun.serve({ port: 0, fetch: () => new Response("") });
@@ -398,7 +398,7 @@ describe("OAuth", () => {
             await Bun.sleep(50);
             await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
         } finally {
-            (engine as any).serverLinks = undefined;
+            (engine as any).machines.serverLinks = undefined;
             await engine.stop();
             await server.stop();
         }

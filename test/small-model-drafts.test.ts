@@ -164,8 +164,8 @@ describe("drafts on a Codex session", () => {
             throw new WholeTurnsOnly("Codex");
         };
         try {
-            const target = { model: { provider: "codex", id: "gpt-6-luna" }, client: { stream: refuse, agentBackend: true } };
-            (rt as any).smallTarget = async () => target;
+            const target = { model: { provider: "codex", id: "gpt-6-luna" }, client: { listModels: async () => [], stream: refuse, agentBackend: true } };
+            rt.oneShot.smallTarget = async () => target;
             await expect(call("session.gitCommitMessage", { id, paths: ["selected.txt"] })).rejects.toMatchObject({ code: "no_model", message: "Codex can't generate messages. Choose a small model in Settings." });
             await expect(call("session.gitPrText", { id })).rejects.toMatchObject({ code: "no_model", message: "Codex can't generate pull request text. Choose a small model in Settings." });
             await expect(call("session.regenerateTitle", { id })).rejects.toMatchObject({ message: "Codex can't make a title. Choose a small model in Settings." });
@@ -184,7 +184,7 @@ describe("drafts on a Codex session", () => {
             throw new DOMException("aborted", "AbortError");
         };
         try {
-            (rt as any).smallTarget = async () => ({ model: { provider: "mock", id: "mock-haiku" }, client: { stream: abort } });
+            rt.oneShot.smallTarget = async () => ({ model: { provider: "mock", id: "mock-haiku" }, client: { listModels: async () => [], stream: abort } });
             await expect(call("session.gitCommitMessage", { id, paths: ["selected.txt"] })).rejects.toMatchObject({ code: "draft_failed", message: "Couldn't generate a message." });
             await expect(call("session.gitPrText", { id, base: "main" })).rejects.toMatchObject({ code: "draft_failed", message: "Couldn't generate a title and description." });
             await expect(call("session.gitBranchName", { id, text: "Add it" })).rejects.toMatchObject({ code: "draft_failed", message: "Couldn't suggest a name." });

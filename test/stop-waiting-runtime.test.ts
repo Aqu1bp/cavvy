@@ -2,11 +2,12 @@
 // in its own app (CliCapabilities.afterStop). The CLIs here are a stub: each turn runs until it's let go or stopped.
 
 import { afterAll, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
+const { queueFile } = await import("../src/agent/queue-store");
 const { Engine } = await import("../src/server/engine");
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { createDemoProject } = await import("../scripts/demo-project");
@@ -96,6 +97,30 @@ async function working(provider: string, o: { settings?: Record<string, unknown>
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
+test("queue delete failures warn once in the conversation until persistence recovers", async () => {
+    const s = await working("codex");
+    const file = queueFile(s.rt.session.path, s.rt.id);
+    const warnings = () => s.rt.snapshot().turns.flatMap((t) => t.blocks).filter((b) => b.t === "notice" && b.level === "warn" && b.text.includes("Couldn’t save queue changes"));
+    try {
+        await s.send("one");
+        renameSync(file, file + ".old");
+        mkdirSync(file);
+        s.rt.sending.dequeue(s.rt.snapshot().state.queueIds[0]!);
+        expect(s.queued()).toEqual([]);
+        expect(warnings()).toHaveLength(1);
+        await s.send("two");
+        expect(s.queued()).toEqual(["two"]);
+        expect(warnings()).toHaveLength(1);
+        rmdirSync(file);
+        s.rt.sending.dequeue(s.rt.snapshot().state.queueIds[0]!);
+        mkdirSync(file);
+        await s.send("three");
+        expect(warnings()).toHaveLength(2);
+    } finally {
+        await s.engine.stop();
+    }
+});
+
 test("Claude Code: they go at once, together, as one message, with what's attached", async () => {
     const s = await working("claude-code");
     try {
@@ -122,7 +147,7 @@ test("Claude Code: a command waiting keeps its place, and one held since a resta
     const s = await working("claude-code");
     try {
         await s.send("held");
-        (s.rt as any).queued[0].held = true;
+        (s.rt as any).queue.items[0].held = true;
         await s.send("one");
         await s.send("two");
         await s.send("!echo hi");
@@ -288,7 +313,7 @@ for (const provider of ["claude-code", "grok"])
             await s.send("!echo hi");
             await s.send("one");
             // Sent to steer, but not taken (as while it's on its way in).
-            (s.rt as any).queued.push({ id: 99, text: "two", mode: "steer" });
+            (s.rt as any).queue.add({ text: "two", mode: "steer" });
             await s.stop();
             await until(() => s.turns.length === 2);
             expect(s.shown()).toEqual(["go", "!echo hi", "one"]);
@@ -473,7 +498,7 @@ test("the model goes away while it compacts (its key removed): the session isn't
         compacted();
         await until(() => !s.rt.busy && s.box().length > 0);
         expect(s.box().map((d) => d.text)).toEqual(["one\n\ntwo"]);
-        expect(s.rt.nextQueued()).toBeUndefined();
+        expect(s.rt.sending.nextQueued()).toBeUndefined();
         (s.rt as any).agent = agent;
     } finally {
         await s.engine.stop();

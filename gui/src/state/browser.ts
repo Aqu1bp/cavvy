@@ -8,7 +8,8 @@ import type { BrowserState, ServerEvent } from "@shared/protocol";
 import { agentOpened } from "../lib/browser";
 import { electron, machine } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";
-import { app, awayMachine, rpc, rpcFor, toast } from "./app";
+import { app, awayMachine, rpc, rpcFor } from "./app";
+import { toast } from "./toasts";
 import { setPrefs } from "./prefs";
 import { setInspectorPane, setReview } from "./ui";
 

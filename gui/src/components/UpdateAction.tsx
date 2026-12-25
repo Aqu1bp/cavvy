@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
 import { reconcile } from "solid-js/store";
-import { app, reportError, rpc, setApp } from "../state/app";
+import { app, rpc, setApp } from "../state/app";
+import { reportError } from "../state/toasts";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 
 /**

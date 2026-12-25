@@ -14,10 +14,12 @@ import { randomBytes } from "crypto";
 import { readFileSync, rmSync, writeFileSync } from "fs";
 import { chmod, lstat, mkdir, readFile, readlink, rename, rm, rmdir, symlink, unlink, writeFile } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "path";
-import { blobId, type Entry } from "../server/git-changes";
-import { canonical, type FileHistory, type RestoreItem } from "./checkpoints";
-import { heldSessionFolders } from "./session";
-import { topOf, type TurnCapture, type TurnSnapshots } from "./turn-snapshots";
+import { blobId, type Entry } from "../git/changes";
+import { type FileHistory, type RestoreItem } from "./checkpoints";
+import { canonical } from "../util/files";
+import { heldSessionFolders } from "./session-list";
+import type { TurnCapture } from "./turn-record";
+import { topOf, type TurnSnapshots } from "./turn-snapshots";
 
 export interface FileRestoreItem {
     /** Absolute. */

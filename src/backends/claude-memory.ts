@@ -7,7 +7,7 @@ import { existsSync, readFileSync, statSync } from "fs";
 import { basename, dirname, join, resolve, sep } from "path";
 import { accountProtectionFolders } from "./account-permissions";
 import { accountRealPath, historyFolder } from "../providers/accounts";
-import { claudePathSlug } from "./claude-live";
+import { claudePathSlug } from "./claude-task-output";
 
 const inside = (path: string, root: string) => path === root || path.startsWith(root + sep);
 

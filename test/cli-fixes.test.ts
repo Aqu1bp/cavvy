@@ -10,11 +10,12 @@ import { isolate, tempDir } from "./helpers/isolate";
 
 const { home: CAVVY_HOME, cleanup } = isolate();
 const { App } = await import("../src/ui/app");
-const { Session, listSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listSessions } = await import("../src/agent/session-list");
 const { runCommand } = await import("../src/commands/index");
 const { noteCompactAt, clearCompactCache } = await import("../src/backends/compact-at");
 const { KeyParser } = await import("../src/ui/keys");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 import type { AssistantMessage, ChatRequest } from "../src/providers/types";
 
 beforeAll(() => {
@@ -151,14 +152,14 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
     function keyboard(app: InstanceType<typeof App>) {
         const parser = new KeyParser();
         return (...chunks: string[]) => {
-            for (const c of chunks) for (const k of parser.feed(c)) (app as any).onKey(k);
+            for (const c of chunks) for (const k of parser.feed(c)) (app as any).keyboard.onKey(k);
         };
     }
 
     test("shift+enter and ctrl+j add newlines, \\ then enter too, and enter sends", async () => {
         const { app } = testApp();
         const sent: string[] = [];
-        app.agent = { run: async (parts: any[]) => void sent.push(parts[0].text) } as any;
+        app.agent = { model: {}, run: async (parts: any[]) => void sent.push(parts[0].text) } as any;
         app.session.setSystem("test system prompt");
         const press = keyboard(app);
         press("one", "\x1b[13;2u", "two", "\x1b[106;5u", "three\\", "\r");
@@ -197,15 +198,15 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
 
         test("with messages queued, each esc takes back the latest one; once none are left, esc interrupts", () => {
             const { a, press, interrupts } = busyApp();
-            a.queued = drafts("first", "second");
+            a.queue.queued = drafts("first", "second");
             press("\x1b[27u");
-            expect(texts(a.queued)).toEqual(["first"]);
+            expect(texts(a.queue.queued)).toEqual(["first"]);
             expect(a.editor.text).toBe("second");
-            expect(a.flash.text).toContain("for the next (1 more)");
+            expect(a.line.hint).toContain("for the next (1 more)");
             press("\x1b[27u");
-            expect(texts(a.queued)).toEqual([]);
+            expect(texts(a.queue.queued)).toEqual([]);
             expect(a.editor.text).toBe("first\nsecond");
-            expect(a.flash.text).toContain("Esc again to interrupt");
+            expect(a.line.hint).toContain("Esc again to interrupt");
             expect(interrupts()).toBe(0);
             press("\x1b[27u");
             expect(interrupts()).toBe(1);
@@ -213,7 +214,7 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
 
         test("a taken-back message goes ahead of the draft, and the cursor stays where it was in the draft", () => {
             const { a, press } = busyApp();
-            a.queued = drafts("first");
+            a.queue.queued = drafts("first");
             press("draft");
             a.editor.cursor = 2;
             press("\x1b[27u");
@@ -223,11 +224,11 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
 
         test("a queued slash command doesn't merge with a draft (it would take it as arguments): it stays queued and the next esc interrupts", () => {
             const { a, press, interrupts } = busyApp();
-            a.queued = drafts("/review");
+            a.queue.queued = drafts("/review");
             press("draft", "\x1b[27u");
-            expect(texts(a.queued)).toEqual(["/review"]);
+            expect(texts(a.queue.queued)).toEqual(["/review"]);
             expect(a.editor.text).toBe("draft");
-            expect(a.flash.text).toContain("Clear the prompt");
+            expect(a.line.hint).toContain("Clear the prompt");
             expect(interrupts()).toBe(0);
             press("\x1b[27u");
             expect(interrupts()).toBe(1);
@@ -235,9 +236,9 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
 
         test("with an empty prompt, a queued slash command comes back on its own", () => {
             const { a, press, interrupts } = busyApp();
-            a.queued = drafts("/review");
+            a.queue.queued = drafts("/review");
             press("\x1b[27u");
-            expect(texts(a.queued)).toEqual([]);
+            expect(texts(a.queue.queued)).toEqual([]);
             expect(a.editor.text).toBe("/review");
             expect(interrupts()).toBe(0);
         });
@@ -247,10 +248,10 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
             a.busy = false;
             press("x", "\x1b[27u");
             a.busy = true;
-            a.queued = drafts("first");
+            a.queue.queued = drafts("first");
             press("\x1b[27u");
             expect(interrupts()).toBe(0);
-            expect(texts(a.queued)).toEqual([]);
+            expect(texts(a.queue.queued)).toEqual([]);
         });
 
         test("with nothing queued, esc interrupts at once", () => {
@@ -272,10 +273,10 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
 
         test("after an interrupt, a queued slash command goes to the history, not into the draft as its arguments", () => {
             const { a, press } = busyApp();
-            a.queued = drafts("/review", "also this");
+            a.queue.queued = drafts("/review", "also this");
             press("draft");
-            a.returnQueued();
-            expect(texts(a.queued)).toEqual([]);
+            a.queue.returnQueued();
+            expect(texts(a.queue.queued)).toEqual([]);
             expect(a.editor.text).toBe("also this\ndraft");
             a.editor.set("");
             a.editor.historyPrev();
@@ -285,37 +286,37 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
         test("after an interrupt, a long paste in the draft stays a placeholder when a queued command goes to history", () => {
             const { a, press } = busyApp();
             const long = "y".repeat(1501);
-            a.queued = drafts("/review", "also this");
+            a.queue.queued = drafts("/review", "also this");
             press(`\x1b[200~${long}\x1b[201~`);
-            a.returnQueued();
+            a.queue.returnQueued();
             expect(a.editor.text).toMatch(/^also this\n\[Pasted text #\d+ \+\d+ lines\]$/);
             expect(a.editor.value()).toBe(`also this\n${long}`);
         });
 
         test("// is plain text, as when it's submitted: it comes back with the rest", () => {
             const { a, press } = busyApp();
-            a.queued = drafts("// explain this", "also this");
-            a.returnQueued();
+            a.queue.queued = drafts("// explain this", "also this");
+            a.queue.returnQueued();
             expect(a.editor.text).toBe("// explain this\nalso this");
             a.editor.set("");
-            a.queued = drafts("// note");
+            a.queue.queued = drafts("// note");
             press("draft", "\x1b[27u");
-            expect(texts(a.queued)).toEqual([]);
+            expect(texts(a.queue.queued)).toEqual([]);
             expect(a.editor.text).toBe("// note\ndraft");
         });
 
         test("a long pasted command is judged by what it holds, not its placeholder", () => {
             const { a, press, interrupts } = busyApp();
             const long = "/review " + "x".repeat(1501);
-            a.queued = drafts("follow-up");
+            a.queue.queued = drafts("follow-up");
             press(`\x1b[200~${long}\x1b[201~`);
             expect(a.editor.text).toMatch(/^\[Pasted text #\d+ \+\d+ lines\]$/);
             press("\x1b[27u");
-            expect(texts(a.queued)).toEqual(["follow-up"]);
-            expect(a.flash.text).toContain("Clear the prompt");
+            expect(texts(a.queue.queued)).toEqual(["follow-up"]);
+            expect(a.line.hint).toContain("Clear the prompt");
             expect(interrupts()).toBe(0);
             // The interrupt fallback: the command goes to history in full; the plain message comes back.
-            a.returnQueued();
+            a.queue.returnQueued();
             expect(a.editor.text).toBe("follow-up");
             a.editor.set("");
             a.editor.historyPrev();
@@ -324,22 +325,22 @@ describe("keys in the kitty keyboard protocol's encoding", () => {
 
         test("after an interrupt, a lone queued slash command comes back to the prompt", () => {
             const { a } = busyApp();
-            a.queued = drafts("/review");
-            a.returnQueued();
+            a.queue.queued = drafts("/review");
+            a.queue.returnQueued();
             expect(a.editor.text).toBe("/review");
         });
 
         test("a blocked take-back doesn't carry into the next turn", async () => {
             const { a, press, interrupts } = busyApp();
-            a.queued = drafts("/review");
+            a.queue.queued = drafts("/review");
             press("draft", "\x1b[27u");
-            expect(a.takeBackBlockedAt).toBeGreaterThan(0);
+            expect(a.queue.takeBackBlockedAt).toBeGreaterThan(0);
             a.busy = false;
-            a.queued = drafts();
+            a.queue.queued = drafts();
             await a.runTask("working", async () => 1);
-            expect(a.takeBackBlockedAt).toBe(0);
+            expect(a.queue.takeBackBlockedAt).toBe(0);
             a.busy = true;
-            a.queued = drafts("follow-up");
+            a.queue.queued = drafts("follow-up");
             a.editor.set("");
             press("\x1b[27u");
             expect(interrupts()).toBe(0);
@@ -436,24 +437,24 @@ describe("an agent CLI's session in the terminal", () => {
 
     test("the footer and /context measure the context to where the CLI compacts, and follow it when that changes", async () => {
         const { app, text } = cliApp();
-        app.agent = { contextTokens: 100_000, systemPrompt: () => "", cliProjectTrusted: () => false } as any;
+        app.agent = { context: { contextTokens: 100_000 }, systemPrompt: () => "", cliProjectTrusted: () => false } as any;
         const share = () => stripAnsi((app as any).footer(120)).match(/(\d+)% context/)?.[1];
         clearCompactCache();
         expect(share()).toBe("10");
         noteCompactAt({ provider: "claude-code", accountId: "default", model: "opus", at: 367_000 });
-        (app as any).onAgentEvent({ type: "compacts_at" });
+        (app as any).transcript.onAgentEvent({ type: "compacts_at" });
         expect(share()).toBe("27");
         await runCommand(app, "/context");
         expect(text()).toContain("27% of 367k");
         // Past it (it compacts at its next chance): full, not more.
-        app.agent!.contextTokens = 400_000;
+        app.agent!.context.contextTokens = 400_000;
         expect(share()).toBe("100");
     });
 
     test("trust counts at once, and trust that can't be checked reads as none", () => {
         const { app } = cliApp();
         let trusted = () => false;
-        app.agent = { contextTokens: 100_000, cliCwd: app.cwd, cliProjectTrusted: () => trusted() } as any;
+        app.agent = { context: { contextTokens: 100_000 }, cliCwd: app.cwd, cliProjectTrusted: () => trusted() } as any;
         mkdirSync(join(app.cwd, ".claude"), { recursive: true });
         writeFileSync(join(app.cwd, ".claude", "settings.json"), JSON.stringify({ autoCompactWindow: 300_000 }));
         noteCompactAt({ provider: "claude-code", accountId: "default", model: "opus", at: 367_000 });
@@ -464,7 +465,7 @@ describe("an agent CLI's session in the terminal", () => {
         trusted = () => {
             throw new Error("trusted.json can't be read");
         };
-        app.agent!.contextTokens = 100_001;
+        app.agent!.context.contextTokens = 100_001;
         expect(app.contextFull()).toBe(367_000);
     });
 
@@ -472,7 +473,7 @@ describe("an agent CLI's session in the terminal", () => {
         const { app } = cliApp();
         const sent: [string, unknown][] = [];
         app.client = { agentBackend: true } as any;
-        app.agent = { model: app.model, contextTokens: 0, run: async (parts: any, o: any) => (sent.push([parts[0].text, o.cliCommand]), "done") } as any;
+        app.agent = { model: app.model, context: { contextTokens: 0 }, backend: {}, signIns: {}, run: async (parts: any, o: any) => (sent.push([parts[0].text, o.cliCommand]), "done") } as any;
         app.cliCommands = { provider: "claude-code", names: new Set(["code-review"]) };
         // Claude Code's own goal, which isn't in its list; one it has no command for isn't sent.
         for (const t of ["/code-review 12", "/goal the docs build", "/tmp is full", "/usr/bin/x fails", "  /code-review is what I mean"]) await app.submitText(t);

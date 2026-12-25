@@ -6,12 +6,16 @@
 // Machines are named as session rows name them (SessionSummary.machine): undefined, this computer; a server's name.
 
 import type { EffortLevel, GuiSettings, ModelSummary, ProviderModels, SuggestionStarted, SuggestionState, StartTaskParams, StartTaskResult } from "@shared/protocol";
-import { activate, app, linkFor, machineOf, machinesInside, refreshModels, reportError, requestTrust, restoredFrom, rpc } from "./app";
+import { activate } from "./navigation";
+import { app, machineOf, requestTrust, restoredFrom, rpc } from "./app";
+import { linkFor, machinesInside } from "./machines";
+import { refreshModels } from "./events";
+import { reportError } from "./toasts";
 import { createStore } from "solid-js/store";
 import { machine, os } from "../lib/platform";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { effortLevels, takesEffort } from "../lib/effort";
-import { tildify } from "../lib/format";
+import { tildify } from "@words/format";
 
 /** What this computer is called among the machines (as Servers.tsx's HERE, without loading it). */
 export const HERE = os === "macos" ? "This Mac" : "This computer";
@@ -28,7 +32,7 @@ const peerName = (on: string | undefined) => on ?? (os === "macos" ? "mac" : "de
 /** Back from a record's name: a server's, or this computer. */
 const fromRecord = (name: string) => (SERVER_NAME.test(name) ? name : undefined);
 
-/** Machine `on` as app.ts's per-machine lists key it (awayMachine's names): undefined, the window's own; "" this computer from a window on a server. */
+/** Machine `on` as machines.ts's per-machine lists key it (awayMachine's names): undefined, the window's own; "" this computer from a window on a server. */
 export const awayKey = (on: string | undefined): string | undefined => (on === machine ? undefined : (on ?? ""));
 
 /** The connection to machine `on`: the window's own, or one made to it. */

@@ -557,7 +557,7 @@ describe("Antigravity 1.6.4, its connection lost in the middle of a reply, recor
         const es = r.agentEvents();
         return { es, said: es.flatMap((e) => (e.type === "assistant" ? e.message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : [])) };
     };
-    const retries = (es: AgentEvent[]) => es.flatMap((e) => (e.type === "retry" ? [[e.attempt, e.keep, e.reason]] : e.type === "starts_over" ? ["again"] : e.type === "activity" ? [e.text ?? "goes on"] : []));
+    const retries = (es: AgentEvent[]) => es.flatMap<string | (string | number | boolean | undefined)[]>((e) => (e.type === "retry" ? [[e.attempt, e.keep, e.reason]] : e.type === "starts_over" ? ["again"] : e.type === "activity" ? [e.text ?? "goes on"] : []));
 
     test("it's said while it waits, and the reply it gives again takes the cut one's place", async () => {
         const { es, said } = await run();

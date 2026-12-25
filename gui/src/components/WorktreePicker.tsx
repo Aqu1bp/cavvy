@@ -1,10 +1,11 @@
 import { createMemo, createResource, createSignal, lazy, Show, Suspense } from "solid-js";
 import { ChevronDown, FolderGit2, GitBranch } from "lucide-solid";
 import type { GitBranchList, WorktreeInfo } from "@shared/protocol";
-import { app, homeInspected, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, rpcFor, pickStart, setHomeDirect, startPicked } from "../state/app";
+import { app, homeOn, rpcFor } from "../state/app";
+import { homeInspected, homeKey, homeMaking, homeOwnOffered, homeOwnWorktree, pickStart, setHomeDirect, startPicked } from "../state/home";
 import { openProject } from "../state/actions";
 import { openGit, requestComposerFocus } from "../state/ui";
-import { basename } from "../lib/format";
+import { basename } from "@words/format";
 import { machine } from "../lib/platform";
 import { branchName } from "../lib/home-project";
 import type { UsualStart } from "../lib/start-rows";

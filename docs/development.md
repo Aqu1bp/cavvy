@@ -6,6 +6,7 @@ Working rules for agents (and people) are in [AGENTS.md](../AGENTS.md).
 bun run typecheck
 bun run gui:typecheck
 bun run desktop:typecheck
+bun run test:typecheck
 bun run test ./test/foo.test.ts    # the test files for what you changed; CI runs the whole suite
 ```
 
@@ -26,23 +27,45 @@ bun run test ./test/foo.test.ts    # the test files for what you changed; CI run
 | `src/themes` | Themes: the built-in ones, your own files, and the tools an agent makes one with |
 | `src/plugins` | Plugins: installing them, marketplaces, and what an enabled one adds |
 | `src/lsp` | Language servers, started on the first edit of a file one handles |
+| `src/git` | Changes, diffs, commits, worktrees and publishing, for the review pane, the tools and the commands |
+| `src/github` | Pull requests, issues and guides, read and acted on through `gh` |
 | `src/config` | Settings, paths, folder trust |
 | `src/auth` | API-key storage and detection |
 | `src/keybindings` | `keybindings.json`, for the terminal and the GUI |
 | `src/sdk` | The TypeScript SDK (`cavvy/sdk`), with examples in `examples/sdk` |
+| `src/words` | How a conversation reads, for the window, the phone and the server's Find: Markdown, tool rows, cards, times, limits |
+| `src/input` | What a person types or attaches: @-mentions of files, paths, images |
 | `src/util` | Helpers the rest shares |
 | `src/ui` | Terminal renderer, editor, markdown, dialogs |
-| `src/commands` | Slash commands |
-| `src/server` | GUI server: protocol, multi-session engine, WebSocket server (`cavvy gui` / `serve`) |
+| `src/commands` | The terminal's slash commands: the table in `index.ts`, a file for each subject |
+| `src/server` | GUI server: protocol, request handlers, multi-session engine, WebSocket server (`cavvy gui` / `serve`) |
 | `gui` | The GUI (SolidJS, Vite). `bun run gui:dev` (add `--demo` for the mock model) runs it with hot reload at http://localhost:5173 |
 | `desktop-electron` | The desktop app (Electron): its window, the Browser pane's pages, packaging and benchmarks |
 | `desktop` | The app's icons, and the Tauri shell it replaces |
 | `scripts` | Mock model and demo project (`gui:demo`), benchmarks, release signing, CLI probes (`scripts/probes`), test sharding, sidecar build |
 | `test` | The tests, their fixtures and helpers, the performance budgets |
 
+## How it fits together
+
+The core is what both apps are built on: every folder of `src` but `server`, `ui`, `commands`, `servers`, `sdk`, `link` and `words`. It takes nothing but types from what's above it, and the server nothing but types from the terminal. How a conversation reads (its Markdown, a call's row, a card, a time) is in `src/words`, which the window, the phone and the server's Find all use: words alone, no components or state. `test/layers.test.ts` checks all three.
+
+A large class is one owner and its parts. Each part is a class in a file of its own, holds its own state, cleans up after itself, and names what it needs of its owner in its `…Host` type:
+
+| Owner | Its parts |
+|---|---|
+| `src/agent/agent.ts`: a session's agent | `api-turn.ts` (a turn on an API model), `tool-calls.ts` (a call, from its input to its result), `agent-hooks.ts`, `context-use.ts` (how full it is, compaction), `backend-runner.ts` with `backend-messages.ts`, `backend-asks.ts`, `asked-notes.ts` and `backend-permissions.ts` (a turn an agent CLI runs), `sub-agents.ts`, `served-tools.ts`, `cli-tools.ts` (which of Cavvy's tools a CLI is given), `agent-setup.ts` (what both apps set one up with) |
+| `src/agent/session.ts`: a session's file | `session-lines.ts` (the format), `session-lock.ts` (one writer), `session-checkpoint.ts`, `session-heads.ts` and `session-list.ts` (the lists), `session-threads.ts` |
+| `src/agent/turn-snapshots.ts`: undo | `snapshot-capture.ts`, `snapshot-store.ts`, `snapshot-paths.ts`, `turn-span.ts`, `turn-record.ts` (what's saved of a turn), `turns-view.ts` (turns' changes as they're shown) |
+| `src/server/engine.ts`: the server | `peer-hub.ts`, `plan-usage.ts`, `lending.ts`, `session-standing.ts`, `suggested-tasks.ts` |
+| `src/server/runtime.ts`: an open session | `turn-stream.ts` (the agent's events, as blocks), `op-sender.ts` (what goes to the windows), `sending.ts` (steering and the queue), `session-model.ts`, `transcript.ts`, `turn-records.ts`, `agent-runs.ts`, `interactions.ts`, and the `session-*.ts` beside it |
+| `src/backends/claude-turn.ts`: a run of Claude Code | `claude-steering.ts` (what it's sent, and what it has taken), `claude-output.ts`, `claude-background.ts` (its sub-agents and shells), `claude-goal.ts` |
+| `src/ui/app.ts`: the terminal app | `transcript.ts`, `requests.ts`, `composer.ts`, `keyboard.ts`, `queue.ts`, `goals.ts`, `account-hold.ts` |
+
+A window's request is a method in `src/server/protocol/methods.ts`. Its handler is in `src/server/rpc/`, in the file named for its subject, typed by the method and given parameters it still has to check: they come from outside, so `Wire` makes each one unknown until `args.ts` has read it.
+
 ## Adding features
 
-Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`, and `src/backends`, `src/browser`, `src/simulator` and `src/computer`, which they use) reaches both apps by itself. Something you see or click needs a part in each: the terminal's in `src/ui` and `src/commands`, the GUI's in `src/server/runtime.ts` (which plays the role of `src/ui/app.ts`) and `gui/`. Keeping the logic in the core and the two front ends thin keeps them from drifting apart.
+Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`, `src/git`, `src/github`, and `src/backends`, `src/browser`, `src/simulator` and `src/computer`, which they use) reaches both apps by itself. Something you see or click needs a part in each: the terminal's in `src/ui` and `src/commands`, the GUI's in `src/server/runtime.ts` (which plays the role of `src/ui/app.ts`) and `gui/`. Keeping the logic in the core and the two front ends thin keeps them from drifting apart.
 
 ## Servers over a slow link
 

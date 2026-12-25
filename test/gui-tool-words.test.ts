@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { resultEchoes, runningVerb, sameInARow, toolKind, toolLabel } from "../gui/src/lib/tool-words";
+import { resultEchoes, runningVerb, sameInARow, toolKind, toolLabel } from "../src/words/tool-words";
 
-// How a call is worded in the work log and on the live line (gui/src/lib/tool-words.ts): in words, never by a
+// How a call is worded in the work log and on the live line (src/words/tool-words.ts): in words, never by a
 // tool's internal name, an element ref or the code it ran.
 
 const call = (o: Record<string, unknown>) => ({ t: "tool", id: "c", status: "ok", input: {}, ...o }) as any;

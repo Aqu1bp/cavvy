@@ -3,9 +3,9 @@
 // is then looked up in the page, once the rows around it are open.
 
 import { foldCase, type Turn } from "@shared/protocol";
-import { findMatches, MAX_MATCHES, type FindMatch } from "./find-text";
+import { findMatches, MAX_MATCHES, type FindMatch } from "@words/find-text";
 
-export { MAX_MATCHES, findMatches, findParts, plain, type FindMatch } from "./find-text";
+export { MAX_MATCHES, findMatches, findParts, plain, type FindMatch } from "@words/find-text";
 
 /**
  * Every match, in the turns' order: those the server found (`there`: in turns the window hasn't, and in those it has

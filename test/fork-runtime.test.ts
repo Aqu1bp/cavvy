@@ -8,7 +8,8 @@ import type { ServerEvent, SessionSnapshot, Turn } from "../src/server/protocol"
 
 const iso = isolate();
 const { Engine, RpcError } = await import("../src/server/engine");
-const { Session, listSessions } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listSessions } = await import("../src/agent/session-list");
 const { UiLog, promptKey } = await import("../src/server/history");
 const { FileHistory } = await import("../src/agent/checkpoints");
 afterAll(iso.cleanup);
@@ -30,7 +31,7 @@ async function setup() {
     session.setFastMode(true);
     session.recordUsage("test:test", { inputTokens: 100, outputTokens: 20 }, 0.5);
     const ui = new UiLog(session.path, session.meta.id, false);
-    for (const index of [0, 2]) ui.write({ t: "turn", seg: 0, index, prompt: promptKey(session.messages[index]!), at: 100 + index, end: 200 + index, status: "done" });
+    for (const index of [0, 2]) ui.write({ t: "turn", seg: 0, index, prompt: promptKey(session.messages[index]! as import("../src/providers/types").UserMessage), at: 100 + index, end: 200 + index, status: "done" });
     ui.close();
     session.release();
     const rt = engine.openSession(session.meta.id);
@@ -84,21 +85,22 @@ test("invalid, running, archived and stale fork requests are RpcErrors and creat
             expect(files()).toEqual(before);
         }
         // The current in-flight boundary is internal runtime state; the RPC path remains real.
-        (rt as any).runStart = 2;
+        rt.running.begin("running", { seg: 0, index: 2 }, undefined);
         await expect(fork(prompted(rt.snapshot())[1]!)).rejects.toThrow("still running");
         const earlier = await fork(turn);
         expect(engine.runtimes.get(earlier.state.id)!.session.messages).toEqual(rt.session.messages.slice(0, 2));
-        (rt as any).runStart = undefined;
-        const plan = await rt.rewindPlan(0);
-        await rt.rewind(0, plan.planId, false, true);
+        rt.running.recorded();
+        rt.running.over();
+        const plan = await rt.rewinds.plan(0);
+        await rt.rewinds.rewind(0, plan.planId, false, true);
         await expect(fork(turn)).rejects.toBeInstanceOf(RpcError);
         rt.session.push(prompt("first", 3000));
         rt.session.push(reply("replacement"));
-        (rt as any).rebuild();
+        rt.transcript.rebuild();
         await expect(fork(turn)).rejects.toThrow("changed since this was shown");
         const current = prompted(rt.snapshot())[0]!;
         rt.session.compact("summary", [{ role: "user", content: [{ type: "text", text: "summary" }], meta: { kind: "summary" } }]);
-        (rt as any).rebuild();
+        rt.transcript.rebuild();
         await expect(fork(current)).rejects.toBeInstanceOf(RpcError);
     } finally {
         await engine.stop();
@@ -157,17 +159,17 @@ test("fork rewind uses only its own file history and retains the pre-fork explan
     try {
         const history = FileHistory.for(rt.session)!;
         const file = `${rt.ws.cwd}/answer.txt`;
-        history.begin("first", 1000);
+        history.begin();
         await history.write(file, Buffer.from("original session edit"));
         const made = await fork();
         const f = engine.runtimes.get(made.state.id)!;
-        const plan = await f.rewindPlan(0);
+        const plan = await f.rewinds.plan(0);
         expect(plan).toMatchObject({ forked: true, restore: [] });
-        expect((await f.rewind(0, plan.planId, true, true)).restored).toEqual([]);
+        expect((await f.rewinds.rewind(0, plan.planId, true, true)).restored).toEqual([]);
         expect(readFileSync(file, "utf8")).toBe("original session edit");
-        const originPlan = await rt.rewindPlan(0);
+        const originPlan = await rt.rewinds.plan(0);
         expect(originPlan.restore).toHaveLength(1);
-        expect((await rt.rewind(0, originPlan.planId, true, false)).restored).toEqual(["answer.txt"]);
+        expect((await rt.rewinds.rewind(0, originPlan.planId, true, false)).restored).toEqual(["answer.txt"]);
     } finally {
         await engine.stop();
     }
@@ -188,7 +190,7 @@ test("imported responses can fork at either boundary while imported rewind remai
         const rt = engine.openSession(s.meta.id);
         await rt.ready;
         const client: EngineClient = { subs: new Set(), send() {} };
-        expect(rt.rewindTargets()).toEqual([]);
+        expect(rt.rewinds.targets()).toEqual([]);
         for (const [i, turn] of prompted(rt.snapshot()).entries()) {
             expect(turn.prompt!.index).toBeUndefined();
             const made = await engine.handle(client, "session.fork", { id: rt.id, index: turn.pos!.index, text: turn.prompt!.text, turn: turn.id });
@@ -196,7 +198,7 @@ test("imported responses can fork at either boundary while imported rewind remai
             expect(f.session.messages).toEqual(rt.session.messages.slice(0, (i + 1) * 2));
             expect(prompted(made)).toHaveLength(i + 1);
             expect(made.turns.some((t) => t.blocks.some((b) => b.t === "imported"))).toBe(true);
-            expect(f.rewindTargets()).toEqual([]);
+            expect(f.rewinds.targets()).toEqual([]);
         }
     } finally {
         await engine.stop();

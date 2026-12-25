@@ -110,7 +110,7 @@ function setup() {
     const clock = fakeClock(Date.now());
     const engine = new Engine({ listModels: async () => [], now: clock.now });
     // The engine's timer on the fake clock.
-    const alarm = (engine as unknown as { alarm: { o: Record<string, unknown> } }).alarm;
+    const alarm = (engine.flags.alarm as unknown as { o: Record<string, unknown> });
     Object.assign(alarm.o, { setTimer: clock.setTimer, clearTimer: clock.clearTimer });
     const rows: SessionSummary[] = [];
     const client = { subs: new Set<string>(), send: (e: { type: string; session?: SessionSummary }) => e.type === "sessions.upsert" && rows.push(e.session!) };
@@ -128,10 +128,13 @@ function setup() {
         session.push({ role: "user", content: [{ type: "text", text: "Open one" }] });
         const view = { state: { status: busy ? "running" : "idle", interactions: [] } as unknown as SessionState, turns: [] as Turn[], agents: [] };
         const rt = Object.assign(Object.create(Runtime.prototype), {
-            engine, session, ws: { cwd: session.meta.cwd, settings: {} }, view, busy,
-            lastActive: clock.now(), pending: new Map(), schedules: { poke() {} }, stepsDirty: new Map(), agentsDirty: new Map(), outbox: [],
+            engine, session, ws: { cwd: session.meta.cwd, settings: {} }, view, busy, running: {},
+            lastActive: clock.now(), background: { delegating: false }, interactions: { size: 0 }, schedules: { poke() {} }, outgoing: { push() {}, flush() {} }, goals: { showingRunning: false },
             op: (op: SessionOp) => applyOp(view, op),
         });
+        rt.records = rt.makeRecords();
+        rt.suggestions = rt.makeSuggestions();
+        rt.transcript = { firstPrompt: () => undefined };
         engine.runtimes.set(rt.id, rt);
         return rt as InstanceType<typeof Runtime> & { busy: boolean; view: typeof view };
     };
@@ -165,6 +168,53 @@ describe("snoozing sessions", () => {
         clock.advance(HOUR);
         expect(row(id)?.snoozedUntil).toBeUndefined();
         expect(row(id)?.woke).toBeUndefined();
+        await engine.stop();
+    });
+
+    test("a message brings it back, unless it was snoozed after the message was sent", async () => {
+        const { clock, engine, call, open, row } = setup();
+        const rt = open();
+        let taken = Promise.withResolvers<void>();
+        rt.send = (async () => (await taken.promise, { queued: false })) as never;
+        const until = clock.now() + HOUR;
+        await call("session.snooze", { id: rt.id, until });
+        const first = call("session.send", { id: rt.id, text: "Go on" });
+        taken.resolve();
+        await first;
+        expect(row(rt.id)?.snoozedUntil).toBeUndefined();
+        taken = Promise.withResolvers<void>();
+        const second = call("session.send", { id: rt.id, text: "One more" });
+        await call("session.snooze", { id: rt.id, until });
+        taken.resolve();
+        await second;
+        expect(row(rt.id)?.snoozedUntil).toBe(until);
+        // To the very time it had, too: taken back and put away again since is still since.
+        taken = Promise.withResolvers<void>();
+        const again = call("session.send", { id: rt.id, text: "And once more" });
+        await call("session.snooze", { id: rt.id, until: null });
+        await call("session.snooze", { id: rt.id, until });
+        taken.resolve();
+        await again;
+        expect(row(rt.id)?.snoozedUntil).toBe(until);
+        await call("session.snooze", { id: rt.id, until: null });
+        await call("session.settle", { id: rt.id, settled: true });
+        taken = Promise.withResolvers<void>();
+        const aside = call("session.send", { id: rt.id, text: "Then this" });
+        await call("session.settle", { id: rt.id, settled: false });
+        await call("session.settle", { id: rt.id, settled: true });
+        taken.resolve();
+        await aside;
+        expect(row(rt.id)?.settled).toBe(true);
+        // It was sent to, though: woken by hand, it's among the active ones and not where it had been put away.
+        await call("session.snooze", { id: rt.id, until: null });
+        await call("session.settle", { id: rt.id, settled: true });
+        taken = Promise.withResolvers<void>();
+        const third = call("session.send", { id: rt.id, text: "And another" });
+        await call("session.snooze", { id: rt.id, until });
+        taken.resolve();
+        await third;
+        expect(row(rt.id)).toMatchObject({ snoozedUntil: until });
+        expect(row(rt.id)?.settled).toBeFalsy();
         await engine.stop();
     });
 
@@ -204,7 +254,7 @@ describe("snoozing sessions", () => {
         await first.engine.stop();
         const second = setup();
         second.clock.advance(2 * 60_000);
-        (second.engine as unknown as { sweep(): void }).sweep();
+        second.engine.flags.sweep();
         expect(second.row(id)?.woke).toBe(true);
         await second.engine.stop();
     });
@@ -243,6 +293,26 @@ describe("snoozing sessions", () => {
         expect(call("session.snooze", { id: rt.id, until: clock.now() + HOUR })).rejects.toThrow("waiting for you");
         rt.view.state.status = "idle";
         expect(call("session.snooze", { id: rt.id, until: clock.now() - 2 * HOUR })).rejects.toThrow("next year");
+        await engine.stop();
+    });
+
+    test("a refused message leaves a session set aside; one that's taken brings it back", async () => {
+        const { clock, engine, call, open, row } = setup();
+        const rt = open(true);
+        const flags = async () => {
+            await call("session.settle", { id: rt.id, settled: true });
+            await call("session.snooze", { id: rt.id, until: clock.now() + HOUR });
+        };
+        await flags();
+        const refused: Partial<typeof rt> = { send: () => Promise.reject(new Error("Unknown command /nope")) };
+        Object.assign(rt, refused);
+        await expect(call("session.send", { id: rt.id, text: "/nope" })).rejects.toThrow("Unknown command");
+        await expect(call("session.send", { id: rt.id, text: "Go on", mode: "later" })).rejects.toThrow("mode must be steer or queue");
+        expect(row(rt.id)?.snoozedUntil).toBe(clock.now() + HOUR);
+        Object.assign(rt, { send: () => Promise.resolve({ queued: false }) });
+        await call("session.send", { id: rt.id, text: "Go on" });
+        expect(row(rt.id)).toMatchObject({ settled: false });
+        expect(row(rt.id)?.snoozedUntil).toBeUndefined();
         await engine.stop();
     });
 

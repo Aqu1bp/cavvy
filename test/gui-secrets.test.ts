@@ -323,7 +323,7 @@ describe("asking for a secret in a GUI session", () => {
         const a = await client();
         const id = await a.open("session.create", { cwd: project() });
         const rt = srv.engine.runtimes.get(id)! as any;
-        const answer = rt.askPermission({ tool: BashTool, input: { command: 'curl -H "Authorization: Bearer $DEPLOY_TOKEN" https://example.invalid' }, title: "RunWithSecrets(DEPLOY_TOKEN)", decision: { behavior: "ask", suggestions: [] }, secrets: ["DEPLOY_TOKEN"] });
+        const answer = rt.interactions.askPermission({ tool: BashTool, input: { command: 'curl -H "Authorization: Bearer $DEPLOY_TOKEN" https://example.invalid' }, title: "RunWithSecrets(DEPLOY_TOKEN)", decision: { behavior: "ask", suggestions: [] }, secrets: ["DEPLOY_TOKEN"] });
         await a.until(id, (v) => v.state.interactions.length === 1);
         const card = a.view(id).state.interactions[0]!;
         expect(card).toMatchObject({ kind: "permission", heading: "Run a shell command with secrets", secrets: ["DEPLOY_TOKEN"], command: 'curl -H "Authorization: Bearer $DEPLOY_TOKEN" https://example.invalid' });
@@ -339,7 +339,7 @@ describe("asking for a secret in a GUI session", () => {
         const id = await a.open("session.create", { cwd: project() });
         const rt = srv.engine.runtimes.get(id)! as any;
         const options = async (decision: object) => {
-            const answer = rt.askPermission({ tool: BashTool, input: { command: "cp .env backup.env" }, title: "Bash(cp .env backup.env)", decision: { behavior: "ask", suggestions: ["Bash(cp:*)"], ...decision } });
+            const answer = rt.interactions.askPermission({ tool: BashTool, input: { command: "cp .env backup.env" }, title: "Bash(cp .env backup.env)", decision: { behavior: "ask", suggestions: ["Bash(cp:*)"], ...decision } });
             await a.until(id, (v) => v.state.interactions.length === 1);
             const card = a.view(id).state.interactions[0]!;
             await respond(a, id, card.id, { kind: "permission", choice: "no" });

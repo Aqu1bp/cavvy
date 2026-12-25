@@ -16,7 +16,7 @@ function summary(cost: number, accountId: string, who: Record<string, string> = 
         sources: [{ ...t(cost), source: "claude-code", label: "Claude Code plan", sessions: 2 }, { ...none(), source: "codex", label: "Codex plan", sessions: 0 }, { ...none(), source: "api", label: "API providers", sessions: 0 }],
         accounts: [{ ...r, source: "claude-code", accountId }],
         buckets: [{ ...r, source: "claude-code", accountId, at }],
-        series: [{ ...t(cost), at, sessions: 2, sources: { "claude-code": t(cost), codex: none(), api: none() } }],
+        series: [{ ...t(cost), at, sessions: 2, sources: { plans: none(), "claude-code": t(cost), codex: none(), api: none() } }],
     };
 }
 const server = (answer: unknown) => ({ ask: async () => answer });
@@ -117,7 +117,7 @@ test("a slow server doesn't hold this computer's own figures: they're answered a
     // Each asking, as it happens: the engine asks a server only after reading this computer's own, which takes a while.
     let onAsk = () => {};
     const slow = { ask: () => (asked++, onAsk(), new Promise((r) => (answer = r))) };
-    (engine as any).serverLinks = { stopWatching() {}, list: () => [{ name: "box" }], connectedServers: () => new Map([["box", slow]]) };
+    (engine as any).machines.serverLinks = { stopWatching() {}, list: () => [{ name: "box" }], connectedServers: () => new Map([["box", slow]]) };
     try {
         const first = (await engine.handle(client as never, "usage.summary", { days: 1, first: true } as never)) as { waiting?: string[]; uncounted?: string[] };
         expect([first.waiting, first.uncounted, asked]).toEqual([["box"], undefined, 1]);
@@ -133,7 +133,7 @@ test("a slow server doesn't hold this computer's own figures: they're answered a
         answer({});
         expect([(await whole).waiting, (await whole).uncounted]).toEqual([undefined, ["box"]]);
     } finally {
-        (engine as any).serverLinks = undefined;
+        (engine as any).machines.serverLinks = undefined;
         await engine.stop();
         iso.cleanup();
     }
@@ -169,7 +169,7 @@ test("usage.summary rest:true reuses the first call's local scan without scannin
     engine.clients.add(client as never);
     let answer!: (v: unknown) => void;
     const slow = { ask: () => new Promise((r) => (answer = r)) };
-    (engine as any).serverLinks = { stopWatching() {}, list: () => [{ name: "box" }], connectedServers: () => new Map([["box", slow]]) };
+    (engine as any).machines.serverLinks = { stopWatching() {}, list: () => [{ name: "box" }], connectedServers: () => new Map([["box", slow]]) };
     const dir = join(iso.home, "projects/p");
     mkdirSync(dir, { recursive: true });
     const file = join(dir, "s.jsonl");
@@ -190,7 +190,7 @@ test("usage.summary rest:true reuses the first call's local scan without scannin
         // `after.jsonl` must not have been scanned by a throwaway background scan during `rest`.
         expect((await scanUsage(Date.now() - 86_400_000)).bytesRead).toBeGreaterThan(0);
     } finally {
-        (engine as any).serverLinks = undefined;
+        (engine as any).machines.serverLinks = undefined;
         await engine.stop();
         clearUsageCache();
         iso.cleanup();

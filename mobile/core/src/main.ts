@@ -13,7 +13,7 @@ import { call } from "./actions";
 import { closeView, openView } from "./view";
 import "./views";
 import { dayTurned } from "./views/sessions";
-import { start } from "../../../gui/src/state/app";
+import { start } from "../../../gui/src/state/events";
 
 const phone = {
     start,

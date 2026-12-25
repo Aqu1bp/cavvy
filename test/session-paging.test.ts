@@ -6,16 +6,17 @@ import type { AgentRun, SessionOp, SessionState, Turn } from "../src/server/prot
 
 const iso = isolate();
 const { Runtime } = await import("../src/server/runtime");
+const { Transcript } = await import("../src/server/transcript");
 const { applyOp } = await import("../src/server/timeline");
-const { stepsStale } = await import("../gui/src/lib/plan-chat");
+const { stepsStale } = await import("../src/words/plan-chat");
 afterAll(() => iso.cleanup());
 
 /** A runtime's view of `n` turns, each placed at message 2i of segment 0, with only what snapshot and paging read. */
 function runtime(n: number) {
     const turns: Turn[] = Array.from({ length: n }, (_, i) => ({ id: `t${i}`, startedAt: i, status: "done", blocks: [], pos: { seg: 0, index: 2 * i } }) as Turn);
-    const view = { state: { id: "s", interactions: [] } as unknown as SessionState, turns, agents: [] };
+    const view = { state: { id: "s", interactions: [] } as unknown as SessionState, turns, agents: [] as AgentRun[] };
     let flushed = 0;
-    const rt = Object.assign(Object.create(Runtime.prototype), { view, batch: 7, flush: () => void flushed++ }) as InstanceType<typeof Runtime>;
+    const rt = Object.assign(Object.create(Transcript.prototype), { view, host: { batch: () => 7, flush: () => void flushed++ } }) as InstanceType<typeof Transcript>;
     return { rt, view, flushed: () => flushed };
 }
 
@@ -89,8 +90,9 @@ test("a reset that says how many turns came before it leaves those to be asked f
 test("a long session rebuilt (a rewind) keeps all its turns, and sends the windows its last 100", () => {
     const server = runtime(250);
     const sent: SessionOp[] = [];
-    const rt = server.rt as unknown as { op(o: SessionOp, sent?: SessionOp): void; outbox: SessionOp[]; noteStep(): void; flushTimer?: unknown; engine: unknown };
-    Object.assign(rt, { outbox: sent, noteStep() {}, flushTimer: 1, engine: { sessionShown: () => true } });
+    const rt = Object.assign(Object.create(Runtime.prototype), {
+        transcript: server.rt, records: { noteStep() {} }, outgoing: { push: (o: SessionOp) => sent.push(o) },
+    });
     const turns = structuredClone(server.view.turns);
     const from = turns.length - 100;
     rt.op({ op: "reset", turns }, structuredClone({ op: "reset", turns: turns.slice(from), earlier: from }));
@@ -190,7 +192,7 @@ test("an edit is sent with its change once: in its diff, not again in its input"
 
 test("a finished turn's thoughts are sent without their text, which comes when one is opened", () => {
     const { rt, view } = runtime(3);
-    const thought = (id: string) => ({ t: "thinking", id, text: `thinking about ${id}`, durationMs: 4000 });
+    const thought = (id: string) => ({ t: "thinking" as const, id, text: `thinking about ${id}`, durationMs: 4000 });
     view.turns[1]!.blocks = [thought("a"), { t: "text", id: "r", text: "the reply" }] as Turn["blocks"];
     view.turns[2]!.blocks = [thought("b")] as Turn["blocks"];
     view.turns[2]!.status = "running";
@@ -248,7 +250,7 @@ test("a window that folds work is sent a finished turn's work with what shows fo
     expect(running!.folded).toBeUndefined();
     expect((running!.blocks[0] as any).output).toBe(long);
     // Its sub-agents as they're listed (their row is in its work).
-    expect(snap.agents).toEqual([{ ...agent("sub", "t1"), report: undefined, blocks: [], partial: true }].map(({ report: _r, ...a }) => a));
+    expect(snap.agents).toEqual([{ ...agent("sub", "t1"), report: undefined, blocks: [], partial: true as const }].map(({ report: _r, ...a }) => a));
     // Not folding: whole.
     expect(rt.snapshot().turns[1]!.folded).toBeUndefined();
     expect(rt.turnsBefore("t2", { all: true, fold: true })!.turns[1]!.folded).toBe(true);

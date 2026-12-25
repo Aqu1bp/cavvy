@@ -130,8 +130,8 @@ describe("the outline of a page", () => {
         const secret = "private-outline-value-987654321";
         registerSecret(secret);
         try {
-            const name = outline({ role: "button", name: "x".repeat(150) + secret }).text;
-            const value = outline({ role: "textbox", name: "Field", value: "x".repeat(110) + secret }).text;
+            const name = outline({ id: "1", role: "button", name: "x".repeat(150) + secret }).text;
+            const value = outline({ id: "1", role: "textbox", name: "Field", value: "x".repeat(110) + secret }).text;
             expect(name).not.toContain("private-ou");
             expect(value).not.toContain("private-ou");
         } finally { unregisterSecret(secret); }

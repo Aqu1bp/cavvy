@@ -14,7 +14,7 @@ const { paths } = await import("../src/config/paths");
 const { loadSettings } = await import("../src/config/settings");
 const { sandboxPolicy, seatbeltProfile, bwrapArgs, accessNeeded, sandboxKind } = await import("../src/permissions/sandbox");
 const { AutoClassifier, BREAKER, needsSummary, parseVerdict, reviewPrompt, SUMMARY_MAX_CHARS } = await import("../src/permissions/classifier");
-const { readsCavvyHome, sensitiveTarget } = await import("../src/permissions/bash-safety");
+const { readsCavvyHome, sensitiveTarget } = await import("../src/permissions/sensitive-paths");
 const { Agent } = await import("../src/agent/agent");
 const { Session } = await import("../src/agent/session");
 
@@ -416,7 +416,7 @@ describe("session approvals", () => {
 
     test("a grant doesn't cover another file whose name looks like the granted path (X=other/.env, ｏther/.env)", () => {
         const s = checker();
-        s.applyGrant({ paths: [join(W, "other", ".env")] });
+        s.applyGrant({ label: "Allow path", paths: [join(W, "other", ".env")] });
         expect(s.check(Bash, { command: "cat other/.env" }, "default", W).sensitive).toBeUndefined();
         mkdirSync(join(W, "ｏther"), { recursive: true });
         writeFileSync(join(W, "ｏther", ".env"), "G=7\n");
@@ -425,11 +425,11 @@ describe("session approvals", () => {
         }
         // The other way round: a grant for the look-alike doesn't cover the real one, file or folder.
         const r = checker();
-        r.applyGrant({ paths: [join(W, "ｏther", ".env")] });
+        r.applyGrant({ label: "Allow path", paths: [join(W, "ｏther", ".env")] });
         expect(r.check(Bash, { command: "cat ｏther/.env" }, "default", W).sensitive).toBeUndefined();
         expect(r.check(Bash, { command: "cat other/.env" }, "default", W).sensitive).toEqual(expect.any(String));
         const f = checker();
-        f.applyGrant({ paths: [join(W, "ｏther")] });
+        f.applyGrant({ label: "Allow path", paths: [join(W, "ｏther")] });
         expect(f.check(Bash, { command: "cat ｏther/.env" }, "default", W).sensitive).toBeUndefined();
         expect(f.check(Bash, { command: "cat other/.env" }, "default", W).sensitive).toEqual(expect.any(String));
         // A granted folder may be listed, but not opened by a program that picks files inside it:
@@ -443,7 +443,7 @@ describe("session approvals", () => {
 
     test("a grant covers its file however the path to it is spelled: through /private, in another case, absolute", () => {
         const s = checker();
-        s.applyGrant({ paths: [join(W, "other", ".env")] });
+        s.applyGrant({ label: "Allow path", paths: [join(W, "other", ".env")] });
         const aliases = [`cat ${W}/other/.env`, "cat other/.env"];
         // macOS: /var and /tmp lead to /private/var and /private/tmp; W is the resolved path.
         if (W.startsWith("/private/")) aliases.push(`cat ${W.slice("/private".length)}/other/.env`);
@@ -577,7 +577,7 @@ describe("approvals through the agent", () => {
 describe("allow once through the agent", () => {
     type Answer = { allow: boolean; grant?: boolean; rules?: string[]; scope?: "session" | "local" };
     /** An agent whose model runs `command` once per turn; `answer` is the user's answer to each prompt. */
-    function setup(mode: string, answer: Answer, o: { reviewer?: (c: any) => any; command?: string } = {}) {
+    function setup(mode: import("../src/permissions/modes").PermissionMode, answer: Answer, o: { reviewer?: (c: any) => any; command?: string } = {}) {
         const ws = realpathSync(mkdtempSync(join(tmpdir(), "cavvy-test-ws-")));
         const settings = { autoCompact: false } as any;
         const asked: any[] = [];
@@ -608,7 +608,7 @@ describe("allow once through the agent", () => {
         return { agent, asked, reviews, saved, turn, ws, checker };
     }
 
-    for (const mode of ["default", "acceptEdits"]) {
+    for (const mode of ["default", "acceptEdits"] as const) {
         test(`${mode}: the same command after "Allow once" asks again`, async () => {
             const { asked, turn } = setup(mode, { allow: true });
             await turn();
@@ -664,7 +664,7 @@ describe("allow once through the agent", () => {
     });
 
     test("a backend's own request asks again after a yes, unless the yes was for the session", async () => {
-        const ask = (s: ReturnType<typeof setup>, command: string) => (s.agent as any).backendPermission({ toolName: "Bash", input: { command } }, new AbortController().signal);
+        const ask = (s: ReturnType<typeof setup>, command: string) => (s.agent as any).asks.backendPermission({ toolName: "Bash", input: { command } }, new AbortController().signal);
         const once = setup("default", { allow: true });
         expect(await ask(once, "touch release.txt")).toMatchObject({ allow: true });
         expect(await ask(once, "touch release.txt")).toMatchObject({ allow: true });
@@ -697,8 +697,12 @@ describe("approvals are per session", () => {
             makeAgent() {},
             schedules: { switchSession() {} },
             // Its sign-ins go with the session too.
-            signIns: { dispose() {} },
-            replayTranscript() {},
+            requests: { dropSignIns() {} },
+            hold: { leaveHeld() {} },
+            goals: { bindGoal() {} },
+            queue: { restoreSavedQueue() {} },
+            transcript: { replayTranscript() {} },
+            wakeTurns: { clear() {} },
             sessionHook: async () => {},
         });
         app.newSession();

@@ -1,5 +1,5 @@
 // What moves on screen moves on one clock: text coming out (lib/reveal.ts) and the server's updates going into the store
-// (state/app.ts) happen in the same frame, about 20 times a second on any display, rather than each asking for a frame of
+// (state/handles.ts) happen in the same frame, about 20 times a second on any display, rather than each asking for a frame of
 // its own. Waiting for the next step takes a timer, not a frame: a frame asked for on every refresh and then left empty
 // still runs the page's whole pipeline, 120 times a second on a ProMotion display. What animates for as long as something
 // waits is on the same grid (alignAnimations): each one out of step with the others is a window drawn again.

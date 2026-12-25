@@ -418,7 +418,7 @@ function result(subtype: string, extra: Record<string, unknown> = {}) {
             ? // A subscription's turn: its history written to the one-hour cache.
               { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: Number(process.env.FAKE_CACHE_1H), cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: Number(process.env.FAKE_CACHE_1H) } }
             : { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 },
-        modelUsage: { [process.env.FAKE_RESOLVED_MODEL ?? familyModel() ?? "claude-test-1"]: { contextWindow: 200000 } },
+        modelUsage: { [process.env.FAKE_RESOLVED_MODEL ?? familyModel() ?? "claude-test-1"]: { contextWindow: Number(process.env.FAKE_WINDOW ?? 200000) } },
         ...extra,
     });
 }

@@ -7,7 +7,8 @@ import { Check, ChevronDown, House, Power, Smartphone, Tablet } from "lucide-sol
 import type { SimulatorCommand, SimulatorDevice, SimulatorInput } from "@shared/protocol";
 import type { SimulatorImageFrame } from "@shared/browser-wire";
 import type { SessionHandle } from "../state/app";
-import { app, reportError } from "../state/app";
+import { app } from "../state/app";
+import { reportError } from "../state/toasts";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, sim, simulatorState } from "../state/simulator";
 import { settingsTab } from "../state/ui";
 import { AGENT_ACTIVE_MS, cornerRadius, deviceDetail, paneNote, placeScreen, screenFraction, takenNote, type Rect, type Size } from "../lib/simulator";

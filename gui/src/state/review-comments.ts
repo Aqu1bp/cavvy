@@ -5,7 +5,7 @@
 
 import { createRoot, createSignal } from "solid-js";
 import { matchesSecretPattern } from "../../../src/util/secret-patterns";
-import { AROUND, type ReviewComment } from "../lib/review-comments";
+import { AROUND, type ReviewComment } from "@words/review-comments";
 
 export const REVIEW_COMMENTS_KEY = "cavvy.reviewComments.v1";
 export const MAX_AGE = 30 * 24 * 60 * 60 * 1000;

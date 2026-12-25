@@ -6,7 +6,7 @@ import { windowLayout } from "../gui/src/lib/layout";
 
 const at = (w: number, h: number) => windowLayout({
     win: { w, h }, rail: prefs.sidebar, railOpen: railOpen(), railWidth: 260, panel: false, review: false, split: false,
-    reviewBase: 720, inspectorWidth: 360, terminalShown: false, terminalPreferred: 260, terminalMax: false, dock: 0,
+    full: false, inspectorWidth: 360, terminalShown: false, terminalPreferred: 260, terminalMax: false, dock: 0,
 });
 const initial = shellLayout();
 

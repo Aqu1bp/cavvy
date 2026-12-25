@@ -1,5 +1,6 @@
 // A window that loads on another machine with a pick left in its tab's storage (gui/src/lib/picked.ts): what it
 // shows on its first screen, and what it asks that machine to save.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -34,12 +35,14 @@ class Server extends Socket {
             if (params.patch.fastMode && mode === "fast-not-here") queueMicrotask(() => this.message({ id, error: { message: "Fast mode is not available for this model/backend" } }));
             else reply({ ...own, ...params.patch });
         } else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
-        else reply([]);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = Server as unknown as typeof WebSocket;
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const m = await import("../../gui/src/state/app");
+const events = await import("../../gui/src/state/events");
+const notices = await import("../../gui/src/state/toasts");
 const { isWindowShown } = await import("../../gui/src/lib/platform");
 Object.assign(m.rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
 const shows = () => ({ model: m.app.settings.model, effort: m.app.settings.effort, fastMode: m.app.settings.fastMode });
@@ -48,10 +51,10 @@ try {
     assert.equal(values.has("cavvy.picked"), false);
     if (mode === "from-a-cover") {
         // The machine was never reached (the window sits on its cover): what came with the window is still to go on.
-        assert.deepEqual(m.pendingPicked(), { model: "codex:gpt-6-luna", effort: "high", fastMode: true });
+        assert.deepEqual(events.pendingPicked(), { model: "codex:gpt-6-luna", effort: "high", fastMode: true });
         process.exit(0);
     }
-    m.start();
+    events.start();
     await wait(5);
     Socket.instances.at(-1)!.open();
     await wait(15);
@@ -61,7 +64,7 @@ try {
     assert.deepEqual([isWindowShown(), shows()], [false, { model: "claude-code:haiku", effort: "medium", fastMode: undefined }]);
     await wait(mode === "slow-models" ? 480 : 80);
     assert.equal(isWindowShown(), true);
-    assert.equal(m.toasts.length, 0, JSON.stringify(m.toasts.map((t: { text: string }) => t.text)));
+    assert.equal(notices.toasts.length, 0, JSON.stringify(notices.toasts.map((t) => t.message)));
     if (mode === "has") {
         assert.deepEqual(updates, [{ model: "codex:gpt-6-luna", effort: "high", fastMode: true }]);
         assert.deepEqual(shows(), { model: "codex:gpt-6-luna", effort: "high", fastMode: true });
@@ -78,7 +81,7 @@ try {
         await wait(400);
         assert.deepEqual([updates, shows(), m.app.modelsLoaded], [[], { model: "claude-code:haiku", effort: "medium", fastMode: undefined }, true]);
     }
-    assert.equal(m.pendingPicked(), undefined);
+    assert.equal(events.pendingPicked(), undefined);
 } finally {
     m.rpc.close();
 }

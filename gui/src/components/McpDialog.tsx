@@ -8,12 +8,14 @@ import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch, t
 import { ChevronRight } from "lucide-solid";
 import { tip } from "../lib/tip";
 import type { McpListInfo, McpServerInfo } from "@shared/protocol";
-import { app, awayMachine, handleFor, reportError, requestTrust, rpc, rpcFor, toast } from "../state/app";
+import { app, awayMachine, requestTrust, rpc, rpcFor } from "../state/app";
+import { handleFor } from "../state/handles";
+import { reportError, toast } from "../state/toasts";
 import { machine as windowMachine, os } from "../lib/platform";
 import { home } from "../lib/machines";
 import { sessionReadReady } from "../state/changes";
 import { mcpOpen, setMcpOpen } from "../state/ui";
-import { tildify } from "../lib/format";
+import { tildify } from "@words/format";
 import { SessionRequestGate } from "../lib/session-request-gate";
 import { mergeMcpStatus, statusLabel } from "../lib/mcp";
 import { Dialog } from "./ui/Dialog";

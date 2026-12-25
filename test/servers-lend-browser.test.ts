@@ -333,7 +333,7 @@ test("end-to-end: server session lends browser tools to the Mac, checks permissi
         const was = readFileSync(settingsFile, "utf8");
         writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(was), permissions: { deny: ["WebFetch(domain:blocked.example)"] } }));
         try {
-            const denied = await (mine.engine as any).lend("box", { tool: "BrowserNavigate", input: { url: "https://blocked.example/" }, session: { id, title: "test" } }, new AbortController().signal);
+            const denied = await (mine.engine as any).lending.lend("box", { tool: "BrowserNavigate", input: { url: "https://blocked.example/" }, session: { id, title: "test" } }, new AbortController().signal);
             expect(denied.isError).toBe(true);
             expect(app.navigated).not.toContain("https://blocked.example/");
         } finally {
@@ -341,16 +341,16 @@ test("end-to-end: server session lends browser tools to the Mac, checks permissi
         }
 
         // file: URL refused on Mac directly via Engine.lend.
-        const fileRefused = await (mine.engine as any).lend("box", { tool: "BrowserNavigate", input: { url: "file:///etc/hosts" }, session: { id, title: "test" } }, new AbortController().signal);
+        const fileRefused = await (mine.engine as any).lending.lend("box", { tool: "BrowserNavigate", input: { url: "file:///etc/hosts" }, session: { id, title: "test" } }, new AbortController().signal);
         expect(fileRefused.isError).toBe(true);
         expect(fileRefused.text).toContain("http://localhost:");
 
         // Browser rate limits are counted apart from Simulator's and allow >120 reads/min (up to 300).
-        (mine.engine as any).lentAt.clear();
-        const readCalls = await Promise.all(Array.from({ length: 150 }, () => (mine.engine as any).lend("box", { tool: "BrowserLogs", input: {}, session: { id, title: "test" } }, new AbortController().signal)));
+        (mine.engine as any).lending.lentAt.clear();
+        const readCalls = await Promise.all(Array.from({ length: 150 }, () => (mine.engine as any).lending.lend("box", { tool: "BrowserLogs", input: {}, session: { id, title: "test" } }, new AbortController().signal)));
         expect(readCalls.every((r: any) => !r.isError)).toBe(true);
         // Simulator's read bucket is untouched by those 150 browser reads.
-        expect((mine.engine as any).lentMay("box", "read")).toBe(true);
+        expect((mine.engine as any).lending.lentMay("box", "read")).toBe(true);
 
         // Cavvy.inUse keeps the guest session alive past guestIdleMs (3000ms in this test).
         const guestId = lentSess.id!;
@@ -500,7 +500,7 @@ test("Case F & K: in-flight browser call when Mac leaves names last address; exp
     try {
         await engine.handle(lender as never, "offers.set", { kinds: ["browser"], mode: "default" });
         const rt = { id: "s-drop", title: "t", firstPrompt: () => undefined, ws: { cwd: "/srv/app" }, toolState: { lentBrowser: { active: true, lastUrl: "http://localhost:8080/app" } } } as never;
-        const pending = engine.borrow(rt, "BrowserAct", { action: "click", ref: "e1" }, new AbortController().signal, "default");
+        const pending = engine.lending.borrow(rt, "BrowserAct", { action: "click", ref: "e1" }, new AbortController().signal, "default");
         expect(sent.map((e) => e.type)).toEqual(["offers.call"]);
         engine.dropClient(lender as never);
         const res = await pending;
@@ -514,8 +514,8 @@ test("Case F & K: in-flight browser call when Mac leaves names last address; exp
     // Case K: on the Mac, a fresh/recreated guest session with 0 tabs refuses BrowserSnapshot with a clear message.
     const app = fakeDesktopApp();
     activeHost = app.host;
-    (mine.engine as any).lentAt.clear();
-    const res = await (mine.engine as any).lend("box", { tool: "BrowserSnapshot", input: {}, session: { id: "idle-expired-session", title: "idle" } }, new AbortController().signal);
+    (mine.engine as any).lending.lentAt.clear();
+    const res = await (mine.engine as any).lending.lend("box", { tool: "BrowserSnapshot", input: {}, session: { id: "idle-expired-session", title: "idle" } }, new AbortController().signal);
     expect(res.isError).toBe(true);
     expect(res.text).toContain("No page is open in the browser on your Mac");
 });
@@ -582,7 +582,7 @@ test("Case J & L: server reports onMac: true to other viewers while Mac has tabs
         await engine.handle(again as never, "offers.set", { kinds: ["browser"], mode: "default" });
         await engine.handle(again as never, "offers.browsing", { sessionId: "not-open-1", open: true });
         engine.dropClient(again as never);
-        expect([engine.takeMacBrowserLost("not-open-1"), engine.takeMacBrowserLost("not-open-1")]).toEqual([true, false]);
+        expect([engine.browsers.takeMacBrowserLost("not-open-1"), engine.browsers.takeMacBrowserLost("not-open-1")]).toEqual([true, false]);
     } finally {
         await engine.stop();
     }
@@ -606,34 +606,34 @@ test("a server removed closes the sessions its sessions were lent the browser th
     const app = fakeDesktopApp();
     activeHost = app.host;
     const engine = mine.engine as any;
-    engine.lentAt.clear();
-    const call = () => engine.lend("box", { tool: "BrowserNavigate", input: { url: "http://localhost:4321/" }, session: { id: "removed-s1", title: "removed" } }, new AbortController().signal);
+    engine.lending.lentAt.clear();
+    const call = () => engine.lending.lend("box", { tool: "BrowserNavigate", input: { url: "http://localhost:4321/" }, session: { id: "removed-s1", title: "removed" } }, new AbortController().signal);
     await call();
-    const before = await engine.guests.get("box\0removed-s1");
+    const before = await engine.lending.guests.get("box\0removed-s1");
     expect(before).toBeDefined();
     // An agent's removal whose teardown fails first: the server stays, and so do its sessions here.
     const { getServer, saveServer } = await import("../src/servers/store");
     const entry = getServer("box")!;
     saveServer({ ...entry, cloud: { provider: "Nowhere", teardown: [["echo", "hi"]] } });
-    await expect(engine.serverSetup().remove("box", { signal: new AbortController().signal, progress() {}, signIn: async () => false })).rejects.toThrow("Nothing was deleted");
-    expect(engine.guests.get("box\0removed-s1")).toBeDefined();
+    await expect(engine.machines.serverSetup().remove("box", { signal: new AbortController().signal, progress() {}, signIn: async () => false })).rejects.toThrow("Nothing was deleted");
+    expect(engine.lending.guests.get("box\0removed-s1")).toBeDefined();
     expect(engine.runtimes.has(before.id)).toBe(true);
     saveServer(entry);
     app.slow.closeMs = 500;
     await here.call("servers.remove", { name: "box" });
-    expect(engine.guests.has("box\0removed-s1")).toBe(false);
+    expect(engine.lending.guests.has("box\0removed-s1")).toBe(false);
     // Calls still coming from it (its connection finishing up) are refused, and make no session.
-    const late = await engine.lend("box", { tool: "BrowserNavigate", input: { url: "http://localhost:4321/" }, session: { id: "removed-s2", title: "late" } }, new AbortController().signal);
+    const late = await engine.lending.lend("box", { tool: "BrowserNavigate", input: { url: "http://localhost:4321/" }, session: { id: "removed-s2", title: "late" } }, new AbortController().signal);
     expect(late.isError).toBe(true);
     expect(late.text).toContain("removed");
-    expect(engine.guests.has("box\0removed-s2")).toBe(false);
+    expect(engine.lending.guests.has("box\0removed-s2")).toBe(false);
     // Put back before the old session has finished closing: the next call gets a new one, and its page loads.
     const opened = app.opened.length;
     await here.call("servers.restore", { name: "box" });
-    engine.lentAt.clear();
+    engine.lending.lentAt.clear();
     const again = await call();
     expect(again.isError).toBeFalsy();
-    const after = await engine.guests.get("box\0removed-s1");
+    const after = await engine.lending.guests.get("box\0removed-s1");
     expect(after).toBeDefined();
     expect(after.id).not.toBe(before.id);
     // Through a forward of its own, with the same profile as before.

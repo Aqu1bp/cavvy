@@ -225,16 +225,13 @@ describe("a steer with an image to Codex is the queue's until Codex accepts it",
         const { engine, rt } = await codexSession("slow");
         try {
             expect(await until(() => rt.busy && turnStarts().length === 1)).toBe(true);
-            const inner = rt as unknown as { queued: unknown[]; drainQueued(): Promise<any[]> | any[] };
-            inner.queued = [
-                { id: 901, text: "look at this", attachments: [{ type: "image", mediaType: "image/png", data: PNG }], mode: "steer" },
-                { id: 902, text: "use the image above", mode: "steer" },
-            ];
-            const drained = await inner.drainQueued();
+            rt.queue.add({ text: "look at this", attachments: [{ type: "image", mediaType: "image/png", data: PNG }], mode: "steer" });
+            rt.queue.add({ text: "use the image above", mode: "steer" });
+            const drained = await rt.steered.drainQueued();
             expect(drained).toEqual([expect.objectContaining({ text: "look at this", transaction: expect.anything() })]);
-            drained[0].transaction.refused();
-            expect((inner.queued as { text: string; sending?: boolean }[]).map((q) => [q.text, Boolean(q.sending)])).toEqual([["look at this", false], ["use the image above", false]]);
-            inner.queued = [];
+            (drained[0] as import("../src/agent/agent").Admitted).transaction!.refused();
+            expect(rt.queue.items.map((q) => [q.text, Boolean(q.sending)])).toEqual([["look at this", false], ["use the image above", false]]);
+            rt.queue.clear();
         } finally {
             await cleanup(engine);
         }

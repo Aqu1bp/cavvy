@@ -1,7 +1,7 @@
 // Every machine's sessions in the window's one list: this computer's and each server's, each row with the machine
-// it's on. The window's own machine's sessions are its own (state/app.ts); here the others are added to that list,
+// it's on. The window's own machine's sessions are its own (state/sessions.ts); here the others are added to that list,
 // kept as they change, and what a row offers (rename, pin, archive, delete) is sent to the machine the session is
-// on. Opening one puts the window on that machine (state/app.ts activate). What a session on a machine no window is
+// on. Opening one puts the window on that machine (state/navigation.ts activate). What a session on a machine no window is
 // on has to tell its user comes as a notification that names the machine.
 //
 // This computer's own Cavvy hears each server (servers.overview: src/servers/watch.ts). Part of the servers code,
@@ -20,7 +20,10 @@ import { RpcError } from "../lib/rpc";
 import { orderSessions } from "../lib/session-order";
 import { prefs } from "../state/prefs";
 import { freeRail, splitActions } from "../state/ui";
-import { activate, app, forgetSession, leaveSession, listsOf, markSeenAll, others, reportError, rpc, setApp, upsertSession } from "../state/app";
+import { activate } from "../state/navigation";
+import { app, markSeenAll, rpc, setApp } from "../state/app";
+import { forgetSession, leaveSession, listsOf, others, upsertSession } from "../state/sessions";
+import { reportError } from "../state/toasts";
 import { listChanges } from "../lib/list-changes";
 
 /** The servers as this computer's Cavvy last described them, by name. */
@@ -152,7 +155,7 @@ function drop(id: string, at: string | undefined) {
     if (now && now.machine !== machine) forgetSession(id);
 }
 
-// What the list holds of the other machines when the window's own are asked for again (state/app.ts), and once
+// What the list holds of the other machines when the window's own are asked for again (state/sessions.ts), and once
 // they're in for the first time: which of the rows are another machine's is worked out then.
 others.list = rows;
 createRoot(() => createEffect(on(() => app.sessionsLoaded, (loaded) => loaded && relist())));
@@ -224,7 +227,7 @@ function tell(ev: Extract<ServerEvent, { type: "servers.notify" }>) {
     if ((onIt && !ev.lent) || !prefs.notifications) return;
     // On screen already, in the session that's open (lib/lent.ts, or one of that machine's opened in this window).
     if (focused() && (ev.kind === "done" || app.activeId === ev.sessionId)) return;
-    // Its session is opened in this window, over a connection to that machine (state/app.ts activate); one not
+    // Its session is opened in this window, over a connection to that machine (state/navigation.ts activate); one not
     // listed here (a guest's on this computer, say) by the window going there.
     const listed = ev.sessionId && app.sessions.some((s) => s.id === ev.sessionId);
     const open = () => (onIt || listed ? void activate(ev.sessionId || undefined) : switchMachine(ev.name, ev.sessionId || undefined));

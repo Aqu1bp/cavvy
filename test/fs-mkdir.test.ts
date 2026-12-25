@@ -13,7 +13,7 @@ mkdirSync(iso.home, { recursive: true });
 const engine = new Engine({});
 const c = { subs: new Set<string>(), send() {} };
 engine.clients.add(c);
-const call = (method: string, params: unknown) => engine.handle(c, method as never, params);
+const call = <M extends import("../src/server/protocol").Method>(method: M, params: unknown) => engine.handle(c, method, params);
 const root = realpathSync(tempDir("cavvy-mkdir-"));
 
 afterAll(() => engine.clients.delete(c));

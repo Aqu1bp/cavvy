@@ -101,7 +101,7 @@ describe("the AskUserQuestion tool", () => {
     const ctx = (ui: ToolContext["ui"]) => ({ ui }) as unknown as ToolContext;
     test("asks for content where it can, and shows what was attached in its summary", async () => {
         let as: string | undefined;
-        const attached: AttachedPart[] = [{ type: "image", mediaType: "image/png", data: PNG }, { type: "file", kind: "saved", name: "big.zip", size: 2048, path: "/p/.cavvy/attachments/s/x/big.zip" }];
+        const attached: [import("../src/providers/types").ImagePart, AttachedPart] = [{ type: "image", mediaType: "image/png", data: PNG }, { type: "file", kind: "saved", name: "big.zip", size: 2048, path: "/p/.cavvy/attachments/s/x/big.zip" }];
         const r = await AskUserQuestionTool.run({ question: "Which?", options: [{ label: "A" }] }, ctx({ askQuestion: async () => ["A"], askQuestionAttaching: async (_q, _o, _m, a) => ((as = a), { answers: ["A"], attached }) }));
         expect(as).toBe("content");
         expect(r.images).toEqual([attached[0]]);

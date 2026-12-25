@@ -1,9 +1,9 @@
-// A reply's single line breaks (gui/src/lib/markdown.ts): models put one thing on each line, so they're kept, as the
+// A reply's single line breaks (src/words/markdown.ts): models put one thing on each line, so they're kept, as the
 // terminal keeps them. A Markdown file's own lines flow on: the file's view hides the breaks (styles/files.css).
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { MarkdownRenderer } from "../gui/src/lib/markdown";
+import { MarkdownRenderer } from "../src/words/markdown";
 
 const html = (r: InstanceType<typeof MarkdownRenderer>, text: string, streaming = false, lookup?: () => null) =>
     r.segments(text, streaming, lookup).map((s) => (s.kind === "html" ? s.html : s.code)).join("").replace(/\n/g, "").replaceAll('<br class="soft">', "↵");

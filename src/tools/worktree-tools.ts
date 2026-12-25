@@ -1,7 +1,7 @@
 // EnterWorktree and ExitWorktree for the models Cavvy runs: the session moves into a git worktree of its own and back,
 // as Claude Code's tools of the same names do for it. Only the agent's folder moves (ToolState.cwd): its commands and
 // relative paths are the worktree's from then on, and the session follows it (the header's branch, the diff reader:
-// AgentEvent cwd). The worktree is made as the New worktree dialog makes one (src/server/worktrees.ts), with the
+// AgentEvent cwd). The worktree is made as the New worktree dialog makes one (src/git/worktrees.ts), with the
 // project's WorktreeCreate hooks when it has any. Leaving one keeps it: removing a worktree is the user's, in Cavvy's
 // own removal (which asks about ignored files it would delete).
 //
@@ -13,8 +13,8 @@ import { randomBytes } from "crypto";
 import { resolve } from "path";
 import type { Tool, ToolContext, ToolState } from "./types";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
-import { checkFolder, createWorktreeWithHooks } from "../server/worktrees";
-import { sessionWorktree, workingWorktree } from "../server/session-worktrees";
+import { checkFolder, createWorktreeWithHooks } from "../git/worktrees";
+import { sessionWorktree, workingWorktree } from "../git/session-worktrees";
 import { redact } from "../util/redact";
 
 const NAME = /^[A-Za-z0-9._-]{1,64}$/;

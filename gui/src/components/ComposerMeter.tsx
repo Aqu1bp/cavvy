@@ -1,12 +1,16 @@
 import { createEffect, createMemo, createUniqueId, on, Show } from "solid-js";
 import { planLimitKey } from "@shared/protocol";
-import { app, handleFor, limitsFor, providersFor, reportError, rpc, servedFor } from "../state/app";
+import { app, rpc } from "../state/app";
+import { handleFor } from "../state/handles";
+import { limitsFor, providersFor, servedFor } from "../state/machines";
+import { reportError } from "../state/toasts";
 import { contextCardOpen, setContextCardOpen } from "../state/ui";
 import { keysHere, usePane } from "../state/split";
+import { sessionAccount } from "../lib/account-pick";
 import { now } from "../lib/clock";
-import { limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn } from "../lib/limits";
+import { limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn } from "@words/limits";
 import { contextView } from "../lib/context";
-import { tokens } from "../lib/format";
+import { tokens } from "@words/format";
 import { Popover } from "./ui/Popover";
 /** `home`: a new session's composer, which shows the limit pill (nearLimit) in place of the ring. */
 export function ComposerMeter(p: { provider?: string; sessionId?: string; home?: boolean; /** A side chat: nothing until there's a figure (no lone "Context"). */ aside?: boolean; /** The model a turn would use (Home's chosen one): a model's limit counts only for the models it covers. */ model?: { id: string; resolvedModel?: string; resolvedFor?: string } }) {
@@ -21,7 +25,7 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
     const state = () => p.sessionId ? handleFor(p.sessionId)?.view.state : undefined;
     const provider = () => state()?.model?.provider ?? p.provider;
     const providerInfo = () => providersFor(p.sessionId).find((x) => x.id === provider());
-    const accountId = () => state()?.accounts?.[provider() ?? ""] ?? providerInfo()?.agentCli?.defaultAccount ?? "default";
+    const accountId = () => sessionAccount(state()?.accounts, provider()) ?? providerInfo()?.agentCli?.defaultAccount ?? "default";
     // The plan limits of the session's machine's accounts: another machine's session opened here has that machine's.
     const limits = () => limitsFor(p.sessionId)[planLimitKey(provider() ?? "", accountId())];
     const meter = createMemo(() => meterOf(limits(), now()));

@@ -1,7 +1,7 @@
 import type { ToolBlock } from "@shared/protocol";
-import { exitCode } from "./command-row";
-import { plural } from "./format";
-import { toolKind, toolLabel } from "./tool-words";
+import { exitCode } from "@words/command-row";
+import { plural } from "@words/format";
+import { toolKind, toolLabel } from "@words/tool-words";
 
 /**
  * What a run's finished steps came to, for its one line. Several steps are counted, never named: no path, no

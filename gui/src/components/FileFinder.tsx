@@ -9,11 +9,12 @@ import { batch, createEffect, createMemo, createRoot, createSignal, For, on, onC
 import { render } from "solid-js/web";
 import { CaseSensitive, ChevronRight, File, Folder, Regex, Search, WholeWord } from "lucide-solid";
 import type { ProjectSearchResult, SearchHit } from "@shared/protocol";
-import { app, editorReaches, handleFor, homeOn, rpc, rpcFor } from "../state/app";
+import { app, editorReaches, homeOn, rpc, rpcFor } from "../state/app";
+import { handleFor } from "../state/handles";
 import { openOutside, openPanelFile, projectKey } from "../state/file-panel";
 import { settingsTab } from "../state/ui";
 import { actionOf } from "../state/keybindings";
-import { basename } from "../lib/format";
+import { basename } from "@words/format";
 import { dirOf, nameOf } from "../lib/inspector";
 import { addToChat, altKey, withLine } from "../lib/file-view";
 import { isMod, mod } from "../lib/platform";

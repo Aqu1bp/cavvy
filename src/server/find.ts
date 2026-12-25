@@ -1,11 +1,11 @@
 // Find in a conversation, for the turns a window hasn't been sent: a long session's window has its last turns, and
 // Find loaded all the rest into it to count them (98 MB of a 100,000-item session). Here they're counted where they
-// are, by the window's own code (gui/src/lib/find-text.ts: the text each part shows, as the page shows it), so the
+// are, by the window's own code (src/words/find-text.ts: the text each part shows, as the page shows it), so the
 // count is the one the window would make, and only the matches go to it.
 
-import { foldedParts, matchesIn, MAX_MATCHES, setEntityDecoder } from "../../gui/src/lib/find-text";
+import { foldedParts, matchesIn, MAX_MATCHES, setEntityDecoder } from "../words/find-text";
 import { nextSlice } from "../util/slices";
-import { decodeHTML } from "../../gui/src/lib/entity-decoder";
+import { decodeHTML } from "../words/entity-decoder";
 import type { SessionFindMatch, Turn } from "./protocol";
 
 export { MAX_MATCHES };

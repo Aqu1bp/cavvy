@@ -12,7 +12,8 @@ import { stopLiveCodex, fakeLog } from "./helpers/fake-env";
 const { cleanup } = isolate();
 const registry = await import("../src/providers/registry");
 const { clientFor, forgetClient } = await import("../src/providers/models");
-const { Agent, readOnlyBackendMode } = await import("../src/agent/agent");
+const { Agent } = await import("../src/agent/agent");
+const { readOnlyBackendMode } = await import("../src/agent/backend-events");
 const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
@@ -26,8 +27,8 @@ const { redact } = await import("../src/util/redact");
 const { DELEGATE_TOOL, DELEGATION_LIMITS, Delegations, MCP_SERVER_NAME, delegationAvailable, nativeModel, orchestratorTools } = await import("../src/agent/delegation");
 const { App } = await import("../src/ui/app");
 const { runCommand } = await import("../src/commands/index");
-const { stripAnsi } = await import("../src/ui/ansi");
-const { attachTiming } = await import("../src/backends/claude-code");
+const { stripAnsi } = await import("../src/util/ansi-text");
+const { attachTiming } = await import("../src/backends/claude-protocol");
 const { SecretStore } = await import("../src/agent/secrets");
 const { askedText } = await import("../src/agent/asked");
 
@@ -128,7 +129,7 @@ beforeEach(() => {
     rmSync(LOG + ".tiers.json", { force: true });
     rmSync(LOG + ".usage.json", { force: true });
     process.env.FAKE_LOG = LOG;
-    for (const k of ["FAKE_PROJECT_MCP", "FAKE_PROJECT_PLUGINS", "FAKE_NO_CONFIG_LAYERS", "FAKE_FINAL_TEXT", "FAKE_SUBAGENT_V2", "FAKE_PHASES", "FAKE_ELICIT", "FAKE_ELICIT_FIELDS", "FAKE_CHILD_EARLY", "FAKE_SCENARIO", "FAKE_CODEX_SCENARIO", "FAKE_MCP_CALLS", "FAKE_MCP_REFUSE", "FAKE_DECLINE", "FAKE_COMMAND", "FAKE_COMMAND_SCRIPT", "FAKE_COMMAND_RAW", "FAKE_COMMAND_CWD", "FAKE_REJECT_CONFIG", "FAKE_USER_MCP", "FAKE_NO_CONFIG_READ", "FAKE_LOG_ENV", "FAKE_REVIEW_DENY", "FAKE_REVIEW_ASK"]) delete process.env[k];
+    for (const k of ["FAKE_PROJECT_MCP", "FAKE_PROJECT_PLUGINS", "FAKE_NO_CONFIG_LAYERS", "FAKE_CODEX_SILENT", "FAKE_FINAL_TEXT", "FAKE_SUBAGENT_V2", "FAKE_PHASES", "FAKE_ELICIT", "FAKE_ELICIT_FIELDS", "FAKE_CHILD_EARLY", "FAKE_SCENARIO", "FAKE_CODEX_SCENARIO", "FAKE_CODEX_SCENARIOS", "FAKE_MCP_CALLS", "FAKE_MCP_REFUSE", "FAKE_DECLINE", "FAKE_COMMAND", "FAKE_COMMAND_SCRIPT", "FAKE_COMMAND_RAW", "FAKE_COMMAND_CWD", "FAKE_REJECT_CONFIG", "FAKE_USER_MCP", "FAKE_NO_CONFIG_READ", "FAKE_LOG_ENV", "FAKE_REVIEW_DENY", "FAKE_REVIEW_ASK"]) delete process.env[k];
     registry.saveAgentConfig("claude-code", { path: claudeBin });
     registry.saveAgentConfig("codex", { path: codexBin });
     forgetClient("claude-code");
@@ -982,7 +983,7 @@ describe("Claude Code as the main agent", () => {
         const { agent, run, g } = await leftReview();
         calls([{ tool: "task_status", args: { task_id: "task-1", wait_seconds: 1 } }]);
         const running = run("anything yet?");
-        await until(() => (agent as any).tasks().waits.size === 1);
+        await until(() => (agent as any).subagents.tasks().waits.size === 1);
         agent.queueChanged();
         expect(await running).toBe("done");
         expect(mcpResults().at(-1).text).toContain("is still running");
@@ -1006,7 +1007,7 @@ describe("Claude Code as the main agent", () => {
             },
         };
         const { agent, run, wakes } = await makeAgent({ provider: "claude-code", client: client as any, wakes: true }).then((a) => ({ ...a, wakes: a.agent.state.wakes! }));
-        const tasks = (agent as any).tasks() as InstanceType<typeof Delegations>;
+        const tasks = (agent as any).subagents.tasks() as InstanceType<typeof Delegations>;
         wakes.push({ source: "monitor", label: "log", text: "line one" });
         const first = run("start");
         await until(() => drained.length === 1);
@@ -1035,8 +1036,8 @@ describe("Claude Code as the main agent", () => {
         const answers: string[] = [];
         const { agent, run } = await makeAgent({ provider: "gemini", client: childClient, wakes: true });
         const g = gate();
-        (agent as any).runChild = async () => (await g.wait(), { status: "done", report: "Looks fine.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
-        (agent as any).tasks().start({ description: "Review", prompt: "Review", agent: "explore", model: "gemini:gemini-test", writes: false });
+        (agent as any).subagents.runChild = async () => (await g.wait(), { status: "done", report: "Looks fine.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
+        (agent as any).subagents.tasks().start({ description: "Review", prompt: "Review", agent: "explore", model: "gemini:gemini-test", writes: false });
         script = (req, n) => {
             const last = JSON.stringify(req.messages.at(-1));
             if (n > 1) answers.push(last);
@@ -1064,8 +1065,8 @@ describe("Claude Code as the main agent", () => {
 
     test("a report a Cavvy model asked for is kept until its answer is stored", async () => {
         const { agent, session } = await makeAgent({ provider: "gemini", client: childClient, wakes: true });
-        const tasks = (agent as any).tasks() as InstanceType<typeof Delegations>;
-        (agent as any).runChild = async () => ({ status: "done", report: "Looks fine.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
+        const tasks = (agent as any).subagents.tasks() as InstanceType<typeof Delegations>;
+        (agent as any).subagents.runChild = async () => ({ status: "done", report: "Looks fine.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
         const t = tasks.start({ description: "Review", prompt: "Review", agent: "explore", model: "gemini:gemini-test", writes: false }) as import("../src/agent/delegation").DelegatedTask;
         await t.settled;
         tasks.deliver(t);
@@ -1099,7 +1100,7 @@ describe("Claude Code as the main agent", () => {
     test("a task the user stopped as it finished (its worktree being cleaned up) wakes nothing", async () => {
         const { run, agent, wakes } = await leftReview();
         let finish!: () => void;
-        (agent as any).runChild = async () => (await new Promise<void>((r) => (finish = r)), { status: "done", report: "Did it.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
+        (agent as any).subagents.runChild = async () => (await new Promise<void>((r) => (finish = r)), { status: "done", report: "Did it.", model: "gemini:gemini-test", tokens: 1, durationMs: 1 });
         agent.stopDelegated("task-1");
         calls([{ tool: "delegate", args: { task: "Fix it", description: "Fix", model: "gemini:gemini-test", wait: false } }]);
         expect(await run("fix it")).toBe("done");
@@ -1287,7 +1288,7 @@ describe("Claude Code as the main agent", () => {
 
     test("a delegate request goes with the call it came from: by id when the backend sends one, by its arguments otherwise", async () => {
         const { agent } = await makeAgent({ provider: "claude-code" });
-        const a = agent as any;
+        const a = (agent as any).backend.stream;
         const input = { task: "t", description: "d", model: "gemini:gemini-test" };
         const open = (id: string) => a.delegateCalls.push({ id, input, claimed: false });
         open("c1");
@@ -1355,6 +1356,17 @@ describe("Claude Code as the main agent", () => {
         expect(mcpResults()[0].text).not.toContain("Running it.");
     });
 
+    test("delegate distinguishes a CLI action note from a missing answer", async () => {
+        process.env.FAKE_SCENARIO = "mcp";
+        process.env.FAKE_CODEX_SCENARIO = "cmd";
+        process.env.FAKE_CODEX_SILENT = "1";
+        process.env.FAKE_FINAL_TEXT = "";
+        calls([{ tool: "delegate", args: { task: "Touch x", description: "Touch", model: "codex:gpt-test" } }]);
+        const { run } = await makeAgent({ provider: "claude-code" });
+        expect(await run("go")).toBe("done");
+        expect(mcpResults()[0].text).toEndWith("(The sub-agent finished without a report.)\n\n[Codex used: Bash(touch x)]");
+    });
+
     test("the Codex thread a delegated agent ran on is recorded in the session it ran for, not taken for one of the user's", async () => {
         process.env.FAKE_SCENARIO = "mcp";
         process.env.FAKE_CODEX_SCENARIO = "cmd";
@@ -1362,7 +1374,7 @@ describe("Claude Code as the main agent", () => {
         const { run, session } = await makeAgent({ provider: "claude-code", persist: true });
         try {
             expect(await run("go")).toBe("done");
-            const { cliLinks } = await import("../src/agent/session");
+            const { cliLinks } = await import("../src/agent/session-list");
             const links = cliLinks(session.path);
             expect(links.filter((l) => l.kind === "subagent")).toEqual([{ provider: "codex", id: "thr-new", kind: "subagent" }]);
             // The parent's own Claude Code session is its backend, as before.
@@ -1920,7 +1932,7 @@ describe("Monitor for Codex (it has none of its own)", () => {
         const { agent } = await makeAgent({ provider: "codex", wakes: true, settings: { hooks: { PreToolUse: [{ matcher: "Bash", command: "sleep 1" }] } } });
         const ac = new AbortController();
         setTimeout(() => ac.abort(), 200);
-        const r = await (agent as any).runServed(MonitorTool, { command: "tail -f /dev/null", description: "quiet" }, ac.signal);
+        const r = await (agent as any).served.runServed(MonitorTool, { command: "tail -f /dev/null", description: "quiet" }, ac.signal);
         expect(r.isError).toBe(true);
         await Bun.sleep(300);
         expect(monitors(agent)).toHaveLength(0);
@@ -1931,7 +1943,7 @@ describe("Monitor for Codex (it has none of its own)", () => {
         let prompt: PermissionRequest | undefined;
         const { agent } = await makeAgent({ provider: "codex", wakes: true, ask: (req) => ((prompt = req), new Promise(() => {})) });
         const ac = new AbortController();
-        const r = (agent as any).runServed(MonitorTool, { command: "touch started; tail -f /dev/null", description: "quiet" }, ac.signal);
+        const r = (agent as any).served.runServed(MonitorTool, { command: "touch started; tail -f /dev/null", description: "quiet" }, ac.signal);
         await until(() => prompt !== undefined);
         ac.abort();
         expect(prompt!.signal?.aborted).toBe(true);
@@ -1972,7 +1984,7 @@ describe("Monitor for Codex (it has none of its own)", () => {
 
     test("a stop from a hook on Codex's call ends Codex's turn, as on its own calls", async () => {
         const say = (o: unknown) => `echo '${JSON.stringify(o)}'`;
-        const cases: [Record<string, unknown>, string][] = [
+        const cases: [Record<string, unknown>, "denied" | "blocked"][] = [
             [{ PermissionRequest: [{ matcher: "Monitor", command: say({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "not now", interrupt: true } } }) }] }, "denied"],
             [{ PreToolUse: [{ matcher: "Monitor", command: say({ continue: false, stopReason: "budget spent" }) }] }, "blocked"],
             [{ PostToolUse: [{ matcher: "Monitor", command: say({ continue: false, stopReason: "budget spent" }) }] }, "blocked"],
@@ -2064,10 +2076,10 @@ describe("a served tool's images", () => {
 
     test("go to the CLI with the result, fitted like a model's tool images", async () => {
         const { agent } = await makeAgent({ provider: "codex" });
-        const ok = await (agent as any).runServed(shot([{ type: "image", mediaType: "image/png", data: png }]), {}, new AbortController().signal);
+        const ok = await (agent as any).served.runServed(shot([{ type: "image", mediaType: "image/png", data: png }]), {}, new AbortController().signal);
         expect(ok).toEqual({ text: "A page", isError: undefined, images: [{ type: "image", mediaType: "image/png", data: png }] });
         // One that can't be fitted is taken out, and the text says so.
-        const broken = await (agent as any).runServed(shot([{ type: "image", mediaType: "image/png", data: "bm90IGEgcGljdHVyZQ==" }]), {}, new AbortController().signal);
+        const broken = await (agent as any).served.runServed(shot([{ type: "image", mediaType: "image/png", data: "bm90IGEgcGljdHVyZQ==" }]), {}, new AbortController().signal);
         expect(broken.images).toBeUndefined();
         expect(broken.text).toContain("A page");
         expect(broken.text.length).toBeGreaterThan("A page".length);
@@ -2075,7 +2087,7 @@ describe("a served tool's images", () => {
 
     test("a result without images stays text", async () => {
         const { agent } = await makeAgent({ provider: "codex" });
-        const r = await (agent as any).runServed(shot([]), {}, new AbortController().signal);
+        const r = await (agent as any).served.runServed(shot([]), {}, new AbortController().signal);
         expect(r).toEqual({ text: "A page", isError: undefined });
     });
 });
@@ -2267,7 +2279,7 @@ describe("Browser tools for Codex and Claude Code", () => {
         const { run, agent } = await codex();
         await run("open it");
         await agent.state.browser!.input({ kind: "key", type: "down", key: "a", code: "KeyA" });
-        const r = await (agent as any).runServed((await import("../src/tools/browser-tools")).BrowserActTool, { action: "scroll", deltaY: 100 }, new AbortController().signal);
+        const r = await (agent as any).served.runServed((await import("../src/tools/browser-tools")).BrowserActTool, { action: "scroll", deltaY: 100 }, new AbortController().signal);
         expect(r.isError).toBeFalsy();
         expect(r.text).toContain("The user has used this tab");
     });
@@ -2336,6 +2348,17 @@ describe("cavvy models", () => {
         expect(agent.delegatedTasks.map((t) => t.status)).toEqual(["cancelled"]);
         expect(notices(events)).toContain("info: Stopped 1 delegated task.");
         expect(notices(events).join("\n")).not.toContain("keeps running");
+    });
+
+    test("Task distinguishes a CLI action note from a missing answer", async () => {
+        process.env.FAKE_CODEX_SCENARIO = "cmd";
+        process.env.FAKE_CODEX_SILENT = "1";
+        process.env.FAKE_FINAL_TEXT = "  ";
+        script = (_, n) => n === 1 ? use("t1", "Task", { description: "Touch", prompt: "Touch x", model: "codex:gpt-test" }) : say("ok");
+        const { run, events } = await makeAgent({ provider: "gemini", client: childClient });
+        expect(await run("go")).toBe("done");
+        const task = events.find((e) => e.type === "tool_end" && e.call.id === "t1");
+        expect(task).toMatchObject({ result: { content: "(The sub-agent finished without a report.)\n\n[Codex used: Bash(touch x)]" } });
     });
 
     test("Task runs a sub-agent on the model asked for, and ListModels shows what can run", async () => {
@@ -2424,6 +2447,33 @@ describe("cavvy models", () => {
         expect(turns[0].params.serviceTier).toBe("priority");
         // Standard now: the thread comes off the fast tier.
         expect(turns[1].params.serviceTier).toBeNull();
+    });
+
+    test("a CLI sub-agent asked to go on by a SubagentStop hook, with nothing more to say, still reports its answer", async () => {
+        const flag = join(cwd, "stopped-once");
+        process.env.FAKE_CODEX_SCENARIOS = "cmd,nothing";
+        process.env.FAKE_FINAL_TEXT = "All 12 tests pass.";
+        const settings = { hooks: { SubagentStop: [{ command: `[ -f '${flag}' ] || { touch '${flag}'; echo "keep going" >&2; exit 2; }` }] } };
+        script = (_, n) => n === 1 ? use("t1", "Task", { description: "Tests", prompt: "Run them", model: "codex:gpt-test" }) : say("ok");
+        const { run, events } = await makeAgent({ provider: "gemini", client: childClient, settings });
+        expect(await run("go")).toBe("done");
+        expect(received().filter((m) => m.method === "turn/start").length).toBe(2);
+        const task = events.find((e) => e.type === "tool_end" && e.call.id === "t1") as { result: { content: string } };
+        expect(task.result.content).toStartWith("All 12 tests pass.");
+        expect(task.result.content).not.toContain("without a report");
+    });
+
+    test("one that did more work without a word reports that, not an answer from before it", async () => {
+        const flag = join(cwd, "stopped-once");
+        process.env.FAKE_CODEX_SCENARIOS = "words,cmd";
+        process.env.FAKE_CODEX_SILENT = "1";
+        process.env.FAKE_FINAL_TEXT = "";
+        const settings = { hooks: { SubagentStop: [{ command: `[ -f '${flag}' ] || { touch '${flag}'; echo "make it" >&2; exit 2; }` }] } };
+        script = (_, n) => n === 1 ? use("t1", "Task", { description: "Tests", prompt: "Look", model: "codex:gpt-test" }) : say("ok");
+        const { run, events } = await makeAgent({ provider: "gemini", client: childClient, settings });
+        expect(await run("go")).toBe("done");
+        const task = events.find((e) => e.type === "tool_end" && e.call.id === "t1") as { result: { content: string } };
+        expect(task.result.content).toBe("(The sub-agent finished without a report.)\n\n[Codex used: Bash(touch x)]");
     });
 
     test("a session showing standard (its model has no fast mode) doesn't run sub-agents fast", async () => {
@@ -2527,8 +2577,8 @@ describe("the app", () => {
     test("in the terminal, esc on a goal waiting for a task holds back the task's report", async () => {
         const { app } = tuiApp();
         let paused = 0;
-        (app as any).goal = { pending: () => paused === 0, pause: () => void paused++ };
-        (app as any).escapeKey();
+        (app as any).goals.goal = { pending: () => paused === 0, pause: () => void paused++ };
+        (app as any).keyboard.escapeKey();
         expect([paused, app.toolState.wakes!.isPaused]).toEqual([1, true]);
     });
 
@@ -2539,7 +2589,7 @@ describe("the app", () => {
         const set = spyOn(keepAwake, "set").mockImplementation((_who, on) => void held.push(on));
         try {
             const task = { id: "task-1", description: "Review", model: "gemini:gemini-test", status: "running", startedAt: Date.now() };
-            (app as any).agent = { delegatedTasks: [task] };
+            (app as any).agent = { context: {}, delegatedTasks: [task] };
             await app.runTask("Running", async () => {
                 task.status = "done";
                 (app as any).persistBackground();
@@ -2566,7 +2616,7 @@ describe("the app", () => {
         const { agent } = await makeAgent({ provider: "fake-cli", client: backend });
         app.agent = agent;
         (app as any).switching = true;
-        app.adoptWake({ provider: "fake-cli", ref: "turn-3", label: "Background task finished: Map auth" });
+        app.wakeTurns.adopt({ provider: "fake-cli", ref: "turn-3", label: "Background task finished: Map auth" });
         await Bun.sleep(200);
         expect(turns).toEqual([]);
         (app as any).switching = false;
@@ -2623,19 +2673,19 @@ describe("the app", () => {
         // Observe the visible dialog, not its construction: all interactive
         // prompts now share a queue, including questions and masked inputs.
         (app as any).renderLive = () => {
-            const current = (app as any).dialogs.at(-1);
+            const current = (app as any).requests.dialogs.at(-1);
             if (!current || seen.has(current)) return;
             seen.add(current);
             shown.push(current.render(100, 30).join("\n").match(/Bash\(\w+\)/)?.[0] ?? "unknown");
         };
-        const dialog = (app as any).permissionDialog.bind(app);
+        const dialog = (app as any).requests.permissionDialog.bind((app as any).requests);
         const ask = (title: string, signal?: AbortSignal): Promise<PermissionResponse> =>
-            (app as any).askPermission({ tool: { name: "Bash", category: "execute" }, input: { command: "ls", description: title }, title, decision: { behavior: "ask" }, agentLabel: "Watch (gemini:gemini-test)", signal });
+            (app as any).requests.askPermission({ tool: { name: "Bash", category: "execute" }, input: { command: "ls", description: title }, title, decision: { behavior: "ask" }, agentLabel: "Watch (gemini:gemini-test)", signal });
         const stopped = new AbortController();
         const first = ask("Bash(one)", stopped.signal);
         const second = ask("Bash(two)", stopped.signal);
         const another = ask("Bash(three)");
-        await until(() => (app as any).dialogs.length === 1);
+        await until(() => (app as any).requests.dialogs.length === 1);
         expect(shown).toEqual(["Bash(one)"]);
         stopped.abort();
         expect(await first).toEqual({ allow: false });
@@ -2643,15 +2693,15 @@ describe("the app", () => {
         // The next one in line is another agent's: it's shown.
         await until(() => shown.includes("Bash(three)"));
         expect(shown).toEqual(["Bash(one)", "Bash(three)"]);
-        (app as any).dialogs.at(-1).cancel();
+        (app as any).requests.dialogs.at(-1).cancel();
         expect(await another).toEqual({ allow: false });
         // Stopped while its prompt is being put together: it isn't shown.
-        await until(() => (app as any).dialogs.length === 0);
+        await until(() => (app as any).requests.dialogs.length === 0);
         const late = new AbortController();
         const pending = dialog({ tool: { name: "Bash", category: "execute" }, input: { command: "ls" }, title: "Bash(four)", decision: { behavior: "ask" }, signal: late.signal });
         late.abort();
         expect(await pending).toEqual({ allow: false });
-        expect((app as any).dialogs).toEqual([]);
+        expect((app as any).requests.dialogs).toEqual([]);
     });
 });
 
@@ -2892,7 +2942,7 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
             const t = await agentWith("claude-code", "bypassPermissions");
             await t.run("go");
             const req = { toolName: "mcp__cavvy__run_with_secrets", input: { command: curl, secrets: ["API_X_TOKEN"] } };
-            const answer = (more = {}) => (t.agent as any).backendPermission({ ...req, ...more }, new AbortController().signal);
+            const answer = (more = {}) => (t.agent as any).asks.backendPermission({ ...req, ...more }, new AbortController().signal);
             expect(await answer()).toEqual({ allow: true });
             expect(t.asked).toHaveLength(0);
             expect(await answer({ ownBypassAsk: true })).toMatchObject({ allow: false });
@@ -2915,7 +2965,7 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
             const secrets = new SecretStore();
             secrets.set("API_X_TOKEN", VALUE);
             const t = await makeAgent({ provider: "claude-code", secrets, ui: { requestSecret: async () => undefined }, settings: { permissions: { ask: ["mcp__cavvy__run_with_secrets"], allow: ["Bash"] } }, ask: () => ({ allow: false }) });
-            const r = await (t.agent as any).runWithSecrets({ command, names: ["API_X_TOKEN"], cli: "claude-code" }, new AbortController().signal);
+            const r = await (t.agent as any).served.runWithSecrets({ command, names: ["API_X_TOKEN"], cli: "claude-code" }, new AbortController().signal);
             expect(r.isError).toBe(true);
             expect(t.asked).toHaveLength(1);
             expect(t.asked[0]).toMatchObject({ tool: { name: "Bash" }, input: { command }, secrets: ["API_X_TOKEN"] });
@@ -2926,7 +2976,7 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
                 const secrets = new SecretStore();
                 secrets.set("API_X_TOKEN", VALUE);
                 const t = await makeAgent({ provider: "claude-code", secrets, ui: { requestSecret: async () => undefined }, settings, ask: () => (t.switchMode("plan"), { allow: true }) });
-                const r = await (t.agent as any).runWithSecrets({ command: curl, names: ["API_X_TOKEN"], cli }, new AbortController().signal);
+                const r = await (t.agent as any).served.runWithSecrets({ command: curl, names: ["API_X_TOKEN"], cli }, new AbortController().signal);
                 expect(t.asked).toHaveLength(1);
                 expect(r).toMatchObject({ isError: true, text: expect.stringContaining("Plan mode is active") });
                 expect(existsSync(join(cwd, "used.txt"))).toBe(false);
@@ -2936,7 +2986,7 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
         test("a sub-agent's call of the user's own server by that name is checked as any MCP tool's", async () => {
             const name = "mcp__cavvy__run_with_secrets";
             const t = await makeAgent({ provider: "codex", settings: { permissions: { deny: [name] } } });
-            const a = await (t.agent as any).backendPermission({ toolName: name, input: { anything: 1 } }, new AbortController().signal);
+            const a = await (t.agent as any).asks.backendPermission({ toolName: name, input: { anything: 1 } }, new AbortController().signal);
             expect(a).toMatchObject({ allow: false, message: expect.stringContaining(name) });
         });
 
@@ -2944,7 +2994,7 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
         for (const [mode, asked] of [["default", 1], ["acceptEdits", 1], ["auto", 0], ["bypassPermissions", 0]] as const) {
             test(`another CLI's call in ${mode}: ${asked ? "one card" : "it runs unasked"}`, async () => {
                 const t = await agentWith("claude-code", mode);
-                const r = await (t.agent as any).runWithSecrets({ command: curl, names: ["API_X_TOKEN"], cli: "grok" }, new AbortController().signal);
+                const r = await (t.agent as any).served.runWithSecrets({ command: curl, names: ["API_X_TOKEN"], cli: "grok" }, new AbortController().signal);
                 expect(t.asked).toHaveLength(asked);
                 expect(r.isError).toBe(Boolean(asked));
                 expect(existsSync(join(cwd, "used.txt"))).toBe(!asked);
@@ -3036,12 +3086,12 @@ describe("the terminal's background list across sessions and turns: #282 review 
         const notes: string[] = [];
         app.notice = (m: string, level = "info") => void notes.push(`${level}: ${m}`);
         (app as any).makeAgent = () => {};
-        (app as any).replayTranscript = () => {};
+        (app as any).transcript.replayTranscript = () => {};
         (app as any).sessionSwitched = () => {};
         return { app, notes };
     }
     const shell = (id: string, command: string) => ({ id, command, startedAt: Date.now() - 1000, output: "", readOffset: 0, exitCode: null as number | null, kill: async () => "stopped" as const });
-    const stopTimer = (app: App) => (app as any).backgroundTimer && clearInterval((app as any).backgroundTimer);
+    const stopTimer = (app: InstanceType<typeof App>) => (app as any).backgroundTimer && clearInterval((app as any).backgroundTimer);
 
     test("a shell left running by /new that then finishes isn't 'stopped when Cavvy quit' when its session is reopened (A3)", async () => {
         const { SessionBackground } = await import("../src/agent/background");
@@ -3134,7 +3184,7 @@ describe("the terminal's background list across sessions and turns: #282 review 
             app.toolState.shells.set(sh.id, sh);
             // Its Bash call ends (the shell runs on); the turn goes on.
             const call = { type: "tool_call", id: "b1", name: "Bash", input: { command: "npm run build", run_in_background: true } };
-            (app as any).onAgentEvent({ type: "tool_end", call, result: { content: "Started bash_1" }, durationMs: 5 });
+            (app as any).transcript.onAgentEvent({ type: "tool_end", call, result: { content: "Started bash_1" }, durationMs: 5 });
             expect(logged.get("bash_1")?.status).toBe("running");
             sh.exitCode = 0;
             await until(() => logged.get("bash_1")?.status === "done", 2000);
@@ -3152,7 +3202,7 @@ describe("the background list across sessions, and the delegate tool's own tasks
         (app as any).screen = { print: () => ({}), replace() {}, redraw() {}, setLive() {}, settle() {}, flushNow() {}, stop() {}, clearScreen() {}, focus: true, columns: 100, rows: 30 };
         app.notice = () => {};
         (app as any).makeAgent = () => {};
-        (app as any).replayTranscript = () => {};
+        (app as any).transcript.replayTranscript = () => {};
         (app as any).sessionSwitched = () => {};
         return app;
     }
@@ -3166,7 +3216,7 @@ describe("the background list across sessions, and the delegate tool's own tasks
             app.session.push({ role: "user", content: [{ type: "text", text: "review it in the background" }], meta: { kind: "prompt" } });
             const task = { id: "task-1", description: "Review a.ts", model: "gemini:gemini-test", status: "running", startedAt: Date.now() - 1000, controller: new AbortController() };
             // An Agent (model and client set): makeAgent replaces it, and its delegated tasks stop with it.
-            (app as any).agent = { delegatedTasks: [task], backgroundTasks: () => [] };
+            (app as any).agent = { context: {}, delegatedTasks: [task], backgroundTasks: () => [] };
             (app as any).model = GEMINI;
             (app as any).client = {};
             (app as any).bindBackground();
@@ -3209,6 +3259,7 @@ describe("the background list across sessions, and the delegate tool's own tasks
         app.session = Session.create(cwd, { persist: false });
         app.toolState.background = undefined;
         (app as any).agent = {
+            context: {},
             delegatedTasks: [],
             backgroundTasks: () => [{ id: "bash_9", provider: "cavvy", kind: "shell", label: "npm test", startedAt: 1, status: "running", stoppable: true }],
             stopBackground: async () => ({ bash_9: "ended" }),

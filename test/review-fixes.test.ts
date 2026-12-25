@@ -12,7 +12,9 @@ import { basename, dirname, join } from "path";
 import { isolate, tempDir, FAKE } from "./helpers/isolate";
 
 const { home: CAVVY_HOME, cleanup } = isolate();
-const { isReadOnlyCommand, configTarget, analyzeCommand } = await import("../src/permissions/bash-safety");
+const { configTarget } = await import("../src/permissions/bash-safety");
+const { isReadOnlyCommand } = await import("../src/permissions/read-only");
+const { analyzeCommand } = await import("../src/permissions/shell-scan");
 const { bashRuleMatches, mcpToolMatches } = await import("../src/permissions/rules");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const await_import_search = await import("../src/tools/search-tools");
@@ -20,7 +22,8 @@ const { filterRgOutput, searchFilter } = await_import_search;
 const { loadMemory, formatMemory, openedPath, readHooks, committedExternalImports, MAX_FILES, MAX_TOTAL_BYTES } = await import("../src/agent/memory");
 const { trustForSession, trustUntilExit, projectConfigSummary } = await import("../src/config/trust");
 const { CASE_INSENSITIVE_FS } = await import("../src/util/files");
-const { Session, redactMessage, redactedJson } = await import("../src/agent/session");
+const { Session, redactedJson } = await import("../src/agent/session");
+const { redactMessage } = await import("../src/agent/session-lines");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { runHooks } = await import("../src/agent/hooks");
 const { validateKey } = await import("../src/auth/detect");
@@ -739,7 +742,7 @@ describe("validateKey doesn't echo the key", () => {
         const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(`bad request for key ${key}`, { status: 400 }) });
         try {
             const p = { id: "custom-y", name: "Y", kind: "openai", baseUrl: `http://127.0.0.1:${server.port}/v1`, envKeys: [], requiresKey: true, custom: true } as any;
-            const r = await validateKey(p, key);
+            const r = await validateKey(p, key) as Extract<Awaited<ReturnType<typeof validateKey>>, { ok: false }>;
             expect(r.ok).toBe(false);
             expect(r.reason).toContain("bad request");
             expect(r.reason).not.toContain(key);
@@ -920,7 +923,7 @@ describe("validateKey and escaped keys", () => {
         const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(JSON.stringify({ error: { key } }), { status: 400 }) });
         try {
             const p = { id: "custom-z", name: "Z", kind: "openai", baseUrl: `http://127.0.0.1:${server.port}/v1`, envKeys: [], requiresKey: true, custom: true } as any;
-            const r = await validateKey(p, key);
+            const r = await validateKey(p, key) as Extract<Awaited<ReturnType<typeof validateKey>>, { ok: false }>;
             expect(r.reason).not.toContain(key);
             expect(r.reason).not.toContain(JSON.stringify(key).slice(1, -1));
         } finally {

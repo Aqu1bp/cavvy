@@ -5,8 +5,9 @@ import { createMemo, createSignal, For, on, createEffect, onCleanup, onMount, Sh
 import { Smartphone } from "lucide-solid";
 import "../styles/phone.css";
 import type { PhoneInfo, PhonesState } from "@shared/protocol";
-import { app, reportError, rpc, toast } from "../state/app";
-import { ago } from "../lib/format";
+import { app, rpc } from "../state/app";
+import { reportError, toast } from "../state/toasts";
+import { ago } from "@words/format";
 import { qrPath } from "../lib/qr";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 

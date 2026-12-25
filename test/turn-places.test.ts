@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { closeSync, constants, mkdirSync, openSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { readFile } from "fs/promises";
 import { dirname, join } from "path";
 import { isolate } from "./helpers/isolate";
@@ -219,7 +219,7 @@ test("in a worktree, a later turn's switch takes a commit of the session's out o
     const switched = [[], "Excludes changes from a branch switch."], nothing = [[], undefined];
     // Turn 1 commits a new file on the branch (or does `first`). Then each turn after it (`then`), the session's view at
     // the end (`session`: what turn 1 wrote, marked where a move took it out of the folder), and each of those turns' cards.
-    const cases: { name: string; first?: (at: string) => void; then: ((at: string, branch: string) => void)[]; session: unknown[]; cards: unknown[] }[] = [
+    const cases: { name: string; first?: (at: string) => void; then: ((at: string, branch: string) => void)[]; session: (string | number)[][]; cards: (string | number[][] | undefined)[][] }[] = [
         { name: "switched away", then: [away], session: [["new.txt", 3, 0, "gone"]], cards: [switched] },
         { name: "switched away, and another file edited", then: [(at) => { away(at); write(at, "a.txt", "one\ntwo\nthree\n"); }], session: [["a.txt", 1, 0], ["new.txt", 3, 0, "gone"]], cards: [[[[1, 1, 0]], "Excludes changes from a branch switch."]] },
         { name: "detached at the commit it began on", then: [(at) => git(at, ["checkout", "-q", "--detach", "orig"])], session: [["new.txt", 3, 0, "gone"]], cards: [switched] },
@@ -290,7 +290,7 @@ test("in a worktree, a later turn's switch takes a commit of the session's out o
         expect(kept.map((p) => [p.files, p.paths, p.setAside, p.notes, Object.keys(p.moved ?? {})])).toEqual([[0, [], undefined, undefined, ["new.txt"]]]);
         expect(await snapshots.workedIn()).toBeUndefined();
         expect((await snapshots.turnsIn((p) => p === wt("home"))).map((t) => t.id)).toEqual([1]);
-        const { GitHandles } = await import("../src/server/git-handles");
+        const { GitHandles } = await import("../src/git/handles");
         const sent = new GitHandles().shown(applyVisiblePlaces(await snapshots.changes({ scope: "turn", turnId: 3 })), cwd);
         expect([sent.places?.map((p) => [p.files, Object.keys(p).filter((k) => ["moved", "frozen", "paths"].includes(k))]), sent.setAside, sent.notes ?? []]).toEqual([[[0, []]], undefined, []]);
     }
@@ -453,14 +453,16 @@ test("a worktree inside the folder is found though Git has its path in other let
     mkdirSync(join(base, "repo", "inner-wt"), { recursive: true });
     mkdirSync(join(base, "Repo"), { recursive: true });
     // As a disk that doesn't tell the letters apart has it: another spelling of the same folder.
-    symlinkSync(join(base, "repo"), join(base, "REPO"));
+    const folds = existsSync(join(base, "REPO"));
+    if (!folds) symlinkSync(join(base, "repo"), join(base, "REPO"));
     const at = (path: string) => [...insideRoot([{ path, main: false }], join(base, "repo"))];
     expect(at(join(base, "repo", "inner-wt"))).toEqual(["inner-wt", "inner-wt/"]);
     expect(at(join(base, "REPO", "inner-wt"))).toEqual(["inner-wt", "inner-wt/"]);
+    expect(at(join(base, "REPO", "gone"))).toEqual([]);
+    if (folds) return;
     // Another folder whose name differs only in its letters (a disk that does tell them apart): not inside.
     mkdirSync(join(base, "Repo", "inner-wt"), { recursive: true });
     expect(at(join(base, "Repo", "inner-wt"))).toEqual([]);
-    expect(at(join(base, "REPO", "gone"))).toEqual([]);
 });
 
 test("only what the turn worked in: an untouched worktree isn't listed, one made during the turn is", async () => {
@@ -699,7 +701,7 @@ test("out of time, a worktree's token is unknown, and a listing git can't give i
 
 test("shown: a place's branch is redacted, and a file whose name hides a secret gets a handle for its worktree", async () => {
     const { registerSecret, unregisterSecret } = await import("../src/util/redact");
-    const { GitHandles } = await import("../src/server/git-handles");
+    const { GitHandles } = await import("../src/git/handles");
     const secret = "sk-test-places-0123456789abcdef";
     registerSecret(secret);
     try {

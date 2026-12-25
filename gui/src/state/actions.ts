@@ -9,14 +9,22 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, isPhone, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
+import { activate, forkSession } from "./navigation";
+import { agentReady, dropHandle, forkMakingOf, handleFor, importCliSession } from "./handles";
+import { app, awayMachine, awayUnopened, homeCwdAfter, homeHere, homeOn, machineFor, rpcFor, markSeen, requestTrust, rowOf, rpc, serversUi, setApp, unmadeWorktree } from "./app";
+import { createSession, homeAt, type HomeAt, homeShownMode, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, refreshProjects } from "./home";
+import { homeOnMachine, setHomeAwayMode, updateHomeSettings } from "./machines";
+import { revealBackground } from "./notifications";
+import { refreshProviders } from "./events";
+import { refreshSessions } from "./sessions";
+import { reportError, toast } from "./toasts";
 import type { ReviewScope } from "./changes";
 import type { OpenOptions } from "./file-panel";
-import { basename, plural } from "../lib/format";
+import { basename, plural } from "@words/format";
 import { keepSentImages } from "./images";
 import { prefs, setPrefs } from "./prefs";
 import { focusOutOfPanel, freeRail, railOpen, requestComposerFocus, setAgentFocus, setArchiveRequest, setContextCardOpen, setFolderPickerOpen, setAskSideChat, setInspectorPane, setMcpOpen, setModePickerOpen, setModelPickerOpen, setRailOpen, review, setReview, setRewindOpen, setSettingsTab, setPanelFull, shellLayout, splitActions } from "./ui";
-import { clientAction, slashName } from "../lib/commands";
+import { clientAction, slashName } from "@words/commands";
 import { forkAnchor } from "../lib/fork";
 import { backgroundOf, stopOutcome, stopTasks } from "../lib/background";
 export { forkAnchor } from "../lib/fork";
@@ -331,7 +339,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         // The toast stays, with its action, until the send succeeds.
         toast(said, "warn", { label: "Send as message", run: async () => {
             // A failure is shown once, in this toast, with its retry.
-            if (!(await send(text, attachments, { literal: true, to, throwErrors: true, accepted: opts.accepted }))) return false;
+            if (!(await send(text, attachments, { literal: true, to, throwErrors: true, accepted: opts.accepted, followUp: opts.followUp }))) return false;
             void carry(to.id!);
             if (created && stillHome()) setApp("activeId", to.id);
             left();

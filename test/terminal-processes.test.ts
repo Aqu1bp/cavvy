@@ -26,7 +26,7 @@ test.skipIf(!canEnumerate)("closing a terminal kills and reaps a foreground job 
     process.env.HOME = tempDir("terminal-process-home-");
     const shells = new Terminals();
     let output = ""; let pid = 0;
-    const owner = { send(event: { type: string; data?: string }) { if (event.type === "terminal.data") output += event.data; } };
+    const owner = { send(event: import("../src/server/protocol").ServerEvent) { if (event.type === "terminal.data") output += event.data; } };
     try {
         shells.open(owner, "job", iso.home, 80, 24);
         shells.write(owner, "job", `/bin/sh -c 'trap "" HUP; printf "__job__%s\\n" $$; while :; do :; done'\n`);

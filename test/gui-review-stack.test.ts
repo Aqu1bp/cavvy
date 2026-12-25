@@ -88,13 +88,13 @@ describe("the view menu", () => {
     test("a server that can't show This session (an older one, or no answer yet): today's menu, Uncommitted shown, no error", () => {
         // An older server's answer has no sessionShown: it says nothing, so there's nothing to say either way.
         const old = { repo: true, scope: "uncommitted" as const, files: [], added: 0, removed: 0, tracked: true, bases: [], more: 0, turns };
-        expect(sessionShownBy(old)).toBeUndefined();
+        expect(sessionShownBy(old as Parameters<typeof sessionShownBy>[0])).toBeUndefined();
         // Nor does a failed answer, or another worktree's.
         expect(sessionShownBy({ ...old, sessionShown: false, error: "Unknown changes scope" })).toBeUndefined();
         expect(sessionShownBy({ ...old, sessionShown: true, worktree: "/repo/wt" })).toBeUndefined();
         expect(sessionShownBy({ ...old, sessionShown: true })).toBe(true);
         expect(sessionShownBy({ ...old, sessionShown: false })).toBe(false);
-        const m = viewMenu({ place: { scope: "session" }, repo: true, turns, busy: false, session: sessionShownBy(old) });
+        const m = viewMenu({ place: { scope: "session" }, repo: true, turns, busy: false, session: sessionShownBy(old as Parameters<typeof sessionShownBy>[0]) });
         expect(rows(m)).toEqual([
             ["uncommitted", "Uncommitted", true, undefined],
             ["branch", "Branch", false, undefined],
@@ -198,7 +198,7 @@ describe("the stack", () => {
 describe("a file drawn in pieces", () => {
     const mk = (text: string) => ({ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [{ t: "add" as const, text, b: 1 }] });
     test("each piece is a diff of its own: its hunks out of the file's, in order, with its counts and its note", () => {
-        const file = { path: "a.txt", status: "modified" as const, added: 3, removed: 1, hunks: [mk("one"), mk("two"), mk("three")], pieces: [{ label: "Turn 1", hunks: 2, added: 2, removed: 0 }, { label: "Turn 3", hunks: 1, added: 1, removed: 1 }, { label: "Turn 4", hunks: 0, added: 0, removed: 0, note: "Binary file" }] };
+        const file: import("../src/server/protocol").GitFileDiff = { path: "a.txt", change: "modified", status: "modified" as const, added: 3, removed: 1, hunks: [mk("one"), mk("two"), mk("three")], pieces: [{ label: "Turn 1", hunks: 2, added: 2, removed: 0 }, { label: "Turn 3", hunks: 1, added: 1, removed: 1 }, { label: "Turn 4", hunks: 0, added: 0, removed: 0, note: "Binary file" }] };
         const pieces = pieceDiffs(file)!;
         expect(pieces.map((p) => [p.label, p.diff.hunks.map((h) => h.lines[0]!.text), p.diff.added, p.diff.removed, p.diff.note])).toEqual([["Turn 1", ["one", "two"], 2, 0, undefined], ["Turn 3", ["three"], 1, 1, undefined], ["Turn 4", [], 0, 0, "Binary file"]]);
         // Every hunk of the file's is in one piece, and the pieces' counts are the file's.

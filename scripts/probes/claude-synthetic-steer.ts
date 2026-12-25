@@ -1,5 +1,5 @@
 // Whether a result acknowledges a message sent mid-turn (user_message_uuids) when that message is marked isSynthetic, as
-// Cavvy sends a watch's events (src/backends/claude-code.ts forwardQueued), against a plain one, as it sends the user's.
+// Cavvy sends a watch's events (src/backends/claude-steering.ts forwardQueued), against a plain one, as it sends the user's.
 // Each turn runs two foreground commands; the message goes after the first one's tool result, as Cavvy steers.
 //   bun scripts/probes/claude-synthetic-steer.ts
 import { Log, sleep, fixture } from "./lib";

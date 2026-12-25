@@ -324,242 +324,318 @@ export function scanUsage(since = 0, opts?: { deferFiles?: boolean }) {
     pending = next.catch(() => undefined);
     return next;
 }
-async function scan(since: number, deferFiles = false) {
-    const start = Date.now();
-    // `paused`: stopped by this scan's time or bytes, so the next one goes on. `capped`: by the file count, so it won't.
-    // `note`: what's left out whatever the next scan does.
-    let bytes = 0, reserved = 0, truncated: string | undefined, note: string | undefined, paused = false, capped = false;
-    const lasting = (why: string) => { note ??= why; truncated ??= why; };
-    const spent = () => {
-        if (Date.now() - start > usageBounds.maxMs) { paused = true; return truncated ??= "Reading the sessions took too long; earlier ones are left out."; }
-        if (bytes >= usageBounds.maxBytes) { paused = true; return truncated ??= "There was too much to read; earlier sessions are left out."; }
-    };
-    const roots = [{ root: paths.projectsDir(), source: "api" as Source, account: "default" }, ...(["claude-code", "codex"] as const).flatMap(source => listAccounts(source).filter(a => !a.invalid).flatMap(a => (source === "codex" ? ["sessions", "archived_sessions"] : ["projects"]).map(sub => ({ root: join(a.folder, sub), source, account: a.id }))))];
-    const key = JSON.stringify(roots);
-    if (cacheKey !== key) { if (cache.size) cacheDirty = true; cache.clear(); cacheKey = key; }
-    const cacheFile = typeof paths.usageCache === "function" ? paths.usageCache() : undefined;
-    if (cacheFile && diskPath !== cacheFile) {
-        diskPath = cacheFile;
-        if (!cache.size && typeof loadUsageCache === "function") {
-            const loaded = await loadUsageCache(cacheFile, key, Math.max(0, usageBounds.maxFiles));
-            if (loaded) for (const [p, e] of loaded) cache.set(p, e);
+type OpenFile = Awaited<ReturnType<typeof open>>;
+type FileResult = { kind: "ok"; file: File; entry: Cached; full: boolean } | { kind: "drop"; file: string } | { kind: "err" };
+
+/** Parses newline-delimited transcript chunks into a cached file entry, tracking its resume guard. */
+class FileLineReader {
+    private parts: Buffer[] = [];
+    private partsLen = 0;
+    private streaming: UsageJson | undefined;
+    private skipping = false;
+    private tail: Buffer = Buffer.alloc(0);
+    private readonly guardBuf: Buffer = Buffer.allocUnsafe(64);
+    private guardLen = 0;
+
+    constructor(private readonly file: File, private readonly entry: Cached) {}
+
+    private handleParsed(projected: any) {
+        // A skipped CLI record can still date preceding legacy
+        // API usage in the same Cavvy transcript.
+        const dated = this.file.source === "api" && projected?.t === "usage" ? timestamp(projected.at) : 0;
+        if (dated) { for (const i of this.entry.state.undated) this.entry.records[i]!.at = dated; this.entry.state.undated = []; }
+        const r = parse(projected, this.file, this.entry.state, this.entry.records);
+        if (r) {
+            // Keep unknown usage visible, and resolve it even if context arrives on a later append.
+            if (this.file.source === "codex" && !this.entry.state.model) (this.entry.state.unmodeled ??= []).push(this.entry.records.length);
+            if (!r.approx) { for (const i of this.entry.state.undated) this.entry.records[i]!.at = r.at; this.entry.state.undated = []; }
+            else this.entry.state.undated.push(this.entry.records.length);
+            this.entry.records.push(r);
         }
     }
-    if (!discovery || discovery.key !== key || since !== discovery.since) {
-        if (discovery) await discovery.walker.return(undefined);
-        const budget: DiscoveryBudget = { deadline: start + usageBounds.maxMs / 2, found: 0 };
-        discovery = { key, since, budget, walker: discover(roots, budget), files: new Map(), missing: new Set(cache.keys()), done: false };
-    } else {
-        discovery.budget.deadline = start + usageBounds.maxMs / 2;
-        discovery.budget.found = discovery.files.size;
+
+    private parseFast(line: Buffer) {
+        if (!mightMatter(this.file.source, line)) return;
+        let projected: any;
+        try { projected = JSON.parse(line.toString("utf8")); } catch { return; }
+        this.handleParsed(projected);
     }
-    const fresh = new Set<string>();
-    let walked = 0, consumed = 0;
-    const acceptFile = (f: File) => {
+
+    private completeLine(seg: Buffer) {
+        if (this.skipping) {
+            this.skipping = false;
+        } else if (this.streaming) {
+            this.streaming.feed(seg);
+            this.handleParsed(this.streaming.finish());
+            this.streaming = undefined;
+        } else if (this.partsLen > 0) {
+            const total = this.partsLen + seg.length;
+            if (total <= FAST_LINE_MAX) {
+                this.parts.push(seg);
+                this.parseFast(Buffer.concat(this.parts, total));
+            } else {
+                const p = new UsageJson();
+                for (const prev of this.parts) p.feed(prev);
+                p.feed(seg);
+                this.handleParsed(p.finish());
+            }
+            this.parts = [];
+            this.partsLen = 0;
+        } else if (seg.length <= FAST_LINE_MAX) {
+            this.parseFast(seg);
+        } else if (mightMatter(this.file.source, seg)) {
+            const p = new UsageJson();
+            p.feed(seg);
+            this.handleParsed(p.finish());
+        }
+    }
+
+    /** Captures up to the last 64 bytes ending at the chunk's final newline for resume verification. */
+    private recordGuard(chunk: Buffer, from: number) {
+        if (from >= 64) {
+            chunk.copy(this.guardBuf, 0, from - 64, from);
+            this.guardLen = 64;
+        } else {
+            const need = Math.min(this.tail.length, 64 - from);
+            if (need > 0) this.tail.copy(this.guardBuf, 0, this.tail.length - need, this.tail.length);
+            chunk.copy(this.guardBuf, need, 0, from);
+            this.guardLen = need + from;
+        }
+    }
+
+    /** Buffers an incomplete trailing line across chunk boundaries, promoting oversized ones to UsageJson. */
+    private bufferRemainder(rem: Buffer) {
+        if (this.skipping) {
+            // Unselected multi-chunk Cavvy line: skip until newline.
+        } else if (this.streaming) {
+            this.streaming.feed(rem);
+        } else if (this.partsLen === 0 && this.file.source === "api" && apiPrefixKeep(rem) === -1) {
+            this.skipping = true;
+        } else if (this.partsLen + rem.length <= FAST_LINE_MAX) {
+            this.parts.push(Buffer.from(rem));
+            this.partsLen += rem.length;
+            if (this.file.source === "api" && this.partsLen >= 32 && apiPrefixKeep(this.parts[0]!.length >= 32 ? this.parts[0]! : Buffer.concat(this.parts, this.partsLen)) === -1) {
+                this.parts = []; this.partsLen = 0; this.skipping = true;
+            }
+        } else {
+            this.streaming = new UsageJson();
+            for (const prev of this.parts) this.streaming.feed(prev);
+            this.streaming.feed(rem);
+            this.parts = []; this.partsLen = 0;
+        }
+    }
+
+    private updateTail(chunk: Buffer) {
+        if (chunk.length >= 64) this.tail = Buffer.from(chunk.subarray(chunk.length - 64));
+        else {
+            const combined = Buffer.concat([this.tail, chunk]);
+            this.tail = combined.length > 64 ? Buffer.from(combined.subarray(combined.length - 64)) : combined;
+        }
+    }
+
+    /** Consumes one read chunk starting at file offset `pos` and returns how many complete lines finished. */
+    feedChunk(chunk: Buffer, pos: number): number {
+        let from = 0;
+        let lines = 0;
+        for (let nl = chunk.indexOf(10); nl !== -1; nl = chunk.indexOf(10, from)) {
+            this.completeLine(chunk.subarray(from, nl));
+            const end = nl + 1;
+            this.entry.offset = pos + end;
+            lines++;
+            from = end;
+        }
+        if (from > 0) this.recordGuard(chunk, from);
+        if (from < chunk.length) this.bufferRemainder(chunk.subarray(from));
+        this.updateTail(chunk);
+        return lines;
+    }
+
+    /** Persists the resume guard, fills undated timestamps, and records how far the file was read. */
+    finalize(pos: number) {
+        if (this.guardLen > 0) this.entry.guard = { digest: digest(this.guardBuf.subarray(0, this.guardLen)), length: this.guardLen };
+        for (const i of this.entry.state.undated) this.entry.records[i]!.at = this.file.mtimeMs;
+        this.entry.file = { ...this.file, size: pos < this.file.size ? this.entry.offset : this.file.size };
+    }
+}
+
+/** State and steps for a single budgeted usage scan across Cavvy and CLI transcript folders. */
+class UsageScan {
+    private readonly start = Date.now();
+    // `paused`: stopped by this scan's time or bytes, so the next one goes on. `capped`: by the file count, so it won't.
+    // `note`: what's left out whatever the next scan does.
+    private bytes = 0;
+    private reserved = 0;
+    private truncated: string | undefined;
+    private note: string | undefined;
+    private paused = false;
+    private capped = false;
+    private readonly fresh = new Set<string>();
+    private walked = 0;
+    private consumed = 0;
+    private unread = new Set<string>();
+
+    constructor(private readonly since: number, private readonly deferFiles: boolean) {}
+
+    private lasting(why: string) {
+        this.note ??= why;
+        this.truncated ??= why;
+    }
+
+    private spent() {
+        if (Date.now() - this.start > usageBounds.maxMs) { this.paused = true; return this.truncated ??= "Reading the sessions took too long; earlier ones are left out."; }
+        if (this.bytes >= usageBounds.maxBytes) { this.paused = true; return this.truncated ??= "There was too much to read; earlier sessions are left out."; }
+    }
+
+    /** Resolves roots, loads the disk cache if needed, and starts or refreshes the discovery iterator. */
+    async prepareCacheAndDiscovery(): Promise<{ key: string; cacheFile: string | undefined }> {
+        const roots = [{ root: paths.projectsDir(), source: "api" as Source, account: "default" }, ...(["claude-code", "codex"] as const).flatMap(source => listAccounts(source).filter(a => !a.invalid).flatMap(a => (source === "codex" ? ["sessions", "archived_sessions"] : ["projects"]).map(sub => ({ root: join(a.folder, sub), source, account: a.id }))))];
+        const key = JSON.stringify(roots);
+        if (cacheKey !== key) { if (cache.size) cacheDirty = true; cache.clear(); cacheKey = key; }
+        const cacheFile = typeof paths.usageCache === "function" ? paths.usageCache() : undefined;
+        if (cacheFile && diskPath !== cacheFile) {
+            diskPath = cacheFile;
+            if (!cache.size && typeof loadUsageCache === "function") {
+                const loaded = await loadUsageCache(cacheFile, key, Math.max(0, usageBounds.maxFiles));
+                if (loaded) for (const [p, e] of loaded) cache.set(p, e);
+            }
+        }
+        if (!discovery || discovery.key !== key || this.since !== discovery.since) {
+            if (discovery) await discovery.walker.return(undefined);
+            const budget: DiscoveryBudget = { deadline: this.start + usageBounds.maxMs / 2, found: 0 };
+            discovery = { key, since: this.since, budget, walker: discover(roots, budget), files: new Map(), missing: new Set(cache.keys()), done: false };
+        } else {
+            discovery.budget.deadline = this.start + usageBounds.maxMs / 2;
+            discovery.budget.found = discovery.files.size;
+        }
+        return { key, cacheFile };
+    }
+
+    private acceptFile(f: File) {
         discovery!.missing.delete(f.file);
-        fresh.add(f.file);
+        this.fresh.add(f.file);
         // Old history must not consume the current range's file budget.
-        if (f.mtimeMs >= since) {
+        if (f.mtimeMs >= this.since) {
             discovery!.files.set(f.file, f);
             discovery!.budget.found = discovery!.files.size;
         }
-    };
-    // Reserve half the time for reading. A paused iterator resumes next refresh.
-    while (!discovery.done && Date.now() - start <= usageBounds.maxMs / 2) {
-        const next = await discovery.walker.next();
-        if (next.done) { discovery.done = true; break; }
-        walked++;
-        const v = next.value;
-        if (typeof v === "string") lasting(v);
-        else if (Array.isArray(v)) {
-            for (const f of v) {
-                acceptFile(f);
-                if (discovery.files.size > usageBounds.maxFiles) { capped = true; lasting(`Only ${usageBounds.maxFiles} transcript files could be scanned; some sessions are left out.`); break; }
+    }
+
+    /** Walks transcript roots for up to half the scan budget, pruning deleted files once a walk completes. */
+    async advanceDiscovery() {
+        // Reserve half the time for reading. A paused iterator resumes next refresh.
+        while (!discovery!.done && Date.now() - this.start <= usageBounds.maxMs / 2) {
+            const next = await discovery!.walker.next();
+            if (next.done) { discovery!.done = true; break; }
+            this.walked++;
+            const v = next.value;
+            if (typeof v === "string") this.lasting(v);
+            else if (Array.isArray(v)) {
+                for (const f of v) {
+                    this.acceptFile(f);
+                    if (discovery!.files.size > usageBounds.maxFiles) { this.capped = true; this.lasting(`Only ${usageBounds.maxFiles} transcript files could be scanned; some sessions are left out.`); break; }
+                }
+                if (this.capped) break;
+            } else if (v) {
+                this.acceptFile(v);
+                if (discovery!.files.size > usageBounds.maxFiles) { this.capped = true; this.lasting(`Only ${usageBounds.maxFiles} transcript files could be scanned; some sessions are left out.`); break; }
             }
-            if (capped) break;
-        } else if (v) {
-            acceptFile(v);
-            if (discovery.files.size > usageBounds.maxFiles) { capped = true; lasting(`Only ${usageBounds.maxFiles} transcript files could be scanned; some sessions are left out.`); break; }
+        }
+        if (!discovery!.done) { this.paused = true; this.truncated ??= "Reading the sessions took too long; earlier ones are left out."; }
+        else if (discovery!.missing.size) {
+            for (const file of discovery!.missing) if (cache.delete(file)) cacheDirty = true;
         }
     }
-    if (!discovery.done) { paused = true; truncated ??= "Reading the sessions took too long; earlier ones are left out."; }
-    else if (discovery.missing.size) {
-        for (const file of discovery.missing) if (cache.delete(file)) cacheDirty = true;
-    }
-    // Read pending discoveries first, using metadata already obtained this
-    // refresh. Then rotate through cached files in LRU order. Stat and read each
-    // file together so a slow metadata pass cannot starve all transcript reads.
-    const files = [...discovery.files.values()].sort((a, b) => b.mtimeMs - a.mtimeMs || a.file.localeCompare(b.file));
-    for (const [path, entry] of cache) if (entry.file.mtimeMs >= since && !discovery.files.has(path)) files.push(entry.file);
-    if (files.length > usageBounds.maxFiles) { capped = true; lasting(`Only ${usageBounds.maxFiles} transcript files could be scanned; some sessions are left out.`); }
-    // Files not known to be read to their end this refresh. Cavvy's session files go first: they say which account
-    // ran each CLI thread (attribute()), so a transcript isn't read ahead of the record of who ran it.
-    const unread = new Set(files.map(f => f.file));
-    const batch = files.slice(0, Math.max(0, usageBounds.maxFiles));
 
-    type FileResult = { kind: "ok"; file: File; entry: Cached; full: boolean } | { kind: "drop"; file: string } | { kind: "err" };
-    const processFile = async (orig: File, buf: Buffer): Promise<FileResult> => {
+    /** Orders newly discovered files ahead of cached entries and caps the batch to `usageBounds.maxFiles`. */
+    selectFiles(): File[] {
+        // Read pending discoveries first, using metadata already obtained this
+        // refresh. Then rotate through cached files in LRU order. Stat and read each
+        // file together so a slow metadata pass cannot starve all transcript reads.
+        const files = [...discovery!.files.values()].sort((a, b) => b.mtimeMs - a.mtimeMs || a.file.localeCompare(b.file));
+        for (const [path, entry] of cache) if (entry.file.mtimeMs >= this.since && !discovery!.files.has(path)) files.push(entry.file);
+        if (files.length > usageBounds.maxFiles) { this.capped = true; this.lasting(`Only ${usageBounds.maxFiles} transcript files could be scanned; some sessions are left out.`); }
+        // Files not known to be read to their end this refresh. Cavvy's session files go first: they say which account
+        // ran each CLI thread (attribute()), so a transcript isn't read ahead of the record of who ran it.
+        this.unread = new Set(files.map(f => f.file));
+        return files.slice(0, Math.max(0, usageBounds.maxFiles));
+    }
+
+    /** Verifies whether a grown file still matches its cached resume guard without exceeding the byte budget. */
+    private async checkResumeGuard(fh: OpenFile, f: File, entry: Cached | undefined): Promise<"resume" | "restart" | "short"> {
+        let resume = !!entry && f.size > entry.file.size && f.ino === entry.file.ino && f.dev === entry.file.dev;
+        if (resume && entry!.guard.length) {
+            if (usageBounds.maxBytes - this.reserved < entry!.guard.length) {
+                this.paused = true; this.truncated ??= "There was too much to read; earlier sessions are left out.";
+                return "short";
+            }
+            const guard = Buffer.alloc(entry!.guard.length);
+            this.reserved += guard.length;
+            const read = await fh.read(guard, 0, guard.length, entry!.offset - guard.length);
+            this.reserved -= (guard.length - read.bytesRead);
+            this.bytes += read.bytesRead;
+            resume = read.bytesRead === guard.length && digest(guard) === entry!.guard.digest;
+        }
+        return resume ? "resume" : "restart";
+    }
+
+    /** Reads an opened transcript file from its resume offset or start until EOF or budget exhaustion. */
+    private async readTranscriptFile(fh: OpenFile, f: File, existing: Cached | undefined, buf: Buffer): Promise<Cached> {
+        const mode = await this.checkResumeGuard(fh, f, existing);
+        if (mode === "short") return existing!;
+        const entry: Cached = mode === "resume"
+            ? existing!
+            : { file: f, offset: 0, guard: { digest: "", length: 0 }, records: [], state: { model: "", session: "", undated: [] } };
+        cacheDirty = true;
+        // Do not mark partially read files complete; another request resumes them.
+        let pos = entry.offset;
+        const reader = new FileLineReader(f, entry);
+        while (pos < f.size && !this.spent()) {
+            const want = Math.min(buf.length, f.size - pos, usageBounds.maxBytes - this.reserved);
+            if (want <= 0) { this.paused = true; this.truncated ??= "There was too much to read; earlier sessions are left out."; break; }
+            this.reserved += want;
+            const { bytesRead } = await fh.read(buf, 0, want, pos);
+            this.reserved -= (want - bytesRead);
+            if (!bytesRead) break;
+            this.bytes += bytesRead;
+            this.consumed += reader.feedChunk(buf.subarray(0, bytesRead), pos);
+            pos += bytesRead;
+        }
+        reader.finalize(pos);
+        return entry;
+    }
+
+    private async processFile(orig: File, buf: Buffer): Promise<FileResult> {
         let f = orig;
         let entry = cache.get(f.file);
         try {
-            if (!fresh.has(f.file)) {
+            if (!this.fresh.has(f.file)) {
                 const st = await stat(f.file);
                 f = { ...f, size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, dev: st.dev };
             }
-            if (f.mtimeMs < since) return { kind: "drop", file: f.file };
+            if (f.mtimeMs < this.since) return { kind: "drop", file: f.file };
             if (!entry || entry.file.size !== f.size || entry.file.mtimeMs !== f.mtimeMs || entry.file.ino !== f.ino || entry.file.dev !== f.dev) {
                 const fh = await open(f.file, "r");
                 try {
-                    let resume = !!entry && f.size > entry.file.size && f.ino === entry.file.ino && f.dev === entry.file.dev;
-                    let guardShort = false;
-                    if (resume && entry!.guard.length) {
-                        if (usageBounds.maxBytes - reserved < entry!.guard.length) {
-                            paused = true; truncated ??= "There was too much to read; earlier sessions are left out.";
-                            guardShort = true;
-                        } else {
-                            const guard = Buffer.alloc(entry!.guard.length);
-                            reserved += guard.length;
-                            const read = await fh.read(guard, 0, guard.length, entry!.offset - guard.length);
-                            reserved -= (guard.length - read.bytesRead);
-                            bytes += read.bytesRead;
-                            resume = read.bytesRead === guard.length && digest(guard) === entry!.guard.digest;
-                        }
-                    }
-                    if (!guardShort) {
-                        if (!resume) entry = { file: f, offset: 0, guard: { digest: "", length: 0 }, records: [], state: { model: "", session: "", undated: [] } };
-                        entry = entry!;
-                        cacheDirty = true;
-                        // Do not mark partially read files complete; another request resumes them.
-                        let pos = entry.offset;
-                        let parts: Buffer[] = [], partsLen = 0;
-                        let streaming: UsageJson | undefined;
-                        let skipping = false;
-                        let tail = Buffer.alloc(0);
-                        const guardBuf = Buffer.allocUnsafe(64);
-                        let guardLen = 0;
-                        const handleParsed = (projected: any) => {
-                            // A skipped CLI record can still date preceding legacy
-                            // API usage in the same Cavvy transcript.
-                            const dated = f.source === "api" && projected?.t === "usage" ? timestamp(projected.at) : 0;
-                            if (dated) { for (const i of entry!.state.undated) entry!.records[i]!.at = dated; entry!.state.undated = []; }
-                            const r = parse(projected, f, entry!.state, entry!.records);
-                            if (r) {
-                                // Keep unknown usage visible, and resolve it even if context arrives on a later append.
-                                if (f.source === "codex" && !entry!.state.model) (entry!.state.unmodeled ??= []).push(entry!.records.length);
-                                if (!r.approx) { for (const i of entry!.state.undated) entry!.records[i]!.at = r.at; entry!.state.undated = []; }
-                                else entry!.state.undated.push(entry!.records.length);
-                                entry!.records.push(r);
-                            }
-                        };
-                        const parseFast = (line: Buffer) => {
-                            if (!mightMatter(f.source, line)) return;
-                            let projected: any;
-                            try { projected = JSON.parse(line.toString("utf8")); } catch { return; }
-                            handleParsed(projected);
-                        };
-                        while (pos < f.size && !spent()) {
-                            const want = Math.min(buf.length, f.size - pos, usageBounds.maxBytes - reserved);
-                            if (want <= 0) { paused = true; truncated ??= "There was too much to read; earlier sessions are left out."; break; }
-                            reserved += want;
-                            const { bytesRead } = await fh.read(buf, 0, want, pos);
-                            reserved -= (want - bytesRead);
-                            if (!bytesRead) break;
-                            bytes += bytesRead;
-                            const chunk = buf.subarray(0, bytesRead);
-                            let from = 0;
-                            for (let nl = chunk.indexOf(10); nl !== -1; nl = chunk.indexOf(10, from)) {
-                                const seg = chunk.subarray(from, nl);
-                                if (skipping) {
-                                    skipping = false;
-                                } else if (streaming) {
-                                    streaming.feed(seg);
-                                    handleParsed(streaming.finish());
-                                    streaming = undefined;
-                                } else if (partsLen > 0) {
-                                    const total = partsLen + seg.length;
-                                    if (total <= FAST_LINE_MAX) {
-                                        parts.push(seg);
-                                        parseFast(Buffer.concat(parts, total));
-                                    } else {
-                                        const p = new UsageJson();
-                                        for (const prev of parts) p.feed(prev);
-                                        p.feed(seg);
-                                        handleParsed(p.finish());
-                                    }
-                                    parts = [];
-                                    partsLen = 0;
-                                } else if (seg.length <= FAST_LINE_MAX) {
-                                    parseFast(seg);
-                                } else if (mightMatter(f.source, seg)) {
-                                    const p = new UsageJson();
-                                    p.feed(seg);
-                                    handleParsed(p.finish());
-                                }
-                                const end = nl + 1;
-                                entry.offset = pos + end; consumed++;
-                                from = end;
-                            }
-                            if (from > 0) {
-                                if (from >= 64) {
-                                    chunk.copy(guardBuf, 0, from - 64, from);
-                                    guardLen = 64;
-                                } else {
-                                    const need = Math.min(tail.length, 64 - from);
-                                    if (need > 0) tail.copy(guardBuf, 0, tail.length - need, tail.length);
-                                    chunk.copy(guardBuf, need, 0, from);
-                                    guardLen = need + from;
-                                }
-                            }
-                            if (from < chunk.length) {
-                                const rem = chunk.subarray(from);
-                                if (skipping) {
-                                    // Unselected multi-chunk Cavvy line: skip until newline.
-                                } else if (streaming) {
-                                    streaming.feed(rem);
-                                } else if (partsLen === 0 && f.source === "api" && apiPrefixKeep(rem) === -1) {
-                                    skipping = true;
-                                } else if (partsLen + rem.length <= FAST_LINE_MAX) {
-                                    parts.push(Buffer.from(rem));
-                                    partsLen += rem.length;
-                                    if (f.source === "api" && partsLen >= 32 && apiPrefixKeep(parts[0]!.length >= 32 ? parts[0]! : Buffer.concat(parts, partsLen)) === -1) {
-                                        parts = []; partsLen = 0; skipping = true;
-                                    }
-                                } else {
-                                    streaming = new UsageJson();
-                                    for (const prev of parts) streaming.feed(prev);
-                                    streaming.feed(rem);
-                                    parts = []; partsLen = 0;
-                                }
-                            }
-                            if (chunk.length >= 64) tail = Buffer.from(chunk.subarray(chunk.length - 64));
-                            else {
-                                const combined = Buffer.concat([tail, chunk]);
-                                tail = combined.length > 64 ? Buffer.from(combined.subarray(combined.length - 64)) : combined;
-                            }
-                            pos += bytesRead;
-                        }
-                        if (guardLen > 0) entry.guard = { digest: digest(guardBuf.subarray(0, guardLen)), length: guardLen };
-                        for (const i of entry.state.undated) entry.records[i]!.at = f.mtimeMs;
-                        entry.file = { ...f, size: pos < f.size ? entry.offset : f.size };
-                    }
+                    entry = await this.readTranscriptFile(fh, f, entry, buf);
                 } finally { await fh.close(); }
             }
             return { kind: "ok", file: f, entry: entry!, full: entry!.file.size === f.size };
         } catch (e: any) {
             if (e.code === "ENOENT") return { kind: "drop", file: f.file };
-            lasting("Some transcript files or folders could not be read.");
+            this.lasting("Some transcript files or folders could not be read.");
             return { kind: "err" };
         }
-    };
+    }
 
-    const runGroup = async (group: File[]) => {
-        if (!group.length || spent()) return;
+    /** Processes one source group (parallel I/O when budget allows) and commits cache updates in group order. */
+    async runGroup(group: File[]) {
+        if (!group.length || this.spent()) return;
         const results: (FileResult | undefined)[] = new Array(group.length);
         const needIo: number[] = [];
         for (let i = 0; i < group.length; i++) {
             const f = group[i]!;
-            if (fresh.has(f.file)) {
-                if (f.mtimeMs < since) { results[i] = { kind: "drop", file: f.file }; continue; }
+            if (this.fresh.has(f.file)) {
+                if (f.mtimeMs < this.since) { results[i] = { kind: "drop", file: f.file }; continue; }
                 const entry = cache.get(f.file);
                 if (entry && entry.file.size === f.size && entry.file.mtimeMs === f.mtimeMs && entry.file.ino === f.ino && entry.file.dev === f.dev) {
                     results[i] = { kind: "ok", file: f, entry, full: true };
@@ -568,15 +644,15 @@ async function scan(since: number, deferFiles = false) {
             }
             needIo.push(i);
         }
-        if (needIo.length && !spent()) {
-            const parallel = usageBounds.maxBytes - reserved >= READ_CONCURRENCY * READ_CHUNK && usageBounds.maxMs >= 500;
+        if (needIo.length && !this.spent()) {
+            const parallel = usageBounds.maxBytes - this.reserved >= READ_CONCURRENCY * READ_CHUNK && usageBounds.maxMs >= 500;
             const workers = parallel ? Math.min(READ_CONCURRENCY, needIo.length) : 1;
             let cursor = 0;
             const worker = async () => {
                 const buf = Buffer.allocUnsafe(READ_CHUNK);
-                while (cursor < needIo.length && !spent()) {
+                while (cursor < needIo.length && !this.spent()) {
                     const i = needIo[cursor++]!;
-                    results[i] = await processFile(group[i]!, buf);
+                    results[i] = await this.processFile(group[i]!, buf);
                 }
             };
             if (workers === 1) await worker();
@@ -590,29 +666,39 @@ async function scan(since: number, deferFiles = false) {
                 discovery!.files.delete(r.file);
             } else if (r.kind === "ok") {
                 cache.delete(r.file.file); cache.set(r.file.file, r.entry);
-                if (r.full) unread.delete(r.file.file);
+                if (r.full) this.unread.delete(r.file.file);
                 while (cache.size > Math.max(0, usageBounds.maxFiles)) { cache.delete(cache.keys().next().value!); cacheDirty = true; }
                 discovery!.files.delete(r.file.file);
             }
         }
-    };
-
-    await runGroup(batch.filter(f => f.source === "api"));
-    await runGroup(batch.filter(f => f.source !== "api"));
-
-    // Unprocessed cached entries remain useful even after either budget expires.
-    while (discovery.files.size > Math.max(0, usageBounds.maxFiles)) discovery.files.delete(discovery.files.keys().next().value!);
-    // Another scan goes on only from where this one got to: one that finished no line and walked nothing (a line
-    // longer than a scan's bytes, say) would do the same again.
-    const more = paused && !capped && (consumed > 0 || (walked > 0 && !discovery.done));
-    if (discovery.done && !discovery.files.size) discovery = undefined;
-    lastUnread = unread;
-    if (cacheDirty && !more && cacheFile && typeof saveUsageCache === "function") {
-        cacheDirty = false;
-        const gen = cacheGen;
-        void saveUsageCache(cacheFile, key, cache, () => gen === cacheGen);
     }
-    return { files: deferFiles && more ? [] : attribute(since, unread), truncated, note, more, bytesRead: bytes };
+
+    /** Trims leftover discovery state, schedules disk cache persistence when complete, and attributes usage. */
+    finish(key: string, cacheFile: string | undefined) {
+        // Unprocessed cached entries remain useful even after either budget expires.
+        while (discovery!.files.size > Math.max(0, usageBounds.maxFiles)) discovery!.files.delete(discovery!.files.keys().next().value!);
+        // Another scan goes on only from where this one got to: one that finished no line and walked nothing (a line
+        // longer than a scan's bytes, say) would do the same again.
+        const more = this.paused && !this.capped && (this.consumed > 0 || (this.walked > 0 && !discovery!.done));
+        if (discovery!.done && !discovery!.files.size) discovery = undefined;
+        lastUnread = this.unread;
+        if (cacheDirty && !more && cacheFile && typeof saveUsageCache === "function") {
+            cacheDirty = false;
+            const gen = cacheGen;
+            void saveUsageCache(cacheFile, key, cache, () => gen === cacheGen);
+        }
+        return { files: this.deferFiles && more ? [] : attribute(this.since, this.unread), truncated: this.truncated, note: this.note, more, bytesRead: this.bytes };
+    }
+}
+
+async function scan(since: number, deferFiles = false) {
+    const s = new UsageScan(since, deferFiles);
+    const { key, cacheFile } = await s.prepareCacheAndDiscovery();
+    await s.advanceDiscovery();
+    const batch = s.selectFiles();
+    await s.runGroup(batch.filter(f => f.source === "api"));
+    await s.runGroup(batch.filter(f => f.source !== "api"));
+    return s.finish(key, cacheFile);
 }
 export function attributeUsage(since = 0) {
     return attribute(since, lastUnread);

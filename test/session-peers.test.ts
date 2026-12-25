@@ -11,14 +11,15 @@ const { projectOf, listText, readText, peerWake, freerMode, narrowerMode, PeerEr
 const { formatWakes, wakesFrom, WakeQueue } = await import("../src/agent/wakes");
 const { listSessions, readSession, sendToSession, startSession, sessionServerTools, SESSION_TOOLS, SESSION_READ_TOOLS } = await import("../src/tools/session-tools");
 const { Engine } = await import("../src/server/engine");
-const { listAllSessions } = await import("../src/agent/session");
-const { backendActionsNote } = await import("../src/agent/agent");
+const { listAllSessions } = await import("../src/agent/session-list");
+const { backendActionsNote } = await import("../src/agent/backend-events");
 const { askedQuestions } = await import("../src/agent/asked");
 const { STEERING } = await import("../src/agent/history-digest");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { createDemoProject } = await import("../scripts/demo-project");
-import type { PeerSummary, SessionPeers } from "../src/agent/peers";
+import type { SessionPeers } from "../src/agent/peers";
+import type { PeerSummary } from "../src/agent/peer-info";
 import type { Message } from "../src/providers/types";
 
 const dirs: string[] = [];
@@ -395,7 +396,7 @@ describe("the tools", () => {
     });
 
     test("a start's prompt keeps what it runs on in view, though the title's redactions are longer than it", async () => {
-        const { oneLineSummary } = await import("../src/agent/agent");
+        const { oneLineSummary } = await import("../src/agent/turn-notes");
         const { StartSessionTool } = await import("../src/tools/session-tools");
         const title = Array.from({ length: 5 }, () => "xoxb-1234567890").join(" ");
         const preview = await StartSessionTool.preview!({ prompt: "x", title, model: "bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0", effort: "xhigh" } as never, {} as never);
@@ -904,7 +905,7 @@ describe("in the app", () => {
     describe("a model and effort to start on", () => {
         const { getProvider } = require("../src/providers/registry");
         const { StartSessionTool } = require("../src/tools/session-tools");
-        const { Runtime } = require("../src/server/runtime");
+        const { SessionModel } = require("../src/server/session-model");
         const listing = () => [{ provider: getProvider("mock"), status: "ok", models: [
             { provider: "mock", id: "mock-opus", name: "Mock Opus", effortLevels: ["low", "medium", "high"] },
             { provider: "mock", id: "mock-haiku", name: "Mock Haiku" },
@@ -986,7 +987,7 @@ describe("in the app", () => {
             expect(r.isError).toBe(true);
             expect(r.text).toContain('Mock has no model "nope"');
             expect(engine.runtimes.size).toBe(open);
-            expect(engine.sessionStarts.times.get(a.id) ?? []).toEqual([]);
+            expect((engine as any).sessionStarts.times.get(a.id) ?? []).toEqual([]);
             // The preview the user approves says what it starts on.
             expect((await StartSessionTool.preview!({ prompt: "x", title: "Review", model: "mock:mock-opus", effort: "high" }, {} as never))?.summary).toBe("Start a session: “Review” (mock:mock-opus, high effort)");
         }));
@@ -994,23 +995,23 @@ describe("in the app", () => {
         test("a model the new session can't take stops the start: it never runs on another", listed(async () => {
             const a = await engine.createSession(project, { mode: "bypassPermissions" });
             await a.ready;
-            const setModel = Runtime.prototype.setModel;
-            Runtime.prototype.setModel = async function (this: any, ref: string, o?: any) {
-                return this.id === a.id ? setModel.call(this, ref, o) : false;
+            const setModel = SessionModel.prototype.setModel;
+            SessionModel.prototype.setModel = async function (this: any, ref: string, o?: any) {
+                return this.host.session.meta.id === a.id ? setModel.call(this, ref, o) : false;
             };
             try {
                 const before = new Set(engine.runtimes.keys());
                 const r = await startSession(a.toolState.peers, { prompt: "Review it.", model: "mock:mock-haiku" });
                 expect(r.isError).toBe(true);
                 expect(r.text).toContain("couldn't be started on mock:mock-haiku");
-                expect(engine.sessionStarts.times.get(a.id) ?? []).toEqual([]);
+                expect((engine as any).sessionStarts.times.get(a.id) ?? []).toEqual([]);
                 // The session made for it never got the prompt, and is let go.
                 const made = [...engine.runtimes.values()].filter((rt) => !before.has(rt.id));
                 expect(made).toHaveLength(1);
                 expect(made[0]!.session.messages).toEqual([]);
                 await until(() => !engine.runtimes.has(made[0]!.id));
             } finally {
-                Runtime.prototype.setModel = setModel;
+                SessionModel.prototype.setModel = setModel;
             }
         }));
     });

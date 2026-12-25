@@ -5,7 +5,7 @@
 import { dirname, resolve } from "path";
 import { existsSync, statSync } from "fs";
 import type { Admitted, Agent, AgentEvent, PermissionRequest, PermissionResponse, TurnEndReason } from "../agent/agent";
-import { findSession, listSessions } from "../agent/session";
+import { findSession, listSessions } from "../agent/session-list";
 import { loadCavvyEnv, preloadKeys } from "../auth/credentials";
 import { cavvyHome } from "../config/paths";
 import { isTrusted, projectConfigSummary, trustUntilExit } from "../config/trust";
@@ -13,8 +13,7 @@ import { PERMISSION_MODES, startMode, type PermissionMode } from "../permissions
 import { BUILTIN_TOOLS } from "../tools/index";
 import type { Tool } from "../tools/types";
 import { isAgentBackend } from "../backends/types";
-import { expandMentions } from "../ui/mentions";
-import { expandMcpMentions } from "../mcp/mentions";
+import { attachMentions } from "../agent/prompt-parts";
 import { createRunAgent, endRun, setupRun, startRun, SetupError, type RunSetup } from "../run-setup";
 import { messageOf, TurnTally, type MapOptions, type SDKMessage } from "./messages";
 import { CavvySdkError } from "./errors";
@@ -112,21 +111,104 @@ function textOfInput(m: SDKUserMessage): string {
     throw new CavvySdkError('A prompt message must be a string or { type: "user", content: string }.');
 }
 
-/** One query. Its methods are safe to call at any point, including after it ended. */
-export function startQuery(params: QueryParams, sink: Sink): RunControl {
-    const o: Options = params.options ?? {};
-    const closed = new AbortController();
-    let turn: AbortController | undefined;
-    let pendingMode: PermissionMode | undefined;
+/** Lifecycle, input queue, and turn loop for a single query(). */
+class QueryRunner {
+    private readonly o: Options;
+    private readonly prompt: QueryParams["prompt"];
+    private readonly sink: Sink;
+    private readonly closed = new AbortController();
+    private turn: AbortController | undefined;
+    private pendingMode: PermissionMode | undefined;
     /** Turns can still start: false once the last one ended (or the query is closing). */
-    let accepting = true;
+    private accepting = true;
     /** Prompts not started yet, in order: each one is a turn. */
-    const pending: string[] = [];
+    private readonly pending: string[] = [];
     /** Messages for the running turn (steer()), taken between its steps. */
-    const steering: string[] = [];
+    private readonly steering: string[] = [];
+    private wake: (() => void) | undefined;
+    private setMode: ((m: PermissionMode) => void) | undefined;
+    /** The run's agent, once it has one. */
+    private agent: Agent | undefined;
+    private setup: RunSetup | undefined;
+    private started: Promise<unknown> | undefined;
+    private held: string[] | undefined;
+    private tally: TurnTally | undefined;
+    // Warnings from before the init message wait for it: init comes first.
+    private early: { message: string; level: "info" | "warn" }[] | undefined = [];
+    private resolveId!: (id: string) => void;
+    private rejectId!: (e: unknown) => void;
+    readonly sessionId: Promise<string>;
+    private readonly userAbort: AbortSignal | undefined;
+    private readonly onUserAbort: () => void;
+    // ---- input: a string is one turn; an iterable is read from the start, alongside the turns.
+    private inputDone = false;
+    /** The input iterable threw: what it threw, kept as is (a falsy value too). */
+    private inputFailure: { error: unknown } | undefined;
+    private reading = false;
+    private readonly done: Promise<void>;
+
+    private readonly poke = () => {
+        const w = this.wake;
+        this.wake = undefined;
+        w?.();
+    };
+
+    // Hooks also tell (level info) what they did.
+    private readonly warn = (message: string, level: "info" | "warn" = "warn") =>
+        this.early ? this.early.push({ message, level }) : this.sink.push({ type: "system", subtype: "notice", level, message });
+
+    constructor(params: QueryParams, sink: Sink) {
+        this.o = params.options ?? {};
+        this.prompt = params.prompt;
+        this.sink = sink;
+        this.sessionId = new Promise<string>((res, rej) => ((this.resolveId = res), (this.rejectId = rej)));
+        this.sessionId.catch(() => {});
+
+        this.userAbort = this.o.abortController?.signal;
+        this.onUserAbort = () => this.closed.abort();
+        if (this.userAbort?.aborted) this.closed.abort();
+        else this.userAbort?.addEventListener("abort", this.onUserAbort, { once: true });
+        this.closed.signal.addEventListener("abort", () => this.turn?.abort(), { once: true });
+        this.closed.signal.addEventListener("abort", this.poke, { once: true });
+
+        this.done = this.run().then(
+            () => ((this.accepting = false), this.sink.end()),
+            (e) => ((this.accepting = false), this.sink.end({ error: e })),
+        );
+    }
+
+    /** Public control handle for this query; safe to call at any point, including after it ended. */
+    control(): RunControl {
+        return {
+            interrupt: () => this.turn?.abort(),
+            steer: (text) => {
+                if (!this.accepting || this.closed.signal.aborted) return false;
+                if (this.turn) {
+                    this.steering.push(text);
+                    // A backend that can (Codex) takes it into the running turn now.
+                    this.agent?.queueChanged();
+                } else {
+                    this.pending.push(text);
+                    this.poke();
+                }
+                return true;
+            },
+            setPermissionMode: (m) => {
+                if (!PERMISSION_MODES.includes(m)) throw new CavvySdkError(`Unknown permission mode "${m}".`);
+                if (this.setMode) this.setMode(m);
+                else this.pendingMode = m;
+            },
+            close: async () => {
+                this.closed.abort();
+                await this.done;
+            },
+            sessionId: this.sessionId,
+        };
+    }
+
     /** Those `steering` holds that their hooks let go; one they block is dropped (the hook's warning says so). */
-    const admitSteering = async (admit: (text: string) => Promise<Admitted>): Promise<Admitted[]> => {
-        const take = steering.slice();
+    private async admitSteering(admit: (text: string) => Promise<Admitted>): Promise<Admitted[]> {
+        const take = this.steering.slice();
         const admitted: Admitted[] = [];
         for (const text of take) {
             const a = await admit(text);
@@ -134,276 +216,254 @@ export function startQuery(params: QueryParams, sink: Sink): RunControl {
             admitted.push(a);
         }
         // Only steer() adds to it meanwhile, at the end.
-        steering.splice(0, take.length);
+        this.steering.splice(0, take.length);
         return admitted.filter((a) => a.admission === "go");
-    };
-    let wake: (() => void) | undefined;
-    const poke = () => {
-        const w = wake;
-        wake = undefined;
-        w?.();
-    };
-    let setMode: ((m: PermissionMode) => void) | undefined;
-    /** The run's agent, once it has one. */
-    let agentRef: Agent | undefined;
-    let resolveId!: (id: string) => void;
-    let rejectId!: (e: unknown) => void;
-    const sessionId = new Promise<string>((res, rej) => ((resolveId = res), (rejectId = rej)));
-    sessionId.catch(() => {});
+    }
 
-    const userAbort = o.abortController?.signal;
-    const onUserAbort = () => closed.abort();
-    if (userAbort?.aborted) closed.abort();
-    else userAbort?.addEventListener("abort", onUserAbort, { once: true });
-    closed.signal.addEventListener("abort", () => turn?.abort(), { once: true });
-
-    // ---- input: a string is one turn; an iterable is read from the start, alongside the turns.
-    let inputDone = false;
-    /** The input iterable threw: what it threw, kept as is (a falsy value too). */
-    let inputFailure: { error: unknown } | undefined;
-    let reading = false;
-    function readInput() {
-        if (reading) return;
-        reading = true;
-        if (typeof params.prompt === "string") {
-            pending.unshift(params.prompt);
-            inputDone = true;
+    /** Pumps the prompt string or async iterable into `pending` alongside the turn loop. */
+    private readInput(): void {
+        if (this.reading) return;
+        this.reading = true;
+        if (typeof this.prompt === "string") {
+            this.pending.unshift(this.prompt);
+            this.inputDone = true;
             return;
         }
-        const it = params.prompt[Symbol.asyncIterator]();
+        const it = this.prompt[Symbol.asyncIterator]();
         // Closing doesn't wait for a message that may never come.
-        const stop = () => void Promise.resolve()
-            .then(() => it.return?.())
-            .catch(() => {});
-        closed.signal.addEventListener("abort", stop, { once: true });
+        const stop = () =>
+            void Promise.resolve()
+                .then(() => it.return?.())
+                .catch(() => {});
+        this.closed.signal.addEventListener("abort", stop, { once: true });
         void (async () => {
             try {
-                while (!closed.signal.aborted) {
+                while (!this.closed.signal.aborted) {
                     const r = await it.next();
-                    if (r.done || closed.signal.aborted) break;
-                    pending.push(textOfInput(r.value));
-                    poke();
+                    if (r.done || this.closed.signal.aborted) break;
+                    this.pending.push(textOfInput(r.value));
+                    this.poke();
                 }
             } catch (e) {
-                if (!closed.signal.aborted) {
-                    inputFailure = { error: e };
-                    closed.abort();
+                if (!this.closed.signal.aborted) {
+                    this.inputFailure = { error: e };
+                    this.closed.abort();
                 }
             } finally {
-                inputDone = true;
-                closed.signal.removeEventListener("abort", stop);
-                poke();
+                this.inputDone = true;
+                this.closed.signal.removeEventListener("abort", stop);
+                this.poke();
             }
         })();
     }
-    closed.signal.addEventListener("abort", poke, { once: true });
 
-    const done = run().then(
-        () => ((accepting = false), sink.end()),
-        (e) => ((accepting = false), sink.end({ error: e })),
-    );
+    /** Decides folder trust for this query without permanently trusting a folder that only lacks config today. */
+    private resolveTrust(cwd: string): boolean {
+        // Trust, as `cavvy -p`, but a folder trusted for having nothing to protect is trusted for
+        // this query only: one that has project configuration by the next query is judged again.
+        let trusted = this.o.trusted;
+        // Said by the caller, as the user saying yes to the trust prompt: agent CLIs get the project's configuration too.
+        if (trusted) trustUntilExit(cwd);
+        else if (trusted === undefined) {
+            const found = projectConfigSummary(cwd);
+            trusted = isTrusted(cwd) || !found.length;
+            if (!trusted) this.warn(`This folder isn't trusted, so ${found.join(", ")} and its memory files are ignored (except deny/ask rules). Pass trusted: true, or run cavvy there once to trust it.`);
+        }
+        return Boolean(trusted);
+    }
 
-    async function run(): Promise<void> {
-        let setup: RunSetup | undefined;
-        let agent: Agent | undefined;
-        let started: Promise<unknown> | undefined;
-        let held: string[] | undefined;
-        let tally: TurnTally | undefined;
-        // Warnings from before the init message wait for it: init comes first.
-        let early: { message: string; level: "info" | "warn" }[] | undefined = [];
-        // Hooks also tell (level info) what they did.
-        const warn = (message: string, level: "info" | "warn" = "warn") => (early ? early.push({ message, level }) : sink.push({ type: "system", subtype: "notice", level, message }));
+    /** Locates the session file to resume or continue and ensures no other query holds it open. */
+    private resolveResumeFile(cwd: string): string | undefined {
+        let resumeFile: string | undefined;
+        if (this.o.resume !== undefined) {
+            resumeFile = findSession(cwd, this.o.resume);
+            if (!resumeFile) throw new CavvySdkError(`No session matching "${this.o.resume}" in ${cwd}.`);
+        } else if (this.o.continue) resumeFile = listSessions(cwd, 1)[0]?.file;
+        if (resumeFile && openSessions.has(resumeFile)) throw new CavvySdkError(`Session ${this.o.resume ?? resumeFile} is open in another query in this process. Close that one first.`);
+        return resumeFile;
+    }
+
+    /** Initializes run setup, locks its session files in `openSessions`, and resolves `sessionId`. */
+    private async initializeSetup(cwd: string, trusted: boolean, resumeFile: string | undefined, legacyModel: string | undefined): Promise<RunSetup> {
         try {
-            checkOptions(o);
-            const cwd = resolve(o.cwd ?? process.cwd());
-            readInput();
+            this.setup = await setupRun({
+                cwd,
+                trusted,
+                modelRef: this.o.model,
+                fallbackModel: legacyModel,
+                resumeFile,
+                allowedTools: this.o.allowedTools ?? [],
+                disallowedTools: this.o.disallowedTools ?? [],
+                addDirs: this.o.additionalDirectories ?? [],
+                effort: this.o.effort,
+                fastMode: this.o.fastMode,
+                settings: this.o.settings,
+                persist: this.o.persistSession ?? true,
+                warn: this.warn,
+                onUsage: (u, usd) => this.tally?.addUsage(u, usd),
+            });
+        } catch (e) {
+            throw e instanceof SetupError ? new CavvySdkError(e.message.replace("pass --model provider:model", 'set the model option ("provider:model")')) : e;
+        }
+        const s = this.setup;
+        // An unsaved copy holds its original too: the copy forks the original's agent backend sessions.
+        const files = [s.session.path, ...(s.original ? [s.original.path] : [])];
+        if (files.some((f) => openSessions.has(f))) throw new CavvySdkError(`Session ${s.original?.meta.id ?? s.session.meta.id} is open in another query in this process. Close that one first.`);
+        this.held = files;
+        for (const f of files) openSessions.add(f);
+        this.resolveId(s.session.meta.id);
+        return s;
+    }
+
+    /** Configures permission mode, SDK tools, and event/permission hooks, then creates the agent. */
+    private buildAgent(s: RunSetup, cwd: string): { mode: PermissionMode; backend: boolean; toolNames: string[] } {
+        // ---- permission mode: options > settings (bypass from settings only from the user's own, or from options.settings)
+        const start = startMode(this.pendingMode ?? this.o.permissionMode, s.settings, cwd, this.o.settings?.permissions?.defaultMode === "bypassPermissions");
+        let mode = start.mode;
+        if (start.ignoredBypass) this.warn("Ignored defaultMode bypassPermissions from project settings; only your user settings or the permissionMode option can enable it.");
+        this.setMode = (m) => {
+            const from = mode;
+            mode = m;
+            // As the terminal does: a backend's running turn takes it, and the model hears of it.
+            this.agent?.noteModeChange(from, m);
+        };
+
+        const custom = (this.o.tools ?? []).map(toAgentTool);
+        const backend = isAgentBackend(s.client);
+        if (custom.length && backend) this.warn(`${s.provider.name} runs its own tools, so the SDK tools (${custom.map((t) => t.name).join(", ")}) aren't offered to it.`);
+        const tools = () => [...s.tools(), ...custom];
+
+        const map: MapOptions = { sessionId: s.session.meta.id, thinking: true, partial: Boolean(this.o.includePartialMessages), subagents: true };
+        const emit = (e: AgentEvent) => {
+            this.tally?.observe(e);
+            const m = messageOf(e, map);
+            if (m) this.sink.push(m);
+        };
+        const ask = this.o.canUseTool;
+        this.agent = createRunAgent(s, {
+            mode: { get: () => mode, set: (m) => (mode = m) },
+            tools,
+            maxTurns: this.o.maxTurns,
+            appendSystemPrompt: this.o.appendSystemPrompt,
+            host: {
+                emit,
+                askPermission: ask ? (req) => askVia(ask, req, this.turn?.signal ?? this.closed.signal, emit, (name) => this.tally?.denials.push(name)) : undefined,
+                ui: {
+                    askQuestion: async () => undefined,
+                    unattended: true,
+                    approvePlan: async () => ({ approved: false, unattended: true, feedback: "This run can't approve plans. Give the complete plan as your final answer." }),
+                },
+                // Their UserPromptSubmit hooks run while they're still here: stopped meanwhile, they start the next turn.
+                drainQueued: (_record, admit) => (admit ? this.admitSteering(admit) : this.steering.splice(0)),
+            },
+        });
+        return { mode, backend, toolNames: backend ? [] : tools().map((t) => t.name) };
+    }
+
+    /** Emits the system init message first, then flushes any startup notices buffered ahead of it. */
+    private emitInitAndEarlyNotices(s: RunSetup, cwd: string, mode: PermissionMode, backend: boolean, toolNames: string[]): void {
+        this.sink.push({
+            type: "system",
+            subtype: "init",
+            session_id: s.session.meta.id,
+            cwd,
+            model: s.ref,
+            permission_mode: mode,
+            tools: toolNames,
+            ...(backend ? { agent_backend: s.provider.name } : {}),
+            mcp_servers: [...s.mcp.servers.values()].map((m) => ({ name: m.name, status: m.status })),
+        });
+        const notes = this.early!;
+        this.early = undefined;
+        for (const n of notes) this.warn(n.message, n.level);
+    }
+
+    /** Expands mentions and runs one prompt turn, pushing its result unless the input stream failed. */
+    private async runTurn(s: RunSetup, cwd: string, prompt: string): Promise<void> {
+        this.turn = new AbortController();
+        this.tally = new TurnTally();
+        let reason: TurnEndReason;
+        try {
+            // As in `cavvy -p`; nobody answers a server's form here, so those are declined.
+            const { parts, notices } = await attachMentions(prompt, { state: s.toolState, roots: [cwd, ...(s.settings.permissions?.additionalDirectories ?? [])], checker: s.checker, mcp: s.mcp, signal: this.turn.signal });
+            for (const n of notices) this.warn(n);
+            reason = await this.agent!.run(parts, { signal: this.turn.signal, display: prompt });
+        } catch (e) {
+            reason = this.turn.signal.aborted ? "aborted" : "error";
+            if (reason === "error") this.tally.errors.push((e as Error)?.message ?? String(e));
+        }
+        // A turn stopped because the input failed has no result: the query throws that failure instead.
+        if (!this.inputFailure) this.sink.push(this.tally.result(reason, s.session.meta.id, s.ref));
+        this.tally = undefined;
+        this.turn = undefined;
+        // Sent too late for the turn to take: the next turn.
+        this.pending.unshift(...this.steering.splice(0));
+    }
+
+    /** Runs queued prompts in order until the input finishes or the query closes. */
+    private async runTurns(s: RunSetup, cwd: string): Promise<void> {
+        while (!this.closed.signal.aborted) {
+            if (!this.pending.length) {
+                if (this.inputDone) break;
+                await new Promise<void>((r) => (this.wake = r));
+                continue;
+            }
+            await this.runTurn(s, cwd, this.pending.shift()!);
+        }
+        // At once: a steer() said yes to after this would never run.
+        this.accepting = false;
+    }
+
+    /** Stops input, tears down the run, and releases session locks on exit. */
+    private async cleanup(): Promise<void> {
+        // The input stops with the query (its generator's finally runs once it next yields or returns).
+        this.closed.abort();
+        this.userAbort?.removeEventListener("abort", this.onUserAbort);
+        if (this.setup) {
+            await endRun(this.setup, this.agent, this.started, this.warn).catch(() => {});
+            this.setup.session.release();
+        }
+        for (const f of this.held ?? []) openSessions.delete(f);
+        this.rejectId(new CavvySdkError("The query ended before its session started."));
+    }
+
+    private async run(): Promise<void> {
+        try {
+            checkOptions(this.o);
+            const cwd = resolve(this.o.cwd ?? process.cwd());
+            this.readInput();
             const env = await loadEnv();
-            if (!noted) for (const n of env.notes) warn(n);
+            if (!noted) for (const n of env.notes) this.warn(n);
             noted = true;
 
-            // Trust, as `cavvy -p`, but a folder trusted for having nothing to protect is trusted for
-            // this query only: one that has project configuration by the next query is judged again.
-            let trusted = o.trusted;
-            // Said by the caller, as the user saying yes to the trust prompt: agent CLIs get the project's configuration too.
-            if (trusted) trustUntilExit(cwd);
-            else if (trusted === undefined) {
-                const found = projectConfigSummary(cwd);
-                trusted = isTrusted(cwd) || !found.length;
-                if (!trusted) warn(`This folder isn't trusted, so ${found.join(", ")} and its memory files are ignored (except deny/ask rules). Pass trusted: true, or run cavvy there once to trust it.`);
-            }
-
-            let resumeFile: string | undefined;
-            if (o.resume !== undefined) {
-                resumeFile = findSession(cwd, o.resume);
-                if (!resumeFile) throw new CavvySdkError(`No session matching "${o.resume}" in ${cwd}.`);
-            } else if (o.continue) resumeFile = listSessions(cwd, 1)[0]?.file;
-            if (resumeFile && openSessions.has(resumeFile)) throw new CavvySdkError(`Session ${o.resume ?? resumeFile} is open in another query in this process. Close that one first.`);
-            if (closed.signal.aborted) {
-                if (inputFailure) throw inputFailure.error;
+            const trusted = this.resolveTrust(cwd);
+            const resumeFile = this.resolveResumeFile(cwd);
+            if (this.closed.signal.aborted) {
+                if (this.inputFailure) throw this.inputFailure.error;
                 return;
             }
 
-            try {
-                setup = await setupRun({
-                    cwd,
-                    trusted,
-                    modelRef: o.model,
-                    fallbackModel: env.legacyModel,
-                    resumeFile,
-                    allowedTools: o.allowedTools ?? [],
-                    disallowedTools: o.disallowedTools ?? [],
-                    addDirs: o.additionalDirectories ?? [],
-                    effort: o.effort,
-                    fastMode: o.fastMode,
-                    settings: o.settings,
-                    persist: o.persistSession ?? true,
-                    warn,
-                    onUsage: (u, usd) => tally?.addUsage(u, usd),
-                });
-            } catch (e) {
-                throw e instanceof SetupError ? new CavvySdkError(e.message.replace("pass --model provider:model", 'set the model option ("provider:model")')) : e;
-            }
-            const s = setup;
-            // An unsaved copy holds its original too: the copy forks the original's agent backend sessions.
-            const files = [s.session.path, ...(s.original ? [s.original.path] : [])];
-            if (files.some((f) => openSessions.has(f))) throw new CavvySdkError(`Session ${s.original?.meta.id ?? s.session.meta.id} is open in another query in this process. Close that one first.`);
-            held = files;
-            for (const f of files) openSessions.add(f);
-            resolveId(s.session.meta.id);
-
-            // ---- permission mode: options > settings (bypass from settings only from the user's own, or from options.settings)
-            const start = startMode(pendingMode ?? o.permissionMode, s.settings, cwd, o.settings?.permissions?.defaultMode === "bypassPermissions");
-            let mode = start.mode;
-            if (start.ignoredBypass) warn("Ignored defaultMode bypassPermissions from project settings; only your user settings or the permissionMode option can enable it.");
-            setMode = (m) => {
-                const from = mode;
-                mode = m;
-                // As the terminal does: a backend's running turn takes it, and the model hears of it.
-                agent?.noteModeChange(from, m);
-            };
-
-            const custom = (o.tools ?? []).map(toAgentTool);
-            const backend = isAgentBackend(s.client);
-            if (custom.length && backend) warn(`${s.provider.name} runs its own tools, so the SDK tools (${custom.map((t) => t.name).join(", ")}) aren't offered to it.`);
-            const tools = () => [...s.tools(), ...custom];
-
-            const map: MapOptions = { sessionId: s.session.meta.id, thinking: true, partial: Boolean(o.includePartialMessages), subagents: true };
-            const emit = (e: AgentEvent) => {
-                tally?.observe(e);
-                const m = messageOf(e, map);
-                if (m) sink.push(m);
-            };
-            const ask = o.canUseTool;
-            agent = createRunAgent(s, {
-                mode: { get: () => mode, set: (m) => (mode = m) },
-                tools,
-                maxTurns: o.maxTurns,
-                appendSystemPrompt: o.appendSystemPrompt,
-                host: {
-                    emit,
-                    askPermission: ask ? (req) => askVia(ask, req, turn?.signal ?? closed.signal, emit, (name) => tally?.denials.push(name)) : undefined,
-                    ui: {
-                        askQuestion: async () => undefined,
-                        unattended: true,
-                        approvePlan: async () => ({ approved: false, unattended: true, feedback: "This run can't approve plans. Give the complete plan as your final answer." }),
-                    },
-                    // Their UserPromptSubmit hooks run while they're still here: stopped meanwhile, they start the next turn.
-                    drainQueued: (_record, admit) => (admit ? admitSteering(admit) : steering.splice(0)),
-                },
-            });
-
-            agentRef = agent;
-            sink.push({
-                type: "system",
-                subtype: "init",
-                session_id: s.session.meta.id,
-                cwd,
-                model: s.ref,
-                permission_mode: mode,
-                tools: backend ? [] : tools().map((t) => t.name),
-                ...(backend ? { agent_backend: s.provider.name } : {}),
-                mcp_servers: [...s.mcp.servers.values()].map((m) => ({ name: m.name, status: m.status })),
-            });
-            const notes = early;
-            early = undefined;
-            for (const n of notes) warn(n.message, n.level);
-            started = startRun(s, warn);
-
-            while (!closed.signal.aborted) {
-                if (!pending.length) {
-                    if (inputDone) break;
-                    await new Promise<void>((r) => (wake = r));
-                    continue;
-                }
-                const prompt = pending.shift()!;
-                turn = new AbortController();
-                tally = new TurnTally();
-                let reason: TurnEndReason;
-                try {
-                    const { parts, notices } = await expandMentions(prompt, s.toolState, [cwd, ...(s.settings.permissions?.additionalDirectories ?? [])], s.checker);
-                    // @server:resource mentions, as in `cavvy -p`; nobody answers a server's form here, so those are declined.
-                    const mcp = await expandMcpMentions(prompt, s.mcp, {}, turn.signal);
-                    parts.push(...mcp.parts);
-                    for (const n of [...notices, ...mcp.notices]) warn(n);
-                    reason = await agent.run(parts, { signal: turn.signal, display: prompt });
-                } catch (e) {
-                    reason = turn.signal.aborted ? "aborted" : "error";
-                    if (reason === "error") tally.errors.push((e as Error)?.message ?? String(e));
-                }
-                // A turn stopped because the input failed has no result: the query throws that failure instead.
-                if (!inputFailure) sink.push(tally.result(reason, s.session.meta.id, s.ref));
-                tally = undefined;
-                turn = undefined;
-                // Sent too late for the turn to take: the next turn.
-                pending.unshift(...steering.splice(0));
-            }
-            accepting = false;
-            if (inputFailure) throw inputFailure.error;
+            const s = await this.initializeSetup(cwd, trusted, resumeFile, env.legacyModel);
+            const { mode, backend, toolNames } = this.buildAgent(s, cwd);
+            this.emitInitAndEarlyNotices(s, cwd, mode, backend, toolNames);
+            this.started = startRun(s, this.warn);
+            await this.runTurns(s, cwd);
+            if (this.inputFailure) throw this.inputFailure.error;
         } catch (e) {
             // What was said before it failed (an MCP server that didn't start, say) still helps.
-            for (const n of early ?? []) sink.push({ type: "system", subtype: "notice", level: n.level, message: n.message });
-            early = undefined;
-            rejectId(e);
+            for (const n of this.early ?? []) this.sink.push({ type: "system", subtype: "notice", level: n.level, message: n.message });
+            this.early = undefined;
+            this.rejectId(e);
             throw e;
         } finally {
-            // The input stops with the query (its generator's finally runs once it next yields or returns).
-            closed.abort();
-            userAbort?.removeEventListener("abort", onUserAbort);
-            if (setup) {
-                await endRun(setup, agent, started, warn).catch(() => {});
-                setup.session.release();
-            }
-            for (const f of held ?? []) openSessions.delete(f);
-            rejectId(new CavvySdkError("The query ended before its session started."));
+            await this.cleanup();
         }
     }
+}
 
-    return {
-        interrupt: () => turn?.abort(),
-        steer: (text) => {
-            if (!accepting || closed.signal.aborted) return false;
-            if (turn) {
-                steering.push(text);
-                // A backend that can (Codex) takes it into the running turn now.
-                agentRef?.queueChanged();
-            }
-            else {
-                pending.push(text);
-                poke();
-            }
-            return true;
-        },
-        setPermissionMode: (m) => {
-            if (!PERMISSION_MODES.includes(m)) throw new CavvySdkError(`Unknown permission mode "${m}".`);
-            if (setMode) setMode(m);
-            else pendingMode = m;
-        },
-        close: async () => {
-            closed.abort();
-            await done;
-        },
-        sessionId,
-    };
+/** One query. Its methods are safe to call at any point, including after it ended. */
+export function startQuery(params: QueryParams, sink: Sink): RunControl {
+    return new QueryRunner(params, sink).control();
 }
 
 /** A permission prompt, answered by canUseTool. Gives up (denies) when the turn ends first. */

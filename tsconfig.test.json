@@ -1,0 +1,7 @@
+{
+  // The tests and their stand-ins, against the interfaces they stand in for (bun run test:typecheck). Looser than the
+  // product's own only where a test's shorthand would need words for nothing.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "lib": ["ESNext", "DOM", "DOM.Iterable"], "jsx": "preserve", "jsxImportSource": "solid-js", "noImplicitAny": false, "noUncheckedIndexedAccess": false, "noUnusedLocals": false },
+  "include": ["test"]
+}

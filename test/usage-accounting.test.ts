@@ -164,11 +164,11 @@ test("Claude result model and plan/API billing are recorded and survive folding 
     const { agent, session } = await agentFor("claude-code", "opus");
     expect(await agent.run([{ type: "text", text: "hello" }], { signal: new AbortController().signal })).toBe("done");
     expect(usageLines(session).at(-1).usage).toMatchObject({ resolvedModel: "claude-code:claude-opus-4-1", billing: "plan", cost: 0 });
-    const planned = await (agent as any).runChild("plan-child", { prompt: "hello", description: "plan accounting", agent: "general-purpose" }, new AbortController().signal);
+    const planned = await (agent as any).subagents.runChild("plan-child", { prompt: "hello", description: "plan accounting", agent: "general-purpose" }, new AbortController().signal);
     expect(planned.status).toBe("done");
     expect(usageLines(session).at(-1).usage).toMatchObject({ resolvedModel: "claude-code:claude-opus-4-1", billing: "plan", cost: 0 });
     process.env.FAKE_API_KEY_SOURCE = "user";
-    const child = await (agent as any).runChild("accounting-child", { prompt: "hello", description: "accounting", agent: "general-purpose" }, new AbortController().signal);
+    const child = await (agent as any).subagents.runChild("accounting-child", { prompt: "hello", description: "accounting", agent: "general-purpose" }, new AbortController().signal);
     expect(child.status).toBe("done");
     expect(usageLines(session).at(-1).usage).toMatchObject({ resolvedModel: "claude-code:claude-opus-4-1", billing: "api", cost: 0.5 });
 });
@@ -192,7 +192,7 @@ test("delegated unpriced usage retains unknown pricing and resolved model in its
     process.env.FAKE_ACCOUNT = "apikey";
     const { agent, session } = await agentFor("codex");
     session.push({ role: "user", content: [{ type: "text", text: "delegate a task" }] });
-    const child = await (agent as any).runChild("unpriced-child", { prompt: "hello", description: "unpriced accounting", agent: "general-purpose" }, new AbortController().signal);
+    const child = await (agent as any).subagents.runChild("unpriced-child", { prompt: "hello", description: "unpriced accounting", agent: "general-purpose" }, new AbortController().signal);
     expect(child.status).toBe("done");
     expect(usageLines(session)).toHaveLength(1);
     expect(usageLines(session)[0]).toMatchObject({

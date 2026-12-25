@@ -4,12 +4,12 @@ import { createEffect, createSignal, onCleanup } from "../../gui/node_modules/so
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { menuIndex, menuTypeahead, mountMenu } from "../../gui/src/lib/menu";
 import { effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort } from "../../gui/src/lib/effort";
-import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort } from "../../gui/src/lib/limits";
-import { covers } from "../../src/server/plan-meter";
-import { tokens } from "../../gui/src/lib/format";
+import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort } from "../../src/words/limits";
+import { covers } from "../../src/backends/plan-meter";
+import { tokens } from "../../src/words/format";
 import { planLimitKey } from "../../src/server/protocol";
 
-import { offeredAccounts, sendsAccountPick } from "../../gui/src/lib/account-pick";
+import { cliOf, offeredAccounts, sendsAccountPick, sessionAccount } from "../../gui/src/lib/account-pick";
 
 
 const cleanups: (() => void)[] = [];
@@ -87,6 +87,7 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
     const chosen: string[] = [];
     const warnings: string[] = [];
     const accountPicks: string[] = [];
+    const accountForms: string[] = [];
     const models = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"].map((name) => ({ ref: `mock:${name}`, id: name, name, provider: "mock" }));
     const ModelPicker = component(source("ModelPicker"), "ModelPicker", {
         pickerSlot: {},
@@ -101,9 +102,9 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
         providersFor: () => (more.away === undefined ? more.providers : more.machineProviders) ?? [],
         // And that machine's accounts' limits.
         limitsFor: () => (more.away === undefined ? (typeof more.limits === "function" ? more.limits() : more.limits) : more.machineLimits) ?? {},
-        sendsAccountPick, offeredAccounts, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
+        cliOf, sessionAccount, sendsAccountPick, offeredAccounts, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
         prefs: { favoriteModels: [], effortBefore: {} }, setPrefs() {}, handleFor: () => (more.session ? { view: { state: { servedModel: more.session.served, accounts: {} } } } : undefined), noModel: () => false, refreshModels() {},
-        setModel: (ref: string) => chosen.push(ref), setAddAccountFor() {}, setSettingsTab() {}, toast: (msg: string) => warnings.push(msg),
+        setModel: (ref: string) => chosen.push(ref), setAddAccountFor: (provider: string) => accountForms.push(provider), setSettingsTab() {}, toast: (msg: string) => warnings.push(msg),
         isMod: (e: any) => e.ctrlKey, mod: "Ctrl", withShortcut: (label: string, action: string) => (action === "chat:modelPicker" ? `${label} (Ctrl+/)` : label), ProviderIcon: () => node("icon"),
         ...Object.fromEntries(["Brain", "Check", "ChevronDown", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "UserRound", "Zap", "Spinner"].map((name) => [name, () => node("icon")])),
     });
@@ -122,7 +123,7 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
     };
     trigger.focus(); trigger.click();
     for (const [id, cb] of frames) { frames.delete(id); cb(); }
-    return { root, doc, trigger, key, open, comparePicks, chosen, warnings, accountPicks, find,
+    return { root, doc, trigger, key, open, comparePicks, chosen, warnings, accountPicks, accountForms, find,
         tabs: () => all(root).filter((n) => n.props.role === "tab").map(adapt),
         accountButton: () => find((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-account")),
         accountButtons: () => all(root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-account")).length,
@@ -256,6 +257,21 @@ test("a subscription's account is a button in its heading, opening its accounts:
     expect(f.accountPicks).toEqual(["cli:p"]);
     expect(f.accountItems()).toEqual([]);
     expect(f.doc.activeElement).toBe(button);
+});
+
+test("under a named instance the accounts are its CLI's: their limits, their plan, and Add account's form", () => {
+    const accounts = [{ id: "default", name: "Work" }, { id: "p", name: "Personal", plan: "max" }];
+    const f = picker(true, {
+        groups: [{ provider: "cli@router", providerName: "CLI · Router", models: [{ ref: "cli@router:fast", id: "fast", name: "Fast", provider: "cli@router" }] }],
+        providers: [{ id: "cli", name: "CLI", agentCli: { accounts, defaultAccount: "default" } }, { id: "cli@router", name: "CLI · Router" }],
+        limits: { [planLimitKey("cli", "p")]: { provider: "cli", accountId: "p", windows: [{ label: "5-hour", usedPercent: 100, reached: true }], at: 0 } },
+    });
+    f.tabs()[2].click();
+    f.accountButton().focus(); f.key("Enter");
+    expect(f.accountItems().map(text)).toEqual(["Work", "PersonalLimit reached", "Add account"]);
+    expect(f.accountItems()[1].props.title).toBe("CLI Max · Personal. Limit reached");
+    f.accountItems()[2].click();
+    expect(f.accountForms).toEqual(["cli"]);
 });
 
 test("an account's badge follows its limit while the picker is open: allowed at 100% is its share, rejected is reached", () => {

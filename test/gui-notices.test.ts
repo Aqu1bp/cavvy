@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import type { Block, NoticeBlock, ScheduleInfo } from "../src/server/protocol";
 
-const { codeRuns, errorParts, hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, limitTitle, listedSchedules, noticeKind, noticeReads, plainOf, quietBlocks, quietWake, shownBlocks, switchLine, waitingResume, warnParts } = await import("../gui/src/lib/notices");
+const { codeRuns, errorParts, hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, limitTitle, listedSchedules, noticeKind, noticeReads, plainOf, quietBlocks, quietWake, shownBlocks, switchLine, waitingResume, warnParts } = await import("../src/words/notices");
 
 const at = (h: number, m = 0) => new Date(2026, 9, 23, h, m).getTime();
 const NOW = at(13, 35);

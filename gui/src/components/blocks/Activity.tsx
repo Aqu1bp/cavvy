@@ -34,15 +34,17 @@ import {
     Wrench,
     X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
 import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
-import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
-import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "../../lib/tool-words";
-import { commandCut, commandLabel, commandMeta, exitCode, firstLine, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../../lib/command-row";
+import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "@words/format";
+import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "@words/tool-words";
+import { commandCut, commandLabel, commandMeta, exitCode, firstLine, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "@words/command-row";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
 import { short, summarize } from "../../lib/run-summary";
 import { backgroundOf } from "../../lib/background";
 import { agentProvider, agentStep } from "../../lib/agent-marks";
 import { now } from "../../lib/clock";
-import { app, handleFor, loadBlock, openFileLabel, reportError, rpc } from "../../state/app";
+import { app, openFileLabel, rpc } from "../../state/app";
+import { handleFor, loadBlock } from "../../state/handles";
+import { reportError } from "../../state/toasts";
 import { prefs } from "../../state/prefs";
 import { openAgents, openInEditor, openReview, stopBackground } from "../../state/actions";
 import { findReveal, setViewedImage } from "../../state/ui";
@@ -54,7 +56,7 @@ import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
-import { answersOf, cardOf, EDIT_TOOLS, type Card } from "../../lib/cards";
+import { answersOf, cardOf, EDIT_TOOLS, type Card } from "@words/cards";
 import { Answers } from "./Answers";
 
 /** A task the agent suggested, as a card: loaded with the first one (its styles too). */

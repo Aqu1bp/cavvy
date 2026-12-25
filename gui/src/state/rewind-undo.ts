@@ -1,6 +1,7 @@
 // The Undo of a rewind's files, loaded when it's first asked for.
-import { plural } from "../lib/format";
-import { rpcFor, toast } from "./app";
+import { plural } from "@words/format";
+import { rpcFor } from "./app";
+import { toast } from "./toasts";
 import { refreshGitChanges } from "./changes";
 
 /** Put back the files a rewind restored (`undo` from its result; without it, the session's last restore). */

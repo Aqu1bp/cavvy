@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, Workspace } from "../src/server/engine";
+import { Engine } from "../src/server/engine";
+import { Workspace } from "../src/server/workspace";
 import { adoptLoginPath } from "../src/server/login-env";
 
 let dir: string;

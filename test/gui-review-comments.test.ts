@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { DiffLine } from "../src/server/protocol";
-import { buildComment, formatComment, promptPreview, takesComments, lineRef, linesLabel, linesPhrase, locate, snippetLines, splitComments, withComments, type ReviewComment } from "../gui/src/lib/review-comments";
+import { buildComment, formatComment, promptPreview, takesComments, lineRef, linesLabel, linesPhrase, locate, snippetLines, splitComments, withComments, type ReviewComment } from "../src/words/review-comments";
 import { aroundOf, createReviewCommentStore, MAX_AGE, MAX_PER_SESSION, REVIEW_COMMENTS_KEY } from "../gui/src/state/review-comments";
 import { promptTitle, reviewGist, titleWorthy } from "../src/server/runtime";
 

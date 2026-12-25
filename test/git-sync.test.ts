@@ -15,7 +15,7 @@ afterAll(() => {
     iso.cleanup();
 });
 
-const { gitBranches, gitCreateBranch, gitFetch, gitPull, gitReason, gitSwitch, gitSyncInfo, withReason } = await import("../src/server/git-sync");
+const { gitBranches, gitCreateBranch, gitFetch, gitPull, gitReason, gitSwitch, gitSyncInfo, withReason } = await import("../src/git/sync");
 
 const realGit = Bun.which("git")!;
 function git(cwd: string, ...args: string[]) {

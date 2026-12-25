@@ -13,10 +13,11 @@
 // Files go by their real path, so one reached through a link is still one file.
 // Shell commands aren't tracked.
 
+import { canonical } from "../util/files";
 import { createHash, randomBytes } from "crypto";
-import { appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { lstat, readdir, readFile, rm, stat, writeFile } from "fs/promises";
-import { basename, dirname, join, resolve } from "path";
+import { dirname, join } from "path";
 import { paths } from "../config/paths";
 import { getProvider } from "../providers/registry";
 import type { Message, TextPart, UserMessage } from "../providers/types";
@@ -69,22 +70,6 @@ function contentSync(path: string): Content {
     } catch (e) {
         return (e as NodeJS.ErrnoException).code === "ENOENT" ? null : UNREADABLE;
     }
-}
-
-/** A file's real path, through any links, even when it (or the link's target) doesn't exist yet. */
-export function canonical(p: string, depth = 0): string {
-    try {
-        return realpathSync(p);
-    } catch {
-        // missing, or a link to something missing
-    }
-    try {
-        if (depth < 32 && lstatSync(p).isSymbolicLink()) return canonical(resolve(dirname(p), readlinkSync(p)), depth + 1);
-    } catch {
-        // not there
-    }
-    const parent = dirname(p);
-    return parent === p ? p : join(canonical(parent, depth), basename(p));
 }
 
 /** Restores never write through a link at the file itself. */

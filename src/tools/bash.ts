@@ -6,13 +6,13 @@ import { appendFileSync, closeSync, constants, createReadStream, existsSync, mkd
 import { join } from "path";
 import { tmpdir } from "os";
 import type { BackgroundShell, Tool, ToolContext } from "./types";
-import { stripAnsi } from "../ui/ansi";
+import { stripAnsi } from "../util/ansi-text";
 import { redact, redactPrefix, knownSecrets, lineRedactor } from "../util/redact";
 import { truncateMiddle, isInside } from "../util/files";
 import { childEnv } from "../util/env";
 import { blockedBySandbox, sandboxArgv, sandboxCacheEnv, sandboxHint, type Sandbox } from "../permissions/sandbox";
 import { parseHostRule, proxyEnv, refusedHint, startProxy, type CommandProxy, type HostRule } from "../permissions/proxy";
-import { finalSearch } from "../permissions/bash-safety";
+import { finalSearch } from "../permissions/read-only";
 import { SESSION_VAR } from "../util/session-processes";
 import { ownCopy } from "../util/strings";
 
@@ -651,93 +651,142 @@ function readBashStream(stream: NodeJS.ReadableStream, emit: (text: string, orde
     });
 }
 
-/**
- * Each pipe owns its decoder and pending line: stderr mustn't split a stdout secret (or vice versa).
- * With `batch`, a chunk's complete lines go out together, in one emit (and redaction), not one per line.
- */
-export function readShellStream(stream: NodeJS.ReadableStream, emit: (text: string, order: number, omitted?: number) => void, maxLine: number, overflow: (text: string) => string, nextOrder = () => 0, inspect?: (text: string) => void, keepEnds = false, batch = false) {
-    let pending = "";
-    let skipping = false;
-    let order = 0;
-    let longHead = "";
-    let longTail = "";
-    let tailTokenSecret = false;
-    const secrets = knownSecrets();
-    const context = Math.max(1, ...secrets.map((s) => s.length));
-    let tailAnsi = ansiChunks();
+/** Map raw display cuts through redaction and ANSI stripping so shrinking secrets cannot expose fragments. */
+function normalizeLongEnd(raw: string, cut: number, strip = ansiChunks()) {
+    const safe = redact(raw);
+    const safeCut = redactPrefix(raw, cut).length;
+    const prefix = strip(safe.slice(0, safeCut));
+    return { text: prefix + strip(safe.slice(safeCut)), cut: prefix.length };
+}
+
+/** Per-stream line reader that bounds oversized lines and redacts secrets without per-chunk closures. */
+class ShellStreamReader {
+    private pending = "";
+    private skipping = false;
+    private order = 0;
+    private longHead = "";
+    private longTail = "";
+    private tailTokenSecret = false;
+    private readonly secrets = knownSecrets();
+    private readonly context = Math.max(1, ...this.secrets.map((s) => s.length));
     // Only the displayed ends plus secret context are needed after a line exceeds maxLine.
-    const window = MAX_OUTPUT * 2 + context;
+    private readonly window = MAX_OUTPUT * 2 + this.context;
+    private tailAnsi = ansiChunks();
     // The line still being read, a piece at a time: where each piece ends, and the last character before that end
     // that no token has (-1: none yet). Where a token starts is found from them, not by stepping back through megabytes.
-    let pieceEnds: number[] = [];
-    let pieceBreaks: number[] = [];
-    const notePiece = (piece: string, from: number) => {
-        if (!keepEnds) return;
+    private pieceEnds: number[] = [];
+    private pieceBreaks: number[] = [];
+
+    constructor(
+        private readonly stream: NodeJS.ReadableStream,
+        private readonly emit: (text: string, order: number, omitted?: number) => void,
+        private readonly maxLine: number,
+        private readonly overflow: (text: string) => string,
+        private readonly nextOrder: () => number,
+        private readonly inspect: ((text: string) => void) | undefined,
+        private readonly keepEnds: boolean,
+        private readonly batch: boolean,
+    ) {}
+
+    private notePiece(piece: string, from: number) {
+        if (!this.keepEnds) return;
         const b = tokenStart(piece, piece.length);
-        pieceEnds.push(from + piece.length);
-        pieceBreaks.push(b > 0 ? from + b - 1 : (pieceBreaks.at(-1) ?? -1));
-    };
+        this.pieceEnds.push(from + piece.length);
+        this.pieceBreaks.push(b > 0 ? from + b - 1 : (this.pieceBreaks.at(-1) ?? -1));
+    }
+
     /** Where the token at `cut` of the pending line starts. */
-    const pendingTokenStart = (cut: number) => {
+    private pendingTokenStart(cut: number): number {
         let i = 0;
-        while (i < pieceEnds.length - 1 && pieceEnds[i]! <= cut) i++;
-        const from = i > 0 ? pieceEnds[i - 1]! : 0;
-        const start = tokenStart(pending, cut, from);
-        return start > from ? start : (i > 0 ? pieceBreaks[i - 1]! : -1) + 1;
-    };
-    /** `startOf`: where the token at a cut starts, when there's a quicker way than looking back through `text`. */
-    const appendTail = (text: string, startOf?: (cut: number) => number) => {
-        const joined = longTail + text;
-        const cut = Math.max(0, joined.length - window);
+        while (i < this.pieceEnds.length - 1 && this.pieceEnds[i]! <= cut) i++;
+        const from = i > 0 ? this.pieceEnds[i - 1]! : 0;
+        const start = tokenStart(this.pending, cut, from);
+        return start > from ? start : (i > 0 ? this.pieceBreaks[i - 1]! : -1) + 1;
+    }
+
+    /** `fromPending`: `text` is the pending line itself, so token boundaries come from `pieceEnds`/`pieceBreaks`. */
+    private appendTail(text: string, fromPending = false) {
+        const joined = this.longTail + text;
+        const cut = Math.max(0, joined.length - this.window);
         if (cut) {
             // Remember whether the retained window begins inside an ANSI payload.
-            tailAnsi(joined.slice(0, cut));
+            this.tailAnsi(joined.slice(0, cut));
             // And whether it begins inside a secret: the token it begins in, from its start.
-            const start = startOf?.(cut) ?? tokenStart(joined, cut);
+            const start = fromPending ? this.pendingTokenStart(cut) : tokenStart(joined, cut);
             const prefix = joined.slice(start, start + 128);
-            tailTokenSecret = (start === 0 && tailTokenSecret) || redact(prefix) !== prefix;
+            this.tailTokenSecret = (start === 0 && this.tailTokenSecret) || redact(prefix) !== prefix;
         }
-        longTail = joined.slice(cut);
-    };
-    const finishLong = () => {
+        this.longTail = joined.slice(cut);
+    }
+
+    private finishLong() {
         // Context catches secrets crossing a display cut. Suppress a leading token fragment
         // in the tail too: known-format tokens can have unbounded length.
         // Map raw display cuts through both transforms. Redaction may shrink adjacent
         // secrets, so slicing the transformed string by the raw index can expose a fragment.
-        const normalize = (raw: string, cut: number, strip = ansiChunks()) => {
-            const safe = redact(raw);
-            const safeCut = redactPrefix(raw, cut).length;
-            const prefix = strip(safe.slice(0, safeCut));
-            return { text: prefix + strip(safe.slice(safeCut)), cut: prefix.length };
-        };
-        const headSource = normalize(longHead, MAX_OUTPUT);
-        const tail = normalize(longTail, Math.max(0, longTail.length - MAX_OUTPUT), tailAnsi.fork());
+        const headSource = normalizeLongEnd(this.longHead, MAX_OUTPUT);
+        const tail = normalizeLongEnd(this.longTail, Math.max(0, this.longTail.length - MAX_OUTPUT), this.tailAnsi.fork());
         const tailSource = tail.text;
         let headCut = headSource.cut;
         let cut = tail.cut;
         // Stripping a huge escape can consume all of the raw secret-context margin.
         // Suppress fragments that could join a secret in the discarded middle.
-        for (const secret of secrets) {
-            headCut = Math.min(headCut, headSource.text.length - prefixAtEnd(secret, headSource.text.slice(-context)));
-            cut = Math.max(cut, prefixAtEnd(tailSource.slice(0, context), secret));
+        for (const secret of this.secrets) {
+            headCut = Math.min(headCut, headSource.text.length - prefixAtEnd(secret, headSource.text.slice(-this.context)));
+            cut = Math.max(cut, prefixAtEnd(tailSource.slice(0, this.context), secret));
         }
         const head = redactPrefix(headSource.text, headCut);
-        if (tailTokenSecret) {
+        if (this.tailTokenSecret) {
             const tokenEnd = /^[A-Za-z0-9_.-]*/.exec(tailSource)![0].length;
             if (tokenEnd > cut) cut = tokenEnd;
         }
         const safeTail = redact(tailSource).slice(redactPrefix(tailSource, cut).length);
-        inspect?.(longHead);
-        inspect?.(longTail);
+        this.inspect?.(this.longHead);
+        this.inspect?.(this.longTail);
         // The discarded middle was not redacted: its source length cannot be mixed with
         // sanitized character counts. A negative omission explicitly means unknown.
-        emit(head + safeTail, order, -1);
-        longHead = longTail = "";
-        tailAnsi = ansiChunks();
-        tailTokenSecret = false;
-    };
-    stream.setEncoding("utf8");
-    stream.on("data", (chunk: string) => {
+        this.emit(head + safeTail, this.order, -1);
+        this.longHead = this.longTail = "";
+        this.tailAnsi = ansiChunks();
+        this.tailTokenSecret = false;
+    }
+
+    private emitBatch(chunk: string, from: number, to: number, order: number) {
+        const text = chunk.slice(from, to);
+        this.inspect?.(text);
+        this.emit(redact(text), order);
+    }
+
+    private appendPending(piece: string, ended: boolean) {
+        if (!this.pending) this.order = this.nextOrder();
+        this.notePiece(piece, this.pending.length);
+        this.pending += piece;
+        if (this.pending.length > this.maxLine) {
+            if (this.keepEnds) {
+                this.longHead = this.pending.slice(0, this.window);
+                // (longTail is empty: the cut is in the pending line, as it is.)
+                this.appendTail(this.pending, true);
+                this.overflow(this.pending);
+            } else this.emit(this.overflow(this.pending), this.order);
+            this.pending = "";
+            this.pieceEnds = [];
+            this.pieceBreaks = [];
+            this.skipping = true;
+        } else if (ended) {
+            this.inspect?.(this.pending);
+            this.emit(redact(this.pending), this.order);
+            this.pending = "";
+            this.pieceEnds = [];
+            this.pieceBreaks = [];
+        }
+    }
+
+    private appendSkipped(text: string) {
+        if (this.longHead.length < this.window) this.longHead += text.slice(0, this.window - this.longHead.length);
+        this.appendTail(text);
+    }
+
+    onChunk(chunk: string) {
         // Cache both delimiters: searching for an absent CR again at every LF is quadratic.
         let lf = chunk.indexOf("\n");
         let cr = chunk.indexOf("\r");
@@ -745,71 +794,56 @@ export function readShellStream(stream: NodeJS.ReadableStream, emit: (text: stri
         let runFrom = -1;
         let runTo = 0;
         let runOrder = 0;
-        const flushRun = () => {
-            if (runFrom < 0) return;
-            const text = chunk.slice(runFrom, runTo);
-            runFrom = -1;
-            inspect?.(text);
-            emit(redact(text), runOrder);
-        };
         for (let start = 0; start < chunk.length; ) {
             // A reader that stopped listening (a monitor that's flooding) doesn't want the rest of this chunk either.
-            if ((stream as { destroyed?: boolean }).destroyed) return;
+            if ((this.stream as { destroyed?: boolean }).destroyed) return;
             const nl = lf < 0 ? cr : cr < 0 ? lf : Math.min(lf, cr);
             const end = nl < 0 ? chunk.length : nl + 1;
-            if (batch && !skipping && !pending && nl >= 0 && end - start <= maxLine) {
+            if (this.batch && !this.skipping && !this.pending && nl >= 0 && end - start <= this.maxLine) {
                 if (runFrom < 0) {
                     runFrom = start;
-                    runOrder = nextOrder();
+                    runOrder = this.nextOrder();
                 }
                 runTo = end;
-            } else if (!skipping) {
-                flushRun();
-                if (!pending) order = nextOrder();
-                const piece = chunk.slice(start, end);
-                notePiece(piece, pending.length);
-                pending += piece;
-                if (pending.length > maxLine) {
-                    if (keepEnds) {
-                        longHead = pending.slice(0, window);
-                        // (longTail is empty: the cut is in the pending line, as it is.)
-                        appendTail(pending, pendingTokenStart);
-                        overflow(pending);
-                    } else emit(overflow(pending), order);
-                    pending = "";
-                    pieceEnds = [];
-                    pieceBreaks = [];
-                    skipping = true;
-                } else if (nl >= 0) {
-                    inspect?.(pending);
-                    emit(redact(pending), order);
-                    pending = "";
-                    pieceEnds = [];
-                    pieceBreaks = [];
+            } else if (!this.skipping) {
+                if (runFrom >= 0) {
+                    this.emitBatch(chunk, runFrom, runTo, runOrder);
+                    runFrom = -1;
                 }
-            } else if (keepEnds) {
-                const text = chunk.slice(start, end);
-                if (longHead.length < window) longHead += text.slice(0, window - longHead.length);
-                appendTail(text);
+                this.appendPending(chunk.slice(start, end), nl >= 0);
+            } else if (this.keepEnds) {
+                this.appendSkipped(chunk.slice(start, end));
             }
             if (nl >= 0) {
-                if (skipping && keepEnds) finishLong();
-                skipping = false;
+                if (this.skipping && this.keepEnds) this.finishLong();
+                this.skipping = false;
             }
             start = end;
             if (lf >= 0 && lf < start) lf = chunk.indexOf("\n", start);
             if (cr >= 0 && cr < start) cr = chunk.indexOf("\r", start);
         }
-        flushRun();
-    });
-    stream.on("end", () => {
-        if (skipping && keepEnds) finishLong();
-        if (pending) {
-            inspect?.(pending);
-            emit(redact(pending), order);
+        if (runFrom >= 0) this.emitBatch(chunk, runFrom, runTo, runOrder);
+    }
+
+    onEnd() {
+        if (this.skipping && this.keepEnds) this.finishLong();
+        if (this.pending) {
+            this.inspect?.(this.pending);
+            this.emit(redact(this.pending), this.order);
         }
-        pending = "";
-    });
+        this.pending = "";
+    }
+}
+
+/**
+ * Each pipe owns its decoder and pending line: stderr mustn't split a stdout secret (or vice versa).
+ * With `batch`, a chunk's complete lines go out together, in one emit (and redaction), not one per line.
+ */
+export function readShellStream(stream: NodeJS.ReadableStream, emit: (text: string, order: number, omitted?: number) => void, maxLine: number, overflow: (text: string) => string, nextOrder = () => 0, inspect?: (text: string) => void, keepEnds = false, batch = false) {
+    const reader = new ShellStreamReader(stream, emit, maxLine, overflow, nextOrder, inspect, keepEnds, batch);
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => reader.onChunk(chunk));
+    stream.on("end", () => reader.onEnd());
 }
 
 /**

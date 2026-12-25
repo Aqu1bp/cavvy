@@ -2,10 +2,12 @@
 // reconnecting with backoff (asking for fresh credentials each time, so a
 // restarted desktop sidecar with a new port and token is picked up).
 
-import type { Method, ParamsOf, ResultOf, ServerEvent, ServerMessage } from "@shared/protocol";
+import type { Method, ParamsOf, ResultOf, ServerEvent } from "@shared/protocol";
 import { decodeBrowserFrame, decodeSimulatorFrame, type BrowserImageFrame, type SimulatorImageFrame } from "../../../src/server/browser-wire";
 import { reportProblem } from "./problems";
 import { RequestAges } from "./request-age";
+import { answered } from "./server-answer";
+import { serverMessage } from "./server-message";
 
 export interface Credentials {
     /** ws:// URL of the server's /ws endpoint. */
@@ -27,6 +29,7 @@ export class RpcError extends Error {
 }
 
 interface Pending {
+    method: Method;
     resolve: (v: unknown) => void;
     reject: (e: Error) => void;
 }
@@ -223,12 +226,8 @@ export class Rpc {
     beforeAnswer?: () => void;
 
     private receive(raw: string) {
-        let msg: ServerMessage;
-        try {
-            msg = JSON.parse(raw);
-        } catch {
-            return;
-        }
+        const msg = serverMessage(raw);
+        if (!msg) return;
         if ("event" in msg) {
             for (const fn of this.listeners) {
                 try {
@@ -244,11 +243,15 @@ export class Rpc {
         this.pending.delete(msg.id);
         this.ages.remove(msg.id);
         this.updateNotice();
-        // Events put off a moment (state/app.ts upsertSoon) are in before what an answer is awaited for reads.
+        // Events put off a moment (state/sessions.ts upsertSoon) are in before what an answer is awaited for reads.
         this.beforeAnswer?.();
         // Asked of an older Cavvy (a server's): said as something to act on.
         if ("error" in msg) p.reject(new RpcError(msg.error.code === "unknown_method" ? "The Cavvy there is too old for this. Update it first." : msg.error.message, msg.error.code, msg.error.folder));
-        else p.resolve(msg.result);
+        else {
+            const got = answered(p.method, msg.result);
+            if (got) p.resolve(got.result);
+            else p.reject(new RpcError("Something went wrong."));
+        }
     }
 
     /**
@@ -266,7 +269,7 @@ export class Rpc {
         if (!ws || ws.readyState !== WebSocket.OPEN) throw new RpcError("Not connected", "disconnected");
         const id = this.next++;
         return new Promise<ResultOf<M>>((resolve, reject) => {
-            this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+            this.pending.set(id, { method, resolve: resolve as (v: unknown) => void, reject });
             this.ages.add(id, method, performance.now());
             this.updateNotice();
             try {

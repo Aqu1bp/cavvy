@@ -9,7 +9,8 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
-const { Agent, errorType } = await import("../src/agent/agent");
+const { Agent } = await import("../src/agent/agent");
+const { errorType } = await import("../src/agent/request-errors");
 const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { TaskTool } = await import("../src/tools/meta-tools");
@@ -272,18 +273,18 @@ describe("PreCompact and PostCompact", () => {
         const { agent, session, notices } = agentFor(tempDir(), settings, () => text("Summary"));
         await run(agent, "hello");
         const before = session.messages.length;
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(false);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(false);
         expect(session.messages.length).toBe(before);
         expect(notices).toContain("Compaction skipped: a PreCompact hook blocked it: not before the release");
         // The matcher: an automatic compaction isn't blocked by it.
-        expect(await agent.compact({ auto: true, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: true, signal: new AbortController().signal })).toBe(true);
     });
     test("PostCompact gets the summary", async () => {
         const proj = tempDir();
         const out = join(proj, "post.jsonl");
         const { agent } = agentFor(proj, { autoCompact: false, hooks: { PostCompact: [record(out)] } }, () => text("1. Summary of it all"));
         await run(agent, "hello");
-        await agent.compact({ auto: false, signal: new AbortController().signal });
+        await agent.context.compact({ auto: false, signal: new AbortController().signal });
         await until(() => lines(out).length > 0);
         expect(lines(out)).toEqual([expect.objectContaining({ hook_event_name: "PostCompact", trigger: "manual", compact_summary: "1. Summary of it all" })]);
     });
@@ -293,7 +294,7 @@ describe("PreCompact and PostCompact", () => {
         const settings = { autoCompact: false, hooks: { SessionStart: [{ matcher: "compact", command: `cat >> '${out}'; echo >> '${out}'; echo 'Re-read TODO.md'` }] } };
         const { agent, requests } = agentFor(proj, settings, () => text("Summary"));
         await run(agent, "hello");
-        await agent.compact({ auto: true, signal: new AbortController().signal });
+        await agent.context.compact({ auto: true, signal: new AbortController().signal });
         await until(() => lines(out).length > 0);
         // The model that runs, whatever the session has saved.
         expect(lines(out)).toEqual([expect.objectContaining({ hook_event_name: "SessionStart", source: "compact", model: "test:test" })]);
@@ -328,7 +329,7 @@ describe("CwdChanged and FileChanged", () => {
         // Both groups ran for .envrc (the one without a matcher takes every watched file).
         for (const out of [outA, outB]) expect(lines(out).map((l) => [l.hook_event_name, l.file_path, l.event])).toEqual([["FileChanged", join(proj, ".envrc"), "add"]]);
         // The hook's watchPaths are taken once it has exited, after its line was written: a file made before is no add.
-        await until(() => (agent as any).fileWatch?.watched.includes(extra));
+        await until(() => (agent as any).hooks.fileWatch?.watched.includes(extra));
         writeFileSync(extra, "x");
         await until(() => lines(outB).length >= 2);
         expect(lines(outB).slice(1).map((l) => [l.file_path, l.event])).toEqual([[extra, "add"]]);
@@ -435,7 +436,7 @@ describe("SessionStart and InstructionsLoaded hooks get what other events' do (r
         await sessionStartHooks(settings as any, session, "startup", proj, warn, sessionHookServices({ session: () => session, warn, mcpTools: () => [mcpTool as any] }));
         expect(warnings).toEqual([]);
         expect(calls).toEqual(expect.arrayContaining([{ source: "startup" }, { file: join(proj, "AGENTS.md") }]));
-        await until(() => session.hookContext.some((c) => c.includes("from the background")));
+        await until(() => (session as any).hookContext.some((c) => c.includes("from the background")));
         await run(agent, "hi");
         expect(JSON.stringify(requests[0]!.messages.at(-1).content)).toContain("from the background");
     });

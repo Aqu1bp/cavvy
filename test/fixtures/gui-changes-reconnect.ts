@@ -12,10 +12,13 @@ Object.assign(globalThis, {
     }),
 });
 
-const { start, rpc, openSession, toasts, dismissToast } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc } = await import("../../gui/src/state/app");
+const { openSession } = await import("../../gui/src/state/navigation");
+const { toasts, dismissToast } = await import("../../gui/src/state/toasts");
 const { useChanges, useGitChanges } = await import("../../gui/src/state/changes");
 const snapshot = { seq: 0, state: { id: "session", cwd: "/project", filesChanged: 1, busy: false }, turns: [], agents: [] };
-const changes = { files: [{ path: "file.ts", added: 1, removed: 0 }], added: 1, removed: 0, tracked: true };
+const changes = { files: [{ path: "file.ts", added: 1, removed: 0, hunks: [] }], added: 1, removed: 0, tracked: true };
 const gitChanges = { ...changes, repo: true, scope: "uncommitted", bases: [], more: 0 };
 const interruptedBootstrap = process.argv.includes("--interrupted-bootstrap");
 let currentChanges = changes;
@@ -116,7 +119,7 @@ try {
     assert.deepEqual(cavvy(), changes);
     assert.deepEqual(git(), gitChanges);
 
-    currentChanges = { ...changes, files: [{ path: "after-reconnect.ts", added: 2, removed: 0 }], added: 2 };
+    currentChanges = { ...changes, files: [{ path: "after-reconnect.ts", added: 2, removed: 0, hunks: [] }], added: 2 };
     currentGitChanges = { ...gitChanges, ...currentChanges };
     releaseHello();
     await settle();

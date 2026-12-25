@@ -12,7 +12,7 @@ const { skillTool, skillListing } = await import("../src/tools/skill-tool");
 const { App } = await import("../src/ui/app");
 const { Session } = await import("../src/agent/session");
 const { runCommand, commandList } = await import("../src/commands/index");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 import type { Skill } from "../src/agent/skills";
 
 const userSkills = join(iso.home, "skills");
@@ -215,8 +215,8 @@ describe("$name mentions", () => {
 
     test("a $name in a review comment's quoted diff isn't a mention; one the user wrote is", async () => {
         const s = skills();
-        const { buildComment, withComments } = await import("../gui/src/lib/review-comments");
-        const quoted = (text: string, code: string) => buildComment({ id: "c", path: "deploy.sh", lines: [{ t: "add", text: code, b: 2 }], text, now: 1 });
+        const { buildComment, withComments } = await import("../src/words/review-comments");
+        const quoted = (text: string, code: string) => buildComment({ id: "c", path: "deploy.sh", lines: [{ t: "add", text: code, b: 2 }], text, now: 1 })!;
         expect(skillMentions(withComments("Look at this", [quoted("Why here?", "run $pdf now")]), s)).toEqual([]);
         expect(mentionNames(withComments("Look at this", [quoted("Why here?", "run $pdf now")]))).toEqual([]); // what the CLIs are handed too
         expect(skillMentions(withComments("Use $home", [quoted("And $pdf", "echo $hidden $home")]), s).map((x) => x.name)).toEqual(["home", "pdf"]);
@@ -308,7 +308,7 @@ describe("in the TUI", () => {
         skill(userSkills, "background", "description: Model only\nuser-invocable: false");
         write(join(iso.home, "commands", "greet.md"), "Custom greet");
         const { app, turns, notices } = testApp();
-        app.customCommands = (await import("../src/commands/custom")).loadCustomCommands(app.cwd, true);
+        app.customCommands = (await import("../src/agent/custom-commands")).loadCustomCommands(app.cwd, true);
         const names = commandList(app).map((c) => c.name);
         expect(names.filter((n) => n === "help" || n === "greet")).toEqual(["help", "greet"]);
         expect(names).not.toContain("background");
@@ -364,7 +364,7 @@ describe("in the TUI", () => {
         app.cliCommands = { provider: "codex", names: new Set(["imagegen", "deploy"]) };
         const labels = (text: string) => {
             app.editor.set(text);
-            return ((app as any).completions()?.items ?? []).map((i: any) => i.label);
+            return ((app as any).composer.completions()?.items ?? []).map((i: any) => i.label);
         };
         expect(labels("use $")).toEqual(expect.arrayContaining(["$deploy", "$imagegen"]));
         expect(labels("use $").filter((l: string) => l === "$deploy")).toHaveLength(1);
@@ -376,7 +376,7 @@ describe("in the TUI", () => {
         const { app } = testApp();
         const menu = (text: string) => {
             app.editor.set(text);
-            return ((app as any).completions()?.items ?? []).map((i: any) => [i.label, i.description]);
+            return ((app as any).composer.completions()?.items ?? []).map((i: any) => [i.label, i.description]);
         };
         app.model = { id: "gemini-4-neon-medium", provider: "antigravity" } as any;
         app.cliCommands = { provider: "antigravity", names: new Set(["antigravity-guide", "goal"]) };
@@ -453,13 +453,13 @@ describe("in the TUI", () => {
         skill(userSkills, "bg", "description: Background\nuser-invocable: false");
         const { app } = testApp();
         app.editor.set("fill it with $p");
-        const menu = (app as any).completions();
+        const menu = (app as any).composer.completions();
         expect(menu.items.map((i: any) => i.label)).toEqual(["$pdf", "$pptx"]);
-        (app as any).applyCompletion(menu, false);
+        (app as any).composer.applyCompletion(menu, false);
         expect(app.editor.text).toBe("fill it with $pdf ");
         app.editor.set("echo $HOME");
-        expect((app as any).completions()).toBeUndefined();
+        expect((app as any).composer.completions()).toBeUndefined();
         app.editor.set("$b");
-        expect((app as any).completions().items).toEqual([]);
+        expect((app as any).composer.completions().items).toEqual([]);
     });
 });

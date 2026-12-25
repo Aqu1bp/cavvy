@@ -12,7 +12,7 @@ import { existsSync, realpathSync, statSync } from "fs";
 import { lstat, realpath } from "fs/promises";
 import { basename, extname, join } from "path";
 import { homedir } from "os";
-import { RpcError } from "./rpc-error";
+import { RpcError } from "../util/rpc-error";
 import { canonical, expandPath, isInside } from "../util/files";
 
 /** How an editor takes a line: `--goto file:line:col`, `file:line:col`, `--line N --column C file`, or not at all (Finder). */

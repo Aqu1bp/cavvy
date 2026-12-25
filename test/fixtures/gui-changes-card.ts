@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { component, node, renderer, text } from "../helpers/gui-render";
 import { boundary } from "../helpers/render-boundary";
-import { basename, firstChangedLine, plural, tildify } from "../../gui/src/lib/format";
+import { basename, firstChangedLine, plural, tildify } from "../../src/words/format";
 import * as turnPlaces from "../../gui/src/lib/turn-places";
 import { agentProvider } from "../../gui/src/lib/agent-marks";
 import { editInFolder } from "../../gui/src/lib/edit-folder";

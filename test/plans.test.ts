@@ -5,7 +5,8 @@ import { isolate, FAKE } from "./helpers/isolate";
 
 const iso = isolate();
 const { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile, SAVE_MAX_BYTES } = await import("../src/server/plans");
-const { Session, PLAN_MAX_CHARS } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { PLAN_MAX_CHARS } = await import("../src/agent/session-lines");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 afterAll(() => iso.cleanup());
 const root = realpathSync(iso.home);

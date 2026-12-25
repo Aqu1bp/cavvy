@@ -21,7 +21,7 @@
 import type { TurnEndReason } from "../agent/agent";
 import { fireHooks } from "../agent/hooks";
 import { APP_TITLE } from "../config/paths";
-import { NOTIFICATION_MODES, type NotificationMode, type Settings } from "../config/settings";
+import { NOTIFICATION_MODES, notifyAfterMs, type NotificationMode, type Settings } from "../config/settings";
 import { childEnv } from "../util/env";
 import { formatDuration } from "./components";
 
@@ -32,7 +32,6 @@ export type Channel = "osc9" | "osc99" | "bell" | "system" | "off";
 
 type Env = Record<string, string | undefined>;
 
-const DEFAULT_AFTER_SECONDS = 30;
 
 const TEXT: Record<NotifyKind, string> = {
     done: "done",
@@ -44,11 +43,6 @@ const TEXT: Record<NotifyKind, string> = {
 
 export function notificationMode(s: Settings): NotificationMode {
     return s.notifications && NOTIFICATION_MODES.includes(s.notifications) ? s.notifications : "auto";
-}
-
-export function notifyAfterMs(s: Settings): number {
-    const n = s.notifyAfterSeconds;
-    return (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : DEFAULT_AFTER_SECONDS) * 1000;
 }
 
 /**

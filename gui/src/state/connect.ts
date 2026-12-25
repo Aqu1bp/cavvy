@@ -1,7 +1,9 @@
 // Turning on a coding agent the user is signed in to, from Settings or a server's new-session card: loaded with those.
 
 import type { ProviderInfo } from "@shared/protocol";
-import { refreshModels, refreshProviders, refreshSettings, reportError, rpc, toast } from "./app";
+import { refreshModels, refreshProviders, refreshSettings } from "./events";
+import { reportError, toast } from "./toasts";
+import { rpc } from "./app";
 
 /**
  * Use the user's own plan through their installed Claude Code or Codex. The

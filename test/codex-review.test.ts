@@ -47,9 +47,10 @@ async function run(mode: import("../src/permissions/modes").PermissionMode = "au
     const events: AgentEvent[] = [];
     const settings = { delegation: false };
     const model = { provider: "codex", id: "test" };
-    const agent = new Agent({ session, model, client: await clientFor("codex"), settings: () => settings, checker: new PermissionChecker(() => settings, cwd), tools: [], mode: { get: () => mode, set() {} }, toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() }, host: { emit: (e) => { events.push(e); (runtime as any).onEvent(e); runtime.flush(); }, ui: {} } });
+    const agent = new Agent({ session, model, client: await clientFor("codex"), settings: () => settings, checker: new PermissionChecker(() => settings, cwd), tools: [], mode: { get: () => mode, set() {} }, toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() }, host: { emit: (e) => { events.push(e); (runtime as any).stream.onEvent(e); runtime.flush(); }, ui: {} } });
     if (process.env.FAKE_REJECT_CONFIG === "1") (agent as any).orchestrator = () => ({ name: "cavvy", url: "unused", authorization: "test", tools: [], instructions: "Delegation instructions", toolTimeoutSec: 1 });
-    Object.assign(runtime, { model, agent });
+    (runtime as any).models.current = model;
+    Object.assign(runtime, { agent });
     await runtime.startTurn("Run the local tests");
     const snapshot = runtime.snapshot();
     await engine.stop();
@@ -136,10 +137,10 @@ test("native Codex sub-agent approvals survive in their agent records", async ()
     const { events, snapshot, agents, records } = await run();
     const approval = events.find((e) => e.type === "subagent" && e.event.type === "tool_approved");
     expect(approval).toBeDefined();
-    const live = snapshot.agents.flatMap((a) => a.blocks).find((b) => b.t === "tool" && b.approval);
+    const live = snapshot.agents.flatMap((a) => a.blocks).find((b): b is import("../src/server/protocol").ToolBlock => b.t === "tool" && !!b.approval);
     expect(live).toBeDefined();
     expect(live!.approval).toContain("The delegated task needs this command.");
-    expect(agents.flatMap((a) => a.blocks)).toContainEqual(live);
+    expect(agents.flatMap((a) => a.blocks)).toContainEqual(live!);
     expect(records.some((r) => r.t === "agent" && r.block?.approval === live!.approval)).toBe(true);
 });
 

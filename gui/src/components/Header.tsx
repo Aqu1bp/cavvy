@@ -7,19 +7,22 @@ import { createEffect, createMemo, createResource, createSignal, For, lazy, on, 
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, homeFolderOf, homeProject, machineFor, editorReaches, reportError, rpc, toast } from "../state/app";
+import { app, machineFor, editorReaches, rpc } from "../state/app";
+import { homeFolderOf } from "../state/handles";
+import { homeProject } from "../state/home";
+import { reportError, toast } from "../state/toasts";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
 import { agentFocus, gitModule, homeHeld, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
 import { copyText, isDesktop, machine, os } from "../lib/platform";
-import { basename, plural, tildify } from "../lib/format";
+import { basename, plural, tildify } from "@words/format";
 import { asking, inFront, needsLine, needsPlace, needsYou } from "../lib/rail";
 import { Menu } from "./ui/Menu";
 import { RunSwitcher } from "./RunSwitcher";
 import { ProjectScripts } from "./ProjectScripts";
 import { keyText, shortcut, withShortcut } from "../state/keybindings";
-import { promptPreview } from "../lib/review-comments";
+import { promptPreview } from "@words/review-comments";
 import { whereWorks, workView } from "../lib/working-in";
 import { besideInFront, closePane, usePane } from "../state/split";
 

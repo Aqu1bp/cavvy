@@ -184,7 +184,7 @@ test("a server's sessions are listed and kept up to date, each change told by it
     // What asks about folders there (removing a session's worktree as it's archived) isn't done from here. Only
     // whether it works in one is asked, so the user can be told it stays: a yes or no, nothing of where it is.
     expect(await here.call("servers.relay", { name: "box", method: "session.archiveOffer", params: { id } })).toBeNull();
-    const watch = (mine.engine as any).serverLinks.watches.get("box");
+    const watch = (mine.engine as any).machines.serverLinks.watches.get("box");
     const asks = watch.call;
     watch.call = async () => ({ worktree: { path: "/srv/app/.claude/worktrees/x", branch: "x", main: "/srv/app" }, removable: true, reason: "It has changes." });
     expect(await here.call("servers.relay", { name: "box", method: "session.archiveOffer", params: { id } })).toEqual({ worktree: true });

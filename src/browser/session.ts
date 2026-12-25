@@ -4,7 +4,7 @@
 // it as the tools do, and the server only subscribes to what it announces.
 
 import { redact } from "../util/redact";
-import type { BrowserInput, BrowserState, BrowserTabInfo } from "../server/protocol";
+import type { BrowserState, BrowserTabInfo } from "../server/protocol";
 import { browserSettings, type Settings } from "../config/settings";
 import { cachedChrome } from "./chrome";
 import { desktopHost } from "./host";

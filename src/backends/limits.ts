@@ -12,9 +12,10 @@
 // 2.1.304, which sets isUsingOverage when the plan's limit is rejected and
 // overageStatus allows overage.
 
-import { usingCredits, type LimitWindow, type NoticeLimit, type PlanLimits } from "../server/protocol";
-import { creditLabel } from "../server/plan-credits";
-import { CLAUDE_SCOPES, planNow, planTitle } from "../server/plan-meter";
+import { type LimitWindow, type NoticeLimit, type PlanLimits } from "../server/protocol";
+import { usingCredits } from "./plan-credits";
+import { creditLabel } from "./plan-credits";
+import { CLAUDE_SCOPES, planNow, planTitle } from "./plan-meter";
 import { cliAccounts } from "../providers/accounts";
 import { agentCli } from "./defs";
 import { redact } from "../util/redact";

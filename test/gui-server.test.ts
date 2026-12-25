@@ -17,7 +17,9 @@ const { createDemoProject } = await import("../scripts/demo-project");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 import type { AgentRun, Block, CliSessionsList, GuiSettings, InteractionResponse, McpListInfo, McpStatus, ProjectScript, ServerEvent, SessionSearchResult, SessionSnapshot, SessionState, ToolBlock, Turn } from "../src/server/protocol";
 import type { AgentEvent } from "../src/agent/agent";
-import type { SnapshotTurn } from "../src/agent/turn-snapshots";
+import { answers } from "../gui/src/lib/server-answer";
+import { serverMessage } from "../gui/src/lib/server-message";
+import type { SnapshotTurn } from "../src/agent/turn-record";
 import { fakeLog } from "./helpers/fake-env";
 
 const TOKEN = "test-token-0123456789";
@@ -43,7 +45,7 @@ async function snapshotRepo(cwd: string) {
 }
 
 async function snapshotRecords(id: string): Promise<SnapshotTurn[]> {
-    const { findSessionAnywhere } = await import("../src/agent/session");
+    const { findSessionAnywhere } = await import("../src/agent/session-list");
     const file = join(dirname(findSessionAnywhere(id)!), "file-history", id, "turn-snapshots.jsonl");
     return readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
 }
@@ -78,7 +80,9 @@ afterAll(async () => {
 class Client {
     ws: WebSocket;
     private next = 1;
-    private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+    private waiting = new Map<number, { method: string; resolve: (v: any) => void; reject: (e: Error) => void }>();
+    /** What was sent that a window wouldn't take: none, ever. */
+    static refused: string[] = [];
     views = new Map<string, { state: SessionState; turns: Turn[]; agents: AgentRun[]; seq: number }>();
     events: ServerEvent[] = [];
     /** Every message as it came off the wire (to check what never reaches a client). */
@@ -97,6 +101,8 @@ class Client {
         this.ws.onmessage = (m) => {
             this.raw.push(String(m.data));
             const msg = JSON.parse(String(m.data));
+            const taken = serverMessage(String(m.data));
+            if (!taken || ("event" in taken && taken.event.type !== msg.event.type)) Client.refused.push(String(m.data).slice(0, 300));
             if ("event" in msg) {
                 const ev = msg.event as ServerEvent;
                 this.events.push(ev);
@@ -118,6 +124,7 @@ class Client {
             // test opening twelve terminals did nearly every time. A client in a process of its own,
             // as the GUI's is, and one reading the frames itself, got every frame intact.
             setImmediate(() => {
+                if (w && !msg.error && !answers(w.method as never, msg.result)) Client.refused.push(`${w.method}: ${JSON.stringify(msg.result)?.slice(0, 300)}`);
                 if (msg.error) w?.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
                 else w?.resolve(msg.result);
             });
@@ -134,7 +141,7 @@ class Client {
     call<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
         const id = this.next++;
         this.ws.send(JSON.stringify({ id, method, params }));
-        const reply = new Promise<T>((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+        const reply = new Promise<T>((resolve, reject) => this.waiting.set(id, { method, resolve, reject }));
         // A call nobody waits for may be cut off by a close: that's not an unhandled rejection.
         reply.catch(() => {});
         return reply;
@@ -151,7 +158,7 @@ class Client {
     }
 
     /** Wait until `pred` holds for the session's view. */
-    until(id: string, pred: (v: { state: SessionState; turns: Turn[] }) => boolean, ms = 10_000): Promise<void> {
+    until(id: string, pred: (v: ReturnType<Client["view"]>) => boolean, ms = 10_000): Promise<void> {
         return new Promise((resolve, reject) => {
             const check = () => {
                 const v = this.views.get(id);
@@ -309,7 +316,7 @@ describe("connecting", () => {
         try {
             await expect(engine.handle(c, "session.setFastMode", { id, enabled: true })).rejects.toThrow(/not available/);
             await expect(engine.handle(c, "session.setFastMode", { id, enabled: "yes" })).rejects.toThrow(/boolean/);
-            rt.model = { ...rt.model!, supportsFastMode: true };
+            (rt as any).models.current = { ...rt.model!, supportsFastMode: true };
             await engine.handle(c, "session.setFastMode", { id, enabled: true });
             expect(rt.snapshot().state.fastMode).toBe(true);
             expect(rt.session.fastMode).toBe(true);
@@ -408,7 +415,7 @@ describe("connecting", () => {
         let during: unknown;
         let answeredAt = 0;
         const ask = await c.answer(id, { kind: "permission", choice: "yes" }, () => {
-            during = c.view(id).agents[0]?.blocks.find((b) => b.t === "tool" && b.name === "Write")?.status;
+            during = c.view(id).agents[0]?.blocks.find((b): b is ToolBlock => b.t === "tool" && b.name === "Write")?.status;
             Bun.sleepSync(300);
             answeredAt = Date.now();
         });
@@ -431,14 +438,14 @@ describe("connecting", () => {
             rt.toolState.shells.set("bash_900", { id: "bash_900", command, startedAt: 1234, output: "", readOffset: 0, exitCode: null, sandboxed: false, kill: async () => "gone" as const });
             // Registered after the shell started (as a secret entered later in the session is).
             registerSecret(secret, "late-secret");
-            const { job } = (rt as any).jobOf({ type: "tool_call", id: "c1", name: "BashOutput", input: { bash_id: "bash_900" } });
+            const { job } = (rt as any).background.jobOf({ type: "tool_call", id: "c1", name: "BashOutput", input: { bash_id: "bash_900" } });
             expect(job.startedAt).toBe(1234);
             expect(job.label).not.toContain(secret.slice(0, 10));
             expect(job.label.length).toBeLessThanOrEqual(120);
             // The same for the description of the call that started it.
             rt.toolState.shells.set("bash_901", { id: "bash_901", command: "sleep 60", startedAt: 1234, output: "", readOffset: 0, exitCode: null, sandboxed: false, kill: async () => "gone" as const });
-            (rt as any).shellDescriptions.set("bash_901", `${"y".repeat(110)}${secret}`);
-            const described = (rt as any).jobOf({ type: "tool_call", id: "c2", name: "KillShell", input: { shell_id: "bash_901" } }).job;
+            (rt as any).background.noteShell({ name: "Bash", input: { description: `${"y".repeat(110)}${secret}` } }, "Running in background as bash_901");
+            const described = (rt as any).background.jobOf({ type: "tool_call", id: "c2", name: "KillShell", input: { shell_id: "bash_901" } }).job;
             expect(described.label).toStartWith("yyyy");
             expect(described.label).not.toContain(secret.slice(0, 10));
         } finally {
@@ -477,11 +484,11 @@ describe("connecting", () => {
             expect(snapshotIds.every((n) => Number.isSafeInteger(n))).toBe(true);
             expect(new Set(snapshotIds).size).toBe(2);
             expect(live.state.filesChanged).toBe(2);
-            expect((await rt.gitChanges({ scope: "turn", turnId: snapshotIds[0] })).files.map((f) => f.path)).toEqual(["first.txt"]);
-            expect((await rt.gitChanges({ scope: "last-turn" })).files.map((f) => f.path)).toEqual(["second.txt"]);
+            expect((await rt.git.review({ scope: "turn", turnId: snapshotIds[0] })).files.map((f) => f.path)).toEqual(["first.txt"]);
+            expect((await rt.git.review({ scope: "last-turn" })).files.map((f) => f.path)).toEqual(["second.txt"]);
             // The session's view: both turns, and every answer of its folder says it has something to show.
-            expect((await rt.gitChanges({ scope: "session" })).files.map((f) => f.path)).toEqual(["first.txt", "second.txt"]);
-            expect((await rt.gitChanges({ scope: "uncommitted" })).sessionShown).toBe(true);
+            expect((await rt.git.review({ scope: "session" })).files.map((f) => f.path)).toEqual(["first.txt", "second.txt"]);
+            expect((await rt.git.review({ scope: "uncommitted" })).sessionShown).toBe(true);
 
             await engine.handle(c, "session.close", { id });
             const reopened = (await engine.handle(c, "session.open", { id })) as SessionSnapshot;
@@ -490,8 +497,8 @@ describe("connecting", () => {
             const resumed = engine.runtimes.get(id)!;
             await resumed.agent?.dispose();
             resumed.agent = undefined;
-            resumed.model = undefined;
-            expect((await resumed.gitChanges({ scope: "turn", turnId: snapshotIds[0] })).files.map((f) => f.path)).toEqual(["first.txt"]);
+            (resumed as any).models.current = undefined;
+            expect((await resumed.git.review({ scope: "turn", turnId: snapshotIds[0] })).files.map((f) => f.path)).toEqual(["first.txt"]);
         } finally { await engine.stop(); }
     });
 
@@ -576,7 +583,7 @@ describe("connecting", () => {
             expect(reopened.turns.filter((t) => t.prompt).map((t) => t.snapshotId)).toEqual([firstId, externalId]);
             const resumed = engine.runtimes.get(id)!;
             for (const scope of ["turn", "last-turn"] as const) {
-                const changes = await resumed.gitChanges({ scope, turnId: externalId });
+                const changes = await resumed.git.review({ scope, turnId: externalId });
                 expect(changes).toMatchObject({ turnId: externalId, snapshotAvailable: true, incomplete: false });
                 expect(changes.files.map((f) => f.path)).toEqual(["external.txt"]);
             }
@@ -588,8 +595,8 @@ describe("connecting", () => {
             await resumed.startTurn("another GUI turn");
             const thirdId = resumed.snapshot().turns.at(-1)!.snapshotId!;
             expect(thirdId).toBeGreaterThan(externalId);
-            expect((await resumed.gitChanges({ scope: "last-turn" })).files.map((f) => f.path)).toEqual(["third.txt"]);
-            expect((await resumed.gitChanges({ scope: "turn", turnId: externalId })).files.map((f) => f.path)).toEqual(["external.txt"]);
+            expect((await resumed.git.review({ scope: "last-turn" })).files.map((f) => f.path)).toEqual(["third.txt"]);
+            expect((await resumed.git.review({ scope: "turn", turnId: externalId })).files.map((f) => f.path)).toEqual(["external.txt"]);
         } finally { await engine.stop(); }
     });
 
@@ -605,7 +612,7 @@ describe("connecting", () => {
         let release!: () => void;
         const waiting = new Promise<void>((resolve) => { release = resolve; });
         let calls = 0;
-        let run: Promise<void> | undefined;
+        let run: ReturnType<typeof rt.startTurn> | undefined;
         try {
             await snapshotRepo(cwd);
             await engine.handle(c, "projects.trust", { path: cwd, trust: true });
@@ -629,8 +636,8 @@ describe("connecting", () => {
             expect(turns.map((t) => [t.prompt!.text, t.status])).toEqual([["make the first change", "done"], ["then the second change", "aborted"]]);
             expect(turns[1]!.snapshotId).toBeGreaterThan(turns[0]!.snapshotId!);
             const resumed = restart.runtimes.get(id)!;
-            expect((await resumed.gitChanges({ scope: "turn", turnId: turns[0]!.snapshotId })).files.map((f) => f.path)).toEqual(["first.txt"]);
-            expect(await resumed.gitChanges({ scope: "last-turn" })).toMatchObject({ turnId: turns[1]!.snapshotId, incomplete: true, snapshotAvailable: false, files: [] });
+            expect((await resumed.git.review({ scope: "turn", turnId: turns[0]!.snapshotId })).files.map((f) => f.path)).toEqual(["first.txt"]);
+            expect(await resumed.git.review({ scope: "last-turn" })).toMatchObject({ turnId: turns[1]!.snapshotId, incomplete: true, snapshotAvailable: false, files: [] });
             const records = await snapshotRecords(id);
             expect(records.filter((r) => r.id === turns[1]!.snapshotId)).toHaveLength(1);
             expect(records.at(-1)!.start.tree).toBeString();
@@ -755,8 +762,8 @@ describe("connecting", () => {
         const head = git("rev-parse", "HEAD");
         const message = "feat: add selected file\n\nAn editable body.";
         let calls = 0;
-        const original = rt.complete;
-        rt.complete = async (system, prompt, signal, opts) => {
+        const original = rt.oneShot.complete;
+        rt.oneShot.complete = async (system, prompt, signal, opts) => {
             calls++;
             expect(system).toContain("72 characters");
             expect(prompt).toContain("feat: initial project");
@@ -777,7 +784,7 @@ describe("connecting", () => {
             expect(git("rev-parse", "HEAD")).toBe(head);
             expect(git("diff", "--cached", "--name-only")).toBe("");
         } finally {
-            rt.complete = original;
+            rt.oneShot.complete = original;
             unregisterSecret(secret);
             await engine.stop();
         }
@@ -788,18 +795,18 @@ describe("connecting", () => {
         const git = commitRepo(cwd);
         writeFileSync(join(cwd, "selected.txt"), "selected\n");
         const head = git("rev-parse", "HEAD");
-        const original = rt.complete;
+        const original = rt.oneShot.complete;
         const asked: string[] = [];
-        rt.complete = async (_system, _prompt, _signal, opts) => {
+        rt.oneShot.complete = async (_system, _prompt, _signal, opts) => {
             asked.push(`${opts?.target?.model.provider}:${opts?.target?.model.id}`);
             return "feat: add selected file";
         };
         try {
             await rt.ready;
             // The same capability flag exposed by both Claude Code and Codex clients: they answer one-offs, as titles.
-            rt.client = Object.assign({}, rt.client, { agentBackend: true });
+            (rt as any).models.client = Object.assign({}, rt.client, { agentBackend: true });
             for (const provider of ["claude-code", "codex"]) {
-                rt.model = { ...rt.model!, provider, id: "default" };
+                (rt as any).models.current = { ...rt.model!, provider, id: "default" };
                 rt.ws.settings = { ...rt.ws.settings, smallModel: undefined };
                 expect(await engine.handle(c, "session.gitCommitMessage", { id, paths: ["selected.txt"] })).toMatchObject({ message: "feat: add selected file" });
                 expect(asked.at(-1)!.startsWith(`${provider}:`)).toBe(true);
@@ -809,7 +816,7 @@ describe("connecting", () => {
             }
             expect(git("rev-parse", "HEAD")).toBe(head);
         } finally {
-            rt.complete = original;
+            rt.oneShot.complete = original;
             await engine.stop();
         }
     });
@@ -929,7 +936,7 @@ describe("connecting", () => {
     }
 
     test("a new chat saves its speed; an older chat without one gets the default without being written to", async () => {
-        const { findSessionAnywhere } = await import("../src/agent/session");
+        const { findSessionAnywhere } = await import("../src/agent/session-list");
         const { engine, c, id, rt } = await engineWithSession();
         try {
             await engine.handle(c, "session.send", { id, text: "first prompt" });
@@ -1039,7 +1046,7 @@ describe("connecting", () => {
         try {
             await engine.handle(c, "session.send", { id, text: "Hi" });
             await whenIdle(rt);
-            (rt as any).onEvent({ type: "tool_call_start", id: "call_w", name: "Write" });
+            (rt as any).stream.onEvent({ type: "tool_call_start", id: "call_w", name: "Write" });
             expect(rt.snapshot().state.activity?.label).toBe("Preparing Write");
         } finally {
             await engine.stop();
@@ -1053,8 +1060,8 @@ describe("connecting", () => {
             await whenIdle(rt);
             const call = (n: string) => ({ type: "tool_call" as const, id: n, name: "Write", input: { file_path: "a.txt", content: n } });
             const edit = (n: string) => {
-                (rt as any).onEvent({ type: "tool_start", call: call(n), title: "Write(a.txt)", tool: { category: "edit" } });
-                (rt as any).onEvent({ type: "tool_end", call: call(n), result: { content: "Wrote a.txt", isError: false }, durationMs: 5 });
+                (rt as any).stream.onEvent({ type: "tool_start", call: call(n), title: "Write(a.txt)", tool: { category: "edit" } });
+                (rt as any).stream.onEvent({ type: "tool_end", call: call(n), result: { content: "Wrote a.txt", isError: false }, durationMs: 5 });
                 return rt.snapshot().state.edits;
             };
             const before = rt.snapshot().state.edits ?? 0;
@@ -1063,8 +1070,8 @@ describe("connecting", () => {
             expect(edit("two")).toBe(before + 2);
             // A command isn't an edit.
             const bash = { type: "tool_call" as const, id: "b", name: "Bash", input: { command: "true" } };
-            (rt as any).onEvent({ type: "tool_start", call: bash, title: "Bash(true)", tool: { category: "execute" } });
-            (rt as any).onEvent({ type: "tool_end", call: bash, result: { content: "", isError: false }, durationMs: 5 });
+            (rt as any).stream.onEvent({ type: "tool_start", call: bash, title: "Bash(true)", tool: { category: "execute" } });
+            (rt as any).stream.onEvent({ type: "tool_end", call: bash, result: { content: "", isError: false }, durationMs: 5 });
             expect(rt.snapshot().state.edits).toBe(before + 2);
         } finally {
             await engine.stop();
@@ -1078,8 +1085,8 @@ describe("connecting", () => {
             await whenIdle(rt);
             const label = () => rt.snapshot().state.activity?.label;
             const call = (n: string) => ({ type: "tool_call" as const, id: n, name: "Bash", input: { command: `echo ${n}` } });
-            const start = (n: string) => (rt as any).onEvent({ type: "tool_start", call: call(n), title: `Bash(echo ${n})` });
-            const end = (n: string) => (rt as any).onEvent({ type: "tool_end", call: call(n), result: { content: n, isError: false }, durationMs: 5 });
+            const start = (n: string) => (rt as any).stream.onEvent({ type: "tool_start", call: call(n), title: `Bash(echo ${n})` });
+            const end = (n: string) => (rt as any).stream.onEvent({ type: "tool_end", call: call(n), result: { content: n, isError: false }, durationMs: 5 });
             start("a");
             expect(label()).toBe("Bash(echo a)");
             end("a");
@@ -1103,8 +1110,8 @@ describe("connecting", () => {
             await whenIdle(rt);
             const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
             const call = { type: "tool_call" as const, id: "read_img", name: "Read", input: { file_path: "/elsewhere/shot.png" } };
-            (rt as any).onEvent({ type: "tool_start", call, title: "Read(/elsewhere/shot.png)" });
-            (rt as any).onEvent({ type: "tool_end", call, result: { content: "[image]", isError: false, images: [{ type: "image", mediaType: "image/png", data: png }] }, durationMs: 5 });
+            (rt as any).stream.onEvent({ type: "tool_start", call, title: "Read(/elsewhere/shot.png)" });
+            (rt as any).stream.onEvent({ type: "tool_end", call, result: { content: "[image]", isError: false, images: [{ type: "image", mediaType: "image/png", data: png }] }, durationMs: 5 });
             const row = () => rt.snapshot().turns.flatMap((t) => t.blocks).find((b): b is ToolBlock => b.t === "tool" && b.id === "read_img")!;
             expect(row().images).toBe(1);
             const [key] = row().imageKeys!;
@@ -1125,15 +1132,15 @@ describe("connecting", () => {
             await engine.handle(c, "session.send", { id, text: "Hi" });
             await whenIdle(rt);
             const write = () => rt.snapshot().turns.at(-1)!.blocks.find((b): b is ToolBlock => b.t === "tool" && b.id === "call_w")!;
-            (rt as any).onEvent({ type: "tool_call_start", id: "call_w", name: "Write" });
-            (rt as any).onEvent({ type: "tool_call_delta", id: "call_w", partial: '{"file_path": "src/ga' });
+            (rt as any).stream.onEvent({ type: "tool_call_start", id: "call_w", name: "Write" });
+            (rt as any).stream.onEvent({ type: "tool_call_delta", id: "call_w", partial: '{"file_path": "src/ga' });
             expect(write().input).toBeUndefined();
-            (rt as any).onEvent({ type: "tool_call_delta", id: "call_w", partial: 'me.gd", "content": "extends' });
+            (rt as any).stream.onEvent({ type: "tool_call_delta", id: "call_w", partial: 'me.gd", "content": "extends' });
             expect(write()).toMatchObject({ status: "streaming", input: { file_path: "src/game.gd" }, title: "Write(src/game.gd)", receiving: 48 });
             // A secret in what's arrived is redacted, in the input and the title made from it.
             const bash = () => rt.snapshot().turns.at(-1)!.blocks.find((b): b is ToolBlock => b.t === "tool" && b.id === "call_b")!;
-            (rt as any).onEvent({ type: "tool_call_start", id: "call_b", name: "Bash" });
-            (rt as any).onEvent({ type: "tool_call_delta", id: "call_b", partial: `{"command": "curl -H 'x-api-key: ${FAKE.anthropic}' https://api.example", "descr` });
+            (rt as any).stream.onEvent({ type: "tool_call_start", id: "call_b", name: "Bash" });
+            (rt as any).stream.onEvent({ type: "tool_call_delta", id: "call_b", partial: `{"command": "curl -H 'x-api-key: ${FAKE.anthropic}' https://api.example", "descr` });
             expect(String(bash().input?.command)).toContain("curl -H");
             expect(JSON.stringify(bash())).not.toContain(FAKE.anthropic);
         } finally {
@@ -1175,7 +1182,7 @@ describe("connecting", () => {
         try {
             registerSecret(secret, "TS");
             const before = mock.requests.length;
-            await (rt as any).generateTitle(`explain ${"x".repeat(2990 - 8)}${secret} and more`);
+            await rt.titles.generate(`explain ${"x".repeat(2990 - 8)}${secret} and more`);
             const sent = mock.requests.slice(before).filter((r) => r.kind === "title");
             expect(sent).toHaveLength(1);
             for (let i = 0; i + 6 <= secret.length; i++) expect(sent[0]!.body).not.toContain(secret.slice(i, i + 6));
@@ -1426,7 +1433,7 @@ describe("connecting", () => {
     }, 30_000);
 
     test("a turn still waiting on the model when the server stops is saved as interrupted", async () => {
-        const { findSessionAnywhere } = await import("../src/agent/session");
+        const { findSessionAnywhere } = await import("../src/agent/session-list");
         const { engine, c, id } = await engineWithSession();
         const before = mock.requests.length;
         await engine.handle(c, "session.send", { id, text: "hangforever please" });
@@ -1438,7 +1445,7 @@ describe("connecting", () => {
     });
 
     test("a turn still stopping when the server stops has its interrupt noted for it, once", async () => {
-        const { findSessionAnywhere } = await import("../src/agent/session");
+        const { findSessionAnywhere } = await import("../src/agent/session-list");
         const { closeTiming } = await import("../src/server/runtime");
         const { Engine } = await import("../src/server/engine");
         const { engine, c, cwd, id, rt } = await engineWithSession();
@@ -1479,7 +1486,7 @@ describe("connecting", () => {
             try {
                 const view = await resumed.handle(next, "session.open", { id }) as SessionSnapshot;
                 expect(view.turns.at(-1)).toMatchObject({ status: "aborted", snapshotId: checkpoint });
-                const changes = await resumed.runtimes.get(id)!.gitChanges({ scope: "turn", turnId: checkpoint });
+                const changes = await resumed.runtimes.get(id)!.git.review({ scope: "turn", turnId: checkpoint });
                 expect(changes).toMatchObject({ incomplete: true, snapshotAvailable: false, files: [] });
                 expect(changes.notes?.join(" ")).toContain("without a closing snapshot");
             } finally { await resumed.stop(); }
@@ -2101,7 +2108,7 @@ describe("sessions", () => {
     }, 30_000);
 
     test("a session no window shows and with nothing running is closed, so a terminal can open it", async () => {
-        const { findSessionAnywhere } = await import("../src/agent/session");
+        const { findSessionAnywhere } = await import("../src/agent/session-list");
         const c = await client();
         const id = await c.open("session.create", { cwd: project() });
         await c.call("session.send", { id, text: "first prompt" });
@@ -2129,7 +2136,7 @@ describe("sessions", () => {
     }, 30_000);
 
     test("one closed while it's waiting is closed once it's done, and so is one whose window went away", async () => {
-        const { findSessionAnywhere } = await import("../src/agent/session");
+        const { findSessionAnywhere } = await import("../src/agent/session-list");
         const c = await client();
         const id = await c.open("session.create", { cwd: project() });
         await c.call("session.send", { id, text: "demo" });
@@ -2152,7 +2159,7 @@ describe("sessions", () => {
     }, 30_000);
 
     test("a session that isn't open can be renamed from the sidebar", async () => {
-        const { findSessionAnywhere } = await import("../src/agent/session");
+        const { findSessionAnywhere } = await import("../src/agent/session-list");
         const c = await client();
         const id = await c.open("session.create", { cwd: project() });
         await c.call("session.send", { id, text: "first prompt" });
@@ -2291,7 +2298,7 @@ describe("sessions", () => {
     });
 });
 
-const { findSessionAnywhere, listSessions } = await import("../src/agent/session");
+const { findSessionAnywhere, listSessions } = await import("../src/agent/session-list");
 
 describe("forking", () => {
     /** What a turn looks like in the timeline: its prompt, how it ended, its times, its tool rows and its text. */
@@ -2469,7 +2476,7 @@ describe("forking", () => {
         expect(prompted(c.view(forkId)).map((t) => t.prompt!.text)).toEqual(["pause first"]);
         expect(texts(prompted(c.view(forkId))[0]!)).toBe("Done waiting.");
         const rt = srv.engine.runtimes.get(forkId)!;
-        expect(rt.session.messages.length).toBe(queued.prompt!.index);
+        expect(rt.session.messages.length).toBe(queued.prompt!.index!);
         await expect(c.call("session.fork", { id, index: queued.prompt!.index, text: queued.prompt!.text, turn: queued.id })).rejects.toThrow(/still running/);
         await c.answer(id, { kind: "question", answers: ["OpenID Connect"] });
         await c.until(id, done);
@@ -2481,7 +2488,7 @@ describe("forking", () => {
         const { id, first } = await finishedWhileQueuedRuns(c);
         const original = srv.engine.runtimes.get(id)!;
         // A Claude Code session that saw only the first turn, as if that turn had run on it.
-        original.session.setBackendSession("claude-code", "sess-shared", first.prompt!.index + 2);
+        original.session.setBackendSession("claude-code", "sess-shared", first.prompt!.index! + 2);
         const file = findSessionAnywhere(id)!;
         const before = readFileSync(file, "utf-8");
         const busy = await c.open("session.fork", { id, index: first.prompt!.index, text: "pause first", turn: first.id });
@@ -2492,7 +2499,7 @@ describe("forking", () => {
         await c.answer(id, { kind: "question", answers: ["OpenID Connect"] });
         await c.until(id, done);
         const idle = await c.open("session.fork", { id, index: first.prompt!.index, text: "pause first", turn: first.id });
-        expect(srv.engine.runtimes.get(idle)!.session.backends.get("claude-code")).toEqual({ id: "sess-shared", synced: first.prompt!.index + 2, fork: true });
+        expect(srv.engine.runtimes.get(idle)!.session.backends.get("claude-code")).toEqual({ id: "sess-shared", synced: first.prompt!.index! + 2, fork: true });
         expect(original.session.backends.get("claude-code")?.fork).toBe(true);
         c.close();
     }, 30_000);
@@ -3053,7 +3060,7 @@ describe("sub-agents", () => {
                 await c.until(id, (v) => v.agents.every((a) => a.status !== "running" && a.status !== "waiting"), 5_000).catch(() => {});
                 const v = c.view(id);
                 // (A resumed one's earlier run is listed too, done.)
-                expect(v.state.backgroundTasks!.filter((t) => t.kind === "agent").map((t) => [t.status, t.withProcess])).toEqual([...(resumed ? [["done", undefined]] : []), ["stopped", true]]);
+                expect(v.state.backgroundTasks!.filter((t) => t.kind === "agent").map((t) => [t.status, t.withProcess])).toEqual([...(resumed ? [["done" as const, undefined]] : []), ["stopped", true]]);
                 expect(v.agents.map((a) => [a.id, a.status])).toEqual([["toolu_agent", "stopped"]]);
                 expect(v.agents[0]!.endedAt).toBeDefined();
                 // Its call that never got a result is closed with it.
@@ -3196,7 +3203,7 @@ describe("sub-agents", () => {
             let during: string | undefined;
             let answeredAt = 0;
             const ask = await c.answer(id, { kind: "permission", choice: "yes" }, () => {
-                during = c.view(id).agents[0]?.blocks.find((b) => b.t === "tool" && b.name === "Bash")?.status;
+                during = c.view(id).agents[0]?.blocks.find((b): b is ToolBlock => b.t === "tool" && b.name === "Bash")?.status;
                 answeredAt = Date.now();
             });
             await c.until(id, done, 30_000);
@@ -3370,7 +3377,7 @@ describe("reopening a Claude Code session", () => {
             // The session as it was left: its mode, its model (in the snapshot itself), and how full its context was.
             expect([snap.state.mode, snap.state.model?.ref, snap.state.contextTokens]).toEqual(["auto", "claude-code:default", live.state.contextTokens]);
             // What other models are given of the turn is as before: the reply, and a note of what was done.
-            const { findSessionAnywhere } = await import("../src/agent/session");
+            const { findSessionAnywhere } = await import("../src/agent/session-list");
             const lines = readFileSync(findSessionAnywhere(id)!, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
             const reply = lines.filter((l) => l.t === "msg" && l.m.role === "assistant").map((l) => l.m.content.map((p: { type: string; text: string }) => [p.type, p.text]));
             expect(reply).toEqual([[["text", "Working on it.\n\nAll done."], ["text", "[Claude Code used: Task(Map auth)]"]]]);
@@ -3553,7 +3560,7 @@ describe("reopening a Claude Code session", () => {
             await c.call("session.setMode", { id, mode: "plan" });
             c.close();
             expect((await reopened(id)).state.mode).toBe("plan");
-            const { findSessionAnywhere } = await import("../src/agent/session");
+            const { findSessionAnywhere } = await import("../src/agent/session-list");
             const file = findSessionAnywhere(id)!;
             const log = join(dirname(file), "ui", `${id}.jsonl`);
             writeFileSync(log, readFileSync(log, "utf-8") + JSON.stringify({ t: "state", mode: "bypassPermissions" }) + "\n");
@@ -3598,7 +3605,8 @@ describe("reopening a Claude Code session", () => {
             const { c, id } = await claudeCodeSession("write", "acceptEdits");
             c.close();
             for (let i = 0; i < 200 && srv.engine.runtimes.has(id); i++) await Bun.sleep(20);
-            const { findSessionAnywhere, Session } = await import("../src/agent/session");
+            const { Session } = await import("../src/agent/session");
+const { findSessionAnywhere } = await import("../src/agent/session-list");
             const file = findSessionAnywhere(id)!;
             const log = join(dirname(file), "ui", `${id}.jsonl`);
             // Cut off part way through its turn: nothing noted of where it was left but the turn's own start.
@@ -3622,7 +3630,7 @@ describe("reopening a Claude Code session", () => {
             c.close();
             for (let i = 0; i < 200 && srv.engine.runtimes.has(id); i++) await Bun.sleep(20);
             const { clientFor } = await import("../src/providers/models");
-            await ((await clientFor("claude-code")) as { shutdown(): Promise<void> }).shutdown();
+            await ((await clientFor("claude-code")) as unknown as { shutdown(): Promise<void> }).shutdown();
             const picked = await startServer({ token: TOKEN, allowBypass: true });
             try {
                 const c1 = new Client(TOKEN, {}, picked.port);
@@ -3724,7 +3732,7 @@ describe("reopening a Claude Code session", () => {
 
     /** The session's history as a model is given it next (the file's messages, rewinds applied). */
     async function history(id: string): Promise<any[]> {
-        const { findSessionAnywhere } = await import("../src/agent/session");
+        const { findSessionAnywhere } = await import("../src/agent/session-list");
         const out: any[] = [];
         for (const l of readFileSync(findSessionAnywhere(id)!, "utf-8").trim().split("\n").map((x) => JSON.parse(x))) {
             if (l.t === "msg") out.push(l.m);
@@ -3850,7 +3858,7 @@ describe("reopening a Claude Code session", () => {
             await rt.ready;
             // As a restart finds it: on the list, and its model gone since (the provider removed, its account signed out).
             engine.turnRunning(rt, true);
-            rt.needsAccount = () => true;
+            rt.models.needsAccount = () => true;
             rt.resumeAfterRestart();
             // Waiting for what's in its way: kept open, and still on the list.
             expect([rt.scheduled, kept()]).toEqual([true, [id]]);
@@ -3904,7 +3912,7 @@ describe("reopening a Claude Code session", () => {
             // What it shows is in the log within a moment, not only once the turn ends.
             await Bun.sleep(200);
             // Its record says which prompt it's of.
-            const { findSessionAnywhere } = await import("../src/agent/session");
+            const { findSessionAnywhere } = await import("../src/agent/session-list");
             const ui = readFileSync(join(dirname(findSessionAnywhere(id)!), "ui", `${id}.jsonl`), "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
             expect(ui.some((r) => r.t === "turn" && r.index === 0 && typeof r.prompt === "string")).toBe(true);
             child.kill("SIGKILL");
@@ -3963,7 +3971,7 @@ describe("reopening a Claude Code session", () => {
             // here share one process, so the next server's session would otherwise find it running).
             for (let i = 0; i < 200 && srv.engine.runtimes.has(id); i++) await Bun.sleep(20);
             const { clientFor } = await import("../src/providers/models");
-            await ((await clientFor("claude-code")) as { shutdown(): Promise<void> }).shutdown();
+            await ((await clientFor("claude-code")) as unknown as { shutdown(): Promise<void> }).shutdown();
             expect((await reopened(id)).state.effort).toBe("high");
             process.env.FAKE_LOG = log;
             const again = await startServer({ token: TOKEN });
@@ -5054,7 +5062,7 @@ describe("steering and the queue", () => {
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
     const prompts = (v: { turns: Turn[] }) => v.turns.flatMap((t) => (t.prompt ? [t.prompt.text] : []));
     async function queueFileOf(id: string) {
-        const { findSessionAnywhere } = await import("../src/agent/session");
+        const { findSessionAnywhere } = await import("../src/agent/session-list");
         return join(dirname(findSessionAnywhere(id)!), "queue", `${id}.json`);
     }
     /** A session waiting on its first permission prompt: a turn is running. */
@@ -5236,4 +5244,8 @@ describe("steering and the queue", () => {
         await c.until(id, done);
         c.close();
     }, 60_000);
+});
+
+test("all the server sent in these tests is what a window takes", () => {
+    expect(Client.refused).toEqual([]);
 });

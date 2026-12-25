@@ -5,7 +5,10 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { FileContent } from "@shared/protocol";
 import { AtSign, ChevronDown, ChevronRight, Copy, File, Folder, Hash, ListTree, Pencil, RefreshCw, Search, SquareArrowOutUpRight, X } from "lucide-solid";
-import { app, connFor, editorReaches, rpcFor, toast, type SessionHandle } from "../state/app";
+import { app, editorReaches, rpcFor } from "../state/app";
+import { connFor } from "../state/machines";
+import { toast } from "../state/toasts";
+import type { SessionHandle } from "../state/app";
 import { afterFailure, filePanel, inProject, openOutside, projectKey, sameList, unsaved } from "../state/file-panel";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../state/changes";
 import { addToChat } from "../lib/file-view";

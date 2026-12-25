@@ -20,7 +20,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { homedir, tmpdir } from "os";
 import { basename, isAbsolute, join, resolve } from "path";
 import { commandTitle } from "../backends/cli";
-import { titleFor } from "../backends/claude-code";
+import { titleFor } from "../backends/claude-items";
 import { redact, redactPrefix } from "../util/redact";
 
 export type CliSource = "claude-code" | "codex";

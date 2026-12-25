@@ -174,7 +174,7 @@ const host: SessionHost = {
     permission: async () => ({ allow: false, message: "no", stop: false }),
     askQuestions: async () => undefined,
     approvePlan: async () => ({ approved: false }),
-    setMode() {},
+    mode: () => "default", setMode() {},
     usage() {},
     sessionId: (id) => void sessionIds.push(id),
 };
@@ -194,7 +194,7 @@ function setup(o: PoolOptions = {}) {
 
 function sink() {
     const texts: string[] = [];
-    return { texts, emit: (e: AgentEvent) => void (e.type === "text" && texts.push(e.text)) };
+    return { texts, drainQueued: async () => [], emit: (e: AgentEvent) => void (e.type === "text" && texts.push(e.text)) };
 }
 
 async function turn(s: LiveCliSession, text: string, o: { system?: string; model?: string; signal?: AbortSignal; sink?: ReturnType<typeof sink>; mark?: string } = {}) {

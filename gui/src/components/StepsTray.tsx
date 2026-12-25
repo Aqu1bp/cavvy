@@ -2,7 +2,7 @@ import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { ChevronRight, X } from "lucide-solid";
 import { Popover } from "./ui/Popover";
 import type { SessionView } from "@shared/timeline";
-import { stepsKey, stepsLine, stepsStale } from "../lib/plan-chat";
+import { stepsKey, stepsLine, stepsStale } from "@words/plan-chat";
 
 /** Each session's list as it stood when its strip was hidden (✕): it stays hidden until the list changes. */
 const [hiddenAt, setHiddenAt] = createSignal<Readonly<Record<string, string>>>({});

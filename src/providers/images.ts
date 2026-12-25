@@ -25,7 +25,7 @@
 // limit on those too, and images are decoded one at a time.
 
 import type { ImagePart, Message, ToolResultPart, UserContent } from "./types";
-import { imageSize } from "../ui/images";
+import { imageSize } from "../util/image-size";
 import { sniffImage } from "../util/files";
 
 /** The long side every image is brought within (Anthropic's limit for requests with more than 20 images). */

@@ -1,6 +1,7 @@
 // A window on a server ("box"): its own session listed with box's name, and one of this computer's beside it. New
 // session from box's own goes Home in its folder; from this computer's, not opened here yet (its connection being made,
 // or this computer unreachable), Home on box in its latest project, not in a folder of this computer's.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -26,6 +27,8 @@ Object.assign(globalThis, {
     document: Object.assign(new EventTarget(), { hidden: false, visibilityState: "visible", documentElement: { dataset: {}, style: { setProperty() {} } }, querySelector: () => null }),
 });
 
+/** A search's hit, with all a window shows of one. */
+const hit = (id: string, at: number, machine?: string) => ({ id, title: id, cwd: "/srv/app", projectName: "app", archived: false, seg: 0, index: 0, role: "user", snippet: "needle", at, ...(machine === undefined ? {} : { machine }) });
 const summary = (id: string, o: object = {}) => ({ id, cwd: "/srv/app", projectName: "app", title: id, createdAt: 1, updatedAt: 1, messages: 1, status: "idle", pinned: false, archived: false, settled: false, live: false, ...o });
 const opened: { url: string; id: string }[] = [];
 /** Where each question about the app's update went. */
@@ -60,21 +63,24 @@ class ServerSocket extends Socket {
         } else if (method === "models.list") reply(onBox ? [{ provider: "boxp", providerName: "Box's", status: "ok", models: [{ ref: "boxp:only-on-box", id: "only-on-box", name: "Only on box", provider: "boxp" }] }] : []);
         else if (method.startsWith("fs.")) {
             looked.push({ url: this.url, method });
-            reply(method === "fs.mentions" ? [] : {});
+            reply(blankAnswer(method));
         } else if (method === "settings.get") reply({});
         else if (method === "projects.recent") reply(onBox ? [] : [{ path: "/home/me/web", name: "web", exists: true, trusted: true, needsTrust: [] }]);
         else if (method === "session.close" || method === "session.shown") reply(null);
         // The window's own Cavvy is box's here (no app to update); this computer's has one.
         // Search: box's own Cavvy finds box's; this computer's, asked for the others, its own and the other servers'.
-        else if (method === "sessions.search") searches.push([this.url.includes("mac.test") ? "mac" : "box", params]), hungSearch && this.url.includes("mac.test") ? undefined : reply(this.url.includes("mac.test") ? (failSearch ? undefined : { partial: false, pending: true, hits: [{ id: "m1", at: 30 }, null, { id: "l1", at: 10, machine: "lab" }, { id: "b1", at: 20, machine: "box" }] }) : { partial: false, hits: [{ id: "b1", at: 20, machine: "" }, null] });
+        else if (method === "sessions.search") searches.push([this.url.includes("mac.test") ? "mac" : "box", params]), hungSearch && this.url.includes("mac.test") ? undefined : reply(this.url.includes("mac.test") ? (failSearch ? undefined : { partial: false, pending: true, hits: [hit("m1", 30), null, hit("l1", 10, "lab"), hit("b1", 20, "box")] }) : { partial: false, hits: [hit("b1", 20, ""), null] });
         else if (method.startsWith("app.update.")) updates.push(this.url), reply(!this.url.includes("mac.test") ? { unavailable: "not here" } : { current: "abc", checkedAt: 1, asked: method });
-        else reply([]);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 store.set("cavvy.machine", "box");
-const { start, rpc, app, activate, upsertSession, setApp, awayUnopened } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc, app, setApp, awayUnopened } = await import("../../gui/src/state/app");
+const { activate } = await import("../../gui/src/state/navigation");
+const { upsertSession } = await import("../../gui/src/state/sessions");
 const { newSession } = await import("../../gui/src/state/actions");
 const { machine } = await import("../../gui/src/lib/platform");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
@@ -109,7 +115,7 @@ await settle();
 assert.equal((app.update as any)?.unavailable, undefined, "not box's answer");
 assert.equal((app.update as any)?.asked, "app.update.get", "this computer's");
 // And what the window asks of it (About's Check, the Update button) goes there too, none of it to box.
-const { refreshUpdate } = await import("../../gui/src/state/app");
+const { refreshUpdate } = await import("../../gui/src/state/events");
 const asked = updates.length;
 await refreshUpdate();
 assert.equal(updates.length, asked + 1);

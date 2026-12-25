@@ -30,10 +30,14 @@ class ServerSocket extends Socket {
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = () => new Promise<void>((r) => setImmediate(r));
-const appModule = await import("../../gui/src/state/app");
-const { app, setApp, activate, rpc } = appModule;
+const { app, setApp, rpc } = await import("../../gui/src/state/app");
+const opening = () => app.opening;
+const { activate, restoreActiveSession } = await import("../../gui/src/state/navigation");
+const { handleFor } = await import("../../gui/src/state/handles");
+const { start } = await import("../../gui/src/state/events");
+const { toasts } = await import("../../gui/src/state/toasts");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
-appModule.start();
+start();
 await settle();
 Socket.instances.at(-1)!.open();
 await settle();
@@ -46,7 +50,7 @@ const widgets = [...new Set([...source.matchAll(/<([A-Z][A-Za-z0-9]*)[\s/>]/g)].
 let panesMade = 0;
 const App = component(source.slice(source.indexOf("export function App")), "App", {
     ...noTerminal,
-    ...appModule, RenderBoundary: boundary(), prefs: { sidebar: true, panel: true }, isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), setEnterSends() {}, actionOf: () => undefined, skipCovered() {},
+    app, activate, handleFor, restoreActiveSession, RenderBoundary: boundary(), prefs: { sidebar: true, panel: true }, isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), setEnterSends() {}, actionOf: () => undefined, skipCovered() {},
     gitDialog: () => undefined,
     railDrag: () => undefined, welcome: () => false, railYields: () => false, inspectorDocking: () => false, tracksSliding: () => false, following: () => false, columnSteps, COLUMN_NARROW, COLUMN_SHORT, shellLayout: () => ({ railMode: "dock", railShown: true, sheet: { w: 1100, h: 860 }, column: { w: 1100, h: 860 }, inspector: { open: false, mode: "dock", width: 360, short: false, bottom: 8 }, terminal: { shown: false, height: 0, maximized: false, most: 560 } }), settingsTab: () => undefined, agentFocus: () => undefined, review: () => undefined, mcpOpen: () => undefined, planDialog: () => undefined, commitRequest: () => undefined, rewindOpen: () => false, archiveRequest: () => undefined, folderPickerOpen: () => undefined, viewedImage: () => undefined,
     deletedOpen: () => false,
@@ -115,12 +119,12 @@ try {
     await old;
     assert.equal(app.activeId, "b");
     assert.equal(app.opening, undefined, "older failure cannot replace newer content");
-    assert.equal(appModule.toasts.length, 0);
+    assert.equal(toasts.length, 0);
 
     const slow = activate("slow");
     await settle();
     await Bun.sleep(420);
-    assert.equal(app.opening?.visible, true);
+    assert.equal(opening()?.visible, true);
     assert.ok(text(root).includes("Opening session"));
     assert.ok(all(root).some((n) => n.tag === "Sidebar"));
     assert.equal(panelColumn(), "on", "the side panel's column stays open while the session it's for opens");
@@ -140,7 +144,7 @@ try {
     assert.ok(!text(root).includes(secret));
     const retry = all(root).find((n) => n.tag === "button" && text(n) === "Retry opening session")!;
     retry.props.onClick();
-    assert.equal(app.opening?.error, undefined, "retry clears the previous error despite Solid store merging");
+    assert.equal(opening()?.error, undefined, "retry clears the previous error despite Solid store merging");
     assert.ok(!text(root).includes("Couldn't open this session"));
     await settle();
     requests.at(-1)!.answer();
@@ -155,16 +159,16 @@ try {
         const reconnecting = activate(id);
         await settle();
         await Bun.sleep(420);
-        assert.equal(app.opening?.visible, true);
+        assert.equal(opening()?.visible, true);
         if (adopted) {
             requests.at(-1)!.answer();
             await settle();
-            assert.ok(appModule.handleFor(id)?.ready());
-            assert.equal(app.opening?.visible, true);
+            assert.ok(handleFor(id)?.ready());
+            assert.equal(opening()?.visible, true);
         }
         Socket.instances.at(-1)!.close();
         await settle(); // The old success/catch is waiting out the minimum spinner time.
-        assert.equal(app.opening?.error, undefined);
+        assert.equal(opening()?.error, undefined);
         answerImmediately = true;
         rpc.reconnectNow(); // Same action as the banner's Reconnect now button.
         await settle();
@@ -175,7 +179,7 @@ try {
         await reconnecting;
         await Bun.sleep(420); // Let the superseded request's original deadline pass too.
         assert.equal(app.activeId, id);
-        assert.ok(appModule.handleFor(id)?.ready());
+        assert.ok(handleFor(id)?.ready());
         assert.equal(app.opening, undefined, "an old result cannot replace restored content");
         assert.ok(all(root).some((n) => n.tag === "SessionView"));
         answerImmediately = false;

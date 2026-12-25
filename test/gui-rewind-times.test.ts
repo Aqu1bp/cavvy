@@ -2,7 +2,7 @@
 // to it would read the same.
 
 import { expect, test } from "bun:test";
-import { promptTime } from "../gui/src/lib/format";
+import { promptTime } from "../src/words/format";
 import { promptTimeSeconds, rewindTimes } from "../gui/src/lib/rewind-times";
 
 const now = new Date(2026, 10, 18, 12, 30).getTime();

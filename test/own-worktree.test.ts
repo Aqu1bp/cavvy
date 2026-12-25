@@ -12,7 +12,7 @@ const iso = isolate();
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { Engine } = await import("../src/server/engine");
 const { sessionWorktreeName } = await import("../src/server/runs");
-const { enterSessionWorktree, readMarker } = await import("../src/server/worktrees");
+const { enterSessionWorktree, readMarker } = await import("../src/git/worktrees");
 const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
 const { forkSession } = await import("../src/agent/fork");
 const { madeWorktrees } = await import("../src/agent/worktree-owners");
@@ -175,9 +175,9 @@ describe("session.create with a worktree of its own", () => {
                 }
             };
             const commit = (m: string, file: string) => `echo hi > ${file} && git add ${file} && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm ${m}`;
-            const files = async () => (await rt.gitChanges({ scope: "branch" })).files.map((f: { path: string }) => f.path);
+            const files = async () => (await rt.git.review({ scope: "branch" })).files.map((f: { path: string }) => f.path);
             // Before any turn: its branch stands for its work (SessionState.ownBranch).
-            rt.updateWorkedIn();
+            rt.claims.updateWorkedIn();
             await until(() => rt.view.state.ownBranch === true);
             // Committed on no branch: its own.
             await run(commit("todo", "todo.txt"));
@@ -185,19 +185,19 @@ describe("session.create with a worktree of its own", () => {
             // A turn has ended: what its turns wrote is counted from now (This session), not what its branch holds. The
             // Branch view is still there, from the commit the worktree was made at.
             await until(() => rt.view.state.ownBranch === undefined);
-            expect((await rt.workedIn()).ownBranch).toBeUndefined();
+            expect((await rt.claims.workedIn()).ownBranch).toBeUndefined();
             expect(rt.view.state.workedIn).toBeUndefined();
             expect(await files()).toEqual(["todo.txt"]);
-            expect((await rt.gitChanges({ scope: "session" })).files.map((f: { path: string }) => f.path)).toEqual(["todo.txt"]);
+            expect((await rt.git.review({ scope: "session" })).files.map((f: { path: string }) => f.path)).toEqual(["todo.txt"]);
             // The branch its agent makes from there, and another's commit checked out on no branch: This session still.
             await run("git switch -q -c feat/todo");
             expect(git(snap.state.cwd, "branch", "--show-current")).toBe("feat/todo");
-            expect((await rt.workedIn()).ownBranch).toBeUndefined();
+            expect((await rt.claims.workedIn()).ownBranch).toBeUndefined();
             await run("git -c advice.detachedHead=false checkout -q --detach other");
-            expect((await rt.workedIn()).ownBranch).toBeUndefined();
+            expect((await rt.claims.workedIn()).ownBranch).toBeUndefined();
             // What the switch brought in isn't the session's. What its first turn wrote still is, as recorded: marked,
             // as the folder no longer has it.
-            expect((await rt.gitChanges({ scope: "session" })).files.map((f: { path: string; since?: string }) => [f.path, f.since])).toEqual([["todo.txt", "gone"]]);
+            expect((await rt.git.review({ scope: "session" })).files.map((f: { path: string; since?: string }) => [f.path, f.since])).toEqual([["todo.txt", "gone"]]);
         } finally {
             await engine.stop();
         }
@@ -218,19 +218,19 @@ describe("session.create with a worktree of its own", () => {
             const c = client(engine);
             const snap = (await engine.handle(c, "session.create", { cwd: main, worktree: { about: "add a todo file" } })) as SessionSnapshot;
             const rt = engine.runtimes.get(snap.state.id)! as any;
-            const files = async () => (await rt.gitChanges({ scope: "branch" })).files.map((f: { path: string }) => f.path);
+            const files = async () => (await rt.git.review({ scope: "branch" })).files.map((f: { path: string }) => f.path);
             // Asked at once, whatever the header has worked out by then.
             expect(await files()).toEqual([]);
-            rt.updateWorkedIn();
+            rt.claims.updateWorkedIn();
             await until(() => rt.view.state.ownBranch === true);
             writeFileSync(join(snap.state.cwd, "todo.txt"), "hi\n");
             git(snap.state.cwd, "add", "todo.txt");
             git(snap.state.cwd, "commit", "-qm", "todo");
             const todo = git(snap.state.cwd, "rev-parse", "HEAD");
-            expect(await rt.gitChanges({ scope: "branch" })).toMatchObject({ files: [{ path: "todo.txt" }], base: { ref: "origin/main" } });
+            expect(await rt.git.review({ scope: "branch" })).toMatchObject({ files: [{ path: "todo.txt" }], base: { ref: "origin/main" } });
             // Looked at from a session in the main checkout: the same.
             const there = (await engine.handle(c, "session.create", { cwd: main })) as SessionSnapshot;
-            const seen = await (engine.runtimes.get(there.state.id) as any).gitChanges({ scope: "branch", worktree: snap.state.cwd });
+            const seen = await (engine.runtimes.get(there.state.id) as any).git.review({ scope: "branch", worktree: snap.state.cwd });
             expect(seen.files.map((f: { path: string }) => f.path)).toEqual(["todo.txt"]);
             // Its own commit, on no branch: kept, saying what to do.
             rt.session.push({ role: "user", content: [{ type: "text", text: "hello" }] });
@@ -250,10 +250,10 @@ describe("session.create with a worktree of its own", () => {
             git(snap.state.cwd, "reset", "-q", "--hard", todo);
             git(snap.state.cwd, "rebase", "-q", "main");
             expect(await files()).toEqual(["todo.txt"]);
-            expect((await rt.gitChanges({ scope: "branch" })).base.ref).toBe("main");
+            expect((await rt.git.review({ scope: "branch" })).base.ref).toBe("main");
             // Merged into the main branch here: nothing it doesn't have, and it's that branch it's compared with.
             git(main, "merge", "-q", "--ff-only", "feat/todo");
-            expect(await rt.gitChanges({ scope: "branch" })).toMatchObject({ files: [], base: { ref: "main" } });
+            expect(await rt.git.review({ scope: "branch" })).toMatchObject({ files: [], base: { ref: "main" } });
         } finally {
             await engine.stop();
         }
@@ -292,7 +292,7 @@ describe("session.create with a worktree of its own", () => {
         try {
             const c = client(engine);
             const there = (await engine.handle(c, "session.create", { cwd: main })) as SessionSnapshot;
-            const seen = await (engine.runtimes.get(there.state.id) as any).gitChanges({ scope: "branch", worktree: wt.path });
+            const seen = await (engine.runtimes.get(there.state.id) as any).git.review({ scope: "branch", worktree: wt.path });
             expect(seen.files.map((f: { path: string }) => f.path)).toEqual(["feat.txt"]);
         } finally {
             await engine.stop();

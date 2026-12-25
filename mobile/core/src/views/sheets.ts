@@ -2,7 +2,9 @@
 // opens them by setting a signal; this says which are up, so whatever asks on a Mac asks on the phone.
 
 import { createEffect, createRoot, createSignal, on, onCleanup } from "solid-js";
-import { app, backgroundAsked, dismissToast, homeOn, machineOf, setTrustRequest, toasts, trustRequest } from "../../../../gui/src/state/app";
+import { app, homeOn, machineOf, setTrustRequest, trustRequest } from "../../../../gui/src/state/app";
+import { backgroundAsked } from "../../../../gui/src/state/notifications";
+import { dismissToast, toasts } from "../../../../gui/src/state/toasts";
 import { archiveRequest, askSideChat, setAskSideChat, commitRequest, contextCardOpen, folderPickerOpen, gitDialog, mcpOpen, modelPickerOpen, modePickerOpen, planDialog, rewindOpen, setArchiveRequest, setCommitRequest, setContextCardOpen, setFolderPickerOpen, setGitDialog, setMcpOpen, setModelPickerOpen, setModePickerOpen, setPlanDialog, setRewindOpen, setSettingsTab, settingsTab } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { machineList } from "../hub";

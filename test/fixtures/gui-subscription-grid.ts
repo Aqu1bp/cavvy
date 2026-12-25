@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import * as store from "../../gui/node_modules/solid-js/store/dist/store.js";
-import { providerCredits } from "../../src/server/plan-credits";
+import { providerCredits } from "../../src/backends/plan-credits";
 import { planLimitKey } from "../../src/server/protocol";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
 

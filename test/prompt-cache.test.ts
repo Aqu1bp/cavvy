@@ -99,7 +99,7 @@ test("two new sessions in a project, and two sub-agents of a type, send the same
         // Sub-agents: each type has a prefix of its own, the same for each one of the type.
         const signal = new AbortController().signal;
         const sub = async (agentType: string, prompt: string) => {
-            await two.rt.agent.runSubagent(`call-${prompt}`, { description: "Look", prompt, agentType }, signal);
+            await two.rt.agent.subagents.runSubagent(`call-${prompt}`, { description: "Look", prompt, agentType }, signal);
             return requestFor(prompt)!;
         };
         const explore = [await sub("explore", "Find the login handler"), await sub("explore", "Find the session store")];

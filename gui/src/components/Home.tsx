@@ -8,10 +8,13 @@
 import { createEffect, createResource, createSignal, For, lazy, onCleanup, Show, Suspense, type Component } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ChevronDown, FolderOpen, ShieldQuestion } from "lucide-solid";
-import { app, homeKey, homeOn, homeProject, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, setupUi, trustRequest } from "../state/app";
+import { app, homeOn, noModel, rpcFor, serversUi, setupUi, trustRequest } from "../state/app";
+import { homeKey, homeProject, refreshProjects, setHomeInspected } from "../state/home";
+import { homeProjects, homeSettings } from "../state/machines";
+import { reportError } from "../state/toasts";
 import { chooseProject, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { gitDialog, homeHeld, paneDock, requestComposerFocus, setHomeHeld, setupOpen } from "../state/ui";
-import { basename } from "../lib/format";
+import { basename } from "@words/format";
 import { isElectron, isWindowShown, machine } from "../lib/platform";
 import { CliSessions } from "./CliSessions";
 import { forgetInspected, inspect, inspectedBefore } from "../state/home-ahead";

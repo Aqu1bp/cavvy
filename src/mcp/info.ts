@@ -1,6 +1,6 @@
 // What a client is shown about an MCP server: the GUI's list and approval
 // card, and the terminal's /mcp. Plain types only (the GUI imports this
-// through src/server/protocol.ts). Nothing here carries an env or header
+// through src/server/protocol/mcp.ts). Nothing here carries an env or header
 // value: only their names.
 
 export type McpServerStatus = "pending" | "connecting" | "connected" | "failed" | "disabled" | "needs-approval" | "needs-auth";

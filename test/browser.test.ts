@@ -16,7 +16,7 @@ setDefaultTimeout(60_000);
 
 const { BrowserNavigateTool, BrowserSnapshotTool, BrowserActTool, BrowserScreenshotTool, BrowserEvalTool, BrowserLogsTool } = await import("../src/tools/browser-tools");
 const { BrowserSession } = await import("../src/browser/session");
-const { imageSize } = await import("../src/ui/images");
+const { imageSize } = await import("../src/util/image-size");
 
 const site = fixtureServer();
 const root = tempDir("cavvy-browser-project-");
@@ -555,7 +555,7 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         // resizing the pane resizes the page
         acking = true;
         session.ack(key, frames.at(-1)!.frameId);
-        session.resize({ width: 640, height: 400, scale: 1 });
+        (session as any).resize({ width: 640, height: 400, scale: 1 });
         await until(() => frames.at(-1)!.width === 640, "a frame at the new size");
         session.unwatch(key);
         // with nobody watching, the page is back at the agent's size
@@ -580,7 +580,7 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         const sizes = { fill: [974, 645], phone: [390, 844], tablet: [820, 1180], laptop: [1280, 800], rotated: [800, 1280] } as const;
         for (const order of [["tablet", "laptop"], ["fill", "tablet", "laptop"], ["laptop", "tablet"], ["phone", "tablet", "laptop", "rotated", "laptop"], ["tablet", "fill"]] as const) {
             const shot = page.capture({ format: "jpeg", quality: 90, captureBeyondViewport: false });
-            for (const name of order) session.resize({ width: sizes[name][0], height: sizes[name][1], scale: 1 });
+            for (const name of order) (session as any).resize({ width: sizes[name][0], height: sizes[name][1], scale: 1 });
             await shot;
             const [w, h] = sizes[order.at(-1)!];
             await until(async () => frames.at(-1)!.width === w && frames.at(-1)!.height === h && (await inner()) === `"${w}x${h}"`, `${order.join(" → ")} to end at ${w}×${h}`);

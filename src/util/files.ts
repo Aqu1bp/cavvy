@@ -1,6 +1,6 @@
 import { homedir } from "os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
-import { lstatSync, readlinkSync, realpathSync } from "fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
+import { lstatSync, readlinkSync, realpathSync, closeSync, openSync, readSync, statSync } from "fs";
 
 export function expandPath(p: string, cwd: string): string {
     let s = p.trim();
@@ -25,9 +25,10 @@ export function canonical(p: string, hops = 0): string {
                 // not there at all
             }
         }
-        const parent = resolve(p, "..");
-        if (parent === p) return p;
-        return join(canonical(parent, hops), p.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
+        // Its name is taken from the path in full: one with "/./" or "//" in it is longer than its folder's says.
+        const full = resolve(p);
+        const parent = dirname(full);
+        return parent === full ? full : join(canonical(parent, hops), basename(full));
     }
 }
 
@@ -182,4 +183,23 @@ export function formatBytes(n: number): string {
 export function noRoom(e: unknown): string | undefined {
     const code = (e as NodeJS.ErrnoException | undefined)?.code;
     return code === "ENOSPC" ? "the disk is full" : code === "EDQUOT" ? "the disk quota is used up" : undefined;
+}
+
+/**
+ * The start of a small regular file, or undefined. For files a sandboxed
+ * command could have replaced: a FIFO would block, a huge file would stall.
+ */
+export function readSmallFile(path: string, max = 4096): string | undefined {
+    try {
+        if (!statSync(path).isFile()) return undefined;
+        const fd = openSync(path, "r");
+        try {
+            const buf = Buffer.alloc(max);
+            return buf.toString("utf-8", 0, readSync(fd, buf, 0, max, 0));
+        } finally {
+            closeSync(fd);
+        }
+    } catch {
+        return undefined;
+    }
 }

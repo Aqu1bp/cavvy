@@ -4,7 +4,7 @@ import { ChevronRight, RotateCcw } from "lucide-solid";
 import type { GhCheck, GhPull } from "@shared/protocol";
 import { checkGroups, checksTotal, checkWords, timeline, type Job } from "../../lib/github";
 import { now } from "../../lib/clock";
-import { duration, plural, stripAnsi } from "../../lib/format";
+import { duration, plural, stripAnsi } from "@words/format";
 import { openExternal } from "../../lib/platform";
 import { checkLog, doing, failedRuns, failureOf, rerun, type Place } from "../../state/github";
 import { CopyButton, Spinner } from "../ui/bits";

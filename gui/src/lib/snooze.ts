@@ -1,7 +1,7 @@
 // The times a session can be snoozed until, worked out in the window's own time zone (a server may be in another):
 // the server is sent the moment. Used by the row menu's Snooze (components/RowExtras.tsx), loaded with it.
 
-import { clock, wakeTime } from "./format";
+import { clock, wakeTime } from "@words/format";
 
 const HOUR = 3_600_000;
 

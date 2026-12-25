@@ -33,7 +33,7 @@ if (!process.env.CAVVY_TEST_GRANT_HOME) {
         writeFileSync(join(home, ".env"), "A=1\n");
         writeFileSync(join(W, "~", ".env"), "B=2\n");
         const c = new PermissionChecker(() => ({}), W, () => "seatbelt");
-        c.applyGrant({ paths: [join(home, ".env")] });
+        c.applyGrant({ label: "Allow path", paths: [join(home, ".env")] });
         expect(c.check(Bash, { command: "cat ~/.env" }, "default", W).sensitive).toBeUndefined();
         for (const command of ["cat '~/.env'", 'cat "~/.env"', "cat \\~/.env", 'cat ~"/.env"', "cat '~'/.env"]) {
             expect([command, c.check(Bash, { command }, "default", W).sensitive]).toEqual([command, expect.any(String)]);

@@ -4,9 +4,9 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from
 import { Bookmark, CircleDot, GitPullRequest, Layers, MessageSquare, RefreshCw, Search, TriangleAlert, X } from "lucide-solid";
 import type { GhIssueRow, GhPullRow, GhView } from "@shared/protocol";
 import { checkWords, ISSUE_VIEWS, OPEN, PULL_VIEWS, pullGroups, type PullItem } from "../../lib/github";
-import { plural } from "../../lib/format";
+import { plural } from "@words/format";
 import { composingKey } from "../../lib/composer-menu";
-import { toast } from "../../state/app";
+import { toast } from "../../state/toasts";
 import { openGithub } from "../../state/ui";
 import { ahead, failureOf, listEntry, moreOf, saveView, viewsEntry, type Place } from "../../state/github";
 import { Counts } from "../blocks/DiffView";

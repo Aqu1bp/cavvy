@@ -67,6 +67,7 @@ jobs:
       - run: bun run gui:typecheck
       - run: bun run desktop:typecheck
       - run: bun run mobile:typecheck
+      - run: bun run test:typecheck
       - run: bun run gui:build
       - run: bun run perf:budgets
       # The home screen left alone: its memory and CPU (scripts/perf-idle.ts), in installed Chrome.
@@ -152,6 +153,60 @@ jobs:
           path: junit-${{ matrix.shard }}.xml
           retention-days: 14
 
+  # What only a Mac shows: the Seatbelt sandbox, paths that are the same in other letters, macOS's own tools. On the
+  # Intel Mac for the reason the helper's job gives: it's slow, so what Linux runs just as well stays there and a test
+  # has more time. release-update.test.ts isn't here: codesign doesn't find its throwaway keychain on GitHub's Macs.
+  test-mac:
+    name: Tests (macOS)
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action != 'closed' && !github.event.pull_request.draft) ||
+      (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.merge_commit_sha || '' }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bun-cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      # From its release: Homebrew has no built one for this Mac any more, and compiling it took longer than the tests.
+      - name: Install ripgrep
+        env:
+          RG_VERSION: 14.1.0
+          RG_SHA256: 4d882fc945e5a9b6080a5c0506f7fe4aaea191c1865355428dd4bfa096f974b5
+        run: |
+          name="ripgrep-$RG_VERSION-x86_64-apple-darwin"
+          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/$name.tar.gz"
+          echo "$RG_SHA256  $RUNNER_TEMP/rg.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP" "$name/rg"
+          sudo install -m 755 "$RUNNER_TEMP/$name/rg" /usr/local/bin/rg
+          rg --version
+      - name: Set a git identity for tests that commit
+        run: git config --global user.name "Cavvy CI" && git config --global user.email "ci@cavvy.invalid"
+      - run: bun install --frozen-lockfile
+        env:
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+      - name: The sandbox
+        run: bun run test --timeout 20000 ./test/{sandbox,auto-mode,command-names,popups}.test.ts --test-name-pattern Seatbelt
+      - name: Permissions
+        if: ${{ !cancelled() }}
+        run: bun run test --timeout 20000 ./test/{account-protections,checker,settings}.test.ts
+      - name: The app, its updates and the Mac's own tools
+        if: ${{ !cancelled() }}
+        run: bun run test --timeout 20000 ./test/{release-desktop,app-update,keep-awake,simulator-simctl,native-skills,servers-mac}.test.ts
+      - name: Folders and processes
+        if: ${{ !cancelled() }}
+        run: bun run test --timeout 60000 ./test/{session-processes,session-worktrees,turn-places,worktree-owners}.test.ts
+      - name: What a turn's first moments change
+        if: ${{ !cancelled() }}
+        run: bun run test --timeout 60000 ./test/turn-snapshots.test.ts --test-name-pattern "the moment a turn begins"
+
   # The Mac app's computer use helper, compiled as a release does (release.yml's build-mac): its Swift is compiled
   # nowhere else before a tag. Only when it, or how it's compiled, changed.
   helper-changed:
@@ -209,7 +264,7 @@ jobs:
         (github.event.action != 'closed' && !github.event.pull_request.draft) ||
         (github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.base.ref != 'main')
       )
-    needs: [checks, test, helper-changed, helper]
+    needs: [checks, test, test-mac, helper-changed, helper]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -217,6 +272,6 @@ jobs:
         run: |
           echo '${{ toJSON(needs) }}'
           test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = false
-          test "${{ needs.checks.result }} ${{ needs.test.result }} ${{ needs.helper-changed.result }}" = "success success success"
+          test "${{ needs.checks.result }} ${{ needs.test.result }} ${{ needs.test-mac.result }} ${{ needs.helper-changed.result }}" = "success success success success"
           # Skipped only when the helper didn't change.
           test "${{ needs.helper.result }} ${{ needs.helper-changed.outputs.changed }}" = "success true" || test "${{ needs.helper.result }} ${{ needs.helper-changed.outputs.changed }}" = "skipped false"

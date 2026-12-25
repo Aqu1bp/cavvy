@@ -85,9 +85,9 @@ function appForTest() {
     app.notifier.notify = async () => {};
     const type = (raw: string) => {
         const parser = new KeyParser();
-        for (const key of [...parser.feed(raw), ...parser.flushEscape()]) app.onKey(key);
+        for (const key of [...parser.feed(raw), ...parser.flushEscape()]) app.keyboard.onKey(key);
     };
-    const permission = (signal?: AbortSignal) => app.askPermission({
+    const permission = (signal?: AbortSignal) => app.requests.askPermission({
         tool: BashTool, input: { command: "echo test" }, title: "Bash(echo test)",
         decision: { behavior: "ask", suggestions: [] }, signal,
     });
@@ -96,14 +96,14 @@ function appForTest() {
 
 test("a permission and question cannot take keystrokes from an open masked prompt", async () => {
     const { app, type, permission } = appForTest();
-    const secret = app.requestSecret("DEMO_TOKEN", "Test input routing", new AbortController().signal);
+    const secret = app.requests.requestSecret("DEMO_TOKEN", "Test input routing", new AbortController().signal);
     await Bun.sleep(10);
-    const prompt = app.dialogs[0];
+    const prompt = app.requests.dialogs[0];
     const permitted = permission();
-    const question = app.askQuestion("Choose a value", [{ label: "one" }, { label: "two" }], false);
+    const question = app.requests.askQuestion("Choose a value", [{ label: "one" }, { label: "two" }], false);
     await Bun.sleep(30);
     try {
-        expect(app.dialogs).toEqual([prompt]);
+        expect(app.requests.dialogs).toEqual([prompt]);
         type("zq7Xv9Lr2Wm4Kp8T\r");
         expect(await secret).toBe("zq7Xv9Lr2Wm4Kp8T");
         // Answer queued dialogs only once the secret has completed.
@@ -114,33 +114,33 @@ test("a permission and question cannot take keystrokes from an open masked promp
         expect(await permitted).toEqual({ allow: false });
         expect(await question).toBeUndefined();
     } finally {
-        for (const d of [...app.dialogs, ...(app.dialogQueue ?? [])]) d.cancel();
+        for (const d of [...app.requests.dialogs, ...(app.requests.dialogQueue ?? [])]) d.cancel();
     }
 });
 
 test("a secret waits behind a question, and cancelled queued prompts never appear", async () => {
     const { app, type, permission } = appForTest();
-    const question = app.askQuestion("Keep typing here", [{ label: "one" }], false);
+    const question = app.requests.askQuestion("Keep typing here", [{ label: "one" }], false);
     await Bun.sleep(10);
-    const prompt = app.dialogs[0];
+    const prompt = app.requests.dialogs[0];
     const cancelSecret = new AbortController();
-    const secret = app.requestSecret("DEMO_TOKEN", "Testing cancellation", cancelSecret.signal);
+    const secret = app.requests.requestSecret("DEMO_TOKEN", "Testing cancellation", cancelSecret.signal);
     const cancelPermission = new AbortController();
     const permitted = permission(cancelPermission.signal);
     await Bun.sleep(30);
     try {
-        expect(app.dialogs).toEqual([prompt]);
+        expect(app.requests.dialogs).toEqual([prompt]);
         cancelSecret.abort();
         cancelPermission.abort();
         expect(await secret).toBeUndefined();
         expect(await permitted).toEqual({ allow: false });
-        expect(app.dialogs).toEqual([prompt]);
+        expect(app.requests.dialogs).toEqual([prompt]);
         type("\r");
         expect(await question).toEqual(["one"]);
-        expect(app.dialogs).toHaveLength(0);
-        expect(app.dialogQueue ?? []).toHaveLength(0);
+        expect(app.requests.dialogs).toHaveLength(0);
+        expect(app.requests.dialogQueue ?? []).toHaveLength(0);
     } finally {
-        for (const d of [...app.dialogs, ...(app.dialogQueue ?? [])]) d.cancel();
+        for (const d of [...app.requests.dialogs, ...(app.requests.dialogQueue ?? [])]) d.cancel();
     }
 });
 
@@ -148,12 +148,12 @@ test("an already cancelled secret request never opens a dialog", async () => {
     const { app } = appForTest();
     const cancel = new AbortController();
     cancel.abort();
-    const secret = app.requestSecret("DEMO_TOKEN", "Testing cancellation", cancel.signal);
+    const secret = app.requests.requestSecret("DEMO_TOKEN", "Testing cancellation", cancel.signal);
     try {
-        expect(app.dialogs).toHaveLength(0);
+        expect(app.requests.dialogs).toHaveLength(0);
         expect(await secret).toBeUndefined();
     } finally {
-        for (const d of [...app.dialogs, ...(app.dialogQueue ?? [])]) d.cancel();
+        for (const d of [...app.requests.dialogs, ...(app.requests.dialogQueue ?? [])]) d.cancel();
     }
 });
 
@@ -162,33 +162,33 @@ test("interrupting a secret request also withdraws queued questions", async () =
     app.busy = true;
     const cancel = new AbortController();
     app.abort = cancel;
-    const secret = app.requestSecret("DEMO_TOKEN", "Testing interrupt", cancel.signal);
-    const question = app.askQuestion("Queued question", [{ label: "one" }], false);
+    const secret = app.requests.requestSecret("DEMO_TOKEN", "Testing interrupt", cancel.signal);
+    const question = app.requests.askQuestion("Queued question", [{ label: "one" }], false);
     await Bun.sleep(10);
     try {
         type("\x03");
         await secret;
         await Bun.sleep(10);
-        expect(app.dialogs).toHaveLength(0);
-        expect(app.dialogQueue).toHaveLength(0);
+        expect(app.requests.dialogs).toHaveLength(0);
+        expect(app.requests.dialogQueue).toHaveLength(0);
         expect(await question).toBeUndefined();
     } finally {
-        for (const d of [...app.dialogs, ...(app.dialogQueue ?? [])]) d.cancel();
+        for (const d of [...app.requests.dialogs, ...(app.requests.dialogQueue ?? [])]) d.cancel();
     }
 });
 
 test.each(["DEMO_TOKEN", "REDACTED"])("a marker collision keeps the masked terminal prompt open (%s)", async (value) => {
     const { app, type } = appForTest();
-    const secret = app.requestSecret("DEMO_TOKEN", "Testing marker validation", new AbortController().signal);
+    const secret = app.requests.requestSecret("DEMO_TOKEN", "Testing marker validation", new AbortController().signal);
     await Bun.sleep(10);
-    const prompt = app.dialogs[0];
+    const prompt = app.requests.dialogs[0];
     try {
         type(`${value}\r`);
         await Bun.sleep(10);
-        expect(app.dialogs).toEqual([prompt]);
+        expect(app.requests.dialogs).toEqual([prompt]);
         type("\x1b");
         expect(await secret).toBeUndefined();
     } finally {
-        for (const d of [...app.dialogs, ...(app.dialogQueue ?? [])]) d.cancel();
+        for (const d of [...app.requests.dialogs, ...(app.requests.dialogQueue ?? [])]) d.cancel();
     }
 });

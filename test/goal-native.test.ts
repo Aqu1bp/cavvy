@@ -16,8 +16,11 @@ const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
-const { codexGoal, codexGoalCommand, CodexTurn } = await import("../src/backends/codex");
-const { claudeGoal } = await import("../src/backends/claude-code");
+const { codexGoal, codexGoalCommand } = await import("../src/backends/codex-goal");
+const { CodexPlans } = await import("../src/backends/codex-plans");
+const { CodexModes } = await import("../src/backends/codex-modes");
+const { CodexTurn } = await import("../src/backends/codex-turn");
+const { claudeGoal } = await import("../src/backends/claude-goal");
 const { nativeGoalView, nativeGoalStatus, nativeGoals } = await import("../src/agent/goal");
 const { Engine } = await import("../src/server/engine");
 const { stopTiming } = await import("../src/backends/cli");
@@ -155,7 +158,7 @@ describe("Claude Code", () => {
     test("/goal stays the whole prompt: Cavvy's notes wait, and an earlier conversation goes beside it", async () => {
         const session = Session.create(cwd, { persist: false });
         session.push({ role: "user", content: [{ type: "text", text: "the API is in src/api" }] });
-        session.push({ role: "assistant", content: [{ type: "text", text: "Noted." }] });
+        session.push({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: "Noted." }] });
         const a = await makeAgent("claude-code", session);
         a.agent.addReminder("The permission mode is now Plan.");
         expect(await a.run("/goal the tests pass")).toBe("done");
@@ -186,7 +189,7 @@ describe("Claude Code", () => {
     });
 
     test("a live session's goal is followed as it goes while it's on screen; off screen, less often", async () => {
-        const { liveTiming } = await import("../src/backends/claude-live");
+        const { liveTiming } = await import("../src/backends/claude-protocol");
         const had = { ...liveTiming };
         process.env.FAKE_GOAL_HOLD = "1";
         let onScreen = false;
@@ -256,6 +259,13 @@ describe("ClaudeGoalWatch", () => {
         writeFileSync(file, set + JSON.stringify({ type: "user", message: { content: "goal_status" } }) + "\n" + line({ met: true, sentinel: true, condition: "ship" }));
         w.poll();
         expect(seen.map((g) => g?.status ?? null)).toEqual(["active", null]);
+    });
+    test("a goal is over only when Claude Code says so with its own true", () => {
+        const file = join(bin, "said.jsonl");
+        writeFileSync(file, line({ met: "false", condition: "ship" }) + line({ failed: "no", met: 0, condition: "ship" }));
+        const seen: any[] = [];
+        new ClaudeGoalWatch(() => file, Date.now() - 1000, (g: any) => seen.push(g)).poll();
+        expect(seen.map((g) => g?.status ?? null)).toEqual(["active", "active"]);
     });
 
     test("a character split across reads stays whole, and an unreadable transcript is passed over", () => {
@@ -359,7 +369,7 @@ describe("Codex", () => {
         process.env.FAKE_GOAL_TURNS = "1";
         const session = Session.create(cwd, { persist: false });
         session.push({ role: "user", content: [{ type: "text", text: "the API is in src/api" }] });
-        session.push({ role: "assistant", content: [{ type: "text", text: "Noted." }] });
+        session.push({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: "Noted." }] });
         const a = await makeAgent("codex", session);
         a.agent.addReminder("The permission mode is now Plan.");
         expect(await a.run("/goal the docs build")).toBe("done");
@@ -495,20 +505,24 @@ describe("Codex", () => {
         expect(restart.input[0].text).toContain("also fix the links");
     });
 
-    test("a mode switched while the goal's first turn starts: restarted before the goal is made active", async () => {
+    test.each([[false, false], [true, false], [false, true], [true, true]])("a mode switched while the goal's first turn starts: restarted before the goal is made active (live: %p, said to have started before it's confirmed: %p)", async (live, early) => {
         process.env.FAKE_GOAL_TURNS = "2";
-        process.env.FAKE_SLOW_TURN_START = "150";
-        const a = await makeAgent("codex");
+        if (early) process.env.FAKE_STARTED_FIRST_AT = "1:150";
+        else process.env.FAKE_SLOW_TURN_START = "150";
+        const a = await makeAgent("codex", undefined, [], { live });
         const done = a.run("/goal the docs build");
         const until = Date.now() + 5000;
         while (!received().some((m) => m.method === "turn/start") && Date.now() < until) await Bun.sleep(2);
-        a.setMode("plan");
+        if (early) {
+            await Bun.sleep(50);
+            a.switchMode("plan");
+        } else a.setMode("plan");
         expect(await done).toBe("done");
         const rpc = received().filter((m) => m.method);
         const firstActive = rpc.findIndex((m) => m.method === "thread/goal/set" && m.params.status === "active");
         const starts = rpc.map((m, i) => [m, i] as const).filter(([m]) => m.method === "turn/start");
         expect(starts.map(([m]) => m.params.sandboxPolicy.type)).toEqual(["dangerFullAccess", "readOnly"]);
-        // Active only once the turn under plan mode had started.
+        // Active, and only once the turn under plan mode had started.
         expect(firstActive).toBeGreaterThan(starts[1]![1]);
     });
 
@@ -559,7 +573,7 @@ describe("Codex", () => {
         const queue: string[] = [];
         const a = await makeAgent("codex", undefined, queue);
         // Taking up Codex's next turn is slow (a long queue drain, say): longer than that turn runs.
-        const proto = CodexTurn.prototype as any;
+        const proto = CodexPlans.prototype as any;
         const original = proto.nextGoalTurn;
         proto.nextGoalTurn = async function (...args: unknown[]) {
             await Bun.sleep(400);
@@ -590,7 +604,7 @@ describe("Codex", () => {
         const queue: string[] = [];
         const a = await makeAgent("codex", undefined, queue);
         // Taking up Codex's next turn is slow (a long queue drain, say): the switch comes while no turn is waited on.
-        const proto = CodexTurn.prototype as any;
+        const proto = CodexPlans.prototype as any;
         const original = proto.nextGoalTurn;
         proto.nextGoalTurn = async function (...args: unknown[]) {
             await Bun.sleep(400);
@@ -664,25 +678,29 @@ describe("Codex", () => {
 
     test("a turn not yet known to be Codex's or the one being started is judged by the looser of their policies", () => {
         const sent: any[] = [];
-        const turn = Object.assign(Object.create(CodexTurn.prototype), {
-            t: { readOnly: false, session: { mode: () => "plan" } },
-            rpc: { request: async (method: string, params: unknown) => void sent.push({ method, params }), proc: { kill() {} } },
+        const modes = new CodexModes({
+            t: { readOnly: false },
+            cliSession: { mode: () => "plan" },
+            rpc: {
+                closed: false,
+                async request<T>(method: string, params: unknown) {
+                    sent.push({ method, params });
+                    return {} as T;
+                },
+                proc: { async kill() {} },
+            },
             threadId: "thr",
+            turnId: undefined,
+            stoppedCodex() {},
+            plans: { goalGoesOn: false, setGoal() {} },
+            agents: { subs: new Map(), stopStaleSubs() {} },
             aborted: false,
-            starting: true,
-            // The thread's policy was plan mode's; the turn/start on its way asks for bypass (a quick switch, then back).
-            startingThreadMode: "plan",
-            startingMode: "bypassPermissions",
-            running: new Map([["turn-9", undefined]]),
-            ownTurns: new Set(),
-            stoppedForMode: new Set(),
-            completedTurns: new Map(),
-            modeKills: new Set(),
-            turnStates: new Map(),
-            interruptRetries: new Map(),
         });
-        turn.stopStale();
-        for (const timer of turn.modeKills) clearTimeout(timer);
+        // The thread's policy was plan mode's; the turn/start on its way asks for bypass (a quick switch, then back).
+        modes.threadMode = "plan";
+        modes.begin("bypassPermissions");
+        modes.started("turn-9");
+        modes.close();
         expect(sent).toEqual([{ method: "turn/interrupt", params: { threadId: "thr", turnId: "turn-9" } }]);
     });
 
@@ -877,7 +895,7 @@ describe("in the app's server", () => {
             // Idle between the goal's turns: the first is over, and Codex hasn't started the next yet.
             await until(() => !rt.busy && received().some((m) => m.method === "thread/goal/set" && m.params.status === "active") && running().length === 1);
             expect(goalFile()).toMatchObject({ status: "active", turns: 1 });
-            expect(await rt.switchModel("claude-code:default")).toBe(true);
+            expect(await rt.models.switchModel("claude-code:default")).toBe(true);
             // Paused in Codex, and said so.
             const sets = received().filter((m) => m.method === "thread/goal/set").map((m) => m.params);
             expect(sets.at(-1)).toEqual({ threadId: "thr-new", status: "paused" });
@@ -894,7 +912,7 @@ describe("in the app's server", () => {
             expect(running()).toHaveLength(1);
             expect(received().some((m) => m.method === "thread/backgroundTerminals/terminate")).toBe(false);
             // Back on Codex: the goal shows paused, and how to go on is said.
-            expect(await rt.switchModel("codex:default")).toBe(true);
+            expect(await rt.models.switchModel("codex:default")).toBe(true);
             expect(shown(rt).at(-1)).toBe("Codex's goal is paused: the docs build. /goal resume goes on with it.");
             expect(rt.snapshot().state.goal).toMatchObject({ condition: "the docs build", state: "paused", by: "Codex" });
             // And it does.
@@ -916,15 +934,15 @@ describe("in the app's server", () => {
         const { engine, rt } = await session("codex");
         try {
             // Its next turns aren't taken up here (as while the switch is under way): one is running when the switch comes.
-            const adopt = (rt as any).adoptWake.bind(rt);
+            const adopt = rt.wakeTurns.adopt.bind(rt.wakeTurns);
             let woke = 0;
-            (rt as any).adoptWake = (w: any) => {
+            rt.wakeTurns.adopt = (w: any) => {
                 if (woke++) return;
                 adopt(w);
             };
             await rt.send("/goal the docs build");
             await until(() => woke >= 2 && !rt.busy);
-            expect(await rt.switchModel("claude-code:default")).toBe(true);
+            expect(await rt.models.switchModel("claude-code:default")).toBe(true);
             await until(() => received().some((m) => m.method === "turn/interrupt"));
             const rpc = received().filter((m) => m.method);
             expect(rpc.findIndex((m) => m.method === "thread/goal/set" && m.params.status === "paused")).toBeLessThan(rpc.findIndex((m) => m.method === "turn/interrupt"));
@@ -951,11 +969,11 @@ describe("in the app's server", () => {
             const before = codexRpc().length;
             const appServers = () => fakeLog(LOG).filter((l) => l.argv?.[0] === "app-server").length;
             const processes = appServers();
-            expect(await rt.switchModel("claude-code:default")).toBe(true);
+            expect(await rt.models.switchModel("claude-code:default")).toBe(true);
             expect(codexRpc().slice(before)).toEqual([]);
             expect(appServers()).toBe(processes);
             expect(rt.snapshot().state.goal).toBeUndefined();
-            expect(await rt.switchModel("codex:default")).toBe(true);
+            expect(await rt.models.switchModel("codex:default")).toBe(true);
             expect(shown(rt).at(-1)).toBe("Codex's goal is paused: the docs build. /goal resume goes on with it.");
         } finally {
             await engine.stop();
@@ -968,7 +986,7 @@ describe("in the app's server", () => {
             const agent = (rt as any).agent;
             let release: (() => void) | undefined;
             agent.pauseNativeGoal = () => new Promise((r) => (release = () => r(undefined)));
-            const switching = rt.switchModel("claude-code:default");
+            const switching = rt.models.switchModel("claude-code:default");
             await until(() => release !== undefined);
             expect(agent.model.provider).toBe("claude-code");
             release!();
@@ -999,7 +1017,7 @@ describe("in the app's server", () => {
             await Bun.sleep(100);
             expect(rt.busy).toBe(false);
             expect(goalFile().status).toBe("active");
-            expect(await rt.switchModel("claude-code:default")).toBe(true);
+            expect(await rt.models.switchModel("claude-code:default")).toBe(true);
             // Its report reaches the model the session is on now, and the turn that carries it isn't stopped.
             await until(() => shown(rt).some((n: string) => n.includes("bg 1 done")));
             expect(received().filter((m) => m.method === "turn/interrupt")).toEqual([]);
@@ -1023,7 +1041,7 @@ describe("in the app's server", () => {
             rt.setMode("plan");
             (await codexConn(rt)).liveModeChanged();
             await until(() => received().filter((m) => m.method === "turn/start").length === 2);
-            expect(await rt.switchModel("claude-code:default")).toBe(true);
+            expect(await rt.models.switchModel("claude-code:default")).toBe(true);
             await until(() => received().some((m) => m.method === "turn/interrupt"));
             await Bun.sleep(300);
             const sets = received().filter((m) => m.method === "thread/goal/set").map((m) => m.params.status);
@@ -1041,7 +1059,7 @@ describe("in the app's server", () => {
             rt.goal.set("the docs build");
             rt.goal.pause("Paused for the test.");
             expect(rt.goal.active).toBe(true);
-            expect(await rt.setModel("claude-code:default")).toBe(true);
+            expect(await rt.models.setModel("claude-code:default")).toBe(true);
             expect(rt.goal.active).toBe(false);
             expect(rt.session.goal).toBeUndefined();
             expect(shown(rt).at(-1)).toBe("Goal cleared: the docs build. Claude Code keeps goals of its own: /goal <condition> sets one there.");

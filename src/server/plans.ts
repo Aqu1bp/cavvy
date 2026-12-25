@@ -7,7 +7,7 @@ import { randomBytes } from "crypto";
 import { basename, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir } from "os";
 import { isInside } from "../util/files";
-import { RpcError } from "./rpc-error";
+import { RpcError } from "../util/rpc-error";
 import { planTitle } from "./plan-title";
 
 const HEADING = /^#{1,6}\s+/;

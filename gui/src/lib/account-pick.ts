@@ -1,5 +1,11 @@
 // Picking a CLI account in the model picker. Pure, so the rule is tested without a browser.
 
+/** The CLI a provider runs: a named instance (`codex@work`) runs its CLI's accounts, and is listed under it. */
+export const cliOf = (provider: string) => provider.split("@")[0]!;
+
+/** The account a session is on for `provider`'s CLI, where it says. */
+export const sessionAccount = (accounts: Record<string, string> | undefined, provider: string | undefined) => (provider ? accounts?.[cliOf(provider)] : undefined);
+
 /**
  * Whether picking account `id` asks the server to switch: another account than the session's, the session's own
  * when it's missing (removed), or the one messages are held for (#410). That account may be back, added again under

@@ -4,7 +4,7 @@
 // monitors. It's held per session, not per turn or per Agent: a task outlives
 // the turn that started it, and the model it ran under.
 //
-// The list is kept in the session log ({t:"bgtask"} lines, src/agent/session.ts).
+// The list is kept in the session log ({t:"bgtask"} lines, src/agent/session-lines.ts).
 // None of these outlive Cavvy process, so a task the log has as running
 // when the session is opened again stopped when Cavvy quit: it's shown as
 // such, and the agent is told with the next prompt.

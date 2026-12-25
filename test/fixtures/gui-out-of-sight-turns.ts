@@ -2,6 +2,7 @@
 // from there), as the one on screen lets go of its earlier turns once it's back at its end: one working all day out of
 // sight kept every turn it did (a real run: about 190 KB a turn of sub-agent work, the window's heap climbing with it).
 // The one on screen keeps what it has meanwhile, and so does the one shown just before while it's idle (parked).
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -24,14 +25,17 @@ class ServerSocket extends Socket {
         else if (method === "hello" || method === "settings.get") reply({});
         else if (method === "session.close" || method === "session.shown") reply(null);
         else if (method === "sessions.lists") reply({ sessions: [], archived: [], seq: 0 });
-        else reply([]);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r)); };
 const later = () => new Promise<void>((r) => setTimeout(r, 20));
 
-const { start, rpc, openSession, activate, app, handleFor, transcriptMounted, OPEN_BYTES } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc, app, OPEN_BYTES } = await import("../../gui/src/state/app");
+const { openSession, activate } = await import("../../gui/src/state/navigation");
+const { handleFor, transcriptMounted } = await import("../../gui/src/state/handles");
 const { transcriptPositions, TURN_PAGE } = await import("../../gui/src/lib/transcript-scroll");
 /** What a session opened anew is sent of these turns (all the same size): as many as fit OPEN_BYTES, one at least. */
 const KEEP = Math.ceil(OPEN_BYTES / JSON.stringify(turn("x", 99)).length);

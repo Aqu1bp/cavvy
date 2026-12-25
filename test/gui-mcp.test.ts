@@ -54,7 +54,7 @@ test("a session switch invalidates requests before the dialog's close effect run
 
 test("a connected server's live tool warning reaches the dialog and clears when resolved", () => {
     const server = { name: "srv", label: "srv", source: "project" as const, transport: "http" as const, status: "connecting" as const, tools: 0 };
-    const live = { name: "srv", status: "connected" as const, tools: 2, error: "1 tool was hidden because its name contains a configured secret." };
+    const live = { name: "srv", source: server.source, status: "connected" as const, tools: 2, error: "1 tool was hidden because its name contains a configured secret." };
     const merged = mergeMcpStatus(server, live);
     expect(merged.error).toBe(live.error);
     expect(mergeMcpStatus(merged, { ...live, error: undefined }).error).toBeUndefined();
@@ -63,7 +63,7 @@ test("a connected server's live tool warning reaches the dialog and clears when 
 test("live failed status preserves the detail response's multiline error", () => {
     const error = "server is not running\n[REDACTED env TOKEN]\nfixture told to fail";
     const server = { name: "srv", label: "srv", source: "project" as const, transport: "stdio" as const, status: "failed" as const, tools: 0, error };
-    expect(mergeMcpStatus(server, { name: "srv", status: "failed", tools: 0, error: "server is not running" }).error).toBe(error);
+    expect(mergeMcpStatus(server, { name: "srv", source: server.source, status: "failed", tools: 0, error: "server is not running" }).error).toBe(error);
 });
 
 function dialogHandlers() {

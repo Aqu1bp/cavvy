@@ -6,8 +6,8 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount } f
 import type { FileContent } from "@shared/protocol";
 import { setViewedImage } from "../state/ui";
 import { highlightLineStream } from "../lib/highlight";
-import { escapeHtml } from "../lib/markdown";
-import { langOf } from "../lib/format";
+import { escapeHtml } from "@words/markdown";
+import { langOf } from "@words/format";
 import { columns } from "../lib/diff-window";
 import { fromBase64 } from "../lib/attachments";
 import { nameOf } from "../lib/inspector";

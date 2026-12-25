@@ -2,7 +2,7 @@ import { constants } from "node:os";
 import type { BackgroundShell, Tool, ToolContext, ToolState } from "./types";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import type { WakeQueue } from "../agent/wakes";
-import { stripAnsi } from "../ui/ansi";
+import { stripAnsi } from "../util/ansi-text";
 import type { CommandProxy } from "../permissions/proxy";
 import { appendOutput, BashOutputTool, commandEnv, KILL_GRACE_MS, MAX_PARTIAL_LINE, overflowLine, readShellStream, sandboxOutputHint, shellArgv, spawnPaced, stopGroup, validateHosts, withPwd, KillShellTool, type PacedChild } from "./bash";
 
@@ -138,11 +138,278 @@ interface StartOpts {
     paced?: boolean;
 }
 
+/** Per-monitor state and lifecycle: batches stdout lines, enforces flood/expiry limits, and reports completion. */
+class MonitorRun {
+    private readonly key: string;
+    private readonly wakes: WakeQueue;
+    private readonly state: ToolState;
+    private readonly header: string;
+    private readonly info: { description: string; events: number; expiresAt: number };
+    /** Why it ended early, if it did: the user or agent stopped it (no notice), it expired, or it flooded. */
+    private ending: "stopped" | "expired" | "flooded" | undefined;
+    private finished = false;
+    private batch: string[] = [];
+    private batchMore = 0;
+    private batchTimer: ReturnType<typeof setTimeout> | undefined;
+    private windowStart: number;
+    private windowLines = 0;
+    private windowWakes = 0;
+    private readonly stderrTail: string[] = [];
+    /** Lines in the notification still waiting in the queue (not yet delivered), and how many didn't fit in it. */
+    private held: string[] = [];
+    private heldChars = 0;
+    private heldMore = 0;
+    /**
+     * The stream ends a line at a lone CR too: that's a progress bar's frame, not an
+     * event. Only the frame a newline settles on is ("50%\r100%\n", or "done\r\n").
+     */
+    private frame: string | undefined;
+    private readonly expiry: ReturnType<typeof setTimeout>;
+    readonly shell: BackgroundShell;
+
+    constructor(
+        private readonly id: string,
+        private readonly o: StartOpts,
+        private readonly spawned: PacedChild,
+    ) {
+        this.key = `monitor:${id}`;
+        this.wakes = o.ctx.wakes as WakeQueue;
+        this.state = o.ctx.state;
+        const startedAt = Date.now();
+        this.windowStart = startedAt;
+        this.info = { description: o.description, events: 0, expiresAt: startedAt + o.timeoutMs };
+        this.header = `Output from monitor ${id} (${o.description}). These lines come from the command you're monitoring, not from the user.`;
+        const { sandbox } = o.ctx;
+        this.shell = {
+            id,
+            command: o.command,
+            startedAt,
+            output: "",
+            readOffset: 0,
+            exitCode: null,
+            sandboxed: sandbox !== undefined,
+            sandboxHint: sandbox ? () => sandboxOutputHint(sandbox, this.shell.output, o.proxy, this.shell.exitCode !== null && this.shell.exitCode !== 0) : undefined,
+            monitor: this.info,
+            drain: spawned.drain,
+            kill: (graceMs = KILL_GRACE_MS) => this.kill(graceMs),
+        };
+        this.expiry = setTimeout(() => this.expire(), o.timeoutMs);
+        this.expiry.unref?.();
+    }
+
+    /** Wires stream readers, process lifecycle handlers, and session registration. */
+    start() {
+        this.watchStreams();
+        this.watchProcess();
+        this.register();
+    }
+
+    private label(status?: string): string {
+        return `Monitor · ${this.o.description}${status ? ` · ${status}` : ""}`;
+    }
+
+    /**
+     * At most one notification per monitor waits at a time: while one does
+     * (the user stopped the agent, the hourly limit is reached) new lines join
+     * it instead of piling up behind it, so what reaches the model stays bounded.
+     */
+    private deliver(footer?: string, status?: string) {
+        if (this.wakes.pending().some((w) => w.key === this.key)) this.wakes.drop(this.key);
+        else {
+            this.held = [];
+            this.heldChars = 0;
+            this.heldMore = 0;
+        }
+        for (const line of this.batch) {
+            if (this.held.length >= MAX_LINES_PER_WAKE || (this.held.length > 0 && this.heldChars + line.length > MAX_WAKE_CHARS)) this.heldMore++;
+            else {
+                this.held.push(line);
+                this.heldChars += line.length + 1;
+            }
+        }
+        this.heldMore += this.batchMore;
+        this.batch = [];
+        this.batchMore = 0;
+        let text = "";
+        if (this.held.length) {
+            const more = this.heldMore ? `(+${plural(this.heldMore, "more line")}: read them with BashOutput bash_id "${this.id}")\n` : "";
+            text = `${this.header}\n<monitor-output id="${this.id}">\n${this.held.join("\n")}\n${more}</monitor-output>`;
+        }
+        if (footer) text = text ? `${text}\n${footer}` : footer;
+        if (text) this.wakes.push({ source: "monitor", key: this.key, label: this.label(status), text: this.o.say ? this.o.say(text) : text });
+    }
+
+    private rollWindow(now: number) {
+        if (now - this.windowStart < FLOOD_WINDOW_MS) return;
+        this.windowStart = now;
+        this.windowLines = 0;
+        this.windowWakes = 0;
+    }
+
+    private flush() {
+        clearTimeout(this.batchTimer);
+        this.batchTimer = undefined;
+        if (this.ending || this.finished || !this.batch.length) return;
+        this.rollWindow(Date.now());
+        // Lines that join a notification still waiting cost nothing more: only new notifications count.
+        if (!this.wakes.pending().some((w) => w.key === this.key) && ++this.windowWakes > FLOOD_WAKES) return this.flood();
+        this.deliver();
+    }
+
+    private halt() {
+        clearTimeout(this.batchTimer);
+        clearTimeout(this.expiry);
+        this.batchTimer = undefined;
+        // What's still coming is no event: don't spend time reading it.
+        this.spawned.stdout.destroy();
+        void stopGroup(this.spawned.child.pid, KILL_GRACE_MS).finally(() => this.o.proxy?.close());
+    }
+
+    private flood() {
+        if (this.ending) return;
+        this.ending = "flooded";
+        this.batch = [];
+        this.halt();
+    }
+
+    private expire() {
+        if (this.ending || this.finished) return;
+        // Pending lines go out with the expiry notice (finish).
+        this.ending = "expired";
+        this.halt();
+    }
+
+    private onLine(raw: string) {
+        if (this.ending || this.finished) return;
+        const line = eventLine(raw);
+        if (line === undefined) return;
+        this.info.events++;
+        this.rollWindow(Date.now());
+        if (++this.windowLines > FLOOD_LINES) return this.flood();
+        if (this.batch.length < MAX_LINES_PER_WAKE) this.batch.push(line);
+        else this.batchMore++;
+        this.batchTimer ??= setTimeout(() => this.flush(), BATCH_MS);
+    }
+
+    private async kill(graceMs = KILL_GRACE_MS) {
+        if (!this.ending && !this.finished) this.ending = "stopped";
+        clearTimeout(this.batchTimer);
+        clearTimeout(this.expiry);
+        this.batchTimer = undefined;
+        this.batch = [];
+        // Stopped on purpose while it ran: whatever it said and hasn't been delivered no longer matters.
+        // Once it has ended (or is ending), the notice of how stays for the agent.
+        if (this.ending === "stopped") this.wakes.drop(this.key);
+        const how = await stopGroup(this.spawned.child.pid, graceMs);
+        this.o.proxy?.close();
+        // Marked stopped here (its command may have exited, the close not taken in yet), it sends no notice of
+        // its own end: the stop is what ended it, for whoever asked (they tell the agent it was stopped).
+        return this.ending === "stopped" && how === "gone" ? "stopped" : how;
+    }
+
+    private watchStreams() {
+        // Its own stream (not combined): stdout lines are events, stderr's aren't.
+        const stderr = this.spawned.stderr!;
+        readShellStream(this.spawned.stdout, (text) => {
+            appendOutput(this.shell, text);
+            if (text.endsWith("\r")) {
+                this.frame = text;
+                return;
+            }
+            const settled = this.frame !== undefined && text === "\n" ? this.frame : text;
+            this.frame = undefined;
+            this.onLine(settled);
+        }, MAX_PARTIAL_LINE, overflowLine);
+        readShellStream(stderr, (text) => {
+            appendOutput(this.shell, text);
+            const line = eventLine(text);
+            if (line === undefined) return;
+            this.stderrTail.push(line);
+            if (this.stderrTail.length > STDERR_TAIL) this.stderrTail.shift();
+        }, MAX_PARTIAL_LINE, overflowLine);
+    }
+
+    private watchProcess() {
+        const { child, stdout, onClose } = this.spawned;
+        const stderr = this.spawned.stderr!;
+        onClose((code, signal) => this.ended(code, signal));
+        // Its streams close when the last process holding them does: a child it left in the background keeps them
+        // open. The command's exit ends the watch: once what it printed has been read, that child is stopped, which
+        // closes them (with a last line that has no newline). Only if something still holds them are they cut.
+        child.on("exit", (code, signal) => {
+            // It ended by itself: that's what it reports, not an expiry during the wait.
+            if (!this.ending) clearTimeout(this.expiry);
+            const later = (ms: number, fn: () => void) => setTimeout(() => !this.finished && fn(), ms).unref?.();
+            later(EXIT_DRAIN_MS, () => {
+                void stopGroup(child.pid, KILL_GRACE_MS).then(() =>
+                    later(EXIT_DRAIN_MS, () => {
+                        stdout.destroy();
+                        stderr.destroy();
+                        this.ended(code, signal);
+                    }),
+                );
+            });
+        });
+        child.on("error", (e) => {
+            appendOutput(this.shell, `\n${e.message}\n`);
+            this.stderrTail.push(e.message);
+            this.finish(127);
+        });
+    }
+
+    // Killed by a signal: the shell's convention, 128 + its number (137 for SIGKILL), and its name.
+    private ended(code: number | null, signal: NodeJS.Signals | null) {
+        if (code === null && signal) this.finish(128 + (constants.signals[signal] ?? 0), `was killed by ${signal}`);
+        else this.finish(code ?? -1);
+    }
+
+    private finish(code: number, how = `exited with code ${code}`) {
+        if (this.finished) return;
+        // A last frame with nothing after it is where the bar stopped.
+        if (this.frame !== undefined) this.onLine(this.frame);
+        this.frame = undefined;
+        this.finished = true;
+        clearTimeout(this.batchTimer);
+        clearTimeout(this.expiry);
+        this.shell.exitCode = code;
+        // What the command left running in the background goes with it: nothing watches it
+        // any more, so neither expiry nor /clear would stop it.
+        void stopGroup(this.spawned.child.pid, KILL_GRACE_MS);
+        this.state.watchers?.delete(this.id);
+        this.o.proxy?.close();
+        if (this.ending === "stopped") return;
+        // Lines still pending go out with how it ended, as one notification.
+        if (this.ending === "flooded") {
+            this.batch = [];
+            this.batchMore = 0;
+            return this.deliver(`Monitor ${this.id} (${this.o.description}) was stopped: it printed more than ${FLOOD_LINES} lines or sent ${FLOOD_WAKES} notifications within a minute. Start it again with a tighter filter (e.g. grep --line-buffered for the lines you'd act on).`, "stopped: too much output");
+        }
+        const events = plural(this.info.events, "event");
+        if (this.ending === "expired") return this.deliver(`Monitor ${this.id} (${this.o.description}) expired after ${minutes(this.o.timeoutMs)} with ${events}. Start it again if you still need the watch.`, "expired");
+        const tail = code !== 0 && this.stderrTail.length ? `\nLast stderr lines:\n${this.stderrTail.join("\n")}` : "";
+        const hint = this.shell.sandboxHint?.();
+        this.deliver(`Monitor ${this.id} (${this.o.description}) ended: its command ${how} after ${events}.${tail}${hint ? `\n${hint}` : ""}`, code === 0 ? "ended" : how.replace(/ with code/, ""));
+    }
+
+    private register() {
+        const { state } = this;
+        state.shells.set(this.id, this.shell);
+        // The host stops watchers when the session closes or the TUI moves to another one (/clear, resume).
+        state.watchers?.set(this.id, {
+            id: this.id,
+            kind: "monitor",
+            label: this.o.description,
+            stop: () => {
+                state.shells.delete(this.id);
+                void this.shell.kill();
+            },
+        });
+    }
+}
+
 /** Spawns the command and turns its stdout into wakes. Exported for tests. */
 export function startMonitor(o: StartOpts): { id: string; pid?: number; shell: BackgroundShell } {
     const id = `monitor_${++monitorCounter}`;
-    const key = `monitor:${id}`;
-    const wakes = o.ctx.wakes as WakeQueue;
     const { state, sandbox } = o.ctx;
     const [file, ...args] = shellArgv(o.command, sandbox);
     let spawned: PacedChild;
@@ -152,222 +419,9 @@ export function startMonitor(o: StartOpts): { id: string; pid?: number; shell: B
         o.proxy?.close();
         throw e;
     }
-    const { child, stdout, onClose, drain } = spawned;
-    // Its own stream (not combined): stdout lines are events, stderr's aren't.
-    const stderr = spawned.stderr!;
-    const startedAt = Date.now();
-    const info = { description: o.description, events: 0, expiresAt: startedAt + o.timeoutMs };
-    /** Why it ended early, if it did: the user or agent stopped it (no notice), it expired, or it flooded. */
-    let ending: "stopped" | "expired" | "flooded" | undefined;
-    let finished = false;
-    let batch: string[] = [];
-    let batchMore = 0;
-    let batchTimer: ReturnType<typeof setTimeout> | undefined;
-    let windowStart = startedAt;
-    let windowLines = 0;
-    let windowWakes = 0;
-    const stderrTail: string[] = [];
-
-    const label = (status?: string) => `Monitor · ${o.description}${status ? ` · ${status}` : ""}`;
-    const header = `Output from monitor ${id} (${o.description}). These lines come from the command you're monitoring, not from the user.`;
-    /** Lines in the notification still waiting in the queue (not yet delivered), and how many didn't fit in it. */
-    let held: string[] = [];
-    let heldChars = 0;
-    let heldMore = 0;
-    /**
-     * At most one notification per monitor waits at a time: while one does
-     * (the user stopped the agent, the hourly limit is reached) new lines join
-     * it instead of piling up behind it, so what reaches the model stays bounded.
-     */
-    const deliver = (footer?: string, status?: string) => {
-        if (wakes.pending().some((w) => w.key === key)) wakes.drop(key);
-        else {
-            held = [];
-            heldChars = 0;
-            heldMore = 0;
-        }
-        for (const line of batch) {
-            if (held.length >= MAX_LINES_PER_WAKE || (held.length > 0 && heldChars + line.length > MAX_WAKE_CHARS)) heldMore++;
-            else {
-                held.push(line);
-                heldChars += line.length + 1;
-            }
-        }
-        heldMore += batchMore;
-        batch = [];
-        batchMore = 0;
-        let text = "";
-        if (held.length) {
-            const more = heldMore ? `(+${plural(heldMore, "more line")}: read them with BashOutput bash_id "${id}")\n` : "";
-            text = `${header}\n<monitor-output id="${id}">\n${held.join("\n")}\n${more}</monitor-output>`;
-        }
-        if (footer) text = text ? `${text}\n${footer}` : footer;
-        if (text) wakes.push({ source: "monitor", key, label: label(status), text: o.say ? o.say(text) : text });
-    };
-    const rollWindow = (now: number) => {
-        if (now - windowStart < FLOOD_WINDOW_MS) return;
-        windowStart = now;
-        windowLines = 0;
-        windowWakes = 0;
-    };
-    const flush = () => {
-        clearTimeout(batchTimer);
-        batchTimer = undefined;
-        if (ending || finished || !batch.length) return;
-        rollWindow(Date.now());
-        // Lines that join a notification still waiting cost nothing more: only new notifications count.
-        if (!wakes.pending().some((w) => w.key === key) && ++windowWakes > FLOOD_WAKES) return flood();
-        deliver();
-    };
-    const halt = () => {
-        clearTimeout(batchTimer);
-        clearTimeout(expiry);
-        batchTimer = undefined;
-        // What's still coming is no event: don't spend time reading it.
-        stdout.destroy();
-        void stopGroup(child.pid, KILL_GRACE_MS).finally(() => o.proxy?.close());
-    };
-    const flood = () => {
-        if (ending) return;
-        ending = "flooded";
-        batch = [];
-        halt();
-    };
-    const onLine = (raw: string) => {
-        if (ending || finished) return;
-        const line = eventLine(raw);
-        if (line === undefined) return;
-        info.events++;
-        rollWindow(Date.now());
-        if (++windowLines > FLOOD_LINES) return flood();
-        if (batch.length < MAX_LINES_PER_WAKE) batch.push(line);
-        else batchMore++;
-        batchTimer ??= setTimeout(flush, BATCH_MS);
-    };
-
-    const shell: BackgroundShell = {
-        id,
-        command: o.command,
-        startedAt,
-        output: "",
-        readOffset: 0,
-        exitCode: null,
-        sandboxed: sandbox !== undefined,
-        sandboxHint: sandbox ? () => sandboxOutputHint(sandbox, shell.output, o.proxy, shell.exitCode !== null && shell.exitCode !== 0) : undefined,
-        monitor: info,
-        drain,
-        kill: async (graceMs = KILL_GRACE_MS) => {
-            if (!ending && !finished) ending = "stopped";
-            clearTimeout(batchTimer);
-            clearTimeout(expiry);
-            batchTimer = undefined;
-            batch = [];
-            // Stopped on purpose while it ran: whatever it said and hasn't been delivered no longer matters.
-            // Once it has ended (or is ending), the notice of how stays for the agent.
-            if (ending === "stopped") wakes.drop(key);
-            const how = await stopGroup(child.pid, graceMs);
-            o.proxy?.close();
-            // Marked stopped here (its command may have exited, the close not taken in yet), it sends no notice of
-            // its own end: the stop is what ended it, for whoever asked (they tell the agent it was stopped).
-            return ending === "stopped" && how === "gone" ? "stopped" : how;
-        },
-    };
-
-    const expiry = setTimeout(() => {
-        if (ending || finished) return;
-        // Pending lines go out with the expiry notice (finish).
-        ending = "expired";
-        halt();
-    }, o.timeoutMs);
-    expiry.unref?.();
-
-    /**
-     * The stream ends a line at a lone CR too: that's a progress bar's frame, not an
-     * event. Only the frame a newline settles on is ("50%\r100%\n", or "done\r\n").
-     */
-    let frame: string | undefined;
-    readShellStream(stdout, (text) => {
-        appendOutput(shell, text);
-        if (text.endsWith("\r")) {
-            frame = text;
-            return;
-        }
-        const settled = frame !== undefined && text === "\n" ? frame : text;
-        frame = undefined;
-        onLine(settled);
-    }, MAX_PARTIAL_LINE, overflowLine);
-    readShellStream(stderr, (text) => {
-        appendOutput(shell, text);
-        const line = eventLine(text);
-        if (line === undefined) return;
-        stderrTail.push(line);
-        if (stderrTail.length > STDERR_TAIL) stderrTail.shift();
-    }, MAX_PARTIAL_LINE, overflowLine);
-
-    const finish = (code: number, how = `exited with code ${code}`) => {
-        if (finished) return;
-        // A last frame with nothing after it is where the bar stopped.
-        if (frame !== undefined) onLine(frame);
-        frame = undefined;
-        finished = true;
-        clearTimeout(batchTimer);
-        clearTimeout(expiry);
-        shell.exitCode = code;
-        // What the command left running in the background goes with it: nothing watches it
-        // any more, so neither expiry nor /clear would stop it.
-        void stopGroup(child.pid, KILL_GRACE_MS);
-        state.watchers?.delete(id);
-        o.proxy?.close();
-        if (ending === "stopped") return;
-        // Lines still pending go out with how it ended, as one notification.
-        if (ending === "flooded") {
-            batch = [];
-            batchMore = 0;
-            return deliver(`Monitor ${id} (${o.description}) was stopped: it printed more than ${FLOOD_LINES} lines or sent ${FLOOD_WAKES} notifications within a minute. Start it again with a tighter filter (e.g. grep --line-buffered for the lines you'd act on).`, "stopped: too much output");
-        }
-        const events = plural(info.events, "event");
-        if (ending === "expired") return deliver(`Monitor ${id} (${o.description}) expired after ${minutes(o.timeoutMs)} with ${events}. Start it again if you still need the watch.`, "expired");
-        const tail = code !== 0 && stderrTail.length ? `\nLast stderr lines:\n${stderrTail.join("\n")}` : "";
-        const hint = shell.sandboxHint?.();
-        deliver(`Monitor ${id} (${o.description}) ended: its command ${how} after ${events}.${tail}${hint ? `\n${hint}` : ""}`, code === 0 ? "ended" : how.replace(/ with code/, ""));
-    };
-    // Killed by a signal: the shell's convention, 128 + its number (137 for SIGKILL), and its name.
-    const ended = (code: number | null, signal: NodeJS.Signals | null) => (code === null && signal ? finish(128 + (constants.signals[signal] ?? 0), `was killed by ${signal}`) : finish(code ?? -1));
-    onClose(ended);
-    // Its streams close when the last process holding them does: a child it left in the background keeps them
-    // open. The command's exit ends the watch: once what it printed has been read, that child is stopped, which
-    // closes them (with a last line that has no newline). Only if something still holds them are they cut.
-    child.on("exit", (code, signal) => {
-        // It ended by itself: that's what it reports, not an expiry during the wait.
-        if (!ending) clearTimeout(expiry);
-        const later = (ms: number, fn: () => void) => setTimeout(() => !finished && fn(), ms).unref?.();
-        later(EXIT_DRAIN_MS, () => {
-            void stopGroup(child.pid, KILL_GRACE_MS).then(() =>
-                later(EXIT_DRAIN_MS, () => {
-                    stdout.destroy();
-                    stderr.destroy();
-                    ended(code, signal);
-                }),
-            );
-        });
-    });
-    child.on("error", (e) => {
-        appendOutput(shell, `\n${e.message}\n`);
-        stderrTail.push(e.message);
-        finish(127);
-    });
-    state.shells.set(id, shell);
-    // The host stops watchers when the session closes or the TUI moves to another one (/clear, resume).
-    state.watchers?.set(id, {
-        id,
-        kind: "monitor",
-        label: o.description,
-        stop: () => {
-            state.shells.delete(id);
-            void shell.kill();
-        },
-    });
-    return { id, pid: child.pid, shell };
+    const run = new MonitorRun(id, o, spawned);
+    run.start();
+    return { id, pid: spawned.child.pid, shell: run.shell };
 }
 
 // ---------------------------------------------------------------------------

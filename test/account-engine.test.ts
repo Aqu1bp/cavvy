@@ -41,7 +41,7 @@ for (const provider of ["claude-code", "codex"]) test(`${provider}: removing the
     const engine = new Engine({ listModels: async () => [] });
     // The parent turn has ended; only its delegated child is still running.
     engine.runtimes.set(session.meta.id, { busy: false, session, agent, ws: { cwd }, toolState: { cwd } } as any);
-    const task = (agent as any).tasks().start({ description: "Wait", prompt: "Wait", agent: "general-purpose", model: `${provider}:default`, writes: false });
+    const task = (agent as any).subagents.tasks().start({ description: "Wait", prompt: "Wait", agent: "general-purpose", model: `${provider}:default`, writes: false });
     try {
         expect((await entered.promise).accountId).toBe(selected.id);
         session.setAccount(provider, "default");

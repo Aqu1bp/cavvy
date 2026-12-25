@@ -10,7 +10,8 @@
 // scrollback are cleared and the output is laid out again at the new width;
 // guessing how the terminal re-wrapped what was already there doesn't work.
 
-import { cursor, sanitizeLine, termCols, termRows, truncate, width, wrapLine } from "./ansi";
+import { cursor, termCols, termRows, truncate, width, wrapLine } from "./ansi";
+import { sanitizeLine } from "../util/ansi-text";
 import { KeyParser, type Key } from "./keys";
 
 const SYNC_START = "\x1b[?2026h";

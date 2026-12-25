@@ -1,6 +1,5 @@
-import { theme } from "../ui/ansi";
 import { loadScope, type Settings } from "../config/settings";
-import { onServer } from "../servers/role";
+import { onServer } from "../config/role";
 
 export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
 
@@ -14,40 +13,35 @@ export function stricter(a: PermissionMode, b: PermissionMode): PermissionMode {
     return STRICTNESS[a] >= STRICTNESS[b] ? a : b;
 }
 
-export const MODE_INFO: Record<PermissionMode, { label: string; short: string; description: string; color: (s: string) => string; symbol: string }> = {
+export const MODE_INFO: Record<PermissionMode, { label: string; short: string; description: string; symbol: string }> = {
     default: {
         label: "Manual",
         short: "manual",
         description: "Ask before file edits, shell commands and other side effects (read-only tools run freely).",
-        color: theme.muted,
         symbol: "",
     },
     acceptEdits: {
         label: "Accept edits",
         short: "accept edits",
         description: "Auto-approve file edits inside the workspace. Still ask for shell commands and network tools.",
-        color: theme.acceptEdits,
         symbol: "⏵⏵",
     },
     plan: {
         label: "Plan mode",
         short: "plan mode",
         description: "Read-only research. The model explores and proposes a plan; nothing is modified until you approve it.",
-        color: theme.planMode,
         symbol: "⏸",
     },
     auto: {
         label: "Auto",
         short: "auto mode",
         description: "Auto-approve edits and actions a safety classifier judges low-risk and in scope; ask only for risky ones.",
-        color: theme.autoMode,
         symbol: "⏵⏵",
     },
     bypassPermissions: {
         label: "Bypass permissions",
         short: "bypass permissions",
         description: "Run everything without asking (deny rules still apply). Use only in sandboxes.",
-        color: theme.bypass,
         symbol: "⏵⏵",
     },
 };

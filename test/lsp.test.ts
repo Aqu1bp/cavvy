@@ -11,7 +11,7 @@ const { BUILTIN_SERVERS, lspEnabled, lspServers, resolveCommand, serverFor } = a
 const { LspManager, LspPool } = await import("../src/lsp/manager");
 const { loadSettings } = await import("../src/config/settings");
 const { renderDiagnostics } = await import("../src/ui/components");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 
 const FIXTURE = join(import.meta.dir, "fixtures", "fake-lsp.ts");
 const dirs: string[] = [];
@@ -233,8 +233,9 @@ describe("which server", () => {
         mkdirSync(join(root, ".cavvy"), { recursive: true });
         writeFileSync(join(root, ".cavvy", "settings.json"), JSON.stringify({ lsp: { servers: { mine: fakeServer() } } }));
         const notices: string[] = [];
-        const app: any = { cwd: root, init: { trusted: false }, settings: loadSettings(root, { trusted: false }), classifier: { clearCache() {} }, applyCliRules() {}, customCommands: [], skills: [], notice: (t: string) => notices.push(t), showDialog: async () => true, print() {}, renderLive() {} };
+        const app: any = { cwd: root, init: { trusted: false }, settings: loadSettings(root, { trusted: false }), classifier: { clearCache() {} }, applyCliRules() {}, customCommands: [], skills: [], notice: (t: string) => notices.push(t), requests: { showDialog: async () => true }, print() {}, renderLive() {} };
         app.projectTrusted = App.prototype.projectTrusted.bind(app);
+        app.compactPointMoved = App.prototype.compactPointMoved.bind(app);
         app.reloadSettings = App.prototype.reloadSettings.bind(app);
         expect((app.settings.lsp as any)?.servers?.mine).toBeUndefined();
         await runCommand(app, "/trust");

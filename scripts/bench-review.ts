@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gitChanges } from "../src/server/git-changes.ts";
+import { gitChanges } from "../src/git/changes.ts";
 
 const arg = (name: string, fallback: number) => {
     const i = process.argv.indexOf(`--${name}`);

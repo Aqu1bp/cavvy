@@ -7,7 +7,7 @@ import { basename, resolve, isAbsolute } from "path";
 import { userInfo } from "os";
 import { childEnv } from "../util/env";
 import { noBrowser } from "../util/no-browser";
-import { RpcError } from "./rpc-error";
+import { RpcError } from "../util/rpc-error";
 import { disarmGuard, parentGuard } from "../util/parent-guard";
 import { isTerminalReply } from "./terminal-reply";
 export { isTerminalReply } from "./terminal-reply";

@@ -14,7 +14,8 @@ import { home } from "./machines";
 import { electron, machine } from "./platform";
 import type { Rpc } from "./rpc";
 import { far } from "../state/actions";
-import { app, awayMachine, others, rpc, rpcFor, upsertSession } from "../state/app";
+import { app, awayMachine, rpc, rpcFor } from "../state/app";
+import { others, upsertSession } from "../state/sessions";
 import { adoptBrowserState, br, loadBrowserState } from "../state/browser";
 import { adoptSimulatorState, loadSimulatorState, sim } from "../state/simulator";
 

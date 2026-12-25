@@ -1,5 +1,5 @@
 // "@server:uri" in a prompt: the MCP resource attached, as "@path" attaches a
-// file (src/ui/mentions.ts). The server part is a configured server's name;
+// file (src/input/mentions.ts). The server part is a configured server's name;
 // the rest, up to the next space, is the URI (one of its resources, or a
 // template filled in).
 

@@ -4,13 +4,15 @@ import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import type { ServerEvent, SuggestionCard, SuggestionRow, SuggestionSort, SuggestionState } from "@shared/protocol";
 import { tagText } from "../../../src/agent/suggestion-tags";
 import { newSession } from "./actions";
-import { app, linkFor, machinesInside, reportError, requestTrust, rpc, toast } from "./app";
+import { app, requestTrust, rpc } from "./app";
+import { linkFor, machinesInside } from "./machines";
+import { reportError, toast } from "./toasts";
 import { RpcError } from "../lib/rpc";
 import { setComposerAdd } from "./ui";
 import { machine } from "../lib/platform";
 import { knownMachineOf, linkOn, START_LIMITS, type StartCalls } from "./suggestions";
 import { prefs, setPrefs } from "./prefs";
-import { plural } from "../lib/format";
+import { plural } from "@words/format";
 
 export const keyOf = (r: Pick<SuggestionRow, "session" | "id">) => `${r.session}#${r.id}`;
 

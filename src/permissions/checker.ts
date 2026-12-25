@@ -23,17 +23,21 @@
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { basename, dirname, join, resolve } from "path";
-import type { HiddenReason, Tool } from "../tools/types";
+import { isBrowserTool, isComputerTool, isQuietBrowserCall, isReadOnly, isShellTool, isSimulatorTool, type HiddenReason, type Tool } from "../tools/types";
 import type { PermissionMode } from "./modes";
 import { sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
 import { findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type RuleTarget } from "./rules";
-import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
+import { configTarget, dangerousReason, pushesDefaultBranch, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
+import { accountTarget, expandWord, CAVVY_FILES, cavvyHomeReads, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv } from "./sensitive-paths";
+import { isReadOnlyCommand } from "./read-only";
+import { ANALYSIS_LIMIT, commandsWithDirs } from "./located-commands";
+import { effectiveArgv, programNames } from "./command-words";
+import { analyzeCommand, type CommandAnalysis } from "./shell-scan";
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
 import { appOf, isPrivateApp, isTerminal } from "../computer/apps";
-import { isBrowserTool, isComputerTool, isQuietBrowserCall, isReadOnly, isShellTool, isSimulatorTool } from "../tools/types";
 import { canonical, expandPath, isInside, spellings } from "../util/files";
-import { onServer } from "../servers/role";
+import { onServer } from "../config/role";
 import { antigravityConfigDirs, cavvyHome, opencodeConfigDir, paths } from "../config/paths";
 import { homeAliases, LEGACY } from "../config/legacy";
 import { childEnv } from "../util/env";
@@ -82,6 +86,16 @@ export interface SessionGrant {
     paths?: string[];
     /** Hosts a sandboxed command may list without review. */
     hosts?: string[];
+}
+
+/**
+ * The rules an ask offers to keep for good ("always"): none where one would allow far more than what's asked. A command
+ * asked about for the file or hosts it names (the rule is for every such command, and is matched before those are
+ * looked at), a dangerous one, or what auto mode says it asks about every time. The choice for the session stays.
+ */
+export function rulesToKeep(tool: { name: string }, d: Decision): string[] {
+    if (d.everyTime || (isShellTool(tool.name) && (d.dangerous || d.sensitive || d.listedHosts?.length))) return [];
+    return d.suggestions ?? [];
 }
 
 const SENSITIVE_HOME = [".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".config/gcloud", ".netrc", ".npmrc", ".pypirc", "Library/Keychains"];
@@ -149,6 +163,14 @@ function withoutWorktrees(p: string): string {
 export class PermissionChecker {
     /** Rules granted for this session only (not persisted). */
     sessionAllow: string[] = [];
+
+    allowForSession(rules: string[]) {
+        this.sessionAllow = [...this.sessionAllow, ...rules];
+    }
+
+    forgetForSession(rule: string) {
+        this.sessionAllow = this.sessionAllow.filter((r) => r !== rule);
+    }
     /** "Allow for the session" grants: command prefixes, sensitive paths, hosts. Only within the workspace roots. */
     grantedRules: string[] = [];
     grantedPaths: string[] = [];
@@ -491,50 +513,13 @@ export class PermissionChecker {
             return { behavior: "deny", reason: "Access to CLI account folders is blocked." };
         }
 
-        let dangerous: string | undefined;
         // Not in Bypass: nothing is asked about there, and the risk is the user's who chose it (but see bypassGuard).
-        if (isShellTool(tool.name) && mode !== "bypassPermissions") {
-            const server = this.server();
-            dangerous = dangerousReason(t.command ?? "", 0, false, server);
-            // A push on a server is an agent's own doing: one to the default branch is asked about, as Auto asks here.
-            // Looked for only where the word is: it reads the command again.
-            const push = server && !dangerous && /push/.test(judged.replace(/['"\\]/g, "")) ? pushesDefaultBranch(judged, cwd) : undefined;
-            // Not a command too long to read through (that says nothing of a push, and would ask for every such
-            // command), nor one whose branch can't be worked out.
-            if (push && push !== ANALYSIS_LIMIT && !push.endsWith("(branch unknown)")) dangerous = `pushes to the default branch (${push})`;
-        }
+        const dangerous = isShellTool(tool.name) && mode !== "bypassPermissions" ? this.shellDangerReason(t.command ?? "", judged, cwd) : undefined;
 
         // Plan mode: research only.
         if (mode === "plan") {
-            if (tool.category === "edit") return { behavior: "deny", reason: "Plan mode is active: files can't be modified. Finish planning and call ExitPlanMode to present the plan." };
-            if (isShellTool(tool.name) && !isReadOnlyCommand(t.command ?? "")) {
-                return { behavior: "deny", reason: "Plan mode is active: only read-only shell commands are allowed. Call ExitPlanMode with your plan before making changes." };
-            }
-            if (isBrowserTool(tool.name) && tool.category === "execute" && !isReadOnly(tool, input)) {
-                return { behavior: "deny", reason: "Plan mode is active: the browser can be opened and read (snapshots, screenshots, logs), but not clicked, typed into or scripted. Call ExitPlanMode with your plan first." };
-            }
-            if (isSimulatorTool(tool.name) && !isReadOnly(tool, input)) {
-                return { behavior: "deny", reason: "Plan mode is active: the simulator can be read (snapshots, screenshots, the device list), but not started, tapped or typed into. Call ExitPlanMode with your plan first." };
-            }
-            if (isComputerTool(tool.name) && !isReadOnly(tool, input)) {
-                return { behavior: "deny", reason: "Plan mode is active: apps on the Mac can be read, but not used. Call ExitPlanMode with your plan first." };
-            }
-            if (tool.name === "EnterWorktree" || tool.name === "ExitWorktree") {
-                return { behavior: "deny", reason: "Plan mode is active: the session stays where it is, in no new worktree. Call ExitPlanMode with your plan first." };
-            }
-            if (tool.name === "SendToSession" || tool.name === "StartSession") {
-                return { behavior: "deny", reason: "Plan mode is active: other sessions can be listed and read, but not sent to or started. Call ExitPlanMode with your plan first." };
-            }
-            // Commit, push, open a pull request.
-            if (tool.category === "execute" && !isShellTool(tool.name) && !isReadOnly(tool, input)) {
-                return { behavior: "deny", reason: "Plan mode is active: nothing can be committed or pushed. Call ExitPlanMode with your plan first." };
-            }
-            if (tool.name === "Task" && t.agentType !== "explore") {
-                return { behavior: "deny", reason: 'Plan mode is active: only "explore" sub-agents can run.' };
-            }
-            if (tool.category === "mcp" && !isReadOnly(tool, input)) {
-                return { behavior: "deny", reason: "Plan mode is active: only MCP tools marked read-only can run. Call ExitPlanMode with your plan first." };
-            }
+            const plan = this.decidePlanMode(tool, input, t);
+            if (plan) return plan;
         }
 
         const askRule = findMatch(ask, t, this.root, "deny") ?? (resolved && findMatch(ask, resolved, this.root, "deny")) ?? (opened && (findMatch(ask, opened, this.root, "deny") ?? findMatch(ask, { ...opened, path: canonical(opened.path!) }, this.root, "deny")));
@@ -567,115 +552,14 @@ export class PermissionChecker {
         switch (tool.category) {
             case "meta":
                 return { behavior: "allow" };
-            case "read": {
-                // Secrets files ask even inside the workspace (results are
-                // redacted too, but the model shouldn't go fishing for keys).
-                if (t.path && (tool.name === "Read" || tool.name === "Grep") && this.isSensitive(t.path)) {
-                    return { behavior: "ask", reason: "This file may contain credentials." };
-                }
-                if (!t.path || this.inWorkspace(t.path)) return { behavior: "allow" };
-                if (this.isSensitive(t.path)) return { behavior: "ask", reason: "This path may contain credentials." };
-                if (mode === "auto") return { behavior: "allow" };
-                return { behavior: "ask", reason: "Outside the workspace", suggestions: [`Read(${dirGlob(t.path)})`] };
-            }
-            case "edit": {
-                if (!t.path) return { behavior: "ask" };
-                const inside = this.inWorkspace(t.path);
-                if (inside && (mode === "acceptEdits" || mode === "auto")) return { behavior: "allow" };
-                // Scratch files: auto mode writes them like the sandboxed shell can.
-                if (mode === "auto" && this.inTemp(t.path)) return { behavior: "allow" };
-                if (!inside) return { behavior: "ask", reason: "Outside the workspace", suggestions: [`Edit(${dirGlob(t.path)})`] };
-                return { behavior: "ask", offerAcceptEdits: true };
-            }
-            case "execute": {
-                if (isShellTool(tool.name)) {
-                    const cmd = t.command ?? "";
-                    const suggestions = workingBashRules(cmd);
-                    const access = accessNeeded(judged, cwd);
-                    const listed = allowedHostsOf(input);
-                    const kind = mode === "auto" && !cli && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;
-                    // Seatbelt can open hosts for a command (through its proxy); bubblewrap can't, so
-                    // there a command that wants the network runs outside, after review.
-                    const sandbox = kind !== undefined && !access.host && (kind === "seatbelt" || (!access.network && !listed.length));
-                    // Hosts nothing needs the model to list: the user's own (settings), and a package manager's
-                    // registry when all the line does besides installing needs no network.
-                    const auto = sandbox && kind === "seatbelt" ? [...sandboxAllowedHosts(s), ...(installsOnly(cmd, cwd) ? registryHosts(cmd) : [])] : [];
-                    const needReview = listed.filter((h) => !auto.includes(h) && !this.grants(cwd).hosts.includes(h));
-                    const hosts = [...new Set([...auto, ...listed])];
-                    const opensHosts = sandbox && needReview.length > 0;
-                    const sensitive = this.sensitiveTarget(judged, cwd, sandbox);
-                    if (sensitive && mode !== "auto") return { behavior: "ask", sensitive, reason: `This command reads or touches ${sensitive}, which may contain credentials.` };
-                    // It would only fail in the sandbox: say how to ask for the network before running it.
-                    if (sandbox && access.network && !hosts.length) return { behavior: "deny", reason: networkAdvice(access.network, cmd) };
-                    const open = sandbox && hosts.length ? { hosts } : {};
-                    const push = mode === "auto" ? pushesDefaultBranch(judged, cwd) : undefined;
-                    // Naming something sensitive doesn't take a push to main past the user.
-                    if (push) return { behavior: "ask", everyTime: true, reason: `This command updates the main branch on the remote (${push}); auto mode always asks for that.`, suggestions };
-                    if (sensitive) {
-                        // Using a .env (loading it to run the tests, creating one from the example) is routine;
-                        // printing or sending it isn't. The reviewer tells them apart, and the user hears only if it won't allow it.
-                        return { behavior: "ask", needsClassifier: true, sandbox, sensitive, ...open, reason: `This command reads or touches ${sensitive}, which may contain credentials.`, suggestions };
-                    }
-                    // Opening hosts always takes the reviewer, read-only command or not.
-                    if (isReadOnlyCommand(cmd) && !opensHosts) {
-                        // Even read-only git runs programs from a repo's config (core.fsmonitor,
-                        // core.sshCommand), and a sandboxed command can set one up (in /tmp, say).
-                        // So in auto mode with a sandbox these run in it, and one that can't (it
-                        // needs the network, or the model opted out) takes the reviewer.
-                        const unsandboxed = mode === "auto" && !sandbox && this.sandboxAvailable();
-                        if (!unsandboxed) return { behavior: "allow", reason: "read-only command", ...(sandbox ? { sandbox } : {}), ...open };
-                    }
-                    if (mode !== "auto") return { behavior: "ask", suggestions };
-                    if (sandbox) {
-                        // The sandbox contains everything but damage inside the project, so deletions get a look.
-                        const destructive = looksDestructive(judged, cwd);
-                        if (destructive) return { behavior: "ask", needsClassifier: true, sandbox, ...open, reason: `This command deletes or discards work (${destructive}).`, suggestions };
-                        if (opensHosts) return { behavior: "ask", needsClassifier: true, sandbox, ...open, listedHosts: needReview, reason: `This command opens network access to ${needReview.join(", ")}.`, suggestions };
-                        return { behavior: "allow", sandbox, ...open, reason: "sandboxed" };
-                    }
-                    const discards = cli && !isReadOnlyCommand(cmd) ? looksDestructive(judged, cwd) : undefined;
-                    return { behavior: "ask", needsClassifier: true, ...(discards ? { reason: `This command deletes or discards work (${discards}).` } : {}), suggestions };
-                }
-                // What a page does is the page's: clicking and typing run its scripts and can submit its forms. Hovering,
-                // scrolling and waiting change nothing, so they go unasked; the rest asks once, then "don't ask again" allows the tool.
-                if (isBrowserTool(tool.name) && (isReadOnly(tool, input) || isQuietBrowserCall(tool.name, input))) return { behavior: "allow" };
-                // Listing the simulators and waiting on one change nothing; tapping and typing ask once, then "don't ask
-                // again" allows the tool. Starting, installing or shutting down asks per action: allowing launches
-                // doesn't allow shutting the device down.
-                if (isSimulatorTool(tool.name) && isReadOnly(tool, input)) return { behavior: "allow" };
-                if (isComputerTool(tool.name)) {
-                    const d = this.forApp(t.app, input);
-                    return d.behavior === "ask" && asks ? { ...d, reason: asks } : d;
-                }
-                // A merge can't be taken back and each one is its own decision: asked every time. Only a rule someone wrote themselves (above) allows it.
-                if (tool.name === "MergePullRequest") return { behavior: "ask", everyTime: true, ...(mode === "auto" ? { reason: "Merging always asks in auto mode." } : {}) };
-                // GitCommit, GitPush, CreatePullRequest and the like: "don't ask again" allows the tool in this project.
-                const suggestions = [tool.name === "SimulatorControl" ? `SimulatorControl(${t.action})` : tool.name];
-                // Publishing reaches other people and can't be taken back: auto mode's reviewer doesn't decide it, the user does.
-                if (tool.name === "GitPush" || tool.name === "CreatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Pushing to the remote always asks in auto mode." } : {}) };
-                if (tool.name === "CommentOnPullRequest" || tool.name === "UpdatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Changing a pull request always asks in auto mode." } : {}) };
-                return mode === "auto" ? { behavior: "ask", needsClassifier: true, suggestions } : { behavior: "ask", suggestions };
-            }
-            case "network": {
-                if (tool.name === "WebSearch") return { behavior: "allow" };
-                if (tool.name === "BrowserNavigate") {
-                    // A dev server, a file in the project or a blank page isn't the network; a host is (and one the browser would refuse always asks).
-                    const target = navigationTarget(input);
-                    if (opened && this.isSensitive(opened.path!)) return { behavior: "ask", reason: "This file may contain credentials." };
-                    if (!target || target.kind === "local") return { behavior: "allow" };
-                    const suggestions = target.kind === "host" ? [`WebFetch(domain:${target.host})`] : [];
-                    return mode === "auto" ? { behavior: "ask", needsClassifier: true, suggestions } : { behavior: "ask", suggestions };
-                }
-                let host = "";
-                try {
-                    host = new URL(t.url ?? "").hostname;
-                } catch {
-                    // ignore
-                }
-                const suggestions = host ? [`WebFetch(domain:${host})`] : [];
-                if (mode === "auto") return { behavior: "ask", needsClassifier: true, suggestions };
-                return { behavior: "ask", suggestions };
-            }
+            case "read":
+                return this.decideRead(tool, t, mode);
+            case "edit":
+                return this.decideEdit(t, mode);
+            case "execute":
+                return isShellTool(tool.name) ? this.decideShell(input, t.command ?? "", judged, mode, cwd, s, cli) : this.decideExecuteTool(tool, input, t, mode, asks);
+            case "network":
+                return this.decideNetwork(tool, input, t, opened, mode);
             case "mcp": {
                 const suggestions = [tool.name];
                 if (mode === "auto") return { behavior: "ask", needsClassifier: true, suggestions };
@@ -683,6 +567,168 @@ export class PermissionChecker {
             }
         }
         return { behavior: "ask" };
+    }
+
+    /** Catastrophic shell pattern or (on a server) a push to the default branch. */
+    private shellDangerReason(command: string, judged: string, cwd: string): string | undefined {
+        const server = this.server();
+        let dangerous = dangerousReason(command, 0, false, server);
+        // A push on a server is an agent's own doing: one to the default branch is asked about, as Auto asks here.
+        // Looked for only where the word is: it reads the command again.
+        const push = server && !dangerous && /push/.test(judged.replace(/['"\\]/g, "")) ? pushesDefaultBranch(judged, cwd) : undefined;
+        // Not a command too long to read through (that says nothing of a push, and would ask for every such
+        // command), nor one whose branch can't be worked out.
+        if (push && push !== ANALYSIS_LIMIT && !push.endsWith("(branch unknown)")) dangerous = `pushes to the default branch (${push})`;
+        return dangerous;
+    }
+
+    /** Denies any modifying or non-research action while plan mode is active. */
+    private decidePlanMode(tool: Tool<any>, input: any, t: RuleTarget): Decision | undefined {
+        if (tool.category === "edit") return { behavior: "deny", reason: "Plan mode is active: files can't be modified. Finish planning and call ExitPlanMode to present the plan." };
+        if (isShellTool(tool.name) && !isReadOnlyCommand(t.command ?? "")) {
+            return { behavior: "deny", reason: "Plan mode is active: only read-only shell commands are allowed. Call ExitPlanMode with your plan before making changes." };
+        }
+        if (isBrowserTool(tool.name) && tool.category === "execute" && !isReadOnly(tool, input)) {
+            return { behavior: "deny", reason: "Plan mode is active: the browser can be opened and read (snapshots, screenshots, logs), but not clicked, typed into or scripted. Call ExitPlanMode with your plan first." };
+        }
+        if (isSimulatorTool(tool.name) && !isReadOnly(tool, input)) {
+            return { behavior: "deny", reason: "Plan mode is active: the simulator can be read (snapshots, screenshots, the device list), but not started, tapped or typed into. Call ExitPlanMode with your plan first." };
+        }
+        if (isComputerTool(tool.name) && !isReadOnly(tool, input)) {
+            return { behavior: "deny", reason: "Plan mode is active: apps on the Mac can be read, but not used. Call ExitPlanMode with your plan first." };
+        }
+        if (tool.name === "EnterWorktree" || tool.name === "ExitWorktree") {
+            return { behavior: "deny", reason: "Plan mode is active: the session stays where it is, in no new worktree. Call ExitPlanMode with your plan first." };
+        }
+        if (tool.name === "SendToSession" || tool.name === "StartSession") {
+            return { behavior: "deny", reason: "Plan mode is active: other sessions can be listed and read, but not sent to or started. Call ExitPlanMode with your plan first." };
+        }
+        // Commit, push, open a pull request.
+        if (tool.category === "execute" && !isShellTool(tool.name) && !isReadOnly(tool, input)) {
+            return { behavior: "deny", reason: "Plan mode is active: nothing can be committed or pushed. Call ExitPlanMode with your plan first." };
+        }
+        if (tool.name === "Task" && t.agentType !== "explore") {
+            return { behavior: "deny", reason: 'Plan mode is active: only "explore" sub-agents can run.' };
+        }
+        if (tool.category === "mcp" && !isReadOnly(tool, input)) {
+            return { behavior: "deny", reason: "Plan mode is active: only MCP tools marked read-only can run. Call ExitPlanMode with your plan first." };
+        }
+        return undefined;
+    }
+
+    private decideRead(tool: Tool<any>, t: RuleTarget, mode: PermissionMode): Decision {
+        // Secrets files ask even inside the workspace (results are
+        // redacted too, but the model shouldn't go fishing for keys).
+        if (t.path && (tool.name === "Read" || tool.name === "Grep") && this.isSensitive(t.path)) {
+            return { behavior: "ask", reason: "This file may contain credentials." };
+        }
+        if (!t.path || this.inWorkspace(t.path)) return { behavior: "allow" };
+        if (this.isSensitive(t.path)) return { behavior: "ask", reason: "This path may contain credentials." };
+        if (mode === "auto") return { behavior: "allow" };
+        return { behavior: "ask", reason: "Outside the workspace", suggestions: [`Read(${dirGlob(t.path)})`] };
+    }
+
+    private decideEdit(t: RuleTarget, mode: PermissionMode): Decision {
+        if (!t.path) return { behavior: "ask" };
+        const inside = this.inWorkspace(t.path);
+        if (inside && (mode === "acceptEdits" || mode === "auto")) return { behavior: "allow" };
+        // Scratch files: auto mode writes them like the sandboxed shell can.
+        if (mode === "auto" && this.inTemp(t.path)) return { behavior: "allow" };
+        if (!inside) return { behavior: "ask", reason: "Outside the workspace", suggestions: [`Edit(${dirGlob(t.path)})`] };
+        return { behavior: "ask", offerAcceptEdits: true };
+    }
+
+    /** Shell defaults by mode: sandbox selection, host openings, sensitivity, and reviewer routing. */
+    private decideShell(input: any, cmd: string, judged: string, mode: PermissionMode, cwd: string, s: Settings, cli = false): Decision {
+        const suggestions = workingBashRules(cmd);
+        const access = accessNeeded(judged, cwd);
+        const listed = allowedHostsOf(input);
+        const kind = mode === "auto" && !cli && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;
+        // Seatbelt can open hosts for a command (through its proxy); bubblewrap can't, so
+        // there a command that wants the network runs outside, after review.
+        const sandbox = kind !== undefined && !access.host && (kind === "seatbelt" || (!access.network && !listed.length));
+        // Hosts nothing needs the model to list: the user's own (settings), and a package manager's
+        // registry when all the line does besides installing needs no network.
+        const auto = sandbox && kind === "seatbelt" ? [...sandboxAllowedHosts(s), ...(installsOnly(cmd, cwd) ? registryHosts(cmd) : [])] : [];
+        const needReview = listed.filter((h) => !auto.includes(h) && !this.grants(cwd).hosts.includes(h));
+        const hosts = [...new Set([...auto, ...listed])];
+        const opensHosts = sandbox && needReview.length > 0;
+        const sensitive = this.sensitiveTarget(judged, cwd, sandbox);
+        if (sensitive && mode !== "auto") return { behavior: "ask", sensitive, reason: `This command reads or touches ${sensitive}, which may contain credentials.` };
+        // It would only fail in the sandbox: say how to ask for the network before running it.
+        if (sandbox && access.network && !hosts.length) return { behavior: "deny", reason: networkAdvice(access.network, cmd) };
+        const open = sandbox && hosts.length ? { hosts } : {};
+        const push = mode === "auto" ? pushesDefaultBranch(judged, cwd) : undefined;
+        // Naming something sensitive doesn't take a push to main past the user.
+        if (push) return { behavior: "ask", everyTime: true, reason: `This command updates the main branch on the remote (${push}); auto mode always asks for that.`, suggestions };
+        if (sensitive) {
+            // Using a .env (loading it to run the tests, creating one from the example) is routine;
+            // printing or sending it isn't. The reviewer tells them apart, and the user hears only if it won't allow it.
+            return { behavior: "ask", needsClassifier: true, sandbox, sensitive, ...open, reason: `This command reads or touches ${sensitive}, which may contain credentials.`, suggestions };
+        }
+        // Opening hosts always takes the reviewer, read-only command or not.
+        if (isReadOnlyCommand(cmd) && !opensHosts) {
+            // Even read-only git runs programs from a repo's config (core.fsmonitor,
+            // core.sshCommand), and a sandboxed command can set one up (in /tmp, say).
+            // So in auto mode with a sandbox these run in it, and one that can't (it
+            // needs the network, or the model opted out) takes the reviewer.
+            const unsandboxed = mode === "auto" && !sandbox && this.sandboxAvailable();
+            if (!unsandboxed) return { behavior: "allow", reason: "read-only command", ...(sandbox ? { sandbox } : {}), ...open };
+        }
+        if (mode !== "auto") return { behavior: "ask", suggestions };
+        if (sandbox) {
+            // The sandbox contains everything but damage inside the project, so deletions get a look.
+            const destructive = looksDestructive(judged, cwd);
+            if (destructive) return { behavior: "ask", needsClassifier: true, sandbox, ...open, reason: `This command deletes or discards work (${destructive}).`, suggestions };
+            if (opensHosts) return { behavior: "ask", needsClassifier: true, sandbox, ...open, listedHosts: needReview, reason: `This command opens network access to ${needReview.join(", ")}.`, suggestions };
+            return { behavior: "allow", sandbox, ...open, reason: "sandboxed" };
+        }
+        const discards = cli && !isReadOnlyCommand(cmd) ? looksDestructive(judged, cwd) : undefined;
+        return { behavior: "ask", needsClassifier: true, ...(discards ? { reason: `This command deletes or discards work (${discards}).` } : {}), suggestions };
+    }
+
+    /** Defaults for non-shell execute tools: browser, simulator, computer, and git/PR actions. */
+    private decideExecuteTool(tool: Tool<any>, input: any, t: RuleTarget, mode: PermissionMode, asks: string | undefined): Decision {
+        // What a page does is the page's: clicking and typing run its scripts and can submit its forms. Hovering,
+        // scrolling and waiting change nothing, so they go unasked; the rest asks once, then "don't ask again" allows the tool.
+        if (isBrowserTool(tool.name) && (isReadOnly(tool, input) || isQuietBrowserCall(tool.name, input))) return { behavior: "allow" };
+        // Listing the simulators and waiting on one change nothing; tapping and typing ask once, then "don't ask
+        // again" allows the tool. Starting, installing or shutting down asks per action: allowing launches
+        // doesn't allow shutting the device down.
+        if (isSimulatorTool(tool.name) && isReadOnly(tool, input)) return { behavior: "allow" };
+        if (isComputerTool(tool.name)) {
+            const d = this.forApp(t.app, input);
+            return d.behavior === "ask" && asks ? { ...d, reason: asks } : d;
+        }
+        // A merge can't be taken back and each one is its own decision: asked every time. Only a rule someone wrote themselves (above) allows it.
+        if (tool.name === "MergePullRequest") return { behavior: "ask", everyTime: true, ...(mode === "auto" ? { reason: "Merging always asks in auto mode." } : {}) };
+        // GitCommit, GitPush, CreatePullRequest and the like: "don't ask again" allows the tool in this project.
+        const suggestions = [tool.name === "SimulatorControl" ? `SimulatorControl(${t.action})` : tool.name];
+        // Publishing reaches other people and can't be taken back: auto mode's reviewer doesn't decide it, the user does.
+        if (tool.name === "GitPush" || tool.name === "CreatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Pushing to the remote always asks in auto mode." } : {}) };
+        if (tool.name === "CommentOnPullRequest" || tool.name === "UpdatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Changing a pull request always asks in auto mode." } : {}) };
+        return mode === "auto" ? { behavior: "ask", needsClassifier: true, suggestions } : { behavior: "ask", suggestions };
+    }
+
+    private decideNetwork(tool: Tool<any>, input: any, t: RuleTarget, opened: RuleTarget | undefined, mode: PermissionMode): Decision {
+        if (tool.name === "WebSearch") return { behavior: "allow" };
+        if (tool.name === "BrowserNavigate") {
+            // A dev server, a file in the project or a blank page isn't the network; a host is (and one the browser would refuse always asks).
+            const target = navigationTarget(input);
+            if (opened && this.isSensitive(opened.path!)) return { behavior: "ask", reason: "This file may contain credentials." };
+            if (!target || target.kind === "local") return { behavior: "allow" };
+            const suggestions = target.kind === "host" ? [`WebFetch(domain:${target.host})`] : [];
+            return mode === "auto" ? { behavior: "ask", needsClassifier: true, suggestions } : { behavior: "ask", suggestions };
+        }
+        let host = "";
+        try {
+            host = new URL(t.url ?? "").hostname;
+        } catch {
+            // ignore
+        }
+        const suggestions = host ? [`WebFetch(domain:${host})`] : [];
+        if (mode === "auto") return { behavior: "ask", needsClassifier: true, suggestions };
+        return { behavior: "ask", suggestions };
     }
 
     /**

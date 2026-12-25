@@ -4,9 +4,10 @@
 import { createSignal, For, Show } from "solid-js";
 import { CalendarClock, Clock, CornerDownRight, Pause, Play, Repeat, RotateCw, Trash2, X } from "lucide-solid";
 import type { ScheduleInfo } from "@shared/protocol";
-import { reportError, rpc, toast } from "../state/app";
+import { reportError, toast } from "../state/toasts";
+import { rpc } from "../state/app";
 import { now } from "../lib/clock";
-import { until } from "../lib/limits";
+import { until } from "@words/limits";
 
 /** Shown before "Show all": more than this and the tab would crowd the transcript. */
 const SHOWN = 3;

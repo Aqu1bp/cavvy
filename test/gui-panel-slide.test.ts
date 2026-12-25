@@ -17,7 +17,7 @@ const styles = readdirSync(join(gui, "styles")).filter((f) => f.endsWith(".css")
 
 const base = {
     win: { w: 1360, h: 880 }, rail: true, railOpen: false, railWidth: 260, panel: false, review: false, split: false,
-    reviewBase: 720, inspectorWidth: 360, terminalShown: false, terminalPreferred: 260, terminalMax: false, dock: 140,
+    full: false, inspectorWidth: 360, terminalShown: false, terminalPreferred: 260, terminalMax: false, dock: 140,
 };
 
 test("the conversation column isn't a query container: its size changing doesn't restyle all of it", () => {

@@ -8,7 +8,7 @@ import { join } from "path";
 import { gitArgv, untrustedGitEnv } from "../util/git";
 import { childEnv } from "../util/env";
 import { looksBinary } from "../util/files";
-import { readRegular } from "./git-changes";
+import { readRegular } from "../git/changes";
 import type { ProjectSearchResult, SearchFileHits, SearchHit } from "./protocol";
 
 export interface SearchOptions {

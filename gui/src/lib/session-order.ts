@@ -1,5 +1,5 @@
 import type { SessionSummary } from "@shared/protocol";
-import { basename } from "./format";
+import { basename } from "@words/format";
 
 export const SESSION_PAGE = 25;
 

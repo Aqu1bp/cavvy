@@ -20,7 +20,8 @@ const { trustFolder, isTrusted } = await import("../src/config/trust");
 const { setKey } = await import("../src/auth/credentials");
 const { inline } = await import("../src/ui/markdown");
 const { ReadTool, WriteTool } = await import("../src/tools/file-tools");
-const { Session, listSessions, findSession } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { listSessions, findSession } = await import("../src/agent/session-list");
 const { stopGroup, KillShellTool } = await import("../src/tools/bash");
 const { compactTranscriptText } = await import("../src/agent/compact");
 const { Agent } = await import("../src/agent/agent");
@@ -32,9 +33,10 @@ const { Editor } = await import("../src/ui/editor");
 const { plainErrorText } = await import("../src/util/html");
 const { httpError } = await import("../src/providers/openai-compat");
 const { GrepTool } = await import("../src/tools/search-tools");
-const { App, splitActionsNote } = await import("../src/ui/app");
+const { App } = await import("../src/ui/app");
+const { splitActionsNote } = await import("../src/ui/transcript-lines");
 const { BULLET } = await import("../src/ui/components");
-const { stripAnsi } = await import("../src/ui/ansi");
+const { stripAnsi } = await import("../src/util/ansi-text");
 import type { Message } from "../src/providers/types";
 import type { AgentEvent } from "../src/agent/agent";
 
@@ -524,7 +526,7 @@ describe("compacting a history too long to summarize", () => {
             toolState: toolState(proj),
             host: { emit() {}, ui: {} } as any,
         });
-        expect(await agent.compact({ auto: true, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: true, signal: new AbortController().signal })).toBe(true);
         const fallback = requests[1];
         expect(fallback.tools).toEqual([]);
         expect(fallback.system).toContain("summarize");
@@ -758,7 +760,7 @@ describe("TUI output-limit continuations", () => {
             redraw() {},
         };
         app.settings.showThinking = true;
-        const emit = (event: AgentEvent) => (app as any).onAgentEvent(event);
+        const emit = (event: AgentEvent) => (app as any).transcript.onAgentEvent(event);
         const output = () => entries.flatMap(({ content }) => typeof content === "function" ? content(100) : Array.isArray(content) ? content : [content]).map(stripAnsi).join("\n");
         const assistant = (text: string, stopReason: "max_tokens" | "end_turn", answer = text) => emit({
             type: "assistant", answer,
@@ -867,7 +869,7 @@ describe("TUI output-limit continuations", () => {
         if (crossesTail) {
             for (let i = 0; i < 39; i++) app.session.push({ role: "user", meta: { kind: "reminder" }, content: [{ type: "text", text: "Internal note" }] });
         }
-        (app as any).replayTranscript();
+        (app as any).transcript.replayTranscript();
         expect(output()).toContain("const value = 42;");
         expect(output().match(/Example:/g)).toHaveLength(1);
         expect(output().split(BULLET)).toHaveLength(2);
@@ -884,7 +886,7 @@ describe("TUI input handling", () => {
         (app.mcp as any).servers = new Map([["slow", server]]);
         const runs: string[] = [];
         const g = gate();
-        app.agent = { run: async (parts: any[]) => (runs.push(parts[0].text), runs.length === 1 ? g.p : undefined) } as any;
+        app.agent = { model: {}, run: async (parts: any[]) => (runs.push(parts[0].text), runs.length === 1 ? g.p : undefined) } as any;
         const first = app.submitText("first");
         await Bun.sleep(150);
         expect(app.busy).toBe(true);
@@ -900,7 +902,7 @@ describe("TUI input handling", () => {
     test("a message typed during /compact is sent when it finishes", async () => {
         const { app } = testApp();
         const runs: string[] = [];
-        app.agent = { run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
+        app.agent = { model: {}, run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
         const g = gate();
         const task = app.runTask("Compacting conversation", () => g.p);
         await app.submitText("follow-up");
@@ -913,7 +915,7 @@ describe("TUI input handling", () => {
     test("after a cancelled task, queued messages go back to the prompt", async () => {
         const { app } = testApp();
         const runs: string[] = [];
-        app.agent = { run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
+        app.agent = { model: {}, run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
         const task = app.runTask("Compacting conversation", (signal) => new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")))));
         await app.submitText("follow-up");
         (app as any).interrupt();
@@ -925,7 +927,7 @@ describe("TUI input handling", () => {
     test("with a draft in the prompt, a cancel still doesn't send the queued message", async () => {
         const { app } = testApp();
         const runs: string[] = [];
-        app.agent = { run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
+        app.agent = { model: {}, run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
         const task = app.runTask("Compacting conversation", (signal) => new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("aborted")))));
         await app.submitText("follow-up");
         app.editor.set("half-typed");
@@ -941,7 +943,7 @@ describe("TUI input handling", () => {
         app.model = { provider: "test", id: "test" } as any;
         (app.mcp as any).servers = new Map([["slow", { name: "slow", status: "connecting" }]]);
         const runs: string[] = [];
-        app.agent = { run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
+        app.agent = { model: {}, run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
         const first = app.submitText("first");
         await Bun.sleep(150);
         await app.submitText("second");
@@ -955,7 +957,7 @@ describe("TUI input handling", () => {
     test("an interrupted turn doesn't start the next queued message", async () => {
         const { app } = testApp();
         const runs: string[] = [];
-        app.agent = { run: async (parts: any[], o: any) => (runs.push(parts[0].text), new Promise<void>((r) => o.signal.addEventListener("abort", () => r()))) } as any;
+        app.agent = { model: {}, run: async (parts: any[], o: any) => (runs.push(parts[0].text), new Promise<void>((r) => o.signal.addEventListener("abort", () => r()))) } as any;
         const first = app.submitText("first");
         await Bun.sleep(20);
         await app.submitText("second");
@@ -970,15 +972,15 @@ describe("TUI input handling", () => {
         const { app } = testApp();
         (app as any).modelReady = true;
         const ran: string[] = [];
-        app.agent = { run: async () => void ran.push("old"), setModel() {} } as any;
+        app.agent = { model: {}, run: async () => void ran.push("old"), setModel() {} } as any;
         const g = gate();
         (app as any).setModel = async () => {
             await g.p;
-            app.agent = { run: async () => void ran.push("new") } as any;
+            app.agent = { model: {}, run: async () => void ran.push("new") } as any;
             return true;
         };
         app.session.model = "test:resumed";
-        (app as any).replayTranscript();
+        (app as any).transcript.replayTranscript();
         const sent = app.submitText("hello");
         await Bun.sleep(50);
         expect(ran).toEqual([]);
@@ -990,8 +992,8 @@ describe("TUI input handling", () => {
         const { app, printed } = testApp();
         const note = "[Codex used: Bash(gh issue create --title \"a, b\" --body-file /tmp/x.md), Edit(src/a.ts), Bash(python3 - <<'PY' …)]";
         app.session.push({ role: "user", content: [{ type: "text", text: "open the issue" }], meta: { kind: "prompt" } });
-        app.session.push({ role: "assistant", content: [{ type: "text", text: `Opened issue #159.\n\n${note}` }] });
-        (app as any).replayTranscript();
+        app.session.push({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: `Opened issue #159.\n\n${note}` }] });
+        (app as any).transcript.replayTranscript();
         const out = printed.map(stripAnsi);
         expect(out.join("\n")).not.toContain("Codex used");
         expect(out).toContain(`${BULLET} Opened issue #159.`);
@@ -999,7 +1001,7 @@ describe("TUI input handling", () => {
         expect(out).toContain(`  ${BULLET} Edit(src/a.ts)`);
         expect(out.some((l) => /^── Resumed session .* · 2 messages ─+$/.test(l))).toBe(true);
         expect(out.slice(-3)).toEqual(["", expect.stringMatching(/^── end of resumed history ─+$/), ""]);
-        const reply = (...texts: string[]) => ({ role: "assistant" as const, content: texts.map((text) => ({ type: "text" as const, text })) });
+        const reply = (...texts: string[]) => ({ role: "assistant" as const, provider: "test", model: "test", content: texts.map((text) => ({ type: "text" as const, text })) });
         expect(splitActionsNote(reply("plain reply"))).toEqual({ text: "plain reply", actions: [] });
         expect(splitActionsNote(reply("done", "[Claude Code used: Read(a), Bash(ls), and 3 more]"))).toEqual({ text: "done", actions: ["Read(a)", "Bash(ls)", "and 3 more"] });
         expect(splitActionsNote(reply("[Codex used: Bash(ls)]"))).toEqual({ text: "", actions: ["Bash(ls)"] });
@@ -1008,8 +1010,8 @@ describe("TUI input handling", () => {
         const { app, printed } = testApp();
         const prose = "To see the changes:\n- **Resumed history:** actions one per line, with no `[Codex used: …]` blob. Full-width rules mark it.\n- **End of a turn:** no blank rows under the footer.";
         app.session.push({ role: "user", content: [{ type: "text", text: "go" }], meta: { kind: "prompt" } });
-        app.session.push({ role: "assistant", content: [{ type: "text", text: prose }, { type: "text", text: "[Claude Code used: Bash(gh pr merge 162), Bash(cavvy --version)]" }] });
-        (app as any).replayTranscript();
+        app.session.push({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: prose }, { type: "text", text: "[Claude Code used: Bash(gh pr merge 162), Bash(cavvy --version)]" }] });
+        (app as any).transcript.replayTranscript();
         const out = printed.map(stripAnsi).join("\n");
         expect(out).toContain("with no [Codex used: …] blob. Full-width rules mark it.");
         expect(out).toContain("End of a turn: no blank rows under the footer.");
@@ -1037,7 +1039,7 @@ describe("TUI input handling", () => {
         const old = { stream: async () => ({}) };
         app.client = old as any;
         let given: unknown;
-        app.agent = { setModel: (_m: unknown, c: unknown) => (given = c) } as any;
+        app.agent = { clientChanged: (c: unknown) => (given = c) } as any;
         await setKey("openai", FAKE.openai.replace("x", "y"));
         forgetClient("openai");
         await app.keyChanged("openai");
@@ -1051,7 +1053,7 @@ describe("TUI input handling", () => {
         const { forgetClient } = await import("../src/providers/models");
         app.model = { provider: "openai", id: "gpt-5.5" } as any;
         let disposed = false;
-        app.agent = { setModel() {}, dispose: async () => void (disposed = true) } as any;
+        app.agent = { clientChanged() {}, dispose: async () => void (disposed = true) } as any;
         await removeKey("openai");
         forgetClient("openai");
         await app.keyChanged("openai");
@@ -1072,16 +1074,16 @@ describe("live region layout", () => {
     function busyApp() {
         const { app } = testApp();
         app.busy = true;
-        (app as any).turnStart = Date.now();
+        (app as any).activity.start = Date.now();
         return app as any;
     }
     const tool = (title: string, progress = "") => ({ call: { id: title, name: "Bash", input: {} }, title, startedAt: Date.now(), progress });
 
     test("the reply, each running tool and the spinner are separate blocks", () => {
         const app = busyApp();
-        app.md = { pending: () => ["Let me look."] };
-        app.active.set("a", tool("ls -la", "file1\nfile2"));
-        app.active.set("b", tool("git status"));
+        app.transcript.md = { pending: () => ["Let me look."] };
+        app.transcript.active.set("a", tool("ls -la", "file1\nfile2"));
+        app.transcript.active.set("b", tool("git status"));
         const { lines } = liveOf(app);
         const at = (s: string) => lines.findIndex((l) => l.includes(s));
         expect(lines[0]).toBe("");
@@ -1096,14 +1098,14 @@ describe("live region layout", () => {
         const { app: a, printed } = testApp();
         const app = a as any;
         app.busy = true;
-        app.turnStart = Date.now();
+        app.activity.start = Date.now();
         const call = { type: "tool_call", id: "spawn-1", name: "Task", input: { description: "Count the files" } };
-        app.onAgentEvent({ type: "tool_start", call, title: "Task(Count the files)" });
-        app.onAgentEvent({ type: "tool_end", call, result: { content: "The sub-agent started; what it does shows under it.", isError: false }, durationMs: 5 });
-        const sub = (event: AgentEvent) => app.onAgentEvent({ type: "subagent", parentId: "spawn-1", label: "Count the files", event });
+        app.transcript.onAgentEvent({ type: "tool_start", call, title: "Task(Count the files)" });
+        app.transcript.onAgentEvent({ type: "tool_end", call, result: { content: "The sub-agent started; what it does shows under it.", isError: false }, durationMs: 5 });
+        const sub = (event: AgentEvent) => app.transcript.onAgentEvent({ type: "subagent", parentId: "spawn-1", label: "Count the files", event });
         sub({ type: "request_start" });
         sub({ type: "tool_start", call: { type: "tool_call", id: "c1", name: "Bash", input: { command: "touch y" } }, title: "touch y" });
-        sub({ type: "usage", usage: { inputTokens: 1000, outputTokens: 200 } });
+        sub({ type: "usage", cost: { usd: 0, estimated: true, unknown: false }, contextTokens: 0, usage: { inputTokens: 1000, outputTokens: 200 } });
         const live = () => liveOf(app).lines.join("\n");
         expect(live()).toContain("Task(Count the files)");
         expect(live()).toContain("⎿  touch y");
@@ -1115,7 +1117,7 @@ describe("live region layout", () => {
         expect(printed.map(stripAnsi).join("\n")).toMatch(/Task\(Count the files\)\n\s+⎿  Done \(1 tool use · 1\.2k tokens · /);
         // A late word from one that's over (Claude Code saying again it ended) shows nothing more.
         printed.length = 0;
-        sub({ type: "usage", usage: { inputTokens: 1, outputTokens: 1 } });
+        sub({ type: "usage", cost: { usd: 0, estimated: true, unknown: false }, contextTokens: 0, usage: { inputTokens: 1, outputTokens: 1 } });
         sub({ type: "turn_end", reason: "done" });
         expect(printed).toEqual([]);
         expect(live()).not.toContain("Count the files");
@@ -1123,8 +1125,8 @@ describe("live region layout", () => {
 
     test("a reply that's partly printed already continues it without a blank line", () => {
         const app = busyApp();
-        app.md = { pending: () => ["second half"] };
-        app.mdLines = 3;
+        app.transcript.md = { pending: () => ["second half"] };
+        app.transcript.mdLines = 3;
         const { lines } = liveOf(app);
         expect(lines[0]).toBe("  second half");
     });
@@ -1134,42 +1136,42 @@ describe("live region layout", () => {
         const spinner = () => liveOf(app).lines.find((l) => l.includes("esc to interrupt"))!;
         expect(spinner()).not.toContain("thinking");
         // Thinking that isn't streamed arrives as one empty event, then nothing until the reply.
-        app.onAgentEvent({ type: "thinking", text: "" });
+        app.transcript.onAgentEvent({ type: "thinking", text: "" });
         expect(spinner()).toContain(" · thinking · esc to interrupt");
-        app.onAgentEvent({ type: "tool_call_start", id: "t1", name: "Write" });
+        app.transcript.onAgentEvent({ type: "tool_call_start", id: "t1", name: "Write" });
         expect(spinner()).not.toContain("thinking");
-        app.onAgentEvent({ type: "thinking", text: "" });
-        app.onAgentEvent({ type: "usage", usage: { inputTokens: 1, outputTokens: 2 } });
+        app.transcript.onAgentEvent({ type: "thinking", text: "" });
+        app.transcript.onAgentEvent({ type: "usage", usage: { inputTokens: 1, outputTokens: 2 } });
         expect(spinner()).not.toContain("thinking");
         // A web search the server runs isn't thinking either.
-        app.onAgentEvent({ type: "thinking", text: "" });
-        app.onAgentEvent({ type: "server_tool", name: "web_search", detail: "" });
+        app.transcript.onAgentEvent({ type: "thinking", text: "" });
+        app.transcript.onAgentEvent({ type: "server_tool", name: "web_search", detail: "" });
         expect(spinner()).not.toContain("thinking");
     });
 
     test("a model that has been silent a while is named as what's being waited on", () => {
         const app = busyApp();
         app.model = { provider: "vertex", id: "google/gemini-4-argon", name: "gemini-4-argon" };
-        app.agentWork = true; // a chat turn
+        app.activity.agents = true; // a chat turn
         const spinner = () => liveOf(app).lines.find((l) => l.includes("esc to interrupt"))!;
-        app.lastEventAt = Date.now() - 5_000;
+        app.activity.lastHeard = Date.now() - 5_000;
         expect(spinner()).not.toContain("waiting");
-        app.lastEventAt = Date.now() - 75_000;
+        app.activity.lastHeard = Date.now() - 75_000;
         expect(spinner()).toContain(" · waiting for gemini-4-argon 1m 15s · esc to interrupt");
         // Not while a tool runs, a call streams in, or something else is said (a retry).
-        app.active.set("a", tool("npm test"));
+        app.transcript.active.set("a", tool("npm test"));
         expect(spinner()).not.toContain("waiting");
-        app.active.clear();
-        app.receiving.set("t1", { name: "Write", chars: 0 });
+        app.transcript.active.clear();
+        app.transcript.receiving.set("t1", { name: "Write", chars: 0 });
         expect(spinner()).not.toContain("waiting");
-        app.receiving.clear();
-        app.status = "overloaded · retrying in 4s (attempt 1)";
+        app.transcript.receiving.clear();
+        app.activity.say("overloaded · retrying in 4s (attempt 1)");
         expect(spinner()).not.toContain("waiting");
-        app.status = undefined;
+        app.activity.say();
         // Any event resets it; thinking says how long it has been thinking.
-        app.onAgentEvent({ type: "thinking", text: "" });
+        app.transcript.onAgentEvent({ type: "thinking", text: "" });
         expect(spinner()).toContain(" · thinking · esc to interrupt");
-        app.lastEventAt = Date.now() - 12_000;
+        app.activity.lastHeard = Date.now() - 12_000;
         expect(spinner()).toContain(" · thinking 12s · esc to interrupt");
     });
 
@@ -1179,14 +1181,14 @@ describe("live region layout", () => {
         const spinner = () => liveOf(app).lines.find((l) => l.includes("esc to interrupt"))!;
         let open!: () => void;
         const task = app.runTask("Running", () => new Promise<void>((r) => (open = r)));
-        (app as any).lastEventAt = Date.now() - 30_000;
+        (app as any).activity.lastHeard = Date.now() - 30_000;
         expect(spinner()).not.toContain("waiting");
         open();
         await task;
         // /compact runs as a task too, but the agent reports it, and it does wait on the model.
         const compact = app.runTask("Compacting conversation", () => new Promise<void>((r) => (open = r)));
-        (app as any).onAgentEvent({ type: "compact_start", auto: false });
-        (app as any).lastEventAt = Date.now() - 30_000;
+        (app as any).transcript.onAgentEvent({ type: "compact_start", auto: false });
+        (app as any).activity.lastHeard = Date.now() - 30_000;
         expect(spinner()).toContain(" · waiting for gemini-4-argon 30s");
         open();
         await compact;
@@ -1197,27 +1199,27 @@ describe("live region layout", () => {
         const a = app as any;
         a.settings = { ...a.settings, showThinking: true };
         a.busy = true;
-        a.turnStart = Date.now();
-        a.thinking = "**Checking independent sources**\n\nComparing `a.ts` with *b*.";
+        a.activity.start = Date.now();
+        a.transcript.thinking = "**Checking independent sources**\n\nComparing `a.ts` with *b*.";
         const { lines } = liveOf(app);
         expect(lines.some((l) => l.includes("✻ Checking independent sources"))).toBe(true);
         expect(lines.join("\n")).not.toContain("**");
         expect(lines.join("\n")).toContain("Comparing a.ts with b.");
-        a.flushThinking();
+        a.transcript.flushThinking();
         const shown = printed.map(stripAnsi).join("\n");
         expect(shown).toContain("✻ Checking independent sources");
         expect(shown).not.toContain("**");
         // A link is its text and URL, never a terminal hyperlink that a cut-short block could leave open.
         printed.length = 0;
-        a.thinking = `See [the docs ${"word ".repeat(200)}](https://example.com/docs).`;
-        a.flushThinking();
+        a.transcript.thinking = `See [the docs ${"word ".repeat(200)}](https://example.com/docs).`;
+        a.transcript.flushThinking();
         expect(printed.join("\n")).not.toContain("\x1b]8;");
         expect(printed.map(stripAnsi).join(" ")).toContain("(https://example.com/docs)");
         expect(inline("[docs](https://example.com/docs)", true)).toContain("\x1b]8;;https://example.com/docs");
         // Nor one the model's text holds itself.
         printed.length = 0;
-        a.thinking = `\x1b]8;;https://example.com\x1b\\${"word ".repeat(2000)}\x1b]8;;\x1b\\ \x1b[31mred`;
-        a.flushThinking();
+        a.transcript.thinking = `\x1b]8;;https://example.com\x1b\\${"word ".repeat(2000)}\x1b]8;;\x1b\\ \x1b[31mred`;
+        a.transcript.flushThinking();
         expect(printed.join("\n")).not.toContain("\x1b]8;");
         expect(printed.join("\n")).not.toContain("\x1b[31m");
     });
@@ -1228,16 +1230,16 @@ describe("live region layout", () => {
         let settled = 0;
         a.screen.settle = () => settled++;
         a.busy = true;
-        a.turnStart = Date.now();
+        a.activity.start = Date.now();
         App.prototype.renderLive.call(app);
         App.prototype.renderLive.call(app);
         expect(settled).toBe(0);
         // The turn ends with a dialog still open: not yet.
-        a.dialogs.push({ render: () => ["dialog", "", "", ""] });
+        a.requests.dialogs.push({ render: () => ["dialog", "", "", ""] });
         a.busy = false;
         App.prototype.renderLive.call(app);
         expect(settled).toBe(0);
-        a.dialogs.pop();
+        a.requests.dialogs.pop();
         App.prototype.renderLive.call(app);
         App.prototype.renderLive.call(app);
         expect(settled).toBe(1);

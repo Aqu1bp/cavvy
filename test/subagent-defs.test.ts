@@ -251,7 +251,7 @@ describe("helpers", () => {
 const MAIN = { provider: "anthropic", id: "claude-main", name: "Claude Main" };
 const OTHER = { provider: "gemini", id: "gemini-test", name: "Gemini Test", effortLevels: ["low", "high"] as any };
 type Reply = Record<string, unknown>;
-const reply = (model: string, content: unknown[], stopReason = "end_turn"): Reply => ({ role: "assistant", provider: "x", model, stopReason, content, usage: { inputTokens: 10, outputTokens: 5 } });
+const reply = (model: string, content: unknown[], stopReason = "end_turn"): Reply & { content: unknown[] } => ({ role: "assistant", provider: "x", model, stopReason, content, usage: { inputTokens: 10, outputTokens: 5 } });
 const say = (text: string, model = "child") => reply(model, [{ type: "text", text }]);
 const use = (id: string, name: string, input: Record<string, unknown>, model = "child") => reply(model, [{ type: "tool_call", id, name, input }], "tool_use");
 const textOfReq = (req: ChatRequest) => JSON.stringify(req.messages);

@@ -1,11 +1,14 @@
 import "../styles/workspace-menu.css";
 import { createSignal, Show } from "solid-js";
 import { Copy, FolderGit2, FolderOpen, GitBranch, Maximize2, Minimize2, Plug, SquarePen } from "lucide-solid";
-import { app, homeFolderOf, machineFor, reportError, revealsIn, toast, type SessionHandle } from "../state/app";
+import { app, machineFor, revealsIn } from "../state/app";
+import { homeFolderOf } from "../state/handles";
+import { reportError, toast } from "../state/toasts";
+import type { SessionHandle } from "../state/app";
 import { panelFull, setPanelFull, setMcpOpen } from "../state/ui";
 import { newSession } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
-import { tildify } from "../lib/format";
+import { tildify } from "@words/format";
 import { workingBranch } from "../lib/working-in";
 import { Menu } from "./ui/Menu";
 

@@ -64,7 +64,8 @@ export function makeCert(now = new Date()): FrontCert {
     const ecdsaSha256 = seq(oid("1.2.840.10045.4.3.2"));
     const name = seq(der(0x31, seq(oid("2.5.4.3"), der(0x0c, Buffer.from("127.0.0.1")))));
     const serial = randomBytes(16);
-    serial[0]! &= 0x7f;
+    // Positive, and with no zero byte in front: OpenSSL refuses a certificate whose number is padded.
+    serial[0] = (serial[0]! & 0x7f) | 0x40;
     const day = 24 * 3600 * 1000;
     const tbs = seq(
         der(0xa0, der(0x02, Buffer.from([2]))),

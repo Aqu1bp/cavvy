@@ -3,6 +3,7 @@ import { APP_TITLE } from "../config/paths";
 import { gitSnapshot, gitRoot } from "../util/git";
 import { formatMemory, loadMemory } from "./memory";
 import { SESSION_CONTEXT_HEADING, type ModelInfo } from "../providers/types";
+import type { McpManager } from "../mcp/manager";
 import { pickShell } from "../tools/bash";
 
 const CORE = `You are ${APP_TITLE}, an interactive command-line coding agent. You help the user with software engineering work in their terminal: fixing bugs, adding features, refactoring, explaining code, running commands and more. Use the instructions below and the tools available to you.
@@ -141,3 +142,26 @@ export const SUBAGENT_CORE = `You are a sub-agent of ${APP_TITLE}, a command-lin
 - Don't commit, push or make changes outside the task's scope.`;
 
 export const EXPLORE_APPEND = `You are running as a read-only "explore" agent: you can read, search and run read-only commands, but you cannot modify files or run tests, builds or scripts. Search broadly (several naming conventions and locations), then report what you found with exact paths and line numbers.`;
+
+/**
+ * A session's own prompt, built once, for its first turn on a model Cavvy prompts itself: MCP servers still starting are
+ * given a moment, so their instructions make it in (`waiting` says so). Undefined when it's stopped meanwhile: the turn
+ * ends then, not when git is done, and the prompt is built again next time.
+ */
+export async function firstSystemPrompt(o: { cwd: string; model: ModelInfo; mcp: Pick<McpManager, "servers" | "instructions">; signal: AbortSignal; waiting(): void }): Promise<string | undefined> {
+    const connecting = () => [...o.mcp.servers.values()].some((s) => s.status === "connecting" || s.status === "pending");
+    if (connecting()) {
+        o.waiting();
+        const until = Date.now() + 5000;
+        while (connecting() && Date.now() < until && !o.signal.aborted) await new Promise((r) => setTimeout(r, 100));
+    }
+    if (o.signal.aborted) return undefined;
+    let stop!: () => void;
+    const stopped = new Promise<undefined>((r) => o.signal.addEventListener("abort", (stop = () => r(undefined)), { once: true }));
+    try {
+        const system = await Promise.race([buildSystemPrompt({ cwd: o.cwd, model: o.model, append: o.mcp.instructions() || undefined, signal: o.signal }), stopped]);
+        return o.signal.aborted ? undefined : system;
+    } finally {
+        o.signal.removeEventListener("abort", stop);
+    }
+}

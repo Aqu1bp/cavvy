@@ -17,9 +17,9 @@ async function delegate(effort: unknown, parentEffort = "low") {
     const requests: ChatRequest[] = [];
     const events: any[] = [];
     const settings = { effort: parentEffort as "low" | "max", delegation: false };
-    const client = { stream: async (req: ChatRequest) => { requests.push(req); return { role: "assistant" as const, content: [{ type: "text" as const, text: "Done" }], stopReason: "end_turn" as const }; }, listModels: async () => [model] };
+    const client = { stream: async (req: ChatRequest) => { requests.push(req); return { role: "assistant" as const, provider: model.provider, model: model.id, content: [{ type: "text" as const, text: "Done" }], stopReason: "end_turn" as const }; }, listModels: async () => [model] };
     const agent = new Agent({ session: Session.create(cwd, { persist: false }), model, client, settings: () => settings, checker: new PermissionChecker(() => settings, cwd), tools: [], mode: { get: () => "default", set() {} }, toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() }, helpers: { resolveModel: async () => ({ model, client }) }, host: { emit: (e) => events.push(e), ui: {} } });
-    const tools = orchestratorTools({ caller: () => "codex", listings: () => [], projectRoot: () => cwd, checkModel: (ref) => (agent as any).checkModel(ref), claimCall: async () => "delegate-1", tasks: (agent as any).tasks() });
+    const tools = orchestratorTools({ caller: () => "codex", listings: () => [], projectRoot: () => cwd, checkModel: (ref) => (agent as any).checkModel(ref), claimCall: async () => "delegate-1", tasks: (agent as any).subagents.tasks() });
     const tool = tools.find((t) => t.name === "delegate")!;
     const result = await tool.call({ task: "Inspect the task", description: "Inspect task", model: "gemini:test", effort }, { signal: new AbortController().signal, meta: {} });
     const tasks = agent.delegatedTasks;

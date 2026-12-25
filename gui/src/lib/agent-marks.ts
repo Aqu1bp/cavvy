@@ -3,9 +3,9 @@
 // whose mark it shows (ui/AgentMark.tsx), and what it's doing in a few words rather than the raw call.
 
 import type { AgentRun, ToolBlock } from "@shared/protocol";
-import { splitTitle } from "./format";
-import { firstStep } from "./command-row";
-import { RUNNING, commandDescription, isLive, runningVerb, toolLabel } from "./tool-words";
+import { splitTitle } from "@words/format";
+import { firstStep } from "@words/command-row";
+import { RUNNING, commandDescription, isLive, runningVerb, toolLabel } from "@words/tool-words";
 
 /**
  * The provider that runs a sub-agent: its model's, when it isn't the session's own (`own`). A model with no

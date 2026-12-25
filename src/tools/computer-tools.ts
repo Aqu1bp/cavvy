@@ -9,7 +9,7 @@ import { helperLikely, HELPER_NAME } from "../computer/helper";
 import { ComputerError, ComputerSession, waitForAccess, type OpenApp } from "../computer/session";
 import { computerUseEnabled, type Settings } from "../config/settings";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
-import { onServer } from "../servers/role";
+import { onServer } from "../config/role";
 import { redact } from "../util/redact";
 import { imageMarkdown, saveScreenshot } from "./browser-tools";
 import type { Tool, ToolContext, ToolResult } from "./types";
@@ -26,7 +26,7 @@ export function computerAvailable(settings: Settings): boolean {
 }
 
 function computerOf(ctx: ToolContext): ComputerSession {
-    const s = (ctx.state.computer ??= new ComputerSession());
+    const s = ComputerSession.of(ctx.state);
     const confirm = ctx.ui.confirm;
     // The user's answer is macOS's switch: the card says where it is, and the call goes on once it's on.
     s.askAccess = confirm

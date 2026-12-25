@@ -1,8 +1,8 @@
-// A suggested task's card (gui/src/state/suggestions.ts, gui/src/lib/cards.ts): what it starts with, what Start asks
+// A suggested task's card (gui/src/state/suggestions.ts, src/words/cards.ts): what it starts with, what Start asks
 // of which machine and in what order, and what each failure says. The server's side is test/gui-suggest.test.ts.
 import { expect, test } from "bun:test";
 import type { ModelSummary, SuggestionState, ToolBlock } from "../src/server/protocol";
-import { cardOf, staysInTurn } from "../gui/src/lib/cards";
+import { cardOf, staysInTurn } from "../src/words/cards";
 import { workSegments } from "../gui/src/lib/live-line";
 import { RpcError } from "../gui/src/lib/rpc";
 import { chooseEffort, chooseModel, START_LIMITS, startProblem, startSuggestion, visible, whyLine, type StartCalls, type StartPick } from "../gui/src/state/suggestions";

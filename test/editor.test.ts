@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Editor } from "../src/ui/editor";
-import { colorEnabled, inverse, stripAnsi, width } from "../src/ui/ansi";
+import { colorEnabled, inverse, width } from "../src/ui/ansi";
+import { stripAnsi } from "../src/util/ansi-text";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 
 function editor(text = "", cursor = text.length): Editor {

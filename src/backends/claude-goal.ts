@@ -160,10 +160,12 @@ export class ClaudeGoalWatch {
         const turns = typeof a.iterations === "number" ? a.iterations : undefined;
         const same = this.goal?.condition === a.condition ? this.goal : undefined;
         const base = { provider: "claude-code" as const, condition: a.condition, since: same?.since ?? (Number.isFinite(at) ? at : Date.now()) };
+        // Anything but its own true says nothing ended.
+        const [sentinel, failed, met] = [a.sentinel === true, a.failed === true, a.met === true];
         let next: NativeGoal | null;
-        if (a.sentinel) next = a.met ? null : { ...base, status: "active", turns: 0 };
-        else if (a.failed) next = { ...base, status: "failed", turns: turns ?? (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
-        else if (a.met) next = { ...base, status: "complete", turns: turns ?? (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
+        if (sentinel) next = met ? null : { ...base, status: "active", turns: 0 };
+        else if (failed) next = { ...base, status: "failed", turns: turns ?? (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
+        else if (met) next = { ...base, status: "complete", turns: turns ?? (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
         else next = { ...base, status: "active", turns: (same?.turns ?? 0) + 1, ...(reason ? { lastReason: reason } : {}) };
         if (live) this.report(next);
         else this.unreported = true;
@@ -180,4 +182,20 @@ export class ClaudeGoalWatch {
         else if (this.known) this.report(this.last);
         this.known = this.goal;
     }
+}
+
+/** Claude Code's `active_goal` value (its /goal, set or with a new verdict; null once it's cleared or met). */
+export function claudeGoal(v: unknown): NativeGoal | null {
+    if (!v || typeof v !== "object") return null;
+    const g = v as { condition?: unknown; iterations?: unknown; set_at?: unknown; last_reason?: unknown };
+    if (typeof g.condition !== "string" || !g.condition.trim()) return null;
+    const at = typeof g.set_at === "number" && g.set_at > 0 ? (g.set_at < 1e12 ? g.set_at * 1000 : g.set_at) : Date.now();
+    return {
+        provider: "claude-code",
+        condition: g.condition,
+        status: "active",
+        since: at,
+        ...(typeof g.iterations === "number" ? { turns: g.iterations } : {}),
+        ...(typeof g.last_reason === "string" && g.last_reason.trim() ? { lastReason: redact(g.last_reason) } : {}),
+    };
 }

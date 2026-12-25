@@ -8,7 +8,7 @@ import { fakeLog } from "./helpers/fake-env";
 const { home, cleanup } = isolate();
 const { saveAgentConfig, readAgentConfig, removeAgentConfig, BUILTIN_PROVIDERS } = await import("../src/providers/registry");
 const { checkAgentCli, createBackend } = await import("../src/backends/index");
-const { claudePermissions } = await import("../src/backends/claude-code");
+const { claudePermissions } = await import("../src/backends/claude-policy");
 const { childEnv } = await import("../src/util/env");
 const { runShell } = await import("../src/tools/bash");
 const { runHooks } = await import("../src/agent/hooks");
@@ -94,7 +94,7 @@ test("legacy accounts and changed default selectors cannot launch into Default's
             await expect(createBackend(BUILTIN_PROVIDERS.find((p) => p.id === provider)!).listModels()).rejects.toThrow(/default CLI folder/);
             expect(existsSync(log)).toBe(false);
             // Default still gets the user's exact selectors, even when they overlap.
-            const expected = Object.fromEntries(["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CODEX_HOME"].filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
+            const expected = Object.fromEntries(["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CODEX_HOME"].filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]!]));
             expect(accountEnv(provider!)).toEqual(expected);
             await checkAgentCli(provider!, undefined, "default");
             expect(starts()).toHaveLength(1);
@@ -326,7 +326,7 @@ for (const [key, owner] of [["CLAUDE_CONFIG_DIR", "claude-code"], ["CLAUDE_SECUR
     try {
         for (const value of [undefined, "", `${root}//raw/./selector`]) {
             if (value === undefined) delete process.env[key]; else process.env[key] = value;
-            for (const provider of ["claude-code", "codex"]) expect(accountEnv(provider)[key]).toBe(value);
+            for (const provider of ["claude-code", "codex"]) expect(accountEnv(provider)[key] as string | undefined).toBe(value);
         }
         process.env[key] = "relative/selector";
         expect(() => accountEnv(owner)).toThrow(new RegExp(`relative ${key}.*absolute path`));

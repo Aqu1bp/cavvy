@@ -28,7 +28,7 @@ async function exported(mode: "GUI" | "/export", messages: Message[]): Promise<s
         const original = structuredClone(rt.session.messages);
         const stored = readFileSync(rt.session.path, "utf8");
         let markdown: string;
-        if (mode === "GUI") markdown = rt.exportMarkdown();
+        if (mode === "GUI") markdown = rt.transcript.exportMarkdown();
         else {
             const notices: string[] = [];
             const app = {

@@ -1,12 +1,13 @@
 import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { Check as CheckIcon, Sparkles, TriangleAlert } from "lucide-solid";
 import type { GitChangesInfo, GitFileDiff } from "@shared/protocol";
-import { app, handleFor, rpc } from "../state/app";
+import { app, rpc } from "../state/app";
+import { handleFor } from "../state/handles";
 import { gitCommit, gitCommitMessage } from "../state/git-commit";
 import { commitUnavailable } from "../state/changes";
 import { commitRequest, setCommitRequest } from "../state/ui";
 import { mod, os } from "../lib/platform";
-import { plural } from "../lib/format";
+import { plural } from "@words/format";
 import { draftedBy } from "../lib/model-name";
 import { Dialog } from "./ui/Dialog";
 import { Kbd } from "./ui/bits";

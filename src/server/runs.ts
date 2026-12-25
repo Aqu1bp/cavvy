@@ -18,9 +18,9 @@ import { modelRef, parseModelRef, type AttachedPart, type FilePart, type ImagePa
 import { redact } from "../util/redact";
 import { isInside } from "../util/files";
 import type { Billing, PermissionModeId, RunOutcome, RunResult } from "./protocol";
-import { RpcError } from "./rpc-error";
+import { RpcError } from "../util/rpc-error";
 import { checkFiles, checkMedia, fileSaver } from "./attachments";
-import { checkCreate, checkStart, createWorktreeWithHooks, listWorktrees, noBranch, runGitAsync, WORKTREES_DIR, type Log } from "./worktrees";
+import { checkCreate, checkStart, createWorktreeWithHooks, listWorktrees, noBranch, runGitAsync, WORKTREES_DIR, type Log } from "../git/worktrees";
 
 export const MIN_MODELS = 2;
 export const MAX_MODELS = 4;
@@ -396,7 +396,7 @@ async function configTrust(host: RunHost, home: string, main: string, committed:
 export interface RunSession {
     readonly id: string;
     readonly model?: { provider: string; id: string };
-    setModel(ref: string, opts: { quiet?: boolean }): Promise<boolean>;
+    readonly models: { setModel(ref: string, opts: { quiet?: boolean }): Promise<boolean> };
     send(text: string, attachments?: AttachedPart[], literal?: boolean): Promise<unknown>;
 }
 
@@ -534,7 +534,7 @@ async function startSession(host: RunHost, req: RunRequest, record: RunRecord, c
         return { ...kept, ok: false, error: `${where} its session couldn't start: ${messageOf(e, "unknown error")} Open the folder from Home to try again.` };
     }
     // Never the default model in its place: a session that isn't on its model isn't sent anything.
-    const on = (await rt.setModel(c.ref, { quiet: true }).catch(() => false)) && rt.model !== undefined && modelRef(rt.model) === c.ref;
+    const on = (await rt.models.setModel(c.ref, { quiet: true }).catch(() => false)) && rt.model !== undefined && modelRef(rt.model) === c.ref;
     if (!on) {
         host.discard(rt.id);
         return { ...kept, ok: false, error: `${where} its session couldn't be set to ${c.name}, so it wasn't sent the prompt. Check the provider in Settings → Providers, then open the folder from Home.` };

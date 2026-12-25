@@ -1,13 +1,13 @@
 // What this machine keeps for its phones: its own key (who it is to them) and the phones it lets in, by theirs.
 //
 // In `<home>/server/link`, beside what a server keeps for the machines that sign in to it: agents are asked about, or
-// kept out of, that whole folder (src/permissions/bash-safety.ts). A phone's id is its public key, so the list holds
+// kept out of, that whole folder (src/permissions/sensitive-paths.ts). A phone's id is its public key, so the list holds
 // no secret; the key does.
 
 import { randomBytes } from "crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
-import { holdSession, letGo, SessionInUseError } from "../agent/session";
+import { holdSession, letGo, SessionInUseError } from "../agent/session-lock";
 import { cavvyHome, ensureDir } from "../config/paths";
 import { writeJson } from "../config/settings";
 

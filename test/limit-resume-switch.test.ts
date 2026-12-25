@@ -55,7 +55,7 @@ async function limited() {
     await rt.ready;
     const turns: BackendTurn[] = [];
     rt.agent!.setModel(backendModel("claude-code", "x"), limitedBackend(turns) as never);
-    rt.model = backendModel("claude-code", "x");
+    (rt as any).models.current = backendModel("claude-code", "x");
     await rt.send("work on it");
     await until(() => rt.idle && rt.schedules.scheduler.size === 1);
     expect(rt.schedules.scheduler.list().map((j) => j.kind)).toEqual(["resume"]);
@@ -75,11 +75,11 @@ test("switching the account, then the model: the resume is gone without a line a
     const { engine, rt, ran } = await limited();
     const other = addAccount("claude-code", { id: "limit-other", name: "Other" });
     try {
-        await rt.setAccount("claude-code", other.id);
+        await rt.models.setAccount("claude-code", other.id);
         expect(rt.schedules.scheduler.size).toBe(0);
         expect(rt.snapshot().state.schedules).toEqual([]);
         expect(resumeNotices(rt)).toEqual([]);
-        expect(await rt.setModel("mock:mock-opus")).toBe(true);
+        expect(await rt.models.setModel("mock:mock-opus")).toBe(true);
         expect(rt.schedules.scheduler.size).toBe(0);
         expect(resumeNotices(rt)).toEqual([]);
         // Past the reset time: the (cancelled) job doesn't start anything.
@@ -94,7 +94,7 @@ test("switching the account, then the model: the resume is gone without a line a
 test("switching the model cancels the waiting resume, without a line about it", async () => {
     const { engine, rt, ran } = await limited();
     try {
-        expect(await rt.setModel("mock:mock-opus")).toBe(true);
+        expect(await rt.models.setModel("mock:mock-opus")).toBe(true);
         expect(rt.schedules.scheduler.size).toBe(0);
         expect(resumeNotices(rt)).toEqual([]);
         rt.schedules.poke();
@@ -121,12 +121,12 @@ test("past the limit on credits (#434): the turn goes on, no resume waits, and n
             },
         };
         rt.agent!.setModel(backendModel("claude-code", "x"), backend as never);
-        rt.model = backendModel("claude-code", "x");
+        (rt as any).models.current = backendModel("claude-code", "x");
         await rt.send("work on it");
         await until(() => rt.idle && turns.length === 1);
         expect(rt.schedules.scheduler.size).toBe(0);
         expect(shown(rt).filter((n) => /continue by itself|resume|Choose another account/.test(n))).toEqual([]);
-        expect((engine as any).limits.get(planLimitKey("claude-code", "default"))).toMatchObject({ reached: true, credits: true });
+        expect((engine as any).plans.limits.get(planLimitKey("claude-code", "default"))).toMatchObject({ reached: true, credits: true });
     } finally {
         await engine.stop();
     }
@@ -135,7 +135,7 @@ test("past the limit on credits (#434): the turn goes on, no resume waits, and n
 test("picking the account it is already on leaves the resume waiting", async () => {
     const { engine, rt } = await limited();
     try {
-        await rt.setAccount("claude-code", "default");
+        await rt.models.setAccount("claude-code", "default");
         expect(rt.schedules.scheduler.size).toBe(1);
         expect(rt.snapshot().state.schedules.map((s) => s.kind)).toEqual(["resume"]);
         expect(resumeNotices(rt)).toEqual([]);
@@ -173,7 +173,7 @@ test("Continue by itself is refused on another account", async () => {
     const { engine, rt } = await limited();
     const other = addAccount("claude-code", { id: "limit-other-2", name: "Other" });
     try {
-        await rt.setAccount("claude-code", other.id);
+        await rt.models.setAccount("claude-code", other.id);
         expect(rt.schedules.scheduler.size).toBe(0);
         expect(() => rt.resumeAfterLimit()).toThrow("The session is on another account or model now");
         expect(rt.schedules.scheduler.size).toBe(0);

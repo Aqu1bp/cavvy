@@ -2,7 +2,8 @@
 // point in the box maps back to the page, what a person's mouse and keyboard become as inputs for the server, and
 // how the pane describes who is driving. Pure: the component (BrowserPane.tsx) feeds them events and sizes.
 
-import { BROWSER_MODIFIERS, type BrowserInput, type BrowserState, type BrowserTabInfo } from "@shared/protocol";
+import { type BrowserInput, type BrowserState, type BrowserTabInfo } from "@shared/protocol";
+import { BROWSER_MODIFIERS } from "../../../src/browser/modifiers";
 
 export interface Size {
     width: number;

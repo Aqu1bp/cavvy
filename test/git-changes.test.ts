@@ -4,8 +4,8 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { convertsEol, findRenames, git: gitRun, gitChanges, gitSeesBinary, GitTextStats, indexHasCrlf, removeWhere, render, replyLines, statClean } = await import("../src/server/git-changes");
-const { coalesce } = await import("../src/server/coalesce");
+const { convertsEol, findRenames, git: gitRun, gitChanges, gitSeesBinary, GitTextStats, indexHasCrlf, removeWhere, render, replyLines, statClean } = await import("../src/git/changes");
+const { coalesce } = await import("../src/util/coalesce");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
 
@@ -152,7 +152,7 @@ describe("git changes", () => {
     });
 
     test("a tag with the branch name does not change the commit dialog's branch snapshot", async () => {
-        const { gitCommit } = await import("../src/server/git-commit");
+        const { gitCommit } = await import("../src/git/commit");
         const dir = repo({ "selected.txt": "old\n" });
         git(dir, "tag", "main");
         git(dir, "config", "user.name", "Cavvy Test");

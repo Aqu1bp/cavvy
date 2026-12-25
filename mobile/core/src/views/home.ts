@@ -3,14 +3,17 @@
 
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { ProjectInfo } from "@shared/protocol";
-import { ago, basename } from "../../../../gui/src/lib/format";
+import { ago, basename } from "@words/format";
 import { branchName, recentProjects } from "../../../../gui/src/lib/home-project";
 import { findStart, startRows, type UsualStart } from "../../../../gui/src/lib/start-rows";
 import { findWorktrees, worktreeRows } from "../../../../gui/src/lib/worktree-rows";
 import { composerStorage } from "../../../../gui/src/lib/drafts";
 import { asksForSetup, setupNote, setupTabLabel } from "../../../../gui/src/lib/setup";
 import { openProject, trustAndContinue } from "../../../../gui/src/state/actions";
-import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, modelsFor, pickStart, providersFor, rpcFor, setHomeDirect, setHomeInspected, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
+import { app, restoredFrom, homeOn, rpcFor, trustRequest } from "../../../../gui/src/state/app";
+import { homeDraftKey, homeProjects, homeSettings, modelsFor, providersFor } from "../../../../gui/src/state/machines";
+import { homeKey, homeMaking, homeOwnOffered, homeOwnWorktree, homeProject, homeShownMode, pickStart, setHomeDirect, setHomeInspected, startPicked } from "../../../../gui/src/state/home";
+import { toast } from "../../../../gui/src/state/toasts";
 import { inspect } from "../../../../gui/src/state/home-ahead";
 import { serverTouched } from "../../../../gui/src/state/servers";
 import { comparePicks, terminalActions } from "../../../../gui/src/state/ui";
@@ -315,7 +318,7 @@ act({
     },
     /** A terminal conversation is brought in on the machine it's on, then opened as any of its sessions is. */
     async "home.continue"(p) {
-        const { activate, restoredFrom } = await import("../../../../gui/src/state/app");
+        const { activate } = await import("../../../../gui/src/state/navigation");
         const s = p.session;
         const on = homeOn()!;
         if (s.cavvyId) return restoredFrom(s.cavvyId, on), activate(s.cavvyId), { open: s.cavvyId };

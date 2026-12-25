@@ -2,7 +2,7 @@
 // of them put back from the whole file.
 import { describe, expect, test } from "bun:test";
 import { expand, gaps, shapeOf } from "../gui/src/lib/diff-expand";
-import { fileDiff } from "../src/server/diffs";
+import { fileDiff } from "../src/git/diffs";
 
 const text = (n: number, change: (i: number) => string | undefined = () => undefined) => Array.from({ length: n }, (_, i) => change(i + 1) ?? `line ${i + 1}`).join("\n") + "\n";
 const before = text(100);

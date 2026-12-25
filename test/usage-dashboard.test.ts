@@ -893,7 +893,7 @@ test("paused scan carries dirty state to the final slice that only finishes disc
         listAccounts: () => [],
         opendir: async (dir: string) => ({
             async *[Symbol.asyncIterator]() {
-                const entries = [];
+                const entries: import("node:fs").Dirent[] = [];
                 for await (const e of await opendir(dir)) entries.push(e);
                 entries.sort((a, b) => a.name.localeCompare(b.name));
                 for (const entry of entries) { elapsed += 25; yield entry; }

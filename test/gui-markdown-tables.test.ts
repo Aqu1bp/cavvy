@@ -1,10 +1,10 @@
-// Tables in the GUI's markdown (gui/src/lib/markdown.ts): a column whose every
+// Tables in the GUI's markdown (src/words/markdown.ts): a column whose every
 // cell is a number is marked .num (aligned right, header and all, by
 // markdown.css); a column the reply aligned itself keeps that alignment.
 
 import { describe, expect, test } from "bun:test";
 
-const { MarkdownRenderer, numericColumn } = await import("../gui/src/lib/markdown");
+const { MarkdownRenderer, numericColumn } = await import("../src/words/markdown");
 
 function html(text: string): string {
     return new MarkdownRenderer()

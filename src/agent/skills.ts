@@ -21,7 +21,7 @@ import { closeSync, openSync, readdirSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, join } from "path";
 import { cavvyHome, paths } from "../config/paths";
-import { expandCommand } from "../commands/custom";
+import { expandCommand } from "./custom-commands";
 import { loadPlugins } from "../plugins/loader";
 import { withoutReviewQuotes } from "../util/review-quotes";
 

@@ -7,7 +7,7 @@ import { Bot } from "lucide-solid";
 import { app } from "../../state/app";
 import { runnerName } from "../../lib/background";
 import { providerStack } from "../../lib/agent-marks";
-import { plural } from "../../lib/format";
+import { plural } from "@words/format";
 import { ProviderIcon } from "./ProviderIcon";
 
 /** A provider's name, as the app lists it ("Claude Code", "OpenAI"). */

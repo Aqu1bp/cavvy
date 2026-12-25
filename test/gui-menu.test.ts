@@ -25,7 +25,7 @@ function fixture(kind: "menu" | "dialog" = "menu") {
         addEventListener(_name: string, handler: any) { listener = handler; },
         removeEventListener(_name: string, handler: any) { if (listener === handler) listener = undefined; },
     };
-    const node = (label: string, extra: Record<string, any> = {}) => ({
+    const node = <T extends object = {}>(label: string, extra: T = {} as T) => ({
         textContent: label, tabIndex: 0, isConnected: true, disabled: false, hidden: false,
         checked: false, clicks: 0, scrolls: 0,
         matches() { return this.disabled; },

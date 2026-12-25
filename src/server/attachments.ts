@@ -9,12 +9,12 @@ import { createHash, randomBytes } from "crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
 import { join } from "path";
 import { ATTACH_LIMITS, type FileChip, type WireFile } from "./protocol";
-import { RpcError } from "./rpc-error";
+import { RpcError } from "../util/rpc-error";
 import { MEDIA_BUDGET, base64Size } from "../util/media";
 import type { AttachedPart, FilePart, ImagePart } from "../providers/types";
 import { formatBytes, isInside, looksBinary } from "../util/files";
 import { redact } from "../util/redact";
-import { imageSize } from "../ui/images";
+import { imageSize } from "../util/image-size";
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -244,9 +244,18 @@ export function toWire(parts: readonly AttachedPart[] | undefined): { images?: {
     return { ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) };
 }
 
-/** session.send's check of an image as it comes over the wire. */
-export function validImage(i: { mediaType: unknown; data: unknown }): boolean {
-    return /^image\/(png|jpeg|gif|webp)$/.test(String(i?.mediaType)) && typeof i?.data === "string" && i.data.length < 20_000_000 && /^[A-Za-z0-9+/=]+$/.test(i.data.slice(0, 100));
+/** An image as it comes over the wire, one Cavvy can send. */
+export function validImage(v: unknown): v is { mediaType: string; data: string } {
+    const i = (v ?? {}) as { mediaType?: unknown; data?: unknown };
+    return typeof i.mediaType === "string" && /^image\/(png|jpeg|gif|webp)$/.test(i.mediaType) && typeof i.data === "string" && i.data.length < 20_000_000 && /^[A-Za-z0-9+/=]+$/.test(i.data.slice(0, 100));
+}
+
+/** The images sent with a message or an answer, checked. */
+export function checkImages(raw: readonly unknown[]): ImagePart[] {
+    return raw.map((i) => {
+        if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
+        return { type: "image", mediaType: i.mediaType, data: i.data };
+    });
 }
 
 /**
@@ -264,10 +273,7 @@ const IMAGE_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "j
  */
 export function answerAttachments(raw: { images?: unknown; files?: unknown }, save: SaveFile, as: AnswerAttach): AttachedPart[] {
     if (raw.images !== undefined && !Array.isArray(raw.images)) throw new RpcError("images must be a list");
-    const images = ((raw.images as { mediaType: unknown; data: unknown }[] | undefined) ?? []).map((i): ImagePart => {
-        if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
-        return { type: "image", mediaType: String(i.mediaType), data: String(i.data) };
-    });
+    const images = checkImages(raw.images ?? []);
     const files = checkFiles(raw.files, save);
     const parts: AttachedPart[] = [...images, ...files];
     checkMedia(parts);

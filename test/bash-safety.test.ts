@@ -9,7 +9,12 @@ const prevCavvyHome = process.env.CAVVY_HOME;
 const CAVVY_HOME = mkdtempSync(join(tmpdir(), "cavvy-test-"));
 process.env.CAVVY_HOME = CAVVY_HOME;
 
-const { analyzeCommand, commandsWithDirs, effectiveArgv, isReadOnlyCommand, dangerousReason, sensitiveTarget, shellCommands, suggestBashRules, withoutHeredocData } = await import("../src/permissions/bash-safety");
+const { dangerousReason, suggestBashRules, withoutHeredocData } = await import("../src/permissions/bash-safety");
+const { sensitiveTarget } = await import("../src/permissions/sensitive-paths");
+const { isReadOnlyCommand } = await import("../src/permissions/read-only");
+const { commandsWithDirs } = await import("../src/permissions/located-commands");
+const { effectiveArgv } = await import("../src/permissions/command-words");
+const { analyzeCommand, shellCommands } = await import("../src/permissions/shell-scan");
 const { bashRuleMatches } = await import("../src/permissions/rules");
 
 afterAll(() => {

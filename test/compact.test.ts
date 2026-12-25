@@ -2,11 +2,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync, realpathSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 import type { AgentEvent } from "../src/agent/agent";
-import type { AssistantMessage, ChatRequest, Message, Usage } from "../src/providers/types";
+import type { AssistantMessage, ChatRequest, Message, UserMessage, Usage } from "../src/providers/types";
 
 const iso = isolate();
 const { compactTranscriptText, handoffTranscript, shownCompactSummary } = await import("../src/agent/compact");
 const { Agent } = await import("../src/agent/agent");
+const { BackendRunner } = await import("../src/agent/backend-runner");
 const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { ProviderError } = await import("../src/providers/types");
@@ -17,12 +18,12 @@ const { toResponsesInput } = await import("../src/providers/openai-responses");
 const { getProvider } = await import("../src/providers/registry");
 afterAll(() => iso.cleanup());
 
-const user = (text: string): Message => ({ role: "user", content: [{ type: "text", text }] });
-const assistant = (text: string): Message => ({ role: "assistant", content: [{ type: "text", text }], stopReason: "end_turn" });
+const user = (text: string): UserMessage => ({ role: "user", content: [{ type: "text", text }] });
+const assistant = (text: string): AssistantMessage => ({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text }], stopReason: "end_turn" });
 
 function handoff(messages: Message[]): string {
-    const proto = Agent.prototype as any;
-    return proto.backendPrompt.call({ o: {}, session: { messages, messagesSince: (i: number) => messages.slice(i) }, missedPrompt: proto.missedPrompt, missedMessages: proto.missedMessages }, "continue", messages.length);
+    const runner: any = new BackendRunner({ o: {}, model: { provider: "codex" }, session: { messages, messagesSince: (i: number) => messages.slice(i) } } as any);
+    return runner.backendPrompt("continue", messages.length);
 }
 
 test("handoff keeps all eleven findings, without per-message clipping", () => {
@@ -106,7 +107,7 @@ test("after the initial task, newer user messages get the remaining budget first
 
 test("assistant and tool parts keep their caps and count only original characters", () => {
     const input = { log: "x".repeat(2000) };
-    const messages: Message[] = [user("TASK"), assistant("a".repeat(8000)), { role: "assistant", content: [{ type: "tool_call", id: "r", name: "Read", input }], stopReason: "tool_use" }, { role: "user", content: [{ type: "tool_result", toolCallId: "r", toolName: "Read", content: "z".repeat(5000) }] }];
+    const messages: Message[] = [user("TASK"), assistant("a".repeat(8000)), { role: "assistant", provider: "test", model: "test", content: [{ type: "tool_call", id: "r", name: "Read", input }], stopReason: "tool_use" }, { role: "user", content: [{ type: "tool_result", toolCallId: "r", toolName: "Read", content: "z".repeat(5000) }] }];
     const result = handoffTranscript(messages, 60_000);
     expect(result.shortenedChars).toBe(8000 - 4000 + JSON.stringify(input).length - 600 + 5000 - 1500);
     expect(result.text.length).toBeLessThan(7000);
@@ -116,7 +117,7 @@ test("assistant and tool parts keep their caps and count only original character
 });
 
 test("a handoff still discloses history when every block was left out", () => {
-    const messages: Message[] = [{ role: "assistant", content: Array.from({ length: 20 }, () => ({ type: "text", text: "x".repeat(8000) })), stopReason: "end_turn" }];
+    const messages: Message[] = [{ role: "assistant", provider: "test", model: "test", content: Array.from({ length: 20 }, () => ({ type: "text", text: "x".repeat(8000) })), stopReason: "end_turn" }];
     expect(handoffTranscript(messages, 60_000).text).toBe("");
     expect(handoff(messages)).toContain("Parts of it were shortened or left out");
 });
@@ -218,7 +219,7 @@ test("context exhaustion never executes its tool calls and closes them before co
     try {
         expect(await a.run()).toBe("done");
         expect(a.events.some((e) => e.type === "tool_start")).toBe(false);
-        const results = a.requests[1]!.messages.flatMap((m) => m.content).filter((p) => p.type === "tool_result");
+        const results = a.requests[1]!.messages.flatMap<Message["content"][number]>((m) => m.content).filter((p) => p.type === "tool_result");
         expect(results).toEqual([expect.objectContaining({ toolCallId: "cut", isError: true, content: expect.stringContaining("context window") })]);
         expect(JSON.stringify(a.requests)).not.toContain("smaller pieces");
     } finally { a.session.release(); }
@@ -313,7 +314,7 @@ for (const effort of ["xhigh", "max"] as const) {
                 host: { emit: () => {}, ui: {} },
                 isSubagent: true,
             });
-            expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+            expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
             expect(requests).toHaveLength(fallback ? 2 : 1);
             expect(session.messages[0]!.content).toEqual([{ type: "text", text: expect.stringContaining("Complete summary") }]);
             // Compaction overrides do not change the main turn's effort setting.
@@ -373,7 +374,7 @@ describe("the agent loop's compaction", () => {
             return say("SUMMARY");
         });
         twoMessages(session);
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(requests.length).toBe(2);
         expect(events.filter((e) => e.type === "retry")).toMatchObject([{ attempt: 1, delayMs: 1 }]);
         expect(session.summary).toBe("SUMMARY");
@@ -387,7 +388,7 @@ describe("the agent loop's compaction", () => {
             return say("SUMMARY");
         });
         twoMessages(session);
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(requests.length).toBe(3);
         expect(requests[2]!.tools).toEqual([]);
     });
@@ -400,7 +401,7 @@ describe("the agent loop's compaction", () => {
         });
         twoMessages(session);
         const started = Date.now();
-        await expect(agent.compact({ auto: false, signal: ctrl.signal })).rejects.toThrow("aborted");
+        await expect(agent.context.compact({ auto: false, signal: ctrl.signal })).rejects.toThrow("aborted");
         expect(Date.now() - started).toBeLessThan(5_000);
         expect(requests.length).toBe(1);
         expect(session.messages.length).toBe(2);
@@ -414,7 +415,7 @@ describe("the agent loop's compaction", () => {
         });
         twoMessages(session);
         const before = session.cost;
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         // (1000 * 3 + 100 * 15) / 1e6, then (2000 * 3 + 500 * 15) / 1e6.
         expect(session.cost - before).toBeCloseTo(0.0045 + 0.0135, 9);
         expect(session.usageByModel.get("anthropic:claude-x")?.usage).toMatchObject({ inputTokens: 3000, outputTokens: 600 });
@@ -535,7 +536,7 @@ describe("the agent loop's compaction", () => {
         session.push({ ...say("partial answer"), stopReason: "max_tokens" });
         session.push({ ...user("Continue exactly where you stopped."), meta: { kind: "continuation" } });
 
-        expect(await agent.compact({ auto: true, signal: new AbortController().signal, continuing: true, keepLast: true })).toBe(true);
+        expect(await agent.context.compact({ auto: true, signal: new AbortController().signal, continuing: true, keepLast: true })).toBe(true);
         expect(JSON.stringify(requests[0]!.messages)).toContain("Continue exactly where you stopped.");
         expect(session.messages.map((m) => m.meta?.kind)).toEqual(["summary"]);
         expect(events.find((e) => e.type === "compact_end")).not.toHaveProperty("kept");
@@ -575,7 +576,7 @@ describe("the agent loop's compaction", () => {
         const { agent, session, requests } = setup(() => say("SUMMARY"));
         twoMessages(session);
         session.push({ role: "user", content: [{ type: "text", text: "interrupted prompt" }], meta: { kind: "prompt" } });
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(JSON.stringify(requests[0]!.messages)).toContain("interrupted prompt");
         expect(session.messages.length).toBe(1);
     });
@@ -683,7 +684,7 @@ describe("the agent loop's compaction", () => {
             throw new ProviderError("invalid x-api-key", 401, false);
         });
         twoMessages(session);
-        await expect(agent.compact({ auto: false, signal: new AbortController().signal })).rejects.toThrow("invalid x-api-key");
+        await expect(agent.context.compact({ auto: false, signal: new AbortController().signal })).rejects.toThrow("invalid x-api-key");
         expect(requests.length).toBe(1);
     });
 });

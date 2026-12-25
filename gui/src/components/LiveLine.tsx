@@ -13,7 +13,7 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import { ChevronRight } from "lucide-solid";
 import { now } from "../lib/clock";
-import { turnDuration } from "../lib/format";
+import { turnDuration } from "@words/format";
 import { dwellLeft, stepOf, urgent, type LiveLineState } from "../lib/live-line";
 import { prefs } from "../state/prefs";
 import { LiveCommandBody, useCardFolds } from "./blocks/Activity";

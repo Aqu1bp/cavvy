@@ -4,7 +4,7 @@
 // saved beside the transcript and comes back into the prompt on resume.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, statSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
@@ -34,6 +34,7 @@ function workingAgent(app: InstanceType<typeof App>) {
     const runs: string[] = [];
     let end = () => {};
     const agent = {
+        model: { provider: "test" },
         nudges: 0,
         queueChanged() {
             agent.nudges++;
@@ -50,8 +51,8 @@ function workingAgent(app: InstanceType<typeof App>) {
     return { agent, runs, end: () => end() };
 }
 
-const queued = (app: InstanceType<typeof App>) => (app as any).queued.map((d: { text: string; mode: string }) => [d.text, d.mode]);
-const drain = (app: InstanceType<typeof App>): string[] => (app as any).drainQueued();
+const queued = (app: InstanceType<typeof App>) => (app as any).queue.queued.map((d: { text: string; mode: string }) => [d.text, d.mode]);
+const drain = (app: InstanceType<typeof App>): string[] => (app as any).queue.drainQueued();
 const image = (name: string) => ({ name, bytes: 1, part: { type: "image" as const, mediaType: "image/png", data: "AA==" } });
 
 describe("steer or queue", () => {
@@ -85,13 +86,13 @@ describe("steer or queue", () => {
             expect((app as any).followUpPlaceholder()).toBe("Queue a message for after this turn (enter) · Codex can't take one mid-turn");
             await app.submitText("also this");
             app.editor.set("the other way");
-            (app as any).handleEditorKey({ name: "tab" });
+            (app as any).keyboard.handleEditorKey({ name: "tab" });
             await Bun.sleep(10);
             expect(queued(app)).toEqual([["also this", "queue"], ["the other way", "queue"]]);
             expect(agent.nudges).toBe(0);
             expect(drain(app)).toEqual([]);
-            expect(app.queueEntries().map((q) => [q.steering, q.canSteer])).toEqual([[false, false], [false, false]]);
-            expect(app.sendQueuedNow(app.queueEntries()[0]!.draft)).toBe("cant");
+            expect(app.queue.queueEntries().map((q) => [q.steering, q.canSteer])).toEqual([[false, false], [false, false]]);
+            expect(app.queue.sendQueuedNow(app.queue.queueEntries()[0]!.draft)).toBe("cant");
             const shown = (app as any).renderActivity(100, 40).status.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
             expect(shown).toContain("⏵ queued: also this");
             expect(shown).not.toContain("steering:");
@@ -129,7 +130,7 @@ describe("steer or queue", () => {
         await app.submitText("left one");
         expect(drain(app)).toEqual(["left one"]);
         (app as any).editor.set("half typed");
-        expect((app as any).unsteered(["left one"], [7])).toEqual([7]);
+        expect((app as any).queue.unsteered(["left one"], [7])).toEqual([7]);
         expect((app as any).editor.text).toBe("half typed\n\nleft one");
         expect(printed.join("\n")).toContain("not sent: back in the prompt");
         end();
@@ -146,7 +147,7 @@ describe("steer or queue", () => {
         await app.submitText("a fine one");
         const queuedMeanwhile: string[][] = [];
         const admit = async (text: string) => (queuedMeanwhile.push(queued(app).map(([t]: string[]) => t)), { text, admission: text.includes("forbidden") ? "blocked" : "go", context: "hook says hi" });
-        expect(await (app as any).drainQueued(admit)).toEqual([{ text: "a fine one", admission: "go", context: "hook says hi" }]);
+        expect(await (app as any).queue.drainQueued(admit)).toEqual([{ text: "a fine one", admission: "go", context: "hook says hi" }]);
         expect(queuedMeanwhile).toEqual([["say forbidden things", "a fine one"], ["say forbidden things", "a fine one"]]);
         expect(queued(app)).toEqual([]);
         expect(app.editor.text).toBe("say forbidden things");
@@ -162,15 +163,15 @@ describe("steer or queue", () => {
         const turn = app.submitText("first");
         await Bun.sleep(10);
         await app.submitText("say forbidden things");
-        expect(await (app as any).drainQueued(async (text: string) => ({ text, admission: "stopped" }))).toEqual([]);
+        expect(await (app as any).queue.drainQueued(async (text: string) => ({ text, admission: "stopped" }))).toEqual([]);
         expect(queued(app)).toEqual([["say forbidden things", "steer"]]);
         app.editor.set("half typed");
-        expect(await (app as any).drainQueued(async (text: string) => ({ text, admission: "blocked" }))).toEqual([]);
+        expect(await (app as any).queue.drainQueued(async (text: string) => ({ text, admission: "blocked" }))).toEqual([]);
         expect(queued(app)).toEqual([]);
         expect(app.editor.text).toBe("half typed");
         expect(printed.join("\n")).toContain("the blocked message is in history (↑)");
         app.editor.clear();
-        (app as any).handleEditorKey({ name: "up" });
+        (app as any).keyboard.handleEditorKey({ name: "up" });
         expect(app.editor.text).toBe("say forbidden things");
         end();
         await turn;
@@ -196,16 +197,16 @@ describe("steer or queue", () => {
         const { app } = testApp();
         const { end } = workingAgent(app);
         app.editor.set("idle text");
-        (app as any).handleEditorKey({ name: "tab" });
+        (app as any).keyboard.handleEditorKey({ name: "tab" });
         expect(app.editor.text).toBe("idle text");
         app.editor.set("");
         const turn = app.submitText("first");
         await Bun.sleep(10);
         app.editor.set("wait for it");
-        (app as any).handleEditorKey({ name: "tab" });
+        (app as any).keyboard.handleEditorKey({ name: "tab" });
         await Bun.sleep(10);
         app.editor.set("steer now");
-        (app as any).handleEditorKey({ name: "enter" });
+        (app as any).keyboard.handleEditorKey({ name: "enter" });
         await Bun.sleep(10);
         expect(queued(app)).toEqual([["wait for it", "queue"], ["steer now", "steer"]]);
         // The steering one jumps the one waiting for the end.
@@ -266,7 +267,7 @@ describe("/queue", () => {
         for (const t of ["one", "two", "three"]) await app.submitText(t);
         const shown = runCommand(app, "/queue");
         await Bun.sleep(10);
-        const d = (app as any).dialogs[0];
+        const d = (app as any).requests.dialogs[0];
         const key = (k: Record<string, unknown>) => d.onKey({ ctrl: false, meta: false, shift: false, ...k });
         expect(d.list.items.map((i: { label: string }) => i.label)).toEqual(["one", "two", "three"]);
         // "one" down a place, then sent now.
@@ -301,6 +302,47 @@ describe("/queue", () => {
 });
 
 describe("a queue that outlives the TUI", () => {
+    test("queue save failures warn once until a save succeeds and leave the queue usable", async () => {
+        const { app, printed } = testApp({ persist: true });
+        const { path, meta } = app.session;
+        const file = queueFile(path, meta.id);
+        const warnings = () => printed.filter((line) => line.includes("Couldn’t save queue changes"));
+        app.busy = true;
+        try {
+            // A directory in place of the file blocks the atomic rename, even as root.
+            mkdirSync(file, { recursive: true });
+            await app.submitText("first", "queue");
+            await app.submitText("second", "queue");
+            expect(queued(app)).toEqual([["first", "queue"], ["second", "queue"]]);
+            expect(warnings()).toHaveLength(1);
+
+            rmdirSync(file);
+            await app.submitText("third", "queue");
+            expect(loadQueue(path, meta.id).map((q) => q.text)).toEqual(["first", "second", "third"]);
+            mkdirSync(`${file}.${process.pid}.tmp`);
+            await app.submitText("fourth", "queue");
+            expect(warnings()).toHaveLength(2);
+        } finally {
+            app.session.release();
+        }
+    });
+
+    test("saving identical queue contents leaves the file in place", () => {
+        const path = tempDir() + "/session.jsonl";
+        const file = queueFile(path, "same");
+        saveQueue(path, "same", [{ text: "later", mode: "queue" }]);
+        const before = statSync(file).ino;
+        saveQueue(path, "same", loadQueue(path, "same"));
+        expect(statSync(file).ino).toBe(before);
+        // A different message can have the same length.
+        saveQueue(path, "same", [{ text: "again", mode: "queue" }]);
+        expect(loadQueue(path, "same")).toEqual([{ text: "again", mode: "queue" }]);
+        // One that can't be read is replaced all the same.
+        chmodSync(file, 0o200);
+        expect(saveQueue(path, "same", [{ text: "third", mode: "queue" }])).toBe(true);
+        expect(loadQueue(path, "same")).toEqual([{ text: "third", mode: "queue" }]);
+    });
+
     test("saved as it changes, with images; an interrupt hands it back and removes the file", async () => {
         const { app } = testApp({ persist: true, settings: { followUpBehavior: "queue" } });
         const { end } = workingAgent(app);
@@ -401,16 +443,16 @@ describe("a plan passed over", () => {
 
     test("a plan nothing asked about (a message went first) is shown all the same; one that was asked about isn't shown twice", async () => {
         const { app, printed } = testApp();
-        (app as any).showDialog = async () => "no";
-        (app as any).onAgentEvent(ends("p1", "# Greet\n\n1. Write hello.txt", "The user went on without answering this plan: keep planning."));
+        (app as any).requests.showDialog = async () => "no";
+        (app as any).transcript.onAgentEvent(ends("p1", "# Greet\n\n1. Write hello.txt", "The user went on without answering this plan: keep planning."));
         expect(printed.join("\n")).toContain("Write hello.txt");
         expect(printed.join("\n")).toContain("went on without answering");
         printed.length = 0;
-        await (app as any).approvePlan("# Second\n\n1. Write bye.txt");
-        (app as any).onAgentEvent(ends("p2", "# Second\n\n1. Write bye.txt", "The user rejected the plan."));
+        await (app as any).requests.approvePlan("# Second\n\n1. Write bye.txt");
+        (app as any).transcript.onAgentEvent(ends("p2", "# Second\n\n1. Write bye.txt", "The user rejected the plan."));
         expect(printed.join("\n").match(/Write bye\.txt/g)).toHaveLength(1);
         // The same plan again, passed over this time.
-        (app as any).onAgentEvent(ends("p3", "# Second\n\n1. Write bye.txt", "The user went on without answering this plan: keep planning."));
+        (app as any).transcript.onAgentEvent(ends("p3", "# Second\n\n1. Write bye.txt", "The user went on without answering this plan: keep planning."));
         expect(printed.join("\n").match(/Write bye\.txt/g)).toHaveLength(2);
     });
 });

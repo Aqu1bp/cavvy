@@ -4,7 +4,9 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { ChevronLeft, ChevronRight, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
-import { activate, app, handleFor } from "../state/app";
+import { activate } from "../state/navigation";
+import { app } from "../state/app";
+import { handleFor } from "../state/handles";
 import { runStatus } from "../lib/run-status";
 import { byRunOrder } from "../lib/session-order";
 import { runModelName } from "../lib/model-name";

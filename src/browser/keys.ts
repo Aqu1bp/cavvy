@@ -1,7 +1,7 @@
 // Keys as the browser wants them (Input.dispatchKeyEvent), from the names an agent presses ("Enter", "Control+A") and
 // from what a person's keyboard reports in the GUI pane (a KeyboardEvent's key, code and modifiers). Pure.
 
-import { BROWSER_MODIFIERS } from "../server/protocol";
+import { BROWSER_MODIFIERS } from "./modifiers";
 
 /** Input.dispatchKeyEvent's modifiers bitmask. */
 export const MODIFIER_BITS = BROWSER_MODIFIERS;

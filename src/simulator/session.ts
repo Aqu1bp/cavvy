@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import { simulatorEnabled, type Settings } from "../config/settings";
 import type { SimulatorCommand, SimulatorDevice, SimulatorInput, SimulatorInputKind, SimulatorState } from "../server/protocol";
 import { FrameFeed } from "../browser/feed";
-import { helperBinary, SimHelper, type ScreenSize } from "./helper";
+import { helperBinary, SimHelper } from "./helper";
 import { isModifier, strokesForPress, strokesForText, usageOfCode, type KeyStroke } from "./keys";
 import { agrees, outline, refNow, type AxNode, type Outline, type RefTarget, type SeenLine } from "./outline";
 import * as simctl from "./simctl";

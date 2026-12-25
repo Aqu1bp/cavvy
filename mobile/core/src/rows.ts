@@ -3,21 +3,23 @@
 // own (views/step.ts), so what's read around it never moves.
 
 import type { AgentRun, AnsweredQuestion, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock, Turn } from "@shared/protocol";
-import { switchMeaning, switchWord } from "@shared/protocol";
+import { switchMeaning, switchWord } from "../../../src/providers/account-notice";
 import { AGENT_STATUS, agentLine, agentLive, groupBlocks, type Item, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, targetKind, toolFile } from "../../../gui/src/components/blocks/Activity";
 import { cliName, GOAL_MARK } from "../../../gui/src/components/blocks/Notices";
+import { sessionAccount } from "../../../gui/src/lib/account-pick";
 import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
-import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../gui/src/lib/cards";
-import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../gui/src/lib/command-row";
-import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
+import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "@words/cards";
+import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "@words/command-row";
+import { duration, plural, promptTime, stripAnsi } from "@words/format";
 import { linePath, lineTone, type LiveLineState } from "../../../gui/src/lib/live-line";
-import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, quietBlocks, quietWake, shownBlocks, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
-import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
+import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, quietBlocks, quietWake, shownBlocks, untilLabel, waitingResume, warnParts } from "@words/notices";
+import { planBody, planCalls, planState, planTitle, linkOwner } from "@words/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
-import { askedOf, commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../../gui/src/lib/tool-words";
+import { askedOf, commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "@words/tool-words";
 import { now } from "../../../gui/src/lib/clock";
-import { app, handleFor, loadBlock } from "../../../gui/src/state/app";
+import { app } from "../../../gui/src/state/app";
+import { handleFor, loadBlock } from "../../../gui/src/state/handles";
 import { prefs } from "../../../gui/src/state/prefs";
 import { paths, linksVersion } from "../../../gui/src/state/filelinks";
 import { fetched, isOpen, touched } from "./folds";
@@ -421,7 +423,7 @@ function noticeRow(w: Where, b: NoticeBlock, d: number): Row[] {
             const resume = latest && w.state?.schedules?.length ? waitingResume(b, w.lastTurn, w.state.schedules) : undefined;
             const p = errorParts(b, now(), Boolean(resume));
             const l = b.limit;
-            const account = l && (w.state?.accounts?.[l.provider] ?? "default") === l.accountId && w.state?.model?.provider === l.provider;
+            const account = l && (sessionAccount(w.state?.accounts, l.provider) ?? "default") === l.accountId && w.state?.model?.provider === l.provider;
             const live = Boolean(latest && account && (l!.resetsAt === undefined || l!.resetsAt > now()));
             return [{
                 k: "error", id: b.id, title: plainOf(p.title), text: p.body && plainOf(p.body), mono: (p.body && !b.title) || undefined, copy: l ? undefined : b.text, limit: l ? true : undefined,

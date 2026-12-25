@@ -246,7 +246,7 @@ class Recorded {
      * those of work left on branches that are still apart (each one), else the last one recorded.
      */
     listed(): { path: string; added: number; removed: number; pieces: number; apart: boolean; lefts: Wrote[]; last: Wrote }[] {
-        const out = [];
+        const out: ReturnType<Recorded["listed"]> = [];
         for (const [path, st] of this.files) {
             const pieces = [...st.done, st.cur].filter((p) => p.old !== p.now);
             if (!pieces.length) continue;

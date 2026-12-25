@@ -3,25 +3,24 @@
 // as a turn starts every worktree inside the main checkout's folder (.claude/worktrees, say) gets a token: its
 // HEAD, branch and index file's stamp, without reading its files or its index. As it ends, a worktree the turn reached
 // whose token changed, that appeared, or with a file changed since it began (by ctime) was worked in; it's summed
-// up as the diff reader shows another worktree (git-changes.ts, branch scope): its branch against the main
+// up as the diff reader shows another worktree (src/git/changes.ts, branch scope): its branch against the main
 // branch, committed or not. Only reached worktrees have their files read, so many sessions in many worktrees of
 // a large repository don't each read all of them every turn.
 //
 // As in the snapshot, nothing here runs a program the repository names: no `git status` or working-tree diff
 // (a clean or process filter would run), only listings and stat; the summary is the diff reader's own pinned,
-// filter-safe read. A worktree is read only once its folder is checked to be that worktree (as session-worktrees.ts checks).
+// filter-safe read. A worktree is read only once its folder is checked to be that worktree (as src/git/session-worktrees.ts checks).
 
 import { createHash } from "crypto";
 import { constants, lstatSync, realpathSync } from "fs";
 import { lstat, open, readlink, realpath } from "fs/promises";
 import { dirname, join, posix, relative, resolve } from "path";
-import { blobId, blobs, git, gitChanges, readRegular, readRegularSync, render, WorkTree, type Change, type Entry } from "../server/git-changes";
-import { MAX_DIFF_INPUT } from "../server/diffs";
+import { blobId, blobs, git, gitChanges, readRegular, readRegularSync, render, WorkTree, type Change, type Entry } from "../git/changes";
 import { MAX_SNAPSHOT_BYTES } from "./checkpoints";
 import type { GitChangesInfo, TurnPlace } from "../server/protocol";
-import { sameFolder } from "../server/session-worktrees";
-import { normalPath, worktreeOf } from "../server/worktree-agents";
-import { classifyReflogMoves, diffTreeEntries, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type BroughtMove, type ReflogRange, type ResetDecision } from "./turn-baseline";
+import { sameFolder } from "../git/session-worktrees";
+import { normalPath, worktreeOf } from "../git/worktree-agents";
+import { classifyReflogMoves, diffTreeEntries, nonByteComparable, normalizeLf, readReflogEntries, sameEntry, setAsideLine, transportBaseline, type TransportResult, type BroughtMove, type ReflogRange, type ResetDecision } from "./turn-baseline";
 
 /**
  * Worktrees marked as a turn begins (where each one's reflog ends, kept with the turn), at most. The rest listed then are
@@ -104,7 +103,7 @@ export interface Worktree {
     main: boolean;
 }
 
-/** A worktree whose folder session-worktrees.ts found to be that worktree: its real folder and its own Git dir. */
+/** A worktree whose folder src/git/session-worktrees.ts found to be that worktree: its real folder and its own Git dir. */
 export interface Checked extends Worktree {
     real: string;
     gitDir: string;
@@ -269,7 +268,7 @@ export function holderOf(folders: readonly string[]): (path: string) => { folder
 }
 
 /**
- * Worktrees whose folders really are them (session-worktrees.ts: the same repository, its entry naming that folder,
+ * Worktrees whose folders really are them (src/git/session-worktrees.ts: the same repository, its entry naming that folder,
  * not a link or a folder put in its place), checked once while the folder stays the same one (its device and inode).
  */
 export class WorktreeChecks {
@@ -299,7 +298,7 @@ export class WorktreeChecks {
 }
 
 /**
- * The checks session-worktrees.ts sessionWorktree makes, with this file's private runs (nothing inherited is traced):
+ * The checks src/git/session-worktrees.ts sessionWorktree makes, with this file's private runs (nothing inherited is traced):
  * the folder's repository is `root`'s, it is its own top level (not a link into another), its Git dir is an entry
  * of the repository's worktrees, and that entry's gitdir file names this folder.
  */
@@ -623,30 +622,24 @@ async function storedAsIsInWorktree(w: Checked, paths: readonly string[], deadli
     return out;
 }
 
-/**
- * Diffs `paths` in another worktree `w` from commit `from`, transporting the baseline across any external Git
- * transitions (merges, pulls, rebases, checkouts, resets) recorded in `w`'s reflog during the span.
- * When no external transitions occurred, delegates directly to `gitChanges`.
- */
-export async function transportedPlaceDiff(
-    w: Checked,
-    o: {
-        from: string;
-        paths: readonly string[];
-        startMark?: ReflogMark;
-        endMark?: ReflogMark;
-        spans?: readonly (readonly [number, number])[];
-        ranges?: readonly ReflogRange[];
-        resetDecisions?: ReadonlyMap<string, ResetDecision>;
-        moves?: readonly BroughtMove[];
-        ownCommits?: readonly [string, string][];
-        path?: string;
-        ignoreWhitespace?: boolean;
-        full?: boolean;
-        prior?: PriorFiles;
-        deadline: number;
-    },
-): Promise<{
+interface PlaceDiffOptions {
+    from: string;
+    paths: readonly string[];
+    startMark?: ReflogMark;
+    endMark?: ReflogMark;
+    spans?: readonly (readonly [number, number])[];
+    ranges?: readonly ReflogRange[];
+    resetDecisions?: ReadonlyMap<string, ResetDecision>;
+    moves?: readonly BroughtMove[];
+    ownCommits?: readonly [string, string][];
+    path?: string;
+    ignoreWhitespace?: boolean;
+    full?: boolean;
+    prior?: PriorFiles;
+    deadline: number;
+}
+
+interface PlaceDiff {
     info: GitChangesInfo;
     entries?: Map<string, { old?: Entry; now?: Entry }>;
     bufs?: Map<string, Buffer>;
@@ -658,7 +651,14 @@ export async function transportedPlaceDiff(
      * committed on took it out of the folder), or as it was.
      */
     moved?: Map<string, Entry | undefined>;
-} | undefined> {
+}
+
+/**
+ * Diffs `paths` in another worktree `w` from commit `from`, transporting the baseline across any external Git
+ * transitions (merges, pulls, rebases, checkouts, resets) recorded in `w`'s reflog during the span.
+ * When no external transitions occurred, delegates directly to `gitChanges`.
+ */
+export async function transportedPlaceDiff(w: Checked, o: PlaceDiffOptions): Promise<PlaceDiff | undefined> {
     let moves = o.moves;
     let ownCommits = o.ownCommits;
     if (moves === undefined) {
@@ -677,23 +677,32 @@ export async function transportedPlaceDiff(
     }
     const algo: "sha1" | "sha256" = o.from.length === 64 ? "sha256" : "sha1";
     const pinEnv = { GIT_NO_REPLACE_OBJECTS: "1", GIT_DIR: w.gitDir, GIT_WORK_TREE: w.real };
-    const startCache = new Map<string, Entry | undefined>();
-    const diskCache = new Map<string, Entry | undefined>();
-    const diskBufs = new Map<string, Buffer>();
-    const diskUnreadable = new Set<string>();
-    // As an earlier turn of the session left a file, where it did: its bytes are the session's, not the repository's.
-    if (prior) {
-        const left = o.paths.filter((p) => prior.entries.has(p));
-        for (const p of left) startCache.set(p, prior.entries.get(p));
-        const oids = left.map((p) => prior.entries.get(p)).filter((e): e is Entry => !!e && e.mode !== "160000").map((e) => e.oid);
-        if (oids.length) for (const [id, b] of await prior.load([...new Set(oids)]).catch(() => new Map<string, Buffer>())) diskBufs.set(id, b);
-    }
-    const getStart = async (ps: readonly string[]) => {
+    const work = new PlaceComparison(w, o, algo, pinEnv);
+    return work.compare(moves, ownCommits, prior);
+}
+
+class PlaceComparison {
+    private readonly startCache = new Map<string, Entry | undefined>();
+    private readonly diskCache = new Map<string, Entry | undefined>();
+    private readonly diskBufs = new Map<string, Buffer>();
+    private readonly diskUnreadable = new Set<string>();
+
+    constructor(
+        private readonly w: Checked,
+        private readonly o: PlaceDiffOptions,
+        private readonly algo: "sha1" | "sha256",
+        private readonly pinEnv: Record<string, string>,
+    ) {}
+
+    private readonly getStart = async (ps: readonly string[]) => {
+        const { startCache, w, o } = this;
         const missing = ps.filter((p) => !startCache.has(p));
         if (missing.length) for (const [p, e] of await lsTreeEntries(w, o.from, missing, o.deadline)) startCache.set(p, e);
         return new Map(ps.map((p) => [p, startCache.get(p)]));
     };
-    const getEnd = async (ps: readonly string[]) => {
+
+    private readonly getEnd = async (ps: readonly string[]) => {
+        const { diskCache, diskBufs, diskUnreadable, w, algo, o } = this;
         const missing = ps.filter((p) => !diskCache.has(p));
         if (missing.length) {
             const { entries, bufs, unreadable } = await worktreeDiskEntries(w, missing, algo, o.deadline);
@@ -704,185 +713,206 @@ export async function transportedPlaceDiff(
         return new Map(ps.map((p) => [p, diskCache.get(p)]));
     };
 
-    const transported = await transportBaseline({
-        root: w.real,
-        algo,
-        moves,
-        ownCommits,
-        getStart,
-        getEnd,
-        readEnv: pinEnv,
-        extraBlobs: diskBufs,
-        isUnreadable: (p) => diskUnreadable.has(p),
-        resetDecisions: o.resetDecisions,
-        storedAsIs: (ps, dl) => storedAsIsInWorktree(w, ps, dl),
-        pin: w,
-        deadline: o.deadline,
-    });
-
-    const wanted = o.path !== undefined ? o.paths.filter((p) => p === o.path) : [...o.paths];
-    await Promise.all([getStart(wanted), getEnd(wanted)]);
-    const allBufs = new Map<string, Buffer>([...diskBufs, ...transported.syntheticBlobs]);
-
-    // Compare each wanted path's transported baseline against disk (with EOL/filter handling).
-    const candidates: { path: string; old?: Entry; now?: Entry; fromCommit: boolean; note?: string }[] = [];
-    for (const p of wanted) {
-        const b = transported.baseline.get(p);
-        const old = b ? b.entry : startCache.get(p);
-        const now = diskCache.get(p);
-        if (diskUnreadable.has(p)) {
-            candidates.push({ path: p, old, now: undefined, fromCommit: !!b?.fromCommit, note: "File could not be read or exceeds the size limit." });
-            continue;
+    async compare(moves: readonly BroughtMove[], ownCommits?: PlaceDiffOptions["ownCommits"], prior?: PriorFiles): Promise<PlaceDiff> {
+        const { w, o, algo, pinEnv, startCache, diskCache, diskBufs, diskUnreadable, getStart, getEnd } = this;
+        // As an earlier turn of the session left a file, where it did: its bytes are the session's, not the repository's.
+        if (prior) {
+            const left = o.paths.filter((p) => prior.entries.has(p));
+            for (const p of left) startCache.set(p, prior.entries.get(p));
+            const oids = left.map((p) => prior.entries.get(p)).filter((e): e is Entry => !!e && e.mode !== "160000").map((e) => e.oid);
+            if (oids.length) for (const [id, b] of await prior.load([...new Set(oids)]).catch(() => new Map<string, Buffer>())) diskBufs.set(id, b);
         }
-        if (sameEntry(old, now)) continue;
-        candidates.push({ path: p, old, now, fromCommit: !!b?.fromCommit });
+
+        const transported = await transportBaseline({
+            root: w.real,
+            algo,
+            moves,
+            ownCommits,
+            getStart,
+            getEnd,
+            readEnv: pinEnv,
+            extraBlobs: diskBufs,
+            isUnreadable: (p) => diskUnreadable.has(p),
+            resetDecisions: o.resetDecisions,
+            storedAsIs: (ps, dl) => storedAsIsInWorktree(w, ps, dl),
+            pin: w,
+            deadline: o.deadline,
+        });
+
+        const wanted = o.path !== undefined ? o.paths.filter((p) => p === o.path) : [...o.paths];
+        await Promise.all([getStart(wanted), getEnd(wanted)]);
+        const allBufs = new Map<string, Buffer>([...diskBufs, ...transported.syntheticBlobs]);
+        const { changes, candidates } = await this.compareFiles(wanted, transported, allBufs);
+        const info = await this.renderChanges(changes, transported, allBufs);
+        const own = new Set(candidates.map((c) => c.path));
+        const moved = new Map<string, Entry | undefined>();
+        if (prior && moves.length) for (const p of wanted) if (prior.entries.has(p) && !own.has(p)) moved.set(p, diskCache.get(p));
+        return { info, entries: new Map(changes.filter((c) => !c.note).map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs, unreadable: diskUnreadable, ...(transported.resets ? { resets: transported.resets } : {}), ...(moved.size ? { moved } : {}) };
     }
 
-    const isFileMode = (m?: string) => m === "100644" || m === "100755";
-    const eolCheck = candidates.filter((c) => !c.note && c.old && c.now && isFileMode(c.old.mode) && isFileMode(c.now.mode));
-    const drop = new Set<string>();
-    const overrideOld = new Map<string, Entry>();
-    const overrideNow = new Map<string, Entry>();
-    if (eolCheck.length) {
-        const asIs = await storedAsIsInWorktree(w, eolCheck.map((c) => c.path), o.deadline);
-        const converted = eolCheck.filter((c) => !asIs.has(c.path));
-        if (converted.length) {
-            const filtered = await nonByteComparable(w.real, converted.map((c) => c.path), o.deadline, w);
-            for (const c of converted) {
-                if (!filtered.has(c.path)) continue;
-                const committed = transported.ownCommitBlobs?.get(c.path);
-                if (committed && !sameEntry(c.old, committed)) {
-                    // Its bytes as the turn committed them; its mode as it is now (made executable after the commit).
-                    overrideNow.set(c.path, { ...committed, mode: c.now!.mode });
-                } else if (!c.fromCommit || c.old!.mode !== c.now!.mode) {
-                    // Unrelated filtered file (or mode change on a filtered file) edited uncommitted: keep listed with a
-                    // filter-safe note rather than diffing raw smudged working-tree bytes against the repository's stored blob.
-                    const modeNote = c.old!.mode !== c.now!.mode ? `Mode changed (${c.old!.mode} → ${c.now!.mode}). ` : "";
-                    c.note = `${modeNote}Uses a repository filter or encoding and may have changed on disk. Its diff isn't shown, because comparing it would mean running that filter.`;
-                    diskUnreadable.add(c.path);
-                } else {
-                    drop.add(c.path);
-                }
+    private async compareFiles(wanted: string[], transported: TransportResult, allBufs: Map<string, Buffer>) {
+        const { w, o, algo, pinEnv, startCache, diskCache, diskUnreadable } = this;
+        // Compare each wanted path's transported baseline against disk (with EOL/filter handling).
+        const candidates: { path: string; old?: Entry; now?: Entry; fromCommit: boolean; note?: string }[] = [];
+        for (const p of wanted) {
+            const b = transported.baseline.get(p);
+            const old = b ? b.entry : startCache.get(p);
+            const now = diskCache.get(p);
+            if (diskUnreadable.has(p)) {
+                candidates.push({ path: p, old, now: undefined, fromCommit: !!b?.fromCommit, note: "File could not be read or exceeds the size limit." });
+                continue;
             }
-            const eolOnly = converted.filter((c) => !filtered.has(c.path));
-            if (eolOnly.length) {
-                const needOld = eolOnly.map((c) => c.old!.oid).filter((id) => !allBufs.has(id));
-                if (needOld.length) {
-                    const loaded = await blobs(w.real, [...new Set(needOld)], o.deadline, pinEnv).catch(() => new Map<string, Buffer>());
-                    for (const [id, b] of loaded) allBufs.set(id, b);
-                }
-                for (const c of eolOnly) {
-                    const oldBuf = allBufs.get(c.old!.oid);
-                    const nowBuf = allBufs.get(c.now!.oid);
-                    if (!oldBuf || !nowBuf) continue;
-                    const lfOld = normalizeLf(oldBuf);
-                    const lfNow = normalizeLf(nowBuf);
-                    if (lfOld.equals(lfNow) && c.old!.mode === c.now!.mode) {
-                        drop.add(c.path);
+            if (sameEntry(old, now)) continue;
+            candidates.push({ path: p, old, now, fromCommit: !!b?.fromCommit });
+        }
+
+        const isFileMode = (m?: string) => m === "100644" || m === "100755";
+        const eolCheck = candidates.filter((c) => !c.note && c.old && c.now && isFileMode(c.old.mode) && isFileMode(c.now.mode));
+        const drop = new Set<string>();
+        const overrideOld = new Map<string, Entry>();
+        const overrideNow = new Map<string, Entry>();
+        if (eolCheck.length) {
+            const asIs = await storedAsIsInWorktree(w, eolCheck.map((c) => c.path), o.deadline);
+            const converted = eolCheck.filter((c) => !asIs.has(c.path));
+            if (converted.length) {
+                const filtered = await nonByteComparable(w.real, converted.map((c) => c.path), o.deadline, w);
+                for (const c of converted) {
+                    if (!filtered.has(c.path)) continue;
+                    const committed = transported.ownCommitBlobs?.get(c.path);
+                    if (committed && !sameEntry(c.old, committed)) {
+                        // Its bytes as the turn committed them; its mode as it is now (made executable after the commit).
+                        overrideNow.set(c.path, { ...committed, mode: c.now!.mode });
+                    } else if (!c.fromCommit || c.old!.mode !== c.now!.mode) {
+                        // Unrelated filtered file (or mode change on a filtered file) edited uncommitted: keep listed with a
+                        // filter-safe note rather than diffing raw smudged working-tree bytes against the repository's stored blob.
+                        const modeNote = c.old!.mode !== c.now!.mode ? `Mode changed (${c.old!.mode} → ${c.now!.mode}). ` : "";
+                        c.note = `${modeNote}Uses a repository filter or encoding and may have changed on disk. Its diff isn't shown, because comparing it would mean running that filter.`;
+                        diskUnreadable.add(c.path);
                     } else {
-                        if (!lfOld.equals(oldBuf)) {
-                            const oid = blobId(lfOld, algo);
-                            allBufs.set(oid, lfOld);
-                            overrideOld.set(c.path, { mode: c.old!.mode, oid, size: lfOld.length });
-                        }
-                        if (!lfNow.equals(nowBuf)) {
-                            const nid = blobId(lfNow, algo);
-                            allBufs.set(nid, lfNow);
-                            overrideNow.set(c.path, { mode: c.now!.mode, oid: nid, size: lfNow.length });
+                        drop.add(c.path);
+                    }
+                }
+                const eolOnly = converted.filter((c) => !filtered.has(c.path));
+                if (eolOnly.length) {
+                    const needOld = eolOnly.map((c) => c.old!.oid).filter((id) => !allBufs.has(id));
+                    if (needOld.length) {
+                        const loaded = await blobs(w.real, [...new Set(needOld)], o.deadline, pinEnv).catch(() => new Map<string, Buffer>());
+                        for (const [id, b] of loaded) allBufs.set(id, b);
+                    }
+                    for (const c of eolOnly) {
+                        const oldBuf = allBufs.get(c.old!.oid);
+                        const nowBuf = allBufs.get(c.now!.oid);
+                        if (!oldBuf || !nowBuf) continue;
+                        const lfOld = normalizeLf(oldBuf);
+                        const lfNow = normalizeLf(nowBuf);
+                        if (lfOld.equals(lfNow) && c.old!.mode === c.now!.mode) {
+                            drop.add(c.path);
+                        } else {
+                            if (!lfOld.equals(oldBuf)) {
+                                const oid = blobId(lfOld, algo);
+                                allBufs.set(oid, lfOld);
+                                overrideOld.set(c.path, { mode: c.old!.mode, oid, size: lfOld.length });
+                            }
+                            if (!lfNow.equals(nowBuf)) {
+                                const nid = blobId(lfNow, algo);
+                                allBufs.set(nid, lfNow);
+                                overrideNow.set(c.path, { mode: c.now!.mode, oid: nid, size: lfNow.length });
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    const changes: Change[] = [];
-    for (const c of candidates) {
-        if (drop.has(c.path)) continue;
-        const old = overrideOld.get(c.path) ?? c.old;
-        const now = overrideNow.get(c.path) ?? c.now;
-        if (!c.note && sameEntry(old, now)) continue;
-        changes.push({
-            path: c.path,
-            old,
-            now,
-            indexed: true,
-            change: c.note ? "modified" : !old ? "added" : !now ? "deleted" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified",
-            note: c.note,
-            kind: (now ?? old)?.mode === "120000" ? "link" : undefined,
-        });
-    }
-    changes.sort((a, b) => a.path.localeCompare(b.path));
-
-    const listed = o.path !== undefined ? changes.slice(0, 1) : changes.slice(0, 300);
-    // Size any commit blobs not already in memory.
-    const needSize = listed.flatMap((c) => [c.old, c.now]).filter((e): e is Entry => !!e && e.mode !== "160000" && e.size === undefined && !allBufs.has(e.oid));
-    if (needSize.length) {
-        const r = await git(w.real, ["cat-file", "--batch-check=%(objectname) %(objectsize)"], {
-            input: [...new Set(needSize.map((e) => e.oid))].join("\n") + "\n",
-            privateEnv: pinEnv,
-            deadline: o.deadline,
-        }).catch(() => undefined);
-        if (r && !r.code) {
-            const sizes = new Map<string, number>();
-            for (const line of r.out.toString().split("\n")) {
-                const [oid, n] = line.split(" ");
-                if (oid && n && /^\d+$/.test(n)) sizes.set(oid, Number(n));
-            }
-            for (const e of needSize) e.size = sizes.get(e.oid);
+        const changes: Change[] = [];
+        for (const c of candidates) {
+            if (drop.has(c.path)) continue;
+            const old = overrideOld.get(c.path) ?? c.old;
+            const now = overrideNow.get(c.path) ?? c.now;
+            if (!c.note && sameEntry(old, now)) continue;
+            changes.push({
+                path: c.path,
+                old,
+                now,
+                indexed: true,
+                change: c.note ? "modified" : !old ? "added" : !now ? "deleted" : old.mode.slice(0, 3) !== now.mode.slice(0, 3) ? "typechange" : "modified",
+                note: c.note,
+                kind: (now ?? old)?.mode === "120000" ? "link" : undefined,
+            });
         }
-    }
-    for (const c of listed) {
-        for (const e of [c.old, c.now]) if (e && e.size === undefined && allBufs.has(e.oid)) e.size = allBufs.get(e.oid)!.length;
+        changes.sort((a, b) => a.path.localeCompare(b.path));
+        return { changes, candidates };
     }
 
-    const files = await render(listed, {
-        root: w.real,
-        wt: new WorkTree(w.real, algo, true, () => {}, o.deadline),
-        shown: (p) => p,
-        single: o.path !== undefined,
-        deadline: o.deadline,
-        eolOf: () => undefined,
-        indexOid: () => undefined,
-        diff: { ignoreWhitespace: o.ignoreWhitespace, full: o.full },
-        readBlobs: async (oids, until) => {
-            const out = new Map<string, Buffer>();
-            const missing: string[] = [];
-            for (const oid of oids) {
-                const known = allBufs.get(oid);
-                if (known) out.set(oid, known);
-                else missing.push(oid);
+    private async renderChanges(changes: Change[], transported: TransportResult, allBufs: Map<string, Buffer>) {
+        const { w, o, algo, pinEnv } = this;
+        const listed = o.path !== undefined ? changes.slice(0, 1) : changes.slice(0, 300);
+        // Size any commit blobs not already in memory.
+        const needSize = listed.flatMap((c) => [c.old, c.now]).filter((e): e is Entry => !!e && e.mode !== "160000" && e.size === undefined && !allBufs.has(e.oid));
+        if (needSize.length) {
+            const r = await git(w.real, ["cat-file", "--batch-check=%(objectname) %(objectsize)"], {
+                input: [...new Set(needSize.map((e) => e.oid))].join("\n") + "\n",
+                privateEnv: pinEnv,
+                deadline: o.deadline,
+            }).catch(() => undefined);
+            if (r && !r.code) {
+                const sizes = new Map<string, number>();
+                for (const line of r.out.toString().split("\n")) {
+                    const [oid, n] = line.split(" ");
+                    if (oid && n && /^\d+$/.test(n)) sizes.set(oid, Number(n));
+                }
+                for (const e of needSize) e.size = sizes.get(e.oid);
             }
-            if (missing.length) {
-                const found = await blobs(w.real, missing, until, pinEnv);
-                for (const [id, b] of found) out.set(id, b);
-            }
-            return out;
-        },
-    });
-    const setAside = setAsideLine(transported.applied);
-    const notes: string[] = [];
-    if (transported.conflicts.length === 1) notes.push(`May include merged-in lines in ${transported.conflicts[0]}.`);
-    else if (transported.conflicts.length > 1) notes.push(`May include merged-in lines in ${transported.conflicts.length} files.`);
-    if (transported.ambiguousReset) notes.push("May include changes from a reset.");
-    if (transported.unread) notes.push(NOTE_UNREAD);
-    const info: GitChangesInfo = {
-        repo: true,
-        scope: "branch",
-        base: { ref: o.from.slice(0, 12), sha: o.from },
-        files,
-        added: files.reduce((n, f) => n + f.added, 0),
-        removed: files.reduce((n, f) => n + f.removed, 0),
-        tracked: true,
-        bases: [],
-        more: o.path === undefined ? Math.max(0, changes.length - listed.length) : 0,
-        ...(setAside ? { setAside } : {}),
-        ...(notes.length ? { notes } : {}),
-    };
-    const own = new Set(candidates.map((c) => c.path));
-    const moved = new Map<string, Entry | undefined>();
-    if (prior && moves.length) for (const p of wanted) if (prior.entries.has(p) && !own.has(p)) moved.set(p, diskCache.get(p));
-    return { info, entries: new Map(changes.filter((c) => !c.note).map((c) => [c.path, { old: c.old, now: c.now }])), bufs: allBufs, unreadable: diskUnreadable, ...(transported.resets ? { resets: transported.resets } : {}), ...(moved.size ? { moved } : {}) };
+        }
+        for (const c of listed) {
+            for (const e of [c.old, c.now]) if (e && e.size === undefined && allBufs.has(e.oid)) e.size = allBufs.get(e.oid)!.length;
+        }
+
+        const files = await render(listed, {
+            root: w.real,
+            wt: new WorkTree(w.real, algo, true, () => {}, o.deadline),
+            shown: (p) => p,
+            single: o.path !== undefined,
+            deadline: o.deadline,
+            eolOf: () => undefined,
+            indexOid: () => undefined,
+            diff: { ignoreWhitespace: o.ignoreWhitespace, full: o.full },
+            readBlobs: async (oids, until) => {
+                const out = new Map<string, Buffer>();
+                const missing: string[] = [];
+                for (const oid of oids) {
+                    const known = allBufs.get(oid);
+                    if (known) out.set(oid, known);
+                    else missing.push(oid);
+                }
+                if (missing.length) {
+                    const found = await blobs(w.real, missing, until, pinEnv);
+                    for (const [id, b] of found) out.set(id, b);
+                }
+                return out;
+            },
+        });
+        const setAside = setAsideLine(transported.applied);
+        const notes: string[] = [];
+        if (transported.conflicts.length === 1) notes.push(`May include merged-in lines in ${transported.conflicts[0]}.`);
+        else if (transported.conflicts.length > 1) notes.push(`May include merged-in lines in ${transported.conflicts.length} files.`);
+        if (transported.ambiguousReset) notes.push("May include changes from a reset.");
+        if (transported.unread) notes.push(NOTE_UNREAD);
+        const info: GitChangesInfo = {
+            repo: true,
+            scope: "branch",
+            base: { ref: o.from.slice(0, 12), sha: o.from },
+            files,
+            added: files.reduce((n, f) => n + f.added, 0),
+            removed: files.reduce((n, f) => n + f.removed, 0),
+            tracked: true,
+            bases: [],
+            more: o.path === undefined ? Math.max(0, changes.length - listed.length) : 0,
+            ...(setAside ? { setAside } : {}),
+            ...(notes.length ? { notes } : {}),
+        };
+        return info;
+    }
 }
 
 /**

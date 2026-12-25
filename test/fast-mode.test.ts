@@ -5,7 +5,7 @@ const iso = isolate();
 afterAll(iso.cleanup);
 const { apiFastModeInfo } = await import("../src/providers/fast-mode");
 const { codexFastTier } = await import("../src/backends/codex");
-const { claudeFastModeVersion } = await import("../src/backends/claude-code");
+const { claudeFastModeVersion } = await import("../src/backends/claude-protocol");
 const { OpenAIResponsesProvider } = await import("../src/providers/openai-responses");
 const { AnthropicProvider } = await import("../src/providers/anthropic");
 const { BUILTIN_PROVIDERS } = await import("../src/providers/registry");

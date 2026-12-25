@@ -230,8 +230,8 @@ describe("searching session files", () => {
 
     test("attached files keep prompt and reply positions without searching their names or contents", async () => {
         const files = [
-            { type: "file", kind: "text", name: "attachment-name-only.txt", size: 31, lines: 1, text: "attachment-content-only words", pasted: true },
-            { type: "file", kind: "pdf", name: "attachment-name-only.pdf", size: 9, mediaType: "application/pdf", data: "JVBERi0xLjcK" },
+            { type: "file", kind: "text" as const, name: "attachment-name-only.txt", size: 31, lines: 1, text: "attachment-content-only words", pasted: true },
+            { type: "file", kind: "pdf" as const, name: "attachment-name-only.pdf", size: 9, mediaType: "application/pdf", data: "JVBERi0xLjcK" },
         ];
         const s = write([
             prompt("attachment-position prompt", { content: [{ type: "text", text: "attachment-position prompt" }, ...files] }),
@@ -952,7 +952,7 @@ describe("speed", () => {
 
 describe("a session file that grows", () => {
     const budgetMs = 60_000;
-    const strip = (r: { hits: SessionSearchResult[] }) => r.hits.map(({ snippet, seg, index, role, title }) => ({ snippet, seg, index, role, title }));
+    const strip = (r: { hits: import("../src/server/search").SearchHit[] }) => r.hits.map(({ snippet, seg, index, role, title }) => ({ snippet, seg, index, role, title }));
     test("is read again only from where its last read ended, and finds what's the same as a whole read would", async () => {
         clearSearchCache();
         const filler = "a long answer about the build ".repeat(400);

@@ -73,7 +73,7 @@ test("the folder back, the first thing asked isn't done but has its window open 
         expect(read.mode).not.toBe("plan");
         // Where its agent works stays as it was saved.
         read.session.setWorkdir("/elsewhere");
-        read.branchMoved();
+        read.git.branchMoved();
         expect(read.session.workdir).toBe("/elsewhere");
         read.session.setWorkdir(undefined);
         s.back();

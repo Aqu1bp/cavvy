@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { toast, toasts, pauseToast, dismissToast, runToastAction, runToastChoice, rpc } from "../gui/src/state/app";
+import { toast, toasts, pauseToast, dismissToast, runToastAction, runToastChoice } from "../gui/src/state/toasts";
+import { rpc } from "../gui/src/state/app";
 import { archive, archivedWithWorktree, deleteSession, send, setArchived, settle } from "../gui/src/state/actions";
 import { archiveRequest, setArchiveRequest } from "../gui/src/state/ui";
+import { followUpFor } from "../gui/src/lib/queue";
 import { UNDO_DELETE_MS } from "../gui/src/lib/toasts";
 import { RpcError, type Credentials } from "../gui/src/lib/rpc";
 import { Socket } from "./helpers/gui-socket";
@@ -238,6 +240,25 @@ test("pending actions neither expire nor run twice, and dismiss after success", 
     await pending;
     expect(toasts.some((t) => t.id === id)).toBe(false);
 });
+
+for (const setting of ["steer", "queue"] as const) {
+    test(`Send as message keeps the choice opposite the ${setting} default`, async () => {
+        const followUp = followUpFor(setting, true);
+        const call = spyOn(rpc, "call")
+            .mockRejectedValueOnce(new RpcError("Unknown command /oops", "unknown_command"))
+            .mockResolvedValueOnce({ queued: true });
+        try {
+            expect(await send("/oops", [], { to: { id: "original" }, followUp })).toBe(false);
+            await runToastAction(toasts.find((t) => t.action?.label === "Send as message")!.id);
+            expect(call).toHaveBeenLastCalledWith("session.send", expect.objectContaining({
+                id: "original", text: "/oops", literal: true, mode: setting === "steer" ? "queue" : "steer",
+            }));
+            expect(toasts).toHaveLength(0);
+        } finally {
+            call.mockRestore();
+        }
+    });
+}
 
 test("Send as message stays pending, retains a failed retry, and dismisses after success", async () => {
     let pending = Promise.withResolvers<any>();

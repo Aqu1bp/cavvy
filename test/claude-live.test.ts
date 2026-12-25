@@ -19,7 +19,9 @@ const { PermissionChecker } = await import("../src/permissions/checker");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const { SessionBackground } = await import("../src/agent/background");
 const { WakeQueue } = await import("../src/agent/wakes");
-const { liveTiming, CARRIER_COMMAND, outputTail, claudePathSlug } = await import("../src/backends/claude-live");
+const { liveTiming } = await import("../src/backends/claude-protocol");
+const { CARRIER_COMMAND } = await import("../src/backends/claude-live-prompts");
+const { outputTail, claudePathSlug } = await import("../src/backends/claude-task-output");
 const { stopTiming } = await import("../src/backends/cli");
 const trust = await import("../src/config/trust");
 
@@ -88,7 +90,7 @@ interface Opts {
     settings?: any;
     ask?: (req: PermissionRequest) => PermissionResponse | Promise<PermissionResponse>;
     /** The answer to a plan it presents (none: nobody to ask). */
-    plan?: NonNullable<import("../src/tools/types").ToolUI["approvePlan"]>;
+    plan?: NonNullable<import("../src/tools/types").UiBridge["approvePlan"]>;
     /** No wake handler: the run takes the CLI's report turns itself (as -p does). */
     oneShot?: boolean;
     session?: InstanceType<typeof Session>;
@@ -134,7 +136,7 @@ async function makeAgent(o: Opts = {}) {
         agent.noteModeChange(from, m);
     };
     /** Adopt a wake as the runtime does: a wake turn that takes the CLI's own turn. */
-    const adopt = (w: BackendWake, signal = new AbortController().signal) => agent.run([{ type: "text", text: w.label ?? "reported back" }], { signal, kind: w.prompt ? "prompt" : "wake", adopt: w });
+    const adopt = (w: BackendWake, signal = new AbortController().signal) => agent.run([{ type: "text", text: w.label ?? "reported back" }], { signal, kind: "wake", adopt: w });
     return { agent, events, wakes, session, run, adopt, background, client: client as ClaudeCodeBackend, setMode: (m: typeof mode) => (mode = m), switchMode, queued };
 }
 
@@ -161,7 +163,7 @@ describe("a prompt with Cavvy's catch-up (after a model switch) goes as the user
     test("not synthetic; the catch-up is a block of its own before the user's words, the last block", async () => {
         const session = Session.create(cwd, { persist: false });
         session.push({ role: "user", content: [{ type: "text", text: "earlier, with another model" }], meta: { kind: "prompt" } });
-        session.push({ role: "assistant", content: [{ type: "text", text: "a reply quoting @secrets.txt" }] });
+        session.push({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: "a reply quoting @secrets.txt" }] });
         const { run } = await makeAgent({ session });
         expect(await run("go on")).toBe("done");
         const first = received().find((m) => m.type === "user");
@@ -887,7 +889,7 @@ describe("background work across turns", () => {
             },
         });
         expect(await a.run("start it")).toBe("done");
-        await until(() => asked, 5000, "the sub-agent's ask");
+        await until(() => !!asked, 5000, "the sub-agent's ask");
         expect(asked!.signal!.aborted).toBe(false);
         return { ...a, asked: asked! };
     };
@@ -1395,7 +1397,7 @@ describe("fork, rewind and compaction across a wake", () => {
         expect(await run("map auth")).toBe("done");
         await until(() => wakes.length > 0, 5000, "the wake");
         expect(await adopt(wakes[0]!)).toBe("done");
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal })).toBe(true);
         expect(userTexts()).toContain("/compact");
         expect(starts().length).toBe(1);
         expect(events.some((e) => e.type === "compact_end")).toBe(true);
@@ -1731,7 +1733,7 @@ describe("steering: a message sent while Claude Code works goes to it at once", 
         process.env.FAKE_TOOL_MS = "2500";
         process.env.FAKE_QUEUED_MS = "600";
         const { run, events, agent, queued } = await makeAgent({ settings: { agentCli: { liveSessions } } });
-        const tasks = (agent as any).tasks();
+        const tasks = (agent as any).subagents.tasks();
         let ended = 0;
         const endWaits = tasks.endWaits.bind(tasks);
         tasks.endWaits = () => (ended++, endWaits());

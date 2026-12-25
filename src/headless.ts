@@ -7,11 +7,10 @@ import type { Effort } from "./config/settings";
 import type { PermissionMode } from "./permissions/modes";
 import { formatSkill, skillMentions, withSkills } from "./agent/skills";
 import { cliRunsSkills } from "./backends/native-skills";
-import { slashCommand } from "./commands/custom";
-import { expandMentions } from "./ui/mentions";
-import { expandMcpMentions } from "./mcp/mentions";
+import { slashCommand } from "./agent/custom-commands";
+import { attachMentions } from "./agent/prompt-parts";
 import { redact, redactedJson } from "./util/redact";
-import { sanitizeLine } from "./ui/ansi";
+import { sanitizeLine } from "./util/ansi-text";
 import { isAgentBackend } from "./backends/types";
 import { createRunAgent, endRun, setupRun, startRun, SetupError, type RunSetup } from "./run-setup";
 import { messageOf, TurnTally, type SDKSystemInitMessage } from "./sdk/messages";
@@ -140,13 +139,12 @@ export async function runHeadless(o: HeadlessOptions): Promise<number> {
         const invoked = slash && !native ? skills.find((s) => s.userInvocable && s.name === slash.name) : undefined;
         const body = invoked ? formatSkill(invoked, slash!.args) : undefined;
         const mentioned = invoked || native ? [] : skillMentions(o.prompt, skills);
+        const sent = body ?? withSkills(o.prompt, mentioned);
         const scan = body !== undefined ? slash!.args : o.prompt;
-        const { parts, notices } = await expandMentions(scan, toolState, [o.cwd, ...(settings.permissions?.additionalDirectories ?? [])], checker);
-        parts[0] = { type: "text", text: body ?? withSkills(o.prompt, mentioned) };
         // Nobody to answer a server's form here: those are declined.
-        const res = await expandMcpMentions(scan, mcp, {}, ac.signal);
-        parts.push(...res.parts);
-        for (const n of [...notices, ...res.notices]) stderr(`warning: ${n}`);
+        const { parts, notices } = await attachMentions(scan, { state: toolState, roots: [o.cwd, ...(settings.permissions?.additionalDirectories ?? [])], checker, mcp, signal: ac.signal });
+        parts[0] = { type: "text", text: sent };
+        for (const n of notices) stderr(`warning: ${n}`);
         reason = await agent.run(parts, { signal: ac.signal, display: o.prompt });
     } catch (e) {
         reason = "error";

@@ -5,7 +5,7 @@ import { tagId } from "../gui/src/lib/platform";
 import type { AgentRun, BackgroundTaskInfo } from "../src/server/protocol";
 import { componentCode, elements } from "./gui-component-harness";
 import { liveLine } from "../gui/src/lib/live-line";
-import { plural } from "../gui/src/lib/format";
+import { plural } from "../src/words/format";
 import { agentStep } from "../gui/src/lib/agent-marks";
 
 const text = (tree: any): string => Array.isArray(tree) ? tree.map(text).join("") : tree == null ? "" : String(tree);
@@ -92,8 +92,8 @@ test("a task's end says nothing more in its session's view, and is a desktop not
     expect(tagId("background:s1:bash_1:5")).not.toBe(tagId("background:s1:bash_2:5"));
     expect(Number.isInteger(tagId("x".repeat(500))) && Math.abs(tagId("x".repeat(500))) < 2 ** 31).toBe(true);
     // The app sends these through that route.
-    const appSrc = readFileSync(new URL("../gui/src/state/app.ts", import.meta.url), "utf8");
-    expect(appSrc).toContain('if (ev.kind === "background") return backgroundEnded(ev);');
+    const appSrc = readFileSync(new URL("../gui/src/state/notifications.ts", import.meta.url), "utf8");
+    expect(readFileSync(new URL("../gui/src/state/events.ts", import.meta.url), "utf8")).toContain('if (ev.kind === "background") return backgroundEnded(ev);');
     expect(appSrc).toContain("desktopEnded(ev.sessionId, ev.title, ev.body, tag, reveal);");
 });
 
@@ -304,6 +304,6 @@ test("task endings close together go as one desktop notification, since the desk
     expect(combineEnded(["Background command finished: npm test (3s)"])).toBe("Background command finished: npm test (3s)");
     expect(combineEnded(["A", "B"])).toBe("2 background tasks ended:\nA\nB");
     expect(combineEnded(["A", "B", "C", "D", "E"])).toBe("5 background tasks ended:\nA\nB\nC\nand 2 more");
-    const appSrc = readFileSync(new URL("../gui/src/state/app.ts", import.meta.url), "utf8");
+    const appSrc = readFileSync(new URL("../gui/src/state/notifications.ts", import.meta.url), "utf8");
     expect(appSrc).toContain("void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}`, ...(isPhone ? { id: sessionId } : {}) });");
 });

@@ -7,19 +7,19 @@
 // installed program, whose environment (childEnv) has Cavvy's provider keys
 // removed, so it signs in its own way.
 
-import { NOTE_SERVER_TOOL } from "../../tools/suggestion-note-tools";
 import { randomUUID } from "crypto";
 import { realpathSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { isAbsolute, join } from "path";
-import { asWords } from "../../commands/custom";
-import type { PermissionMode } from "../../permissions/modes";
+import { NOTE_SERVER_TOOL } from "../../tools/suggestion-note-tools";
+import { asWords } from "../../agent/custom-commands";
+import { STRICTNESS, type PermissionMode } from "../../permissions/modes";
 import type { ProviderDef } from "../../providers/registry";
-import { type AssistantMessage, type ChatRequest, type ModelInfo } from "../../providers/types";
+import type { AssistantMessage, ChatRequest, ModelInfo } from "../../providers/types";
 import { TurnRecord } from "../claude-live";
 import { JsonLinesProcess, cliMessage, extraArgs, findCli, requireCli, stderrByName } from "../cli";
 import { cliEnv } from "../../providers/agent-env";
-import { STRICTNESS, modeSwitched } from "../codex";
+import { modeSwitched } from "../codex-policy";
 import { agentCli, type AgentCliDef } from "../defs";
 import type { AgentCliStatus } from "../index";
 import type { ToolResult } from "../../tools/types";

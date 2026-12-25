@@ -19,7 +19,7 @@ import { readFile, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { ensureDir, cavvyHome } from "../config/paths";
 import { gitArgv, gitEnv } from "../util/git";
-import { RpcError } from "./rpc-error";
+import { RpcError } from "../util/rpc-error";
 import { SCRIPT_ICONS, SCRIPT_LIMITS, type ProjectScript, type ProjectScripts, type ScriptIcon } from "./protocol";
 
 export const scriptsFile = () => join(cavvyHome(), "scripts.json");

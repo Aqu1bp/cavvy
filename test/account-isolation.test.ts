@@ -255,7 +255,7 @@ if (!scenario) {
                 expect((await call("accounts.list", { provider })).find((a) => a.id === "work")?.name).toBe("Renamed");
                 // No caller can retain a shared env object and contaminate a later Default.
                 const mutable = accountEnv(provider, "work"); mutable.CLAUDE_CONFIG_DIR = "bad";
-                expect(accountEnv(provider)).toEqual(Object.fromEntries(selectors.filter((key) => defaultEnv[key] !== null).map((key) => [key, defaultEnv[key]])));
+                expect(accountEnv(provider)).toEqual(Object.fromEntries(selectors.filter((key) => defaultEnv[key] !== null).map((key) => [key, defaultEnv[key]!])));
             }
             const protocol = readFileSync(process.env.FAKE_LOG!, "utf8");
             expect(protocol).toContain('"method":"account/rateLimits/read"');

@@ -5,13 +5,15 @@ import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untr
 import type { DiffLine, GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
 import { BLURB, fileTag, kindOf } from "../../../../gui/src/components/ReviewPane";
 import { expand, gaps, shapeOf } from "../../../../gui/src/lib/diff-expand";
-import { ago, plural } from "../../../../gui/src/lib/format";
-import { buildComment, linesLabel } from "../../../../gui/src/lib/review-comments";
+import { ago, plural } from "@words/format";
+import { buildComment, linesLabel } from "@words/review-comments";
 import { viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
 import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
 import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
-import { app, handleFor, homeOn, rpc, rpcFor, toast, type SessionHandle } from "../../../../gui/src/state/app";
+import { app, homeOn, rpc, rpcFor, type SessionHandle } from "../../../../gui/src/state/app";
+import { handleFor } from "../../../../gui/src/state/handles";
+import { toast } from "../../../../gui/src/state/toasts";
 import { changedOutside, commitUnavailable, fetchGitChanges, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../../../../gui/src/state/changes";
 import { inView } from "../../../../gui/src/state/github";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";

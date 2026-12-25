@@ -3,9 +3,9 @@
 
 import type { PlanLimits, ProviderInfo } from "@shared/protocol";
 import { planLimitKey } from "../../../src/server/protocol";
-import { meterOf, planTitle, planTone, resetLabel, resetsBrief, scopeName, windowLine, windowTone, windowWords, type MeterWindow, type PlanTone } from "./limits";
+import { meterOf, planTitle, planTone, resetLabel, resetsBrief, scopeName, windowLine, windowTone, windowWords, type MeterWindow, type PlanTone } from "@words/limits";
 
-export { planTone, windowTone, type PlanTone } from "./limits";
+export { planTone, windowTone, type PlanTone } from "@words/limits";
 
 /** One of a plan's windows (5-hour, weekly), for the usage card. */
 export interface RailWindow {

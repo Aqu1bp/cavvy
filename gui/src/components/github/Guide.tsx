@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
 import { Check, Route, ScanEye, Sparkles } from "lucide-solid";
 import type { GhGuideStep, GhPull } from "@shared/protocol";
 import { modelName } from "../../lib/model-name";
-import { plural } from "../../lib/format";
+import { plural } from "@words/format";
 import { failureOf, guideEntry, markStep, stepsRead, writeGuide, type Place } from "../../state/github";
 import { Spinner } from "../ui/bits";
 import { FileCard, LayoutPick, MoreFiles, useFiles } from "./Files";

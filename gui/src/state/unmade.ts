@@ -3,8 +3,10 @@
 // that Home (told of it somewhere else, they've been back there first).
 
 import { createEffect, createRoot, untrack } from "solid-js";
-import { basename } from "../lib/format";
-import { app, dismissToast, homeDirect, homeKey, homeMaking, homeOn, setHomeDirect, toast, toasts } from "./app";
+import { basename } from "@words/format";
+import { app, homeOn } from "./app";
+import { dismissToast, toast, toasts } from "./toasts";
+import { homeDirect, homeKey, homeMaking, setHomeDirect } from "./home";
 
 /** The cards up, by id, each with its Home (homeKey). */
 const cards = new Map<number, string>();

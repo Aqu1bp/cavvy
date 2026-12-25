@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { retryWords } from "../src/agent/retry-words";
-import { claudeRetryReason } from "../src/backends/claude-code";
-import { codexAttempt, codexRetryReason, codexWarning } from "../src/backends/codex";
+import { claudeRetryReason } from "../src/backends/claude-protocol";
+import { codexAttempt, codexRetryReason, codexWarning } from "../src/backends/codex-items";
 
 const LOST = "Connection problem";
 

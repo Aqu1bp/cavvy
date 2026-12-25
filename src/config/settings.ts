@@ -690,3 +690,10 @@ export function removePermissionRule(scope: SettingsScope, cwd: string, rule: st
     });
     return removed;
 }
+
+const DEFAULT_AFTER_SECONDS = 30;
+/** How long a turn takes before its end notifies. */
+export function notifyAfterMs(s: Settings): number {
+    const n = s.notifyAfterSeconds;
+    return (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : DEFAULT_AFTER_SECONDS) * 1000;
+}

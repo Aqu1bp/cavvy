@@ -3,11 +3,15 @@
 
 import { planLimitKey, type AccountInfo } from "@shared/protocol";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
-import { offeredAccounts, sendsAccountPick } from "../../../../gui/src/lib/account-pick";
+import { cliOf, offeredAccounts, sendsAccountPick, sessionAccount } from "../../../../gui/src/lib/account-pick";
 import { now } from "../../../../gui/src/lib/clock";
-import { limitBadge, limitFor, limitName, meterOf, nearLimit, resolvedOn } from "../../../../gui/src/lib/limits";
+import { limitBadge, limitFor, limitName, meterOf, nearLimit, resolvedOn } from "@words/limits";
 import { setAccount } from "../../../../gui/src/state/actions";
-import { app, handleFor, homeSettings, limitsFor, modelsFor, providersFor, refreshModelsFor, reportError, servedFor, toast } from "../../../../gui/src/state/app";
+import { app } from "../../../../gui/src/state/app";
+import { handleFor } from "../../../../gui/src/state/handles";
+import { homeSettings, limitsFor, modelsFor, providersFor, servedFor } from "../../../../gui/src/state/machines";
+import { refreshModelsFor } from "../../../../gui/src/state/events";
+import { reportError, toast } from "../../../../gui/src/state/toasts";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { comparePicks, setComparePicks } from "../../../../gui/src/state/ui";
 import { act } from "../act";
@@ -17,9 +21,9 @@ import { modelView } from "./session";
 const MAX_COMPARE = 4;
 
 const accountsOf = (session: string | undefined, provider: string) => {
-    const cli = providersFor(session).find((p) => p.id === provider)?.agentCli;
+    const cli = providersFor(session).find((p) => p.id === cliOf(provider))?.agentCli;
     if (!cli) return undefined;
-    const selected = session ? (handleFor(session)?.view.state.accounts?.[provider] ?? "default") : (cli.defaultAccount ?? "default");
+    const selected = session ? (sessionAccount(handleFor(session)?.view.state.accounts, provider) ?? "default") : (cli.defaultAccount ?? "default");
     const all: (Partial<AccountInfo> & { id: string; name: string })[] = cli.accounts ?? [{ id: "default", name: "Default" }];
     return { selected, all, offered: offeredAccounts(all, selected), missing: !all.some((a) => a.id === selected), several: cli.multiAccount !== false };
 };
@@ -42,7 +46,7 @@ view<{ id?: string }>("models", (p) => {
                 return {
                     provider: g.provider, name: g.providerName, error: g.status === "error" ? (g.error ?? "Its models couldn't be listed.") : undefined,
                     accounts: acc && acc.several && (acc.offered.length > 1 || acc.missing) ? acc.offered.map((a) => {
-                        const near = nearLimit(meterOf(limits[planLimitKey(g.provider, a.id)], now()));
+                        const near = nearLimit(meterOf(limits[planLimitKey(cliOf(g.provider), a.id)], now()));
                         return { id: a.id, name: a.name, email: a.email, on: a.id === acc.selected || undefined, limit: near && { text: limitBadge(near, true), reached: near.reached || undefined, resets: near.resets } };
                     }) : undefined,
                     missing: acc?.missing || undefined,
@@ -66,7 +70,7 @@ view<{ id?: string }>("models", (p) => {
 act({
     "models.account"(p) {
         const acc = accountsOf(p.id, p.provider);
-        const needed = Boolean(p.id && handleFor(p.id)?.view.state.accountNeeded === p.provider);
+        const needed = Boolean(p.id && handleFor(p.id)?.view.state.accountNeeded === cliOf(p.provider));
         if (acc && sendsAccountPick(p.account, acc.selected, { missing: acc.missing, needed })) return setAccount(p.provider, p.account, p.id);
     },
     "models.several"(p) {

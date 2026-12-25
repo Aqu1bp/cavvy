@@ -1,10 +1,13 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
-import { promptPreview } from "../lib/review-comments";
+import { promptPreview } from "@words/review-comments";
 import { AlertTriangle } from "lucide-solid";
 import type { RewindPlanInfo, RewindTargetInfo } from "@shared/protocol";
-import { app, connFor, handleFor, reportError, rpc, toast } from "../state/app";
+import { app, rpc } from "../state/app";
+import { connFor } from "../state/machines";
+import { handleFor } from "../state/handles";
+import { reportError, toast } from "../state/toasts";
 import { rewindOpen, rewindTarget, setRewindOpen } from "../state/ui";
-import { plural } from "../lib/format";
+import { plural } from "@words/format";
 import { rewindTimes } from "../lib/rewind-times";
 import { refreshGitChanges } from "../state/changes";
 import { undoRestore } from "../state/rewind-undo";

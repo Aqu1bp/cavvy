@@ -9,7 +9,7 @@ const iso = isolate();
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { startServer } = await import("../src/server/server");
 const { writeThread } = await import("../scripts/perf-thread");
-const { findMatches } = await import("../gui/src/lib/find-text");
+const { findMatches } = await import("../src/words/find-text");
 
 let srv: Awaited<ReturnType<typeof startServer>>;
 let mock: ReturnType<typeof startMockLlm>;

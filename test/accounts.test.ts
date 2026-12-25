@@ -20,6 +20,12 @@ test("metadata remains compatible, private, and independent of CLI credentials",
     expect(account("codex", a.id).name).toBe("Work");
     setDefaultAccount("codex", a.id);
     expect(defaultAccount("codex")).toBe(a.id);
+    // Picked under a named instance: it's its CLI's all the same.
+    setDefaultAccount("codex@router", "default");
+    expect([defaultAccount("codex"), defaultAccount("codex@router")]).toEqual(["default", "default"]);
+    renameAccount("codex@router", a.id, "Job");
+    expect(account("codex", a.id).name).toBe("Job");
+    setDefaultAccount("codex", a.id);
     expect(() => removeAccount("codex", a.id, "wrong")).toThrow(/Confirm/);
     expect(existsSync(a.folder)).toBe(true);
     removeAccount("codex", a.id, a.folder);

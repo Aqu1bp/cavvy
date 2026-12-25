@@ -12,7 +12,8 @@ import { RpcError } from "../lib/rpc";
 import { thumbnail } from "../lib/thumbnail";
 import { fromBase64, previewOf, type ImageAttachment } from "../lib/attachments";
 import { UrlLeases } from "../lib/object-urls";
-import { handleFor, overLink, rpc } from "./app";
+import { handleFor } from "./handles";
+import { overLink, rpc } from "./app";
 import { sessionReadReady } from "./changes";
 
 /** The session can be asked: connected, and reopened after a reconnect (asking before that is refused with not_open). */

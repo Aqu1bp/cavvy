@@ -3,7 +3,11 @@ import { render } from "solid-js/web";
 import type { ServerEvent, SessionSearchHit, SessionSearchResult, SessionSummary } from "@shared/protocol";
 import { CommandPalette } from "../src/components/CommandPalette";
 import { RpcError, type ConnectionState } from "../src/lib/rpc";
-import { app, refreshSessions, rpc, setApp, start, toasts, wasDeleted } from "../src/state/app";
+import { app, rpc, setApp } from "../src/state/app";
+import { refreshSessions } from "../src/state/sessions";
+import { start } from "../src/state/events";
+import { toasts } from "../src/state/toasts";
+import { wasDeleted } from "../src/state/handles";
 import { jumpTarget, setJumpTarget, setPaletteOpen } from "../src/state/ui";
 import "../src/styles/overlays.css";
 

@@ -7,7 +7,7 @@ setDefaultTimeout(120_000);
 const iso = isolate();
 const fixture = publishFixtures(iso.home);
 const { git, repo, calls } = fixture;
-const { gitPublishInfo, gitPublish, gitPrState, githubRepo } = await import("../src/server/git-publish");
+const { gitPublishInfo, gitPublish, gitPrState, githubRepo } = await import("../src/git/publish");
 afterAll(() => { fixture.cleanup(); iso.cleanup(); });
 
 test("push creates upstream, updates only the selected branch, and reports ahead/behind", async () => {
@@ -475,7 +475,7 @@ test("a remote that's a relative folder path is read from the work tree, as git 
 });
 
 test("a push to the confirmed URL moves the tracking refs the remote's fetch refspecs name, as git would (#107)", async () => {
-    const { trackingRefs } = await import("../src/server/git-publish");
+    const { trackingRefs } = await import("../src/git/publish");
     const ref = "refs/heads/feature";
     expect(trackingRefs(["+refs/heads/*:refs/remotes/origin/*"], ref)).toEqual(["refs/remotes/origin/feature"]);
     // A single-branch clone's, a negative one, several, and one for another branch.

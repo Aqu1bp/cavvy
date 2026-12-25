@@ -11,8 +11,8 @@ import { isolate } from "./helpers/isolate";
 const iso = isolate();
 const { Engine } = await import("../src/server/engine");
 const { gitArgv, gitEnv } = await import("../src/util/git");
-const { committerTime, sameFolder } = await import("../src/server/session-worktrees");
-const { gitChanges, samePath } = await import("../src/server/git-changes");
+const { committerTime, sameFolder } = await import("../src/git/session-worktrees");
+const { gitChanges, samePath } = await import("../src/git/changes");
 import type { AgentRun, GitChangesInfo, SessionSnapshot, SessionWorktreeInfo } from "../src/server/protocol";
 afterAll(() => iso.cleanup());
 

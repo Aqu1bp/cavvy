@@ -1,11 +1,12 @@
 // A toast: a small ink pill for a confirmation or an Undo, at the window's top centre
 // (ErrorCards.tsx puts the region there), and gone on its own. Words only, as the design has it. At most
-// two show (state/app.ts queues the rest); pointing at one, or focusing it, holds
+// two show (state/toasts.ts queues the rest); pointing at one, or focusing it, holds
 // its timer, so an Undo can't slip away under the cursor. Errors are cards instead.
 
 import { For, onCleanup, Show } from "solid-js";
 import { X } from "lucide-solid";
-import { dismissToast, pauseToast, runToastChoice, type Toast } from "../state/app";
+import { dismissToast, pauseToast, runToastChoice } from "../state/toasts";
+import type { Toast } from "../lib/toasts";
 
 export function ToastItem(p: { toast: Toast }) {
     const t = () => p.toast;

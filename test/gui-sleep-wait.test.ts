@@ -1,7 +1,7 @@
 // A command that only waits shows as a wait against its length ("Waiting 1m 40s of 4m 40s"); anything else runs as usual.
 
 import { describe, expect, test } from "bun:test";
-import { sleepSeconds } from "../gui/src/lib/format";
+import { sleepSeconds } from "../src/words/format";
 
 describe("sleepSeconds", () => {
     test("a plain wait, with or without a unit or a closing echo", () => {

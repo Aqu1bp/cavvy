@@ -7,14 +7,15 @@ import { isolate, tempDir } from "./helpers/isolate";
 import type { Message } from "../src/providers/types";
 
 const iso = isolate();
-const { Session, checkpointFile, checkpointing } = await import("../src/agent/session");
+const { Session } = await import("../src/agent/session");
+const { checkpointFile, checkpointing, readCheckpoint } = await import("../src/agent/session-checkpoint");
 const { leftAsLogged, promptPlace } = await import("../src/server/history");
 const { writeThread } = await import("../scripts/perf-thread");
 const { digestOf, digestToolState, lastCheckpointOf, lastPlanCall, latestCheckpointOf, toolStateOf } = await import("../src/agent/history-digest");
 afterAll(() => iso.cleanup());
 
 /** In memory only, or how it's held: not what it is. */
-const RUNTIME = new Set(["file", "persist", "strictWrites", "holding", "released", "started", "pending", "torn", "failing", "loadedLines", "writtenAt", "switchRuns", "subagentRuns", "runsFor", "hookContext", "hookWatchPaths", "hooksStarting", "onSaving", "takenReports", "usageRecords", "loadedMessages", "digest", "digestible", "pushedUnread", "readTo"]);
+const RUNTIME = new Set(["file", "persist", "strictWrites", "holding", "released", "started", "pending", "torn", "failing", "loadedLines", "writtenAt", "switchRuns", "subagentRuns", "runsFor", "hookContext", "hookWatchPaths", "starting", "onSaving", "takenReports", "usageRecords", "loadedMessages", "digest", "digestible", "pushedUnread", "readTo"]);
 /** Every field of it, as data. */
 function fields(s: InstanceType<typeof Session>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
@@ -322,7 +323,7 @@ test("a long session in a language of many bytes per character is opened from a 
             s.push(prompt(`${i} ${text}`));
             s.push(reply(`${i} ${text}`));
         }
-        const file = s.file;
+        const file = (s as any).file;
         s.release();
         Session.load(file).release();
         const opened = Session.peek(file);
@@ -354,6 +355,38 @@ test("a session opened from a digest to read reads its messages as the file was,
         running.release();
         expect(p.messages).toHaveLength(count);
         expect(p.takeLoadedLines()?.length).toBeGreaterThan(count);
+    } finally {
+        Object.assign(checkpointing, was);
+    }
+});
+
+test("a checkpoint damaged anywhere isn't used: the session is read from its file, whole", () => {
+    const was = { ...checkpointing };
+    Object.assign(checkpointing, { after: 1, most: Infinity });
+    try {
+        const s = Session.create(tempDir("cavvy-checkpoint-damaged-"));
+        for (let n = 0; n < 3; n++) work(s, n);
+        s.release();
+        const file = s.path;
+        Session.load(file).release();
+        const cpFile = checkpointFile(file);
+        const good = readFileSync(cpFile, "utf8");
+        const { whole } = bothWays(file);
+        const unused = (text: string, what: string) => {
+            writeFileSync(cpFile, text);
+            expect(readCheckpoint(file), what).toBeUndefined();
+            expect(fields(Session.peek(file)), what).toEqual(whole);
+        };
+        // One character, anywhere; still JSON, with another value in it; cut short; and as earlier versions wrote it.
+        for (let n = 0; n < 100; n++) {
+            const at = Math.floor((n * good.length) / 100);
+            unused(good.slice(0, at) + (good[at] === "1" ? "2" : "1") + good.slice(at + 1), `at ${at}`);
+        }
+        const body = good.slice(good.indexOf("\n") + 1);
+        unused(good.replace('"costUnknown":false', '"costUnknown":true'), "another value");
+        for (const text of ["", "\n", good.slice(0, -1), good.slice(0, good.length / 2), body, JSON.stringify({ v: 5, ...JSON.parse(body) })]) unused(text, text.slice(0, 20));
+        writeFileSync(cpFile, good);
+        expect(readCheckpoint(file)).toBeDefined();
     } finally {
         Object.assign(checkpointing, was);
     }

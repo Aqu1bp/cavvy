@@ -5,7 +5,9 @@ import { dirname, join } from "path";
 import { isolate, tempDir, FAKE } from "./helpers/isolate";
 
 const iso = isolate();
-const { Session, listSessions, findSession, savingRetry, takeOver } = await import("../src/agent/session");
+const { Session, savingRetry } = await import("../src/agent/session");
+const { listSessions, findSession } = await import("../src/agent/session-list");
+const { takeOver } = await import("../src/agent/session-lock");
 const { UiLog } = await import("../src/server/history");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
 const { projectStateDir } = await import("../src/config/paths");
@@ -127,6 +129,48 @@ describe("Session persistence", () => {
         return { room: () => spy.mockRestore() };
     }
     const said = (path: string) => Session.load(path, { persist: false }).messages.map((m) => (m.content[0] as { text: string }).text);
+
+    test("a new session whose first message a full disk kept from being saved is saved once there's room, whole", async () => {
+        const was = savingRetry.ms;
+        savingRetry.ms = 50;
+        onTestFinished(() => void (savingRetry.ms = was));
+        const s = Session.create(project());
+        const told: (string | undefined)[] = [];
+        s.onSaving = (e) => told.push(e?.message);
+        s.setTitle("Kept back");
+        const disk = fullDisk();
+        try {
+            s.push(user("the first"));
+            // Nothing half made is left for the next try to go on from.
+            expect(fs.existsSync(s.path)).toBe(false);
+        } finally {
+            disk.room();
+        }
+        for (let i = 0; i < 80 && told.length < 2; i++) await Bun.sleep(25);
+        expect(told).toEqual(["ENOSPC: no space left on device", undefined]);
+        expect(s.unsaved).toBe(false);
+        expect(said(s.path)).toEqual(["the first"]);
+        const back = Session.load(s.path, { persist: false });
+        expect([back.meta.id, back.title]).toEqual([s.meta.id, "Kept back"]);
+        s.release();
+    });
+
+    test("a session is saved where the file's permissions can't be set (some drives have none)", () => {
+        const refused = spyOn(fs, "chmodSync").mockImplementation(() => {
+            throw Object.assign(new Error("EPERM: operation not permitted, chmod"), { code: "EPERM" });
+        });
+        const s = Session.create(project());
+        const told: (string | undefined)[] = [];
+        s.onSaving = (e) => told.push(e?.message);
+        try {
+            s.push(user("the first"));
+            s.push(assistant("the second"));
+        } finally {
+            refused.mockRestore();
+        }
+        s.release();
+        expect([said(s.path), told, s.unsaved]).toEqual([["the first", "the second"], [], false]);
+    });
 
     test("what a full disk kept from being saved is saved once there's room, with nothing more written", async () => {
         const was = savingRetry.ms;

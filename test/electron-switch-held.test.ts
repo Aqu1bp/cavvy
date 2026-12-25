@@ -64,7 +64,7 @@ test("a page that wasn't loaded for a switch asks for nothing, and the picture g
     // The page says so through the same call as on any load, and after a second whatever it has: the picture's own
     // limit is that second.
     expect(read("gui/src/lib/platform.ts")).toContain("electron.windowReady()");
-    expect(read("gui/src/state/app.ts")).toContain("const SHOW_WINDOW_MS = 1000;");
+    expect(read("gui/src/state/events.ts")).toContain("const SHOW_WINDOW_MS = 1000;");
     expect(preload).toContain("const HELD_MS = 1000;");
     // The page under the picture isn't drawn, but is there: the message box takes the keyboard as on any load
     // (hidden, it couldn't, and nothing gives it the keyboard later).

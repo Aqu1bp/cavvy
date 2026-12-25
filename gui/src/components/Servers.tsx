@@ -10,7 +10,9 @@ import { homeRpc, machineIssue, setMachineIssue, switchMachine, trustMachine, us
 import { machine, os } from "../lib/platform";
 import { checkLines } from "../lib/server-check";
 import { updateServer } from "../lib/server-update";
-import { app, homeOn, reportError, rpc, setApp, toast, warmLink } from "../state/app";
+import { app, homeOn, rpc, setApp } from "../state/app";
+import { reportError, toast } from "../state/toasts";
+import { warmLink } from "../state/machines";
 import { goHomeOn, goingTo } from "../state/go-home";
 import { HERE, refreshServerList, serverList, serverTouched, setServerSync } from "../state/servers";
 import { Dialog } from "./ui/Dialog";

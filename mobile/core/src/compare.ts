@@ -3,12 +3,17 @@
 
 import type { Rpc } from "../../../gui/src/lib/rpc";
 import { blockedBy, toWire } from "../../../gui/src/lib/attachments";
-import { basename } from "../../../gui/src/lib/format";
+import { basename } from "@words/format";
 import { branchName } from "../../../gui/src/lib/home-project";
 import { modelName, runModelName } from "../../../gui/src/lib/model-name";
 import { createRunSheet } from "../../../gui/src/lib/run-sheet";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
-import { activate, app, clearHomeChoice, homeOn, homeShownMode, homeSettings, homeStartsFrom, linkedMachine, modelsFor, refreshSessions, rpcFor, startPicked, toast } from "../../../gui/src/state/app";
+import { activate } from "../../../gui/src/state/navigation";
+import { app, homeOn, linkedMachine, rpcFor } from "../../../gui/src/state/app";
+import { clearHomeChoice, homeShownMode, homeStartsFrom, startPicked } from "../../../gui/src/state/home";
+import { homeSettings, modelsFor } from "../../../gui/src/state/machines";
+import { refreshSessions } from "../../../gui/src/state/sessions";
+import { toast } from "../../../gui/src/state/toasts";
 import { comparePicks, setComparePicks } from "../../../gui/src/state/ui";
 import { act } from "./act";
 import { boxFor, misplaced, typed } from "./composer";

@@ -9,10 +9,11 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "fs";
 import { basename, dirname, join } from "path";
 import { cavvyHome, paths } from "../config/paths";
-import { findSessionAnywhere, holdSession, releaseSession, sessionFolder, sessionLabel, SessionInUseError } from "../agent/session";
+import { findSessionAnywhere, sessionFolder, sessionLabel } from "../agent/session-list";
+import { holdSession, releaseSession, SessionInUseError } from "../agent/session-lock";
 import { forgetFileHistory } from "../agent/checkpoints";
 import { isInside } from "../util/files";
-import { RpcError } from "./rpc-error";
+import { RpcError } from "../util/rpc-error";
 import { attachmentsDir } from "./attachments";
 
 export const TRASH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -56,7 +57,7 @@ export function pieces(dir: string, id: string): { live: string; trashed: string
         // Its turn store (turn-store.ts): the index first, so a store put back without it isn't read.
         { live: join(dir, "turns", `${id}.json`), trashed: "turns.json" },
         { live: join(dir, "turns", `${id}.jsonl`), trashed: "turns.jsonl" },
-        // What reading its transcript came to, up to a point (agent/session.ts checkpointFile).
+        // What reading its transcript came to, up to a point (agent/session-checkpoint.ts).
         { live: join(dir, "state", `${id}.json`), trashed: "state.json" },
         { live: join(dir, "file-history", id), trashed: "file-history" },
         { live: join(dir, "tool-images", id), trashed: "tool-images" },

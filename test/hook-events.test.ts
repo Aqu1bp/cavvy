@@ -270,8 +270,8 @@ describe("UserPromptSubmit on messages that steer a running turn", () => {
         const seen = lines(out).map((l) => l.prompt as string);
         expect(seen.at(-1)).toBe("then this:\nRefactor the auth module so tokens refresh early.\n");
         // It rode along with the tool results; the reviewer reads it as the user's request.
-        expect(agent.requestContext().requests.at(-1)).toContain("then this:");
-        expect(agent.requestContext().requests.at(-1)).toContain("Refactor the auth module so tokens refresh early.");
+        expect(agent.calls.requestContext().requests.at(-1)).toContain("then this:");
+        expect(agent.calls.requestContext().requests.at(-1)).toContain("Refactor the auth module so tokens refresh early.");
     });
 });
 
@@ -282,9 +282,9 @@ describe("PreCompact", () => {
         const settings = { autoCompact: false, hooks: { PreCompact: [record(out)] } };
         const { agent, session } = agentFor(proj, settings, () => text("1. Summary of it all"));
         await run(agent, "hello");
-        expect(await agent.compact({ auto: false, signal: new AbortController().signal, instructions: "keep the API notes" })).toBe(true);
+        expect(await agent.context.compact({ auto: false, signal: new AbortController().signal, instructions: "keep the API notes" })).toBe(true);
         await run(agent, "more");
-        expect(await agent.compact({ auto: true, signal: new AbortController().signal })).toBe(true);
+        expect(await agent.context.compact({ auto: true, signal: new AbortController().signal })).toBe(true);
         expect(lines(out)).toEqual([
             { hook_event_name: "PreCompact", cwd: proj, session_id: session.meta.id, permission_mode: "bypassPermissions", trigger: "manual", custom_instructions: "keep the API notes" },
             { hook_event_name: "PreCompact", cwd: proj, session_id: session.meta.id, permission_mode: "bypassPermissions", trigger: "auto", custom_instructions: null },
@@ -374,7 +374,7 @@ describe("SessionStart and SessionEnd", () => {
         const starting = app.session.hooksStarting;
         expect(starting).toBeDefined();
         await starting;
-        expect(app.session.hookContext.join("\n")).toContain("codename OSPREY");
+        expect((app.session as any).hookContext.join("\n")).toContain("codename OSPREY");
     });
 
     describe("in -p mode", () => {

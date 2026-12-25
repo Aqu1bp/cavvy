@@ -348,7 +348,7 @@ describe("a side chat", () => {
 
 describe("what it's given", () => {
     const user = (text: string): Message => ({ role: "user", content: [{ type: "text", text }] });
-    const assistant = (calls: number): Message => ({ role: "assistant", content: [{ type: "text", text: "ok" }, ...Array.from({ length: calls }, (_, i) => ({ type: "tool_call" as const, id: `c${i}`, name: "Read", input: {} }))] });
+    const assistant = (calls: number): Message => ({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: "ok" }, ...Array.from({ length: calls }, (_, i) => ({ type: "tool_call" as const, id: `c${i}`, name: "Read", input: {} }))] });
     test("all of a finished conversation; a reply whose tools still run is left out", () => {
         expect(sideChatCut([user("a"), assistant(0)])).toBe(2);
         expect(sideChatCut([user("a"), assistant(1)])).toBe(1);

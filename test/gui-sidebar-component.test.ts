@@ -6,7 +6,7 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as order from "../gui/src/lib/session-order";
-import * as format from "../gui/src/lib/format";
+import * as format from "../src/words/format";
 import { rowMenuKey } from "../gui/src/lib/menu";
 import { awayOf, sessionStatus } from "../gui/src/lib/session-status";
 import * as rail from "../gui/src/lib/rail";

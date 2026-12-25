@@ -5,7 +5,7 @@
 
 import type { LspDiagnostic } from "./client";
 import { redact } from "../util/redact";
-import { sanitizeLine, stripAnsi } from "../ui/ansi";
+import { sanitizeLine, stripAnsi } from "../util/ansi-text";
 
 export type Severity = "error" | "warning";
 

@@ -9,8 +9,8 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 
-const { cardOf } = await import("../gui/src/lib/cards");
-const lib = await import("../gui/src/lib/plan-chat");
+const { cardOf } = await import("../src/words/cards");
+const lib = await import("../src/words/plan-chat");
 const { linkOwner, planBody, planCalls, planState, planTitle, stepsKey, stepsLine, stepsStale } = lib;
 
 type Status = "pending" | "in_progress" | "completed";

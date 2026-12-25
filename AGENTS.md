@@ -7,7 +7,7 @@ Several agents work on this repository at the same time. These rules keep you ou
 - Before writing code, write down what the user will see in each case, failures included, then build to match it, even when an existing mechanism would be quicker. For example, if a steer message never reaches the model, the chat must not say "Steered in".
 - Don't guess what you can look up. To know whether a CLI read a message, check its session file rather than inferring it.
 - A claim that affects a decision (a cost, a risk, "this is faster", "this is safe") is backed by code you read or a measurement you ran, and says which. If you couldn't check it, say it's unchecked and don't base a recommendation on it. A sub-agent's or a reviewer's finding is a claim too: open the file and line it cites, or rerun its command, before you act on it.
-- Put logic both apps need in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`, `src/backends`, `src/browser`, `src/simulator`) so the terminal and the GUI both get it. The front ends only show it.
+- Put logic both apps need in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`, `src/backends`, `src/browser`, `src/simulator`, `src/git`, `src/github`) so the terminal and the GUI both get it. The front ends only show it.
 
 ## UI copy
 
@@ -44,7 +44,7 @@ Unit tests and reviews aren't enough to call a user-facing change done. Build th
 
 The whole suite takes about 20 minutes on a Mac, and agents running it at once time each other out. CI splits it across eight machines and takes about six.
 
-- Locally, run only the test files for what you changed (`bun run test ./test/foo.test.ts`: the `./` makes it a path, not a name filter) and the typechecks: `bun run typecheck`, plus `bun run gui:typecheck` for `gui/` and `bun run desktop:typecheck` for `desktop-electron/`.
+- Locally, run only the test files for what you changed (`bun run test ./test/foo.test.ts`: the `./` makes it a path, not a name filter) and the typechecks: `bun run typecheck`, plus `bun run gui:typecheck` for `gui/`, `bun run desktop:typecheck` for `desktop-electron/` and `bun run test:typecheck` for `test/`.
 - CI and the app run the Bun named by `BUN_VERSION` in `.github/workflows/ci.yml`. Check `bun --version` first: on an older Bun some tests fail that pass in CI (`test/perf-work.test.ts` does on 1.3), which isn't a regression. A built app's server is that Bun: `BUN_BE_BUN=1 <path to Cavvy.app>/Contents/MacOS/cavvy --no-env-file test ./test/foo.test.ts`.
 - Push and wait for CI. If it fails, read the failing job's log (`gh run view <run-id> --log-failed`, or your GitHub tools), fix the cause, and push again.
 - A test that fails and then passes when its job is rerun once is flaky. If you can't rerun, reproduce it locally, under load for anything timed, and check it fails the same way on the base branch. Open an issue with the log excerpt, trimmed as [It's public](#its-public) says, and fix what makes it flaky; don't add retries. A test that waits for something that lands after a call returns, instead of checking at once, isn't a retry.

@@ -165,7 +165,7 @@ test("a long plan revised in its middle is read while it waits, though its start
             h.rt.setMode("plan");
             await h.rt.send("plan it");
             await until(() => h.rt.status === "waiting");
-            const index = h.turns().at(-1).pos.index;
+            const index = h.turns().at(-1)!.pos!.index;
             const { askedPlan } = await import("../src/agent/asked");
             h.rt.session.messages.splice(index + 1, 0, askedPlan({ provider: "claude-code", name: "Claude Code" }, plan("east"), { approved: false, feedback: "the other way" }));
             const { text } = await readSession(a.toolState.peers, { id: h.rt.id });
@@ -190,7 +190,7 @@ test("Codex: a plan it has written is read before its card is up, and once with 
             await a.ready;
             h.rt.setMode("plan");
             await h.rt.send("plan it");
-            await until(() => h.turns().at(-1)?.blocks.some((b: any) => b.name === "ExitPlanMode" && b.status === "running"));
+            await until(() => h.turns().at(-1)?.blocks.some((b: any) => b.name === "ExitPlanMode" && b.status === "running") ?? false);
             expect(h.rt.status).not.toBe("waiting");
             const read = async () => (await readSession(a.toolState.peers, { id: h.rt.id })).text;
             expect(await read()).toContain("1. Write hello.txt\n\n[used ExitPlanMode]");
@@ -241,7 +241,7 @@ for (const asAgent of [false, true]) {
             async (h) => {
                 const b = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
                 await b.ready;
-                await b.setModel("mock:mock-opus");
+                await b.models.setModel("mock:mock-opus");
                 await b.send("hello");
                 await until(() => b.idle && !b.busy && b.session.messages.length > 0);
                 process.env.FAKE_MCP_CALLS = JSON.stringify([{ server: "cavvy", tool: "send_to_session", args: { id: b.id, message: "Ping from Claude Code." } }]);
@@ -354,7 +354,7 @@ test("Claude Code: two send_to_session calls said in one response both go, thoug
         async (h) => {
             const b = await h.engine.createSession(h.cwd, { mode: "bypassPermissions" });
             await b.ready;
-            await b.setModel("mock:mock-opus");
+            await b.models.setModel("mock:mock-opus");
             await b.send("hello");
             await until(() => b.idle && !b.busy && b.session.messages.length > 0);
             process.env.FAKE_MCP_BATCH = "1";

@@ -8,7 +8,7 @@ import { isolate } from "./helpers/isolate";
 const iso = isolate();
 const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
 const { sessionInPlace } = await import("../src/agent/turn-places");
-const { gitChanges } = await import("../src/server/git-changes");
+const { gitChanges } = await import("../src/git/changes");
 const { gitArgv, gitEnv } = await import("../src/util/git");
 afterAll(() => iso.cleanup());
 
@@ -153,7 +153,7 @@ test("what a command committed while it ran is to the second it ended in, not an
     git(wt, ["add", "theirs.ts"]);
     gitAt(wt, ["commit", "-q", "-m", "Theirs"], new Date(t + 1500));
     const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).trim();
-    const checked = { path: wt, real: realpathSync(wt), gitDir, branch: "feat/web" };
+    const checked = { path: wt, main: false, real: realpathSync(wt), gitDir, branch: "feat/web" };
     // The command ran from t to t + 900 ms: its commit, not the one in the next second.
     expect([...(await committedWhile(checked, [[t, t + 900]], Date.now() + 10_000)).files]).toEqual(["mine.ts"]);
 });

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SessionSummary } from "../src/server/protocol";
 import { adjacentSession, holdSidebar, listedOnce, orderSessions, pageSessions, revealDay, sidebarEntries, sidebarIds, type SidebarOptions } from "../gui/src/lib/session-order";
-import { projectColor, projectMonograms } from "../gui/src/lib/format";
+import { projectColor, projectMonograms } from "../src/words/format";
 import { sessionStatus } from "../gui/src/lib/session-status";
 
 const session = (id: string, patch: Partial<SessionSummary> = {}): SessionSummary => ({

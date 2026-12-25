@@ -74,7 +74,7 @@ test("several objects read together come back whole, by id, without the ones the
     try {
         const got = await reader.readAll([oids[0]!, absent, oids[1]!, oids[2]!]);
         expect([...got.keys()]).toEqual([oids[0]!, oids[1]!, oids[2]!]);
-        for (const [k, oid] of oids.entries()) expect([k, got.get(oid)!.type, got.get(oid)!.buf.equals(bodies[k]!)]).toEqual([k, "blob", true]);
+        for (const [k, oid] of oids.entries()) expect([k, got.get(oid)!.type, got.get(oid)!.buf!.equals(bodies[k]!)]).toEqual([k, "blob", true]);
         // And it goes on reading afterwards.
         expect((await reader.read(oids[1]!, "blob")).toString()).toBe("small\n");
     } finally {
@@ -119,7 +119,7 @@ test("with a git that has no --batch-command, objects are still read, big ones a
         const got = await reader.readAll([big, small], 1024 * 1024);
         expect([...got].map(([oid, o]) => [oid, o.type, o.buf?.toString()])).toEqual([[big, "blob", undefined], [small, "blob", "small\n"]]);
         expect((await reader.read(tree, "tree")).length).toBeGreaterThan(0);
-        expect(ObjectReader.batchCommand).toBe(false);
+        expect(ObjectReader.batchCommand as boolean | undefined).toBe(false);
         // The next one starts with what this git has.
         const next = new ObjectReader(cwd, {}, Date.now() + 60_000);
         try {

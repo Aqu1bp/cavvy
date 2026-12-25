@@ -402,7 +402,8 @@ function scenario(prompt: string, toolRounds: number, lastResult: string): Step 
         return { text: lastResult.startsWith("Signed in") ? `Carrying on. ${lastResult}` : `I'll leave that for now. ${lastResult}` };
     }
     // Runs one command and reports, asking the user nothing: an agent that meets a signed-out CLI and doesn't ask ("justrun: gh pr list").
-    const justRun = /\bjustrun: (.+)$/m.exec(p);
+    // From the prompt as it was sent: the letters of a path count.
+    const justRun = /\bjustrun: (.+)$/m.exec(prompt);
     if (justRun) return toolRounds === 0 ? { text: "Running it.", calls: [{ name: "Bash", args: { command: justRun[1]!.trim(), description: "Run it" } }] } : { text: "That didn't work. You'll have to sign in yourself." };
     // Asks for a secret, then uses it without ever seeing it. "checksum N M" (from `printf %s VALUE | cksum`) checks the value it got.
     if (/\bsecret\b/.test(p)) {
@@ -860,7 +861,7 @@ export function startMockLlm(o: MockOptions = {}) {
             }
             // A permission popup's one-line summary: none from the mock (its canned line said nothing about the action).
             else if (/for a permission popup/.test(system)) step = { text: "" };
-            // Drafted git text (src/server/git-generate.ts): a pull request, from its first commit's subject; a branch name.
+            // Drafted git text (src/git/generate.ts): a pull request, from its first commit's subject; a branch name.
             else if (/Write a GitHub pull request title/.test(system)) step = { text: prText(prompt) };
             else if (/Suggest a Git branch name/.test(system)) step = { text: branchFor(prompt) };
             else if (!body.tools?.length) step = { text: "Summary: the user asked for help; the work is in progress." };

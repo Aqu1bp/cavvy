@@ -1,14 +1,14 @@
 // A pull request as the agent works on it: read it (with its review threads), comment on it or answer a thread, change
 // it, merge it. On GitHub as the user's gh account, through the same code as the app's Pull requests screen
-// (src/server/github). Opening and watching one are git-tools.ts.
+// (src/github). Opening and watching one are git-tools.ts.
 import type { Tool, ToolContext, ToolDisplay } from "./types";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
-import { github, type Github } from "../server/github/api";
-import { actOnGithub } from "../server/github/act";
-import { readHead, readPull } from "../server/github/read";
-import type { GhAction, GhMergeMethod, GhPull, GhThread } from "../server/github/types";
-import { gitPrState } from "../server/git-publish";
-import { RpcError } from "../server/rpc-error";
+import { github, type Github } from "../github/api";
+import { actOnGithub } from "../github/act";
+import { readHead, readPull } from "../github/read";
+import type { GhAction, GhMergeMethod, GhPull, GhThread } from "../github/types";
+import { gitPrState } from "../git/publish";
+import { RpcError } from "../util/rpc-error";
 import { isTrusted } from "../config/trust";
 import { redact } from "../util/redact";
 import { parsePrRef } from "../agent/pr-watch";

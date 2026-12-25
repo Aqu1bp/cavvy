@@ -4,7 +4,9 @@
 import { createEffect, createRoot, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { AccountInfo, CliSignIn, ProviderInfo, SignInAction } from "@shared/protocol";
-import { app, noModel, refreshModels, refreshProviders, refreshSettings, rpc, toast } from "./app";
+import { app, noModel, rpc } from "./app";
+import { refreshModels, refreshProviders, refreshSettings } from "./events";
+import { toast } from "./toasts";
 import { terminalActions } from "./ui";
 import { machine } from "../lib/platform";
 

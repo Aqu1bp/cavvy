@@ -314,7 +314,7 @@ describe("a running agent", () => {
         });
         expect(reason).toBe("done");
         expect(session.messages[0]!.meta?.kind).toBe("wake");
-        expect(agent.requestContext().requests).toEqual([]);
+        expect(agent.calls.requestContext().requests).toEqual([]);
         wakes.dispose();
     });
 

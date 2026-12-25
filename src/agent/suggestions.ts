@@ -6,6 +6,7 @@
 // Starting one is the window's (tasks.start on the target machine), never the
 // agent's.
 
+import type { Wire } from "../util/wire";
 import { visible } from "../mcp/approval";
 import type { EffortLevel, SuggestionAction, SuggestionStarted, SuggestionState, SuggestionStatus } from "../server/protocol";
 import { redact } from "../util/redact";
@@ -149,7 +150,7 @@ export class SuggestionError extends Error {
 }
 
 /** The record after a window's action, or a SuggestionError. Repeating what's already so is no change. */
-export function applyAction(r: SuggestionRecord, a: SuggestionAction, now = Date.now()): SuggestionRecord {
+export function applyAction(r: SuggestionRecord, a: Wire<SuggestionAction>, now = Date.now()): SuggestionRecord {
     const refuse = (why: string): never => {
         throw new SuggestionError(why, "not_pending");
     };

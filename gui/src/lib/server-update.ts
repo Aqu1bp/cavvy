@@ -2,7 +2,8 @@
 // asks in its cover: Servers.tsx MachineCover). Offered when this computer's Cavvy says the one there is behind.
 
 import { homeRpc } from "./machines";
-import { reportError, rpc, toast, withdrawToast } from "../state/app";
+import { reportError, toast, withdrawToast } from "../state/toasts";
+import { rpc } from "../state/app";
 
 /** How long the offer, and the question when updating would stop work, stay: long enough to read and reach. */
 const OFFER_MS = 20_000;

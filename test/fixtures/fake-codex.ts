@@ -97,11 +97,14 @@
 //                     accepted (live, 0.163 took one 2 ms after answering, a command still running; an Esc sent with the
 //                     steer beat it). Its rollout line (FAKE_TRANSCRIPTS) is written when it's taken.
 // FAKE_FAIL_TURN_START_AT=n  the nth turn/start fails (no turn starts)
+// FAKE_TERMINALS_LIST  what thread/backgroundTerminals/list answers in place of its own, as JSON
 // FAKE_TERMINATE_LATE  1: a terminated command had finished by itself (terminated: false); fail: failed by itself;
 //                     after: not terminated, gone from the list, and its own end (a failure) comes after the answer
 //                     refuse-once: the first terminate isn't done (terminated: false) and the command goes on;
+//                     unsaid: the same, answered without saying which; unsaid-fail, unsaid-after: as fail and after, answered so
 //                     refuse-then-ends: the same, and it finishes by itself 400 ms later
 // FAKE_WHOLE_TURN_AT=n  the nth turn/start's turn runs to its end before turn/start answers
+// FAKE_CHILD_END     the status a bgagent sub-agent's turn ends in by itself (default "completed")
 // FAKE_CHILD_REPORT   a bgagent sub-agent's last answer, said as it ends
 // FAKE_STARTED_FIRST=1  a turn's turn/started goes out before turn/start's answer
 // FAKE_STARTED_FIRST_AT=n:ms  the nth turn/start's turn/started goes out first, and its answer ms later
@@ -491,6 +494,12 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         }
         return notify("turn/completed", { threadId, turn: { id: turnId, status: "failed", error } });
     }
+    // FAKE_SCENARIO=nothing: it ends without a word; words: it only says something.
+    if (scenario === "words") {
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "I made no changes.", ...phase("final_answer") } });
+        return finish("completed");
+    }
+    if (scenario === "nothing") return finish("completed");
     if (process.env.FAKE_CODEX_SILENT !== "1") {
         notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: `msg-${turnId}`, text: "", ...phase("commentary") } });
         notify("item/agentMessage/delta", { threadId, turnId, itemId: `msg-${turnId}`, delta: "Running it." });
@@ -572,7 +581,7 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         };
         childTurns.set(child, { turnId: childTurn, stop });
         log({ childStarted: { thread: child, turn: childTurn } });
-        if (process.env.FAKE_BG_MS !== "never") timer = setTimeout(() => stop("completed"), Number(process.env.FAKE_BG_MS ?? 300));
+        if (process.env.FAKE_BG_MS !== "never") timer = setTimeout(() => stop(process.env.FAKE_CHILD_END ?? "completed"), Number(process.env.FAKE_BG_MS ?? 300));
         if (process.env.FAKE_CHILD_ASK === "1")
             setTimeout(async () => {
                 if (!childTurns.has(child)) return;
@@ -1062,6 +1071,7 @@ async function handle(m: any) {
             return reply({ authMethod: a === "none" ? null : a === "apikey" ? "apiKey" : "chatgpt", requiresOpenaiAuth: true });
         }
         case "account/read": {
+            if (process.env.FAKE_ACCOUNT === "unsaid") return reply({});
             const a = process.env.FAKE_ACCOUNT ?? "chatgpt";
             return reply(a === "none" ? { account: null, requiresOpenaiAuth: true } : a === "apikey" ? { account: { type: "apiKey" }, requiresOpenaiAuth: true } : { account: { type: "chatgpt", email: process.env.FAKE_EMAIL ?? "me@example.com", planType: process.env.FAKE_PLAN ?? "plus" }, requiresOpenaiAuth: true });
         }
@@ -1208,11 +1218,17 @@ async function handle(m: any) {
             return reply({ data: [{ cwd: p.cwds?.[0] ?? cwd, skills: listSkills(), errors: [] }] });
         case "thread/backgroundTerminals/list":
             if (!experimental) return fail(`${m.method} requires experimentalApi capability`);
+            if (process.env.FAKE_TERMINALS_LIST) return reply(JSON.parse(process.env.FAKE_TERMINALS_LIST));
             return reply({ data: [...terminals.entries()].filter(([, t]) => t.threadId === p.threadId).map(([processId, t]) => ({ itemId: t.item.id, processId, command: t.item.command, cwd, osPid: null, cpuPercent: null, rssKb: null })), nextCursor: null });
         case "thread/backgroundTerminals/terminate": {
             if (!experimental) return fail(`${m.method} requires experimentalApi capability`);
             const pid = String(p.processId);
             if (!terminals.has(pid)) return reply({ terminated: false });
+            // =unsaid (the first time only): it answers without saying whether it ended it, and it goes on.
+            if (process.env.FAKE_TERMINATE_LATE === "unsaid" && !refusedOnce) {
+                refusedOnce = true;
+                return reply({});
+            }
             // =refuse (the first time only: FAKE_TERMINATE_LATE=refuse-once): it won't end it, and it goes on.
             if ((process.env.FAKE_TERMINATE_LATE === "refuse-once" || process.env.FAKE_TERMINATE_LATE === "refuse-then-ends") && !refusedOnce) {
                 refusedOnce = true;
@@ -1223,16 +1239,17 @@ async function handle(m: any) {
             }
             log({ terminated: pid });
             // It had just finished by itself (=fail: failed by itself, exit code 1).
-            if (process.env.FAKE_TERMINATE_LATE === "1" || process.env.FAKE_TERMINATE_LATE === "fail") {
-                const failed = process.env.FAKE_TERMINATE_LATE === "fail";
+            const late = process.env.FAKE_TERMINATE_LATE;
+            if (late === "1" || late === "fail" || late === "unsaid-fail") {
+                const failed = late !== "1";
                 endTerminal(pid, failed ? "failed" : "completed", failed ? 1 : 0, failed ? "boom\n" : "finished first\n");
-                return reply({ terminated: false });
+                return reply(late === "unsaid-fail" ? {} : { terminated: false });
             }
             // =after: it's ending by itself: not terminated, gone from the list, and its end comes a moment later.
-            if (process.env.FAKE_TERMINATE_LATE === "after") {
+            if (late === "after" || late === "unsaid-after") {
                 const t = terminals.get(pid)!;
                 terminals.delete(pid);
-                reply({ terminated: false });
+                reply(late === "after" ? { terminated: false } : {});
                 setTimeout(() => {
                     terminals.set(pid, t);
                     endTerminal(pid, "failed", 1, "boom\n");

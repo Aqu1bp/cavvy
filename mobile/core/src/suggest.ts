@@ -4,11 +4,14 @@
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionCard, SuggestionRow, SuggestionStarted, SuggestionState } from "@shared/protocol";
-import { app, connOn, handleFor, machineOf, toast } from "../../../gui/src/state/app";
+import { app, machineOf } from "../../../gui/src/state/app";
+import { connOn } from "../../../gui/src/state/machines";
+import { handleFor } from "../../../gui/src/state/handles";
+import { toast } from "../../../gui/src/state/toasts";
 import { awayKey, chooseEffort, chooseModel, defaultsOf, linkOn, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, START_LIMITS, startedOn, startSuggestion, visible, whyLine, windowCalls } from "../../../gui/src/state/suggestions";
 import { cardOf, keyOf as rowKey, startedFrom, together, togetherCalls } from "../../../gui/src/state/suggested";
 import { setFolderPickerOpen } from "../../../gui/src/state/ui";
-import { plural } from "../../../gui/src/lib/format";
+import { plural } from "@words/format";
 import { modelName } from "../../../gui/src/components/ModelPicker";
 import { effortLevels, effortOf, takesEffort } from "../../../gui/src/lib/effort";
 import { machineOfKey } from "./hub";

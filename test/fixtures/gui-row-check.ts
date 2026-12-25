@@ -1,6 +1,7 @@
 // The sidebar row of the session on screen against the session itself (gui/src/lib/row-check.ts), with the window's
 // real state and stood-in servers: this computer's Cavvy, and box's. A row left behind is kept as a problem once
 // it's lasted, with what each hop says; one that catches up in time isn't. Prints what the app was told.
+import { blankAnswer } from "../helpers/gui-socket";
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
@@ -52,14 +53,18 @@ class ServerSocket extends Socket {
         else if (method === "session.open") reply(snapshot(params.id, params.id === "b1" ? "running" : "idle"));
         else if (method === "models.list") reply([]);
         else if (method === "settings.get") reply({});
-        else reply(null);
+        else reply(blankAnswer(method));
     }
 }
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 const wait = (ms: number) => new Promise((r) => realTimeout(r, ms));
 
-const { start, rpc, app, activate, handleFor, upsertSession } = await import("../../gui/src/state/app");
+const { start } = await import("../../gui/src/state/events");
+const { rpc, app } = await import("../../gui/src/state/app");
+const { activate } = await import("../../gui/src/state/navigation");
+const { handleFor } = await import("../../gui/src/state/handles");
+const { upsertSession } = await import("../../gui/src/state/sessions");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
 const { rowProblem } = await import("../../gui/src/lib/row-check");
 const boxRow = (status: string) => upsertSession(summary("b1", { machine: "box", status }) as never);
