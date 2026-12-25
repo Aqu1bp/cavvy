@@ -141,7 +141,7 @@ function esc(s: string): string {
 }
 
 /** A markdown link's target as a path: relative, absolute, or file://. */
-function hrefPath(href: string): PathRef | undefined {
+export function hrefPath(href: string): PathRef | undefined {
     const h = href.trim();
     if (!h || h.startsWith("#") || h.startsWith("//")) return undefined;
     try {

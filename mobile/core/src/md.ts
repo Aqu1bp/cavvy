@@ -2,10 +2,10 @@
 // (settle), safe links, and paths that are files (gui/src/lib/markdown.ts). A finished block is worked out once.
 
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
-import { numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../gui/src/lib/markdown";
+import { hrefPath, numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../gui/src/lib/markdown";
 
-/** Text with its marks: bold, italic, struck, code; a link's address, or a file's path and line. */
-export type Run = { t: string; b?: 1; i?: 1; s?: 1; c?: 1; a?: string; f?: string; l?: number };
+/** Text with its marks: bold, italic, struck, code; a link's address, or a file's path and line. `p`: a picture in a table's cell, by its path. */
+export type Run = { t: string; b?: 1; i?: 1; s?: 1; c?: 1; a?: string; f?: string; l?: number; p?: string };
 export type Md =
     | { k: "p" | "h"; n?: number; r: Run[] }
     | { k: "code"; lang: string; text: string; open?: 1 }
@@ -58,6 +58,11 @@ class Reader {
         return out;
     }
 
+    /** A table's cell: its pictures are in it, among its words. */
+    private cell(tokens: Token[]): Run[] {
+        return parts(tokens).flatMap((x) => ("picture" in x ? [{ t: x.picture.text, p: x.path }] : this.inline(x.words)));
+    }
+
     inline(tokens: Token[] | undefined, m: Omit<Run, "t"> = {}): Run[] {
         const out: Run[] = [];
         for (const t of tokens ?? []) {
@@ -81,8 +86,12 @@ class Reader {
                     }
                     break;
                 }
-                // An image in a line of text: its words (one on its own is a block, below).
-                case "image": out.push({ t: (t as Tokens.Image).text || "Image", ...m }); break;
+                // One that isn't drawn (parts): its words. From the web it isn't loaded, as in the window: a link to it.
+                case "image": {
+                    const i = t as Tokens.Image, web = /^https?:/i.test(i.href) && !m.a && !m.f;
+                    out.push({ t: i.text || (web ? i.href : "Image"), ...m, ...(web ? { a: i.href } : {}) });
+                    break;
+                }
                 case "text":
                 case "escape":
                     if ((t as Tokens.Text).tokens) out.push(...this.inline((t as Tokens.Text).tokens, m));
@@ -122,15 +131,23 @@ class Reader {
                 }
                 case "table": {
                     const x = t as Tokens.Table;
-                    return void out.push({ k: "table", head: x.header.map((c) => this.inline(c.tokens)), rows: x.rows.map((r) => r.map((c) => this.inline(c.tokens))), right: x.header.map((_, n) => x.align[n] === "right" || (!x.align[n] && numericColumn(x.rows.map((r) => r[n]?.text ?? "")))) });
+                    return void out.push({ k: "table", head: x.header.map((c) => this.inline(c.tokens)), rows: x.rows.map((r) => r.map((c) => this.cell(c.tokens))), right: x.header.map((_, n) => x.align[n] === "right" || (!x.align[n] && numericColumn(x.rows.map((r) => r[n]?.text ?? "")))) });
                 }
                 case "html": return void out.push({ k: "p", r: [{ t: t.raw.trimEnd() }] });
                 default: {
                     const inner = (t as Tokens.Paragraph).tokens ?? [];
-                    const image = inner.length === 1 && inner[0]!.type === "image" ? (inner[0] as Tokens.Image) : undefined;
-                    // A picture from the web isn't loaded (what the window does): its words, as a link.
-                    if (image && !/^[a-z][a-z0-9+.-]*:/i.test(image.href)) return void out.push({ k: "img", f: decode(image.href), alt: image.text });
-                    if (image) return void out.push({ k: "p", r: [{ t: image.text || image.href, ...(/^https?:/i.test(image.href) ? { a: image.href } : {}) }] });
+                    const all = parts(inner);
+                    // Its pictures, each where it's written, and the words around them.
+                    if (all.some((x) => "picture" in x)) {
+                        for (const x of all) {
+                            if ("picture" in x) out.push({ k: "img", f: x.path, alt: x.picture.text });
+                            else {
+                                const r = trimmed(this.inline(x.words));
+                                if (r.length) out.push({ k: "p", r });
+                            }
+                        }
+                        return;
+                    }
                     return void out.push({ k: "p", r: this.inline(inner.length ? inner : [t]) });
                 }
             }
@@ -138,7 +155,31 @@ class Reader {
         return out;
     }
 }
-const decode = (s: string) => { try { return decodeURI(s); } catch { return s; } };
+
+/** The picture a token is, when it's one drawn here: a file's, by its path (the window's rule), alone in a link too. */
+function pictureOf(t: Token): { picture: Tokens.Image; path: string } | undefined {
+    if (t.type === "link" && t.tokens?.length === 1) return pictureOf(t.tokens[0]!);
+    const path = t.type === "image" ? hrefPath((t as Tokens.Image).href)?.path : undefined;
+    return path ? { picture: t as Tokens.Image, path } : undefined;
+}
+/** A line's pictures, and the words between them. */
+function parts(tokens: Token[]): ({ picture: Tokens.Image; path: string } | { words: Token[] })[] {
+    const out: ReturnType<typeof parts> = [];
+    for (const t of tokens) {
+        const at = pictureOf(t), last = out.at(-1);
+        if (at) out.push(at);
+        else if (last && "words" in last) last.words.push(t);
+        else out.push({ words: [t] });
+    }
+    return out;
+}
+/** Without the space and line breaks a picture beside them left at either end. */
+function trimmed(r: Run[]): Run[] {
+    const out = r.map((x) => ({ ...x }));
+    while (out.length && !(out[0]!.t = out[0]!.t.trimStart())) out.shift();
+    while (out.length && !(out.at(-1)!.t = out.at(-1)!.t.trimEnd())) out.pop();
+    return out;
+}
 
 type Kept = { md: Md[]; answers: [string, string | null | undefined][] };
 const kept = new Map<string, Kept>();

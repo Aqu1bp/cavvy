@@ -262,6 +262,27 @@ describe("fs.image", () => {
         expect(await call("fs.image", { sessionId: id, path: "out-link.png" })).toMatchObject({ mediaType: "image/png" });
     });
 
+    test("with a box: a copy that fits it, never enlarged, and never more bytes than the file", async () => {
+        const file = Buffer.from(await new Bun.Image(png).resize(600, 1200, { fit: "fill" }).png().bytes());
+        // One pixel stretched is a few bytes as it is: sent so.
+        writeFileSync(join(cwd, "flat.png"), file);
+        expect(await call("fs.image", { sessionId: id, path: "flat.png", box: { width: 300, height: 300 } })).toEqual({ mediaType: "image/png", data: file.toString("base64") });
+        const shot = readFileSync(join(import.meta.dir, "..", "design", "logo", "preview.png"));
+        writeFileSync(join(cwd, "shot.png"), shot);
+        const size = async (r: any) => new Bun.Image(Buffer.from(r.data, "base64")).metadata();
+        const whole = await size({ data: shot.toString("base64") });
+        const small: any = await call("fs.image", { sessionId: id, path: "shot.png", box: { width: 300, height: 300 } });
+        expect(small.mediaType).toBe("image/webp");
+        const s = await size(small);
+        expect(Math.max(s.width, s.height)).toBe(300);
+        expect(s.width / s.height).toBeCloseTo(whole.width / whole.height, 1);
+        const all: any = await call("fs.image", { sessionId: id, path: "shot.png", box: { width: 9000, height: 9000 } });
+        expect(await size(all)).toMatchObject({ width: whole.width, height: whole.height });
+        expect(all.data.length).toBeLessThan(shot.toString("base64").length);
+        // What isn't a box isn't one.
+        for (const box of [{ width: 0, height: 9 }, { width: "9", height: 9 }, 4, null]) expect(await call("fs.image", { sessionId: id, path: "shot.png", box })).toMatchObject({ mediaType: "image/png" });
+    });
+
     test("not an image, an SVG, a folder, a device, missing, or no open session: refused", async () => {
         writeFileSync(join(cwd, "fake.png"), "not really");
         writeFileSync(join(cwd, "pic.svg"), `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`);

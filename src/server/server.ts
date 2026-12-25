@@ -110,6 +110,8 @@ function sameSecret(a: string, b: string): boolean {
 
 interface Conn {
     browser: boolean;
+    /** Only answered, and told nothing: a phone's second connection. */
+    answers?: boolean;
     /** The machine it signed in as (with `signIns`), and which of that machine's clients made the sign-in. */
     machine?: string;
     signedInBy?: string;
@@ -250,7 +252,8 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                 // its messages compressed. A reply streamed at a model's pace was 5.1 bytes a character as message text,
                 // 0.78 on the wire (measured; test/ws-compress.test.ts). This machine's own windows aren't: no link to save.
                 const remote = url.pathname === "/ws" && (who !== undefined || (host !== "127.0.0.1" && host !== "localhost" && req.headers.get("host")?.toLowerCase() === `${host}:${port}`));
-                const conn: Conn = { browser: url.pathname === "/browser-stream", machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === "/browser-host" ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
+                // "/ws?answers": a phone's second connection, for what's large. It's only answered: what happens is told on the first.
+                const conn: Conn = { browser: url.pathname === "/browser-stream", ...(url.searchParams.has("answers") ? { answers: true } : {}), machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === "/browser-host" ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
                 // Compression is offered to the windows on another machine only: one on this machine would compress what
                 // it sends, and the server take it apart on its one thread (a 12 MB send held every session 62 ms, against 11; Linux, Chrome).
                 if (!remote) req.headers.delete("sec-websocket-extensions");
@@ -323,7 +326,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                     ws.data.flushHeld = held.flush;
                     c.send = (ev) => held.send(ev);
                 } else c.send = sendNow;
-                engine.clients.add(c);
+                if (!ws.data.answers) engine.clients.add(c);
             },
             async message(ws: ServerWebSocket<Conn>, raw) {
                 if (ws.data.desktop) {

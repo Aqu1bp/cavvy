@@ -165,6 +165,15 @@ async function connect(key: string): Promise<ConnectResult> {
     }
 }
 
+/** Where a second connection to one goes, for what's large (lane.ts): what it's sent there gives way to the rest. */
+export async function laneTo(key: string): Promise<{ url: string; token: string }> {
+    const m = machineOfKey(key);
+    if (!m) throw new Error("That machine was removed.");
+    const r = await ask<{ port: number; token: string }>("lane", { id: m.id, relay: m.relay });
+    // Only answered there: what happens is told on the first.
+    return { url: `ws://127.0.0.1:${r.port}/ws?answers`, token: r.token };
+}
+
 /** What the machine `by` calls `m`, when it brings it. */
 const calledBy = (m: Machine, by: string) => (m.via === by ? (m.as ?? m.name) : m.also?.[by]);
 /** What a machine brings: the user's servers it introduces this phone to, and which of those it brought it no longer has. */

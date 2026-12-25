@@ -187,7 +187,7 @@ import { WorkingIndex } from "./working";
 import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
 import { readProjectFile, saveProjectFile } from "./file-view";
-import { thumbOf } from "./tool-images";
+import { boxOf, fitted, thumbOf } from "./tool-images";
 
 export interface EngineOptions {
     /** How long without a turn running before memory is handed back (default SHRINK_IDLE_MS; tests). */
@@ -5028,7 +5028,8 @@ export class Engine {
         const bytes = r.buf;
         const mediaType = sniffImage(bytes);
         if (!mediaType) throw new RpcError(`${p.path} isn't a PNG, JPEG, GIF or WebP image`, "not_image");
-        return { mediaType, data: bytes.toString("base64") };
+        const image = { mediaType, data: bytes.toString("base64") }, box = boxOf(p.box);
+        return box ? fitted(image, box) : image;
     }
 
     /**
@@ -5964,11 +5965,13 @@ export class Engine {
                 return { output: this.runtime(p.id, true).toolOutput(str(p.toolId, "toolId")) };
             case "session.promptImages": {
                 const images = this.runtime(p.id, true).promptImages(num(p.seg, -1), num(p.index, -1));
-                return { images: p.thumb === true ? await Promise.all(images.map(thumbOf)) : images };
+                const box = boxOf(p.box);
+                return { images: p.thumb === true ? await Promise.all(images.map(thumbOf)) : box ? await Promise.all(images.map((i) => fitted(i, box))) : images };
             }
             case "session.toolImage": {
                 const image = this.runtime(p.id, true).toolImage(text(p.key, "key", 40));
-                return p.thumb === true ? await thumbOf(image) : image;
+                const box = boxOf(p.box);
+                return p.thumb === true ? await thumbOf(image) : box ? await fitted(image, box) : image;
             }
             case "session.schedule": {
                 const action = p.action;
