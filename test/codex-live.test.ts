@@ -1350,10 +1350,10 @@ describe("review round 2 (#293)", () => {
         expect(turnTexts().at(-1)).not.toContain("The user stopped");
     });
 
-    test("a stop Codex refuses for a command already leaving its list: the end that comes after is how it ended", async () => {
+    for (const answer of ["after", "unsaid-after"]) test(`a stop Codex refuses (${answer}) for a command already leaving its list: the end that comes after is how it ended`, async () => {
         process.env.FAKE_CODEX_SCENARIOS = "bg,cmd";
         process.env.FAKE_BG_MS = "never";
-        process.env.FAKE_TERMINATE_LATE = "after";
+        process.env.FAKE_TERMINATE_LATE = answer;
         const a = await makeAgent();
         expect(await a.run("start it")).toBe("done");
         expect(await a.agent.stopBackground(["exec-turn-1-1"])).toEqual({ "exec-turn-1-1": "ended" });

@@ -523,14 +523,14 @@ export class CodexLiveConnection extends CodexTurn {
             term.answer = took ? "terminated" : "refused";
             // An end said before the answer: the stop's (terminated), or its own (refused, or not said).
             this.releaseEnd(term, took);
-            if (r?.terminated === false || (!took && term.ended)) {
-                // Ended or ending by itself: its own end is how it ended (a moment for it to come), and the stop
-                // didn't end it (BackgroundStop "ended" once that end is in).
+            if (!took) {
+                // Ended or ending by itself (or it's not said): its own end is how it ended (a moment for it to come),
+                // and the stop didn't end it (BackgroundStop "ended" once that end is in).
                 if (!term.ended) await new Promise<void>((resolve) => {
                     const timer = setTimeout(resolve, REFUSED_END_WAIT_MS);
                     term.onEnd = () => (clearTimeout(timer), resolve());
                 });
-                throw new Error("Codex didn't terminate the command: it had ended, or was ending, by itself");
+                if (r?.terminated === false || term.ended) throw new Error("Codex didn't terminate the command: it had ended, or was ending, by itself");
             }
             if (term.ended) return;
             // Its end comes, or (if the list no longer has it) it's gone without one.

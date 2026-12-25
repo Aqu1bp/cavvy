@@ -101,7 +101,7 @@
 // FAKE_TERMINATE_LATE  1: a terminated command had finished by itself (terminated: false); fail: failed by itself;
 //                     after: not terminated, gone from the list, and its own end (a failure) comes after the answer
 //                     refuse-once: the first terminate isn't done (terminated: false) and the command goes on;
-//                     unsaid: the same, answered without saying which; unsaid-fail: failed by itself, answered so
+//                     unsaid: the same, answered without saying which; unsaid-fail, unsaid-after: as fail and after, answered so
 //                     refuse-then-ends: the same, and it finishes by itself 400 ms later
 // FAKE_WHOLE_TURN_AT=n  the nth turn/start's turn runs to its end before turn/start answers
 // FAKE_CHILD_END     the status a bgagent sub-agent's turn ends in by itself (default "completed")
@@ -1242,10 +1242,10 @@ async function handle(m: any) {
                 return reply(late === "unsaid-fail" ? {} : { terminated: false });
             }
             // =after: it's ending by itself: not terminated, gone from the list, and its end comes a moment later.
-            if (process.env.FAKE_TERMINATE_LATE === "after") {
+            if (late === "after" || late === "unsaid-after") {
                 const t = terminals.get(pid)!;
                 terminals.delete(pid);
-                reply({ terminated: false });
+                reply(late === "after" ? { terminated: false } : {});
                 setTimeout(() => {
                     terminals.set(pid, t);
                     endTerminal(pid, "failed", 1, "boom\n");
