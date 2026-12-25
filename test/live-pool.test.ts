@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import type { AgentEvent } from "../src/agent/agent";
 import { JsonLinesProcess } from "../src/backends/cli";
 import { agentCli, type AgentCliDef } from "../src/backends/defs";
-import { LiveCliPool, type PoolOptions } from "../src/backends/live/pool";
+import { LiveCliPool, memoryShort, type PoolOptions } from "../src/backends/live/pool";
 import { CliEnded, EXIT_DRAIN_MS, LiveCliSession, spawnFingerprint } from "../src/backends/live/session";
 import { BackgroundTasks } from "../src/backends/live/tasks";
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveClock, LiveSettings, SessionHost, SpawnConfig, SpawnSpec, TurnInput } from "../src/backends/live/types";
@@ -310,6 +310,60 @@ test("past maxIdle, with the machine short of memory, the cap doesn't wait", asy
     await turn(b, "hi");
     await until(() => a.state === "dead");
     expect(b.state).toBe("idle");
+});
+
+test("with the machine short of memory, any process idle a minute goes, past the cap or not", async () => {
+    let short = false;
+    const { clock, fake, pool } = setup({ maxIdle: 6, keepRecentMs: 5 * 60_000, shortKeepMs: 60_000, idleMs: 15 * 60_000, memoryShort: () => short });
+    const [a, b, c] = ["a", "b", "c"].map((k) => pool.session(k, "fake")) as [LiveCliSession, LiveCliSession, LiveCliSession];
+    await turn(c, "bg t1");
+    await turn(a, "hi");
+    // Memory to spare: kept, however long past the minute.
+    clock.advance(3 * 60_000);
+    await turn(b, "hi");
+    expect([a.state, b.state, c.state]).toEqual(["idle", "idle", "idle"]);
+    // It runs short with nothing else happening: seen within a minute, and both have been idle one. The one with a task stays.
+    short = true;
+    clock.advance(60_000);
+    await until(() => a.state === "dead" && b.state === "dead");
+    clock.advance(10 * 60_000);
+    expect(c.state).toBe("idle");
+    // Its next message starts it again, in the same CLI session.
+    const pid = fake.connections[1]!.proc.pid;
+    await turn(a, "again");
+    expect(fake.connections.at(-1)!.opens).toEqual([{ resumeId: `s-${pid}`, fork: false }]);
+    // Still short: each is kept its own minute.
+    clock.advance(30_000);
+    await turn(b, "again");
+    clock.advance(30_000);
+    await until(() => a.state === "dead");
+    expect(b.state).toBe("idle");
+    clock.advance(30_000);
+    await until(() => b.state === "dead");
+});
+
+test("a CLI that doesn't tell of its background work isn't stopped sooner, even with memory short", async () => {
+    const clock = new ManualClock();
+    const fake = new FakeAdapter();
+    Object.assign(fake, { def: { ...DEF, caps: { ...DEF.caps, backgroundTasks: false } } });
+    const pool = new LiveCliPool(() => fake, { clock, maxIdle: 1, keepRecentMs: 5 * 60_000, shortKeepMs: 60_000, idleMs: 15 * 60_000, stopGraceMs: 2000, memoryShort: () => true });
+    pools.push(pool);
+    const [a, b] = [pool.session("a", "fake"), pool.session("b", "fake")];
+    await turn(a, "hi");
+    await turn(b, "hi");
+    clock.advance(4 * 60_000);
+    expect([a.state, b.state]).toEqual(["idle", "idle"]);
+    clock.advance(60_000);
+    await until(() => a.state === "dead");
+    expect(b.state).toBe("idle");
+});
+
+test("this machine's memory is read", () => {
+    expect(typeof memoryShort()).toBe("boolean");
+    if (process.platform !== "darwin") return;
+    const level = Number(Bun.spawnSync(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).stdout.toString());
+    expect(level).toBeGreaterThan(0);
+    expect(memoryShort()).toBe(level >= 2);
 });
 
 test("new spawn settings restart an idle process, and wait while background work runs", async () => {
