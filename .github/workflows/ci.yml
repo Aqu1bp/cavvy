@@ -172,7 +172,7 @@ jobs:
           fetch-depth: 2
       - id: diff
         run: |
-          if git diff --quiet HEAD^1 HEAD -- src/computer/helper.swift src/computer/helper.ts .github/workflows/ci.yml; then changed=false; else changed=true; fi
+          if git diff --quiet HEAD^1 HEAD -- src/computer/helper.swift src/computer/helper.ts test/computer-outline.swift .github/workflows/ci.yml; then changed=false; else changed=true; fi
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
   helper:
@@ -191,6 +191,8 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: xcrun swiftc --version
+      - name: Check window outlines
+        run: cat src/computer/helper.swift test/computer-outline.swift | xcrun swift -D CAVVY_HELPER_TEST -
       - name: Compile it
         run: |
           for arch in arm64 x64; do

@@ -1455,6 +1455,15 @@ final class Marks {
         }
     }
 
+    struct Sheet: Equatable {
+        let window: CGWindowID
+        /// From the parent window's top left, even where the sheet sticks out past it.
+        let frame: CGRect
+        let radius: CGFloat
+    }
+
+    typealias WindowInfo = (parent: CGWindowID, radius: CGFloat)
+
     final class Mark {
         let window: CGWindowID
         let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -1462,6 +1471,9 @@ final class Marks {
         let halo = CAShapeLayer(), ring = CAShapeLayer(), cursor = CALayer()
         let tab = Chip(12, .semibold), label = Chip(11, .medium)
         var frame = CGRect.null
+        var sheets: [Sheet] = []
+        /// Keep window server queries out of the timer while the same windows overlap.
+        var details: [CGWindowID: WindowInfo] = [:]
         /// What of the window can be seen, from its top left: an app that draws its own shape (iPhone Mirroring) has clear space round it.
         var shape = CGRect.zero
         var radii: [CGFloat] = []
@@ -1668,16 +1680,34 @@ final class Marks {
         var moving = false
         for m in marks.values {
             guard let i = ids.firstIndex(of: m.window), let b = all[i][kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b) else {
-                if m.shown { m.panel.orderOut(nil); m.shown = false }
+                if m.shown { m.panel.orderOut(nil); m.shown = false; m.details.removeAll() }
                 continue
             }
-            if f != m.frame {
-                moving = m.shown
-                place(m, f)
-            }
             let level = NSWindow.Level(all[i][kCGWindowLayer as String] as? Int ?? 0)
+            // A sheet can extend below or beside its window. Only follow actual attachments, never a
+            // second document that happens to overlap. Walk outwards so a sheet can have its own sheet.
+            var sheets: [Sheet] = [], front = i
+            var details: [CGWindowID: WindowInfo] = [:]
+            if let owner = all[i][kCGWindowOwnerPID as String] as? Int {
+                for j in (0..<i).reversed() {
+                    guard all[j][kCGWindowOwnerPID as String] as? Int == owner,
+                          all[j][kCGWindowLayer as String] as? Int == level.rawValue,
+                          let bounds = all[j][kCGWindowBounds as String] as? NSDictionary,
+                          let rect = CGRect(dictionaryRepresentation: bounds), rect.intersects(f) else { continue }
+                    let id = ids[j], info = m.details[id] ?? windowInfo(id)
+                    details[id] = info
+                    guard info.parent == m.window || sheets.contains(where: { $0.window == info.parent }) else { continue }
+                    sheets.append(Sheet(window: id, frame: rect.offsetBy(dx: -f.minX, dy: -f.minY), radius: info.radius))
+                    front = j
+                }
+            }
+            m.details = details
+            if f != m.frame || sheets != m.sheets {
+                moving = moving || m.shown
+                place(m, f, sheets)
+            }
             if m.panel.level != level { m.panel.level = level }
-            if !m.shown || i == 0 || ids[i - 1] != CGWindowID(m.panel.windowNumber) { m.panel.order(.above, relativeTo: Int(m.window)) }
+            if !m.shown || front == 0 || ids[front - 1] != CGWindowID(m.panel.windowNumber) { m.panel.order(.above, relativeTo: Int(ids[front])) }
             sharpen(m)
             if !m.shown, let l = m.panel.contentView?.layer { fade(l, from: 0, to: 1, 0.25) }
             m.shown = true
@@ -1696,15 +1726,21 @@ final class Marks {
         now { for l in [m.halo, m.ring, m.tab, m.tab.words, m.cursor, m.cursor.sublayers![0], m.label, m.label.words] { l.contentsScale = scale } }
     }
 
-    private func place(_ m: Mark, _ f: CGRect) {
+    private func place(_ m: Mark, _ f: CGRect, _ sheets: [Sheet]) {
         let g = Marks.margin, top = NSScreen.screens.first?.frame.maxY ?? 0
         let resized = f.size != m.frame.size
+        let changed = sheets != m.sheets
         let down = f.height - (m.frame.isNull ? f.height : m.frame.height)
         m.frame = f
+        m.sheets = sheets
         defer { hang(m) }
-        m.panel.setFrame(CGRect(x: f.minX - g, y: top - f.maxY - g, width: f.width + 2 * g, height: f.height + 2 * g), display: false)
-        guard resized else { return }
-        let r = corner(m.window), own = r < 1
+        let box = sheets.reduce(CGRect(origin: .zero, size: f.size)) { $0.union($1.frame) }
+        m.panel.setFrame(CGRect(x: f.minX + box.minX - g, y: top - f.minY - box.maxY - g, width: box.width + 2 * g, height: box.height + 2 * g), display: false)
+        guard resized || changed else { return }
+        // Keep all drawing, including a cursor in flight, relative to the parent as the panel grows.
+        now { m.panel.contentView?.layer?.sublayerTransform = CATransform3DMakeTranslation(-box.minX, box.maxY - f.height, 0) }
+        guard resized else { return outline(m, m.shape, m.radii) }
+        let r = windowInfo(m.window).radius, own = r < 1
         now {
             for l in [m.halo, m.ring] { l.frame = CGRect(x: 0, y: 0, width: f.width + 2 * g, height: f.height + 2 * g) }
             // Its place is from the window's top.
@@ -1721,13 +1757,29 @@ final class Marks {
     private func outline(_ m: Mark, _ shape: CGRect, _ radii: [CGFloat]) {
         m.shape = shape
         m.radii = radii
-        let b = CGRect(x: Marks.margin + shape.minX, y: Marks.margin + m.frame.height - shape.maxY, width: shape.width, height: shape.height)
+        let path = Marks.perimeter(shape, radii, m.sheets, height: m.frame.height)
+        now { for l in [m.halo, m.ring] { l.path = path } }
+    }
+
+    /// Stroke the outside of the combined shape once. A bounding box would light up empty space,
+    /// and separate strokes would run straight through the sheet.
+    static func perimeter(_ shape: CGRect, _ radii: [CGFloat], _ sheets: [Sheet], height: CGFloat) -> CGPath {
+        func place(_ r: CGRect) -> CGRect {
+            CGRect(x: margin + r.minX, y: margin + height - r.maxY, width: r.width, height: r.height)
+        }
+        let b = place(shape)
         let corners = [CGPoint(x: b.minX, y: b.maxY), CGPoint(x: b.maxX, y: b.maxY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.minX, y: b.minY)]
         let edge = CGMutablePath()
         edge.move(to: CGPoint(x: b.minX, y: b.midY))
         for i in 0..<4 { edge.addArc(tangent1End: corners[i], tangent2End: corners[(i + 1) % 4], radius: min(radii[i], b.width / 2, b.height / 2)) }
         edge.closeSubpath()
-        now { for l in [m.halo, m.ring] { l.path = edge } }
+        var path: CGPath = edge
+        for sheet in sheets {
+            let rect = place(sheet.frame)
+            let r = min(sheet.radius, rect.width / 2, rect.height / 2)
+            path = path.union(CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil))
+        }
+        return path
     }
 
     /// Looks at what of the window can be seen, and draws the glow there. Without leave to take pictures it's the window's frame.
@@ -1761,20 +1813,22 @@ final class Marks {
         }
     }
 
-    /// How round macOS draws the window's corners.
-    private func corner(_ window: CGWindowID) -> CGFloat {
+    /// The window it's attached to, if any, and how round macOS draws its corners.
+    private func windowInfo(_ window: CGWindowID) -> WindowInfo {
         typealias Get = @convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?
         guard let me = Sky.sym("SLSMainConnectionID", (@convention(c) () -> Int32).self), let query = Sky.sym("SLSWindowQueryWindows", (@convention(c) (Int32, CFArray, Int32) -> Unmanaged<CFTypeRef>?).self),
               let copy = Sky.sym("SLSWindowQueryResultCopyWindows", Get.self), let advance = Sky.sym("SLSWindowIteratorAdvance", (@convention(c) (CFTypeRef) -> Bool).self),
-              let radii = Sky.sym("SLSWindowIteratorGetCornerRadii", Get.self),
-              let q = query(me(), [NSNumber(value: window)] as CFArray, 1)?.takeRetainedValue(), let i = copy(q)?.takeRetainedValue(), advance(i),
-              let all = radii(i)?.takeUnretainedValue() as? [NSNumber], let r = all.map(\.doubleValue).max() else { return 12 }
-        return r
+              let q = query(me(), [NSNumber(value: window)] as CFArray, 1)?.takeRetainedValue(), let i = copy(q)?.takeRetainedValue(), advance(i) else { return (0, 12) }
+        let parent = Sky.sym("SLSWindowIteratorGetParentID", (@convention(c) (CFTypeRef) -> CGWindowID).self)
+        let radii = Sky.sym("SLSWindowIteratorGetCornerRadii", Get.self)
+        let all = radii?(i)?.takeUnretainedValue() as? [NSNumber]
+        return (parent?(i) ?? 0, all?.map(\.doubleValue).max() ?? 12)
     }
 }
 
 // MARK: Running
 
+#if !CAVVY_HELPER_TEST
 ownIdentity()
 setvbuf(stdout, nil, _IOFBF, 1 << 16)
 func reply(_ d: [String: Any]) {
@@ -1826,3 +1880,4 @@ Thread.detachNewThread {
 }
 reply(["event": "ready"])
 nsapp.run()
+#endif
