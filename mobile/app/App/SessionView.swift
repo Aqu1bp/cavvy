@@ -207,6 +207,7 @@ struct Conversation: View {
                     if v.gap.after.string == id { Button("Show \(v.gap.label.str)") { Store.shared.act("later", ["id": t.id]) }.buttonStyle(.plain).font(.ui(15, .medium)).foregroundStyle(p.accentText).frame(maxWidth: .infinity).frame(height: 44) }
                 }
                 if v.live.exists { LiveRow(r: v.live) }
+                if v.unsent.exists { Unsent(session: t.id, v: v.unsent).transition(.opacity) }
             }.modifier(Glide(on: (v.busy.bool || ending) && low && opening == 0 && t.ready)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
                 .coordinateSpace(.named(Spot.space)).onPreferenceChange(Spot.self) { y in Task { @MainActor in spot = y } }
         }

@@ -80,7 +80,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     let n = 0, over = false;
     const tell = (method: string, ...args: unknown[]) => over || runInContext(`phone.${method}(${args.map((a) => JSON.stringify(a)).join(",")})`, ctx);
     const phone = {
-        sockets, views, storage, kept, away: o.away ?? false, removed: false, tell,
+        sockets, views, storage, kept, away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
         lanes: () => [...sockets.values()].filter((x) => x.lane),
         run: (name: string, p: object) => new Promise<any>((yes, no) => (calls.set(++n, { yes, no }), tell("call", n, name, JSON.stringify(p)))),
         drop() { for (const x of sockets.values()) x.ws.close(); },
@@ -98,6 +98,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
             ws.onopen = () => tell("socket", id, "open", "");
             ws.onclose = (e) => (sockets.delete(id), tell("socket", id, "close", String(e.code)));
             ws.onmessage = (x) => {
+                if (phone.deaf) return;
                 const v = JSON.parse(String(x.data));
                 if (v.event) at.events++;
                 else at.answers.push(at.asked.get(v.id)!);

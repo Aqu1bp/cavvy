@@ -3128,7 +3128,14 @@ export interface Methods {
     "session.shown": { params: { id?: string; reading?: string[] }; result: null };
     /** `literal`: send a leading /word as a message. Unknown commands fail with `unknown_command`, so clients keep the draft. */
     /** `mode`: what it does if a turn is running (default: the followUpBehavior setting). */
-    "session.send": { params: { id: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
+    /**
+     * `once`: a mark of the sender's own; sent again with it (the answer was lost with the connection), it's answered as the first was.
+     * `after`: the last turn as the sender knew it (null: none). Refused (`moved`) if there's been another since, or something is asked:
+     * for a message that waited for a connection.
+     */
+    "session.send": { params: { id: string; once?: string; after?: { id: string; at?: number } | null; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
+    /** Whether a message with this `once` came. `epoch`: the session's (SessionSnapshot) as it was sent; another now, and nobody knows. */
+    "session.had": { params: { id: string; once: string; epoch?: string }; result: { had?: boolean } };
     "session.interrupt": { params: { id: string }; result: null };
     "session.respond": { params: { id: string; interactionId: string; response: InteractionResponse }; result: null };
     "session.setModel": { params: { id: string; ref: string; persist?: boolean }; result: null };
