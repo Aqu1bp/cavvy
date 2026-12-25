@@ -1,0 +1,74 @@
+/* ---- The simulator over the conversation (FloatingSimulator) ----
+   No card: the device is its own frame, in the bezel the Simulator pane draws (simulator.css). Its sizes follow its
+   width (cqw), so the bezel and corners keep their shape as it's resized. */
+
+.sim-float {
+    container-type: inline-size;
+}
+
+.sim-float.waiting {
+    visibility: hidden;
+    animation: none;
+}
+
+.sim-float-device {
+    --bezel: calc(2.7cqw * var(--short));
+    padding: calc(var(--bezel) + 2px);
+    border-radius: calc(var(--round) * 94cqw * var(--short) + var(--bezel) + 2px);
+    background: #1b1b1d;
+    box-shadow:
+        inset 0 0 0 1px #0c0c0d,
+        inset 0 0 0 2px #3a3a3d,
+        var(--shadow-pop);
+    cursor: pointer;
+}
+
+.sim-float-device canvas {
+    display: block;
+    width: 100%;
+    border-radius: calc(var(--round) * 94cqw * var(--short));
+    background: #000;
+}
+
+/* Beside the device, so they never cover its screen: there with the pointer on it, or the keyboard in it. */
+.sim-float-tools {
+    position: absolute;
+    top: 0;
+    right: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: calc(4 * var(--sp));
+    padding: calc(4 * var(--sp)) calc(10 * var(--sp)) calc(4 * var(--sp)) calc(4 * var(--sp));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s;
+}
+
+.sim-float:hover .sim-float-tools,
+.sim-float:focus-within .sim-float-tools {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+@media (hover: none) {
+    .sim-float-tools {
+        opacity: 1;
+        pointer-events: auto;
+    }
+}
+
+.sim-float-tools .icon-btn {
+    border-radius: 50%;
+    background: var(--surface);
+    box-shadow: var(--shadow-pop);
+}
+
+/* Over the conversation's text: the hover's tint lies on the button's own ground. */
+.sim-float-tools .icon-btn:hover:not(:disabled) {
+    background: linear-gradient(var(--fill-2), var(--fill-2)), var(--surface);
+}
+
+/* The handle's arc is drawn for the browser's card: the device's rounder corner has its cursor alone. */
+.sim-float .br-float-grip:not(:focus-visible) .br-float-arc {
+    opacity: 0;
+}

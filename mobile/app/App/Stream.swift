@@ -176,6 +176,8 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
     var corner: CGFloat = 0
     var typing: (Bool) -> Void = { _ in }
     var first: () -> Void = {}
+    /// Its pictures have another size now.
+    var sized: (CGSize) -> Void = { _ in }
     private var zoom: CGFloat = 1, shift = CGPoint.zero
     private var asked = CGSize.zero
     private var due: DispatchWorkItem?
@@ -240,7 +242,7 @@ final class Glass: UIView, UIKeyInput, UITextInputTraits, UIGestureRecognizerDel
         else { pictures.call("browser.watch", ["width": Int(bounds.width), "height": Int(bounds.height), "scale": 2, "adapt": true]) }
     }
     private var restarting = false
-    private func came(_ s: CGSize) { let new = shown == .zero; if s != shown { shown = s; setNeedsLayout() }; if new { first() }; if lifted { undot() } }
+    private func came(_ s: CGSize) { let new = shown == .zero; if s != shown { shown = s; setNeedsLayout(); sized(s) }; if new { first() }; if lifted { undot() } }
     func clear() { picture.contents = nil; film.isHidden = true; film.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); shown = .zero; at = .zero }
 
     private var lifted = false
@@ -402,7 +404,7 @@ private struct GlassView: UIViewRepresentable {
     static func dismantleUIView(_ g: Glass, coordinator _: ()) { g.gone() }
 }
 
-/// The agent's screen in the conversation. Only the full pane takes input.
+/// The agent's screen in the conversation: a page under its title, or the device itself. Only the full pane takes input.
 struct ChatPreview: View {
     let session: String, preview: J
     @Environment(\.nav) private var nav
@@ -411,43 +413,67 @@ struct ChatPreview: View {
     @Environment(\.verticalSizeClass) private var height
     @Environment(Store.self) private var store
     @State private var visible = false
+    /// The shape its pictures have.
+    @State private var shape: CGFloat?
     private var page: Bool { preview.kind.str == "browser" }
+    private var ipad: Bool { preview.ipad.bool }
     private var name: String { page ? "Browser" : "Simulator" }
+    private var which: String { "\(preview.key.str):\(preview.device.str):\(preview.tab.int ?? 0)" }
+    /// Width over height: the agent's page is 1280×800 unless it's made another.
+    private var ratio: CGFloat { shape ?? preview.ratio.double.map { CGFloat($0) } ?? (page ? 1.6 : ipad ? 0.75 : 0.46) }
+    private var tall: CGFloat { height == .compact ? 236 : page ? 340 : 300 }
 
     var body: some View {
-        Button { nav.go(page ? .browser(session) : .simulator(session)) } label: {
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: page ? "globe" : preview.ipad.bool ? "ipad" : "iphone").foregroundStyle(p.accentText)
-                    Text(preview.title.str).font(.ui(height == .compact ? 13 : 15, .medium)).lineLimit(1).minimumScaleFactor(0.85)
-                    Spacer(minLength: 0)
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(p.fg3)
-                }.padding(.leading, 14).padding(.trailing, 54).frame(height: 44)
-                ZStack {
-                    p.well
-                    if visible || height == .compact, phase == .active, nav.path.last == .session(session), store.sheets.isEmpty {
-                        ScreenPicture(session: session, preview: preview)
-                            .id("\(preview.key.str):\(preview.device.str):\(preview.tab.int ?? 0)")
-                            .padding(page ? 0 : 10)
-                    }
-                }.frame(height: height == .compact ? (page ? 125 : 236) : (page ? 216 : 260))
-                    .clipShape(.rect(cornerRadius: 12)).padding([.horizontal, .bottom], 5)
-            }.font(.system(size: 14, weight: .medium)).foregroundStyle(p.fg)
-                .background(p.card, in: .rect(cornerRadius: 17))
-                .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(p.cardStroke) }
-                .contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel("Open \(name), \(preview.title.str)")
-            .overlay(alignment: .topTrailing) {
-                Button { store.act("toggle", ["session": session, "key": preview.key.str, "on": false]) } label: {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.fg2).frame(width: 44, height: 44).contentShape(.rect)
-                }.buttonStyle(.plain).accessibilityLabel("Dismiss \(name) preview for this turn")
-            }
+        Group { if page { browser } else { device } }
             .onScrollVisibilityChange(threshold: 0.05) { visible = $0 }
+            .onChange(of: which) { shape = nil }
+    }
+    private var browser: some View {
+        VStack(spacing: 0) {
+            Text(preview.title.str).font(.ui(13.5, .medium)).foregroundStyle(p.fg2).lineLimit(1).padding(.horizontal, 44).frame(maxWidth: .infinity).frame(height: 38)
+            Rectangle().fill(p.cardStroke).frame(height: 1)
+            picture.background(p.well)
+        }.background(p.card).clipShape(.rect(cornerRadius: 18, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(p.cardStroke, lineWidth: 1) }
+            .modifier(Opens(label: "Open \(name), \(preview.title.str)") { nav.go(.browser(session)) })
+            .overlay(alignment: .topTrailing) { close.frame(width: 44, height: 38) }
+            // A page as narrow as a phone's still has room for its title.
+            .frame(maxWidth: max(tall * ratio, 200))
+    }
+    private var device: some View {
+        HStack(alignment: .top, spacing: 2) {
+            picture.padding(5).background {
+                GeometryReader { g in
+                    let r = RoundedRectangle(cornerRadius: (min(g.size.width, g.size.height) - 10) * (ipad ? 0.03 : 0.12) + 5, style: .continuous)
+                    r.fill(Color(white: 0.11)).overlay { r.strokeBorder(Color(white: 0.27), lineWidth: 1) }.shadow(color: .black.opacity(0.2), radius: 14, y: 7)
+                }
+            }.modifier(Opens(label: "Open \(name), \(preview.title.str)") { nav.go(.simulator(session)) })
+                .frame(maxWidth: tall * ratio + 10)
+            close.frame(width: 30, height: 30).pane().frame(width: 44, height: 44)
+        }
+    }
+    private var picture: some View {
+        ZStack {
+            Color.clear
+            if visible || height == .compact, phase == .active, nav.path.last == .session(session), store.sheets.isEmpty {
+                ScreenPicture(session: session, preview: preview) { s in if s.height > 0 { shape = s.width / s.height } }.id(which)
+            }
+        }.aspectRatio(ratio, contentMode: .fit)
+    }
+    private var close: some View {
+        Button { store.act("toggle", ["session": session, "key": preview.key.str, "on": false]) } label: {
+            Image(systemName: "xmark").font(.system(size: 11.5, weight: .bold)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect)
+        }.buttonStyle(.plain).accessibilityLabel("Dismiss \(name) preview for this turn")
+    }
+    private struct Opens: ViewModifier {
+        var label: String, go: () -> Void
+        func body(content: Content) -> some View { Button(action: go) { content.contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel(label) }
     }
 }
 
 private struct ScreenPicture: View {
     let session: String, preview: J
+    var sized: (CGSize) -> Void
     @Environment(\.p) private var p
     @State private var drawn = false
     @State private var slow = false
@@ -455,11 +481,12 @@ private struct ScreenPicture: View {
         let page = preview.kind.str == "browser"
         GlassView(kind: page ? .page : .device, session: session, tab: preview.tab.int, corner: page ? 0 : preview.ipad.bool ? 0.03 : 0.12, preview: true) { g in
             g.first = { drawn = true }
+            g.sized = sized
             g.pictures.disconnected = { [weak g] in g?.clear(); drawn = false }
         }.allowsHitTesting(false).accessibilityHidden(true)
             .overlay {
                 if !drawn {
-                    if slow { Text("Preview unavailable").font(.ui(14)).foregroundStyle(p.fg3) }
+                    if slow { Text("Preview unavailable").font(.ui(14)).multilineTextAlignment(.center).foregroundStyle(page ? p.fg3 : .white.opacity(0.6)).padding(8) }
                     else { Late { Waiting() } }
                 }
             }

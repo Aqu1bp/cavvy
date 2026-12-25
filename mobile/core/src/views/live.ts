@@ -3,9 +3,9 @@
 
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { BrowserState, SimulatorState, Turn } from "@shared/protocol";
+import { latestScreen } from "../../../../gui/src/lib/agent-screen";
 import { addressOf, currentTab, paneStatus, tabLabel } from "../../../../gui/src/lib/browser";
 import { AGENT_ACTIVE_MS, deviceDetail, paneNote, takenNote } from "../../../../gui/src/lib/simulator";
-import { toolKind } from "../../../../gui/src/lib/tool-words";
 import { handOver } from "../../../../gui/src/state/actions";
 import { app, awayMachine, connFor, connOn, handleFor, homeOn, reportError, rpc, rpcFor } from "../../../../gui/src/state/app";
 import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
@@ -38,28 +38,16 @@ handOver.pages = (session, cwd, on) => {
 
 const ready = (id: string) => (id.startsWith("project-") ? connOn(folderOf(id)?.on) === "open" : false) || connFor(id) === "open" && Boolean(handleFor(id)?.ready());
 
-/** One picture in chat, of the last screen the agent used this turn. A turn's calls also work when
- * opening a session mid-turn and when the agent used an existing page without navigating. */
+/** One picture in chat, of the last screen the agent used this turn. `ratio`: its width over its height, so it takes its room before its first picture comes. */
 function chatPreview(turn: Turn, browser?: BrowserState, simulator?: SimulatorState) {
-    const tab = currentTab(browser);
-    const page = browser?.status === "ready" && !browser.onMac && tab?.owner === "agent" && !tab.failed && !tab.crashed && addressOf(tab.url)
-        ? { kind: "browser", tab: tab.id, title: tabLabel(tab) } : undefined;
-    const device = simulator?.status === "ready" && simulator.device;
-    const screen = device ? { kind: "simulator", device: device.udid, ipad: device.kind === "ipad", title: device.name } : undefined;
-    if (!page && !screen) return;
-    // The device reports actions directly too, including ones taken by a sub-agent.
-    const acted = simulator?.agentAt;
-    const used = acted !== undefined && turn.startedAt !== undefined && acted >= turn.startedAt;
-    for (let i = turn.blocks.length - 1; i >= 0; i--) {
-        const b = turn.blocks[i]!;
-        if (b.t !== "tool" || (b.status !== "running" && b.status !== "ok")) continue;
-        const name = toolKind(b.name);
-        if (name.startsWith("Simulator") && b.input?.action !== "list") return screen;
-        if (name.startsWith("Browser") && b.input?.action !== "list_tabs") {
-            return used && acted > (b.startedAt ?? Infinity) ? screen : page;
-        }
+    const screen = latestScreen(turn, simulator?.agentAt);
+    if (screen === "browser") {
+        const tab = currentTab(browser);
+        if (browser?.status === "ready" && !browser.onMac && tab?.owner === "agent" && !tab.failed && !tab.crashed && addressOf(tab.url)) return { kind: screen, tab: tab.id, title: tabLabel(tab) };
+    } else if (screen && simulator?.status === "ready" && simulator.device) {
+        const { device, screen: s } = simulator;
+        return { kind: screen, device: device.udid, ipad: device.kind === "ipad", title: device.name, ratio: s && s.width / s.height };
     }
-    return used ? screen : undefined;
 }
 
 /** What a session has open beside the conversation: its preview and the marks on its panels' buttons. */

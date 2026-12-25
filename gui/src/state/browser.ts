@@ -104,8 +104,8 @@ function changed(id: string, state: BrowserState) {
     setStates(id, reconcile(state));
     if (!opened || shown().has(id)) return;
     setUnseen(id, true);
-    // Told of where it happens, only in the session on screen: not pulled to it.
-    if (app.activeId === id && (!isPhone || state.onMac)) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });
+    // Told of where it happens, only in the session on screen, and where no live view shows it: not pulled to it.
+    if (app.activeId === id && (isPhone ? state.onMac : !br.native(id))) toast("The agent opened a page", "info", { label: "Show", run: showBrowser });
 }
 
 rpc.onEvent((e) => {

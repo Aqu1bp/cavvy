@@ -2,9 +2,9 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
-import { clampFloat, dragWidth, floatHost, floatMax, floatShown, keyWidth, FLOAT_MIN, PAGE_RATIO } from "../gui/src/lib/browser-float";
+import { clampFloat, deviceLong, deviceWidth, dragWidth, floatFront, floatHost, floatMax, floatShown, keyWidth, FLOAT_MIN, PAGE_RATIO } from "../gui/src/lib/browser-float";
 
-const state = { agentTab: true, closed: false, elsewhere: false, kept: false, busy: false, lingering: false, hovered: false, usedThisTurn: true };
+const state = { there: true, closed: false, elsewhere: false, kept: false, busy: false, lingering: false, hovered: false, usedThisTurn: true };
 
 test("untouched, it shows while the turn runs and a moment after, and stays while the pointer is on it", () => {
     expect(floatShown({ ...state, busy: true })).toBe(true);
@@ -20,7 +20,24 @@ test("once used, it stays past the turn (and the next, browser or not), until it
     expect(floatShown({ ...state, kept: true, busy: true, usedThisTurn: false })).toBe(true);
     expect(floatShown({ ...state, kept: true, closed: true })).toBe(false);
     expect(floatShown({ ...state, kept: true, elsewhere: true })).toBe(false);
-    expect(floatShown({ ...state, kept: true, agentTab: false })).toBe(false);
+    expect(floatShown({ ...state, kept: true, there: false })).toBe(false);
+});
+
+test("one shows at a time: the one the agent used last, unless the pointer is on the other", () => {
+    expect(floatFront({ browser: true, simulator: true, latest: "simulator" })).toBe("simulator");
+    expect(floatFront({ browser: true, simulator: true, latest: "browser" })).toBe("browser");
+    expect(floatFront({ browser: true, simulator: true, latest: "simulator", hovered: "browser" })).toBe("browser");
+    expect(floatFront({ browser: false, simulator: true, latest: "browser" })).toBe("simulator");
+    expect(floatFront({ browser: false, simulator: false, latest: "browser" })).toBeUndefined();
+});
+
+test("a device keeps its size turned on its side: its long side is what's kept", () => {
+    const upright = 2622 / 1206;
+    expect(deviceWidth(380, upright)).toBeCloseTo(380 / upright);
+    expect(deviceWidth(380, 1 / upright)).toBe(380);
+    expect(deviceLong(deviceWidth(380, upright), upright)).toBeCloseTo(380);
+    // Upright, it grows as its bottom edge goes down, by its own shape.
+    expect(dragWidth(175, "bottom", 0, 100, upright)).toBeCloseTo(175 + 100 / upright);
 });
 
 const room = { w: 900, h: 700, chromeW: 10, chromeH: 39 };
