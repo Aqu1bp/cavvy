@@ -19,6 +19,8 @@ export interface WindowState {
     fullscreen?: boolean;
     /** Whether the desktop shows through the page (Settings → Window: Glass, Tinted), as it last said (seeThroughAtOpen). */
     seeThrough?: boolean;
+    /** The colour the page is on (groundColor): the next window's, until its page is there. */
+    ground?: string;
 }
 
 export const DEFAULT_SIZE = { width: 1360, height: 880 };
@@ -35,6 +37,17 @@ const GRIP = { width: 120, height: 30 };
 export function seeThroughAtOpen(saved: unknown): boolean {
     if (!saved || typeof saved !== "object") return false;
     return (saved as Record<string, unknown>).seeThrough !== false;
+}
+
+/** Whether a page on this colour lets through what's behind the window: as the stylesheet has it built (#rrggbbaa), or a theme (rgba()). */
+export function letsThrough(color: string): boolean {
+    const c = color.trim().toLowerCase();
+    const hex = /^#(?:[0-9a-f]{3}([0-9a-f])|[0-9a-f]{6}([0-9a-f]{2}))$/.exec(c);
+    if (hex) return !/^f+$/.test(hex[1] ?? hex[2]!);
+    const alpha = /^rgba?\([^)]*[,/]\s*([\d.]+)(%?)\s*\)$/.exec(c);
+    // Without a slash, only a fourth number is the alpha.
+    if (alpha && (c.includes("/") || c.split(",").length === 4)) return Number(alpha[1]) < (alpha[2] ? 100 : 1);
+    return c === "transparent";
 }
 
 /** A colour the page says its ground has, as setBackgroundColor takes it; undefined for anything else. */

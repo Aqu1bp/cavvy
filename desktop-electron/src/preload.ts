@@ -1,6 +1,7 @@
 // The GUI's bridge to the Electron shell: window.cavvyDesktop (gui/src/lib/platform.ts, ElectronBridge).
 
 import { contextBridge, ipcRenderer } from "electron";
+import { letsThrough } from "./window-state";
 
 /**
  * The window loads again to show another machine (gui/src/lib/machines.ts). Left to itself that's a window gone
@@ -133,28 +134,31 @@ showHeld();
 
 /**
  * Tells the app whether the desktop shows through the page (Settings → Window: Glass or Tinted, with no theme's scene
- * over the window), and the colour the page is on, now and as either changes: only then is the window see-through
- * (window-state.ts seeThroughAtOpen).
+ * over the window, nor macOS's Reduce transparency), and the colour the page is on, now and as either changes: only
+ * then is the window see-through (window-state.ts seeThroughAtOpen).
  */
 function sayGround() {
     const root = document.documentElement;
     let said = "";
     let due: ReturnType<typeof setTimeout> | undefined;
     const say = () => {
-        due = undefined;
-        const { glass, themed } = root.dataset;
-        if (!glass) return;
-        const scene = themed === "scene";
+        if (!root.dataset.glass) return;
+        const scene = root.dataset.themed === "scene";
         const color = getComputedStyle(root).getPropertyValue(scene ? "--sheet" : "--win-tint").trim();
-        const now = `${!scene && glass !== "solid"} ${color}`;
-        if (now === said) return;
-        said = now;
-        ipcRenderer.send("window_ground", !scene && glass !== "solid", color);
+        const through = !scene && letsThrough(color);
+        if (said === `${through} ${color}`) return;
+        said = `${through} ${color}`;
+        ipcRenderer.send("window_ground", through, color);
     };
-    // A moment after: a theme writes its colours beside these.
-    const later = () => (due ??= setTimeout(say, 100));
-    new MutationObserver(later).observe(root, { attributeFilter: ["data-glass", "data-themed", "data-theme"] });
-    later();
+    // At once, so quitting right after keeps it, and a moment later: a theme's colours may come after its name.
+    const now = () => {
+        say();
+        clearTimeout(due);
+        due = setTimeout(say, 100);
+    };
+    new MutationObserver(now).observe(root, { attributeFilter: ["data-glass", "data-themed", "data-theme"] });
+    matchMedia("(prefers-reduced-transparency: reduce)").addEventListener("change", now);
+    now();
 }
 addEventListener("DOMContentLoaded", sayGround);
 

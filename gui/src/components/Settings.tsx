@@ -480,7 +480,7 @@ function Appearance() {
     // What a theme sets, the settings for it step aside for: the window's glass and tint under a scene, the accent it chooses.
     const scened = () => Boolean(themeTraits()?.scened);
     /** The window was opened opaque: the desktop shows through the next one. */
-    const glassWaits = () => electron?.seeThrough === false && prefs.glass !== "solid";
+    const glassWaits = () => electron?.seeThrough === false && prefs.glass !== "solid" && !matchMedia("(prefers-reduced-transparency: reduce)").matches;
     const themeAccent = () => Boolean(themeTraits()?.accent);
     return (
         <>

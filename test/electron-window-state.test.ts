@@ -1,7 +1,7 @@
 // Where the desktop app's window opens (desktop-electron/src/window-state.ts): where it was, if a display still
 // shows it; otherwise at its size, centred.
 import { expect, test } from "bun:test";
-import { broughtBack, DEFAULT_SIZE, groundColor, MIN_SIZE, restorable, seeThroughAtOpen } from "../desktop-electron/src/window-state";
+import { broughtBack, DEFAULT_SIZE, groundColor, letsThrough, MIN_SIZE, restorable, seeThroughAtOpen } from "../desktop-electron/src/window-state";
 
 const laptop = { x: 0, y: 25, width: 1512, height: 920 };
 const external = { x: 1512, y: 0, width: 2560, height: 1415 };
@@ -51,4 +51,9 @@ test("the window's own colour is one the page can have: a hex or rgb colour", ()
     expect(groundColor(" #121110 ")).toBe("#121110");
     expect(groundColor("rgba(18, 17, 16, 1)")).toBe("rgba(18, 17, 16, 1)");
     for (const v of ["", "transparent", "url(x)", "#12", 7, undefined]) expect(groundColor(v)).toBeUndefined();
+});
+
+test("the desktop shows through a colour that isn't opaque", () => {
+    for (const c of ["rgba(18, 17, 16, 0.8)", "rgba(239, 238, 235, 94%)", "rgba(0,0,0,0)", "rgb(18 17 16 / 0.8)", "#121110cc", "#111c", "transparent"]) expect(letsThrough(c)).toBe(true);
+    for (const c of ["#121110", "rgb(18, 17, 16)", "rgba(18, 17, 16, 1)", "rgba(18, 17, 16, 100%)", "rgb(18 17 16 / 1)", "#121110ff", "#111", ""]) expect(letsThrough(c)).toBe(false);
 });

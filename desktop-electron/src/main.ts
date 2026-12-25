@@ -238,6 +238,8 @@ let opened: WindowState | undefined;
 /** Whether the window was made see-through (window-state.ts seeThroughAtOpen), and whether its page needs it to be: the next one is. */
 let seeThrough = true;
 let wantsSeeThrough = true;
+/** The colour its page is on, as it last said. */
+let ground: string | undefined;
 /** Saves the window's state in a moment (keepWindowState), once it's shown. */
 let saveState: (() => void) | undefined;
 const host = new BrowserHost(() => win);
@@ -270,6 +272,7 @@ function createWindow() {
     const saved = readWindowState();
     seeThrough = seeThroughAtOpen(saved);
     wantsSeeThrough = seeThrough;
+    ground = groundColor((saved as WindowState | undefined)?.ground);
     const glass = seeThrough ? liquidGlass() : undefined;
     const state = restorable(saved, screen.getAllDisplays().map((d) => d.workArea));
     win = new BrowserWindow({
@@ -285,7 +288,7 @@ function createWindow() {
         trafficLightPosition: { x: 18, y: 19 },
         transparent: seeThrough,
         // Opaque, it shows at the edges while the window is being made larger: the page says its own colour (window_ground).
-        backgroundColor: seeThrough ? "#00000000" : nativeTheme.shouldUseDarkColors ? "#121110" : "#f4f2ee",
+        backgroundColor: seeThrough ? "#00000000" : ground ?? (nativeTheme.shouldUseDarkColors ? "#121110" : "#f4f2ee"),
         // Liquid Glass where macOS has it (added below; Electron's vibrancy would cover it), else the sidebar
         // material, as the Tauri shell does.
         ...(glass || !seeThrough ? {} : { vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const }),
@@ -405,7 +408,7 @@ function showWindow() {
     if (opened?.fullscreen) win.setFullScreen(true);
     win.focus();
     // Said before it was shown (window_ground): kept now.
-    if (wantsSeeThrough !== seeThrough) saveState?.();
+    saveState?.();
 }
 
 /** Shows and focuses the window, wherever it is (a second launch, a notification clicked). */
@@ -437,7 +440,7 @@ function keepWindowState(w: BrowserWindow) {
         if (w.isDestroyed() || !shown) return;
         // The size it has when it's neither: what it goes back to.
         const b = w.getNormalBounds();
-        const state: WindowState = { x: b.x, y: b.y, width: b.width, height: b.height, maximized: w.isMaximized(), fullscreen: w.isFullScreen(), seeThrough: wantsSeeThrough };
+        const state: WindowState = { x: b.x, y: b.y, width: b.width, height: b.height, maximized: w.isMaximized(), fullscreen: w.isFullScreen(), seeThrough: wantsSeeThrough, ground };
         try {
             mkdirSync(dirname(stateFile()), { recursive: true });
             const tmp = `${stateFile()}.${process.pid}.tmp`;
@@ -600,13 +603,14 @@ function bridge() {
         if (!fromGui(e) || typeof through !== "boolean") return;
         const c = groundColor(color);
         if (!seeThrough && c) win!.setBackgroundColor(c);
-        if (through === wantsSeeThrough) return;
+        if (through === wantsSeeThrough && c === ground) return;
         wantsSeeThrough = through;
+        ground = c;
         saveState?.();
     });
     // Settings → Window: Glass asked of an opaque window. Asked first as any quit is.
     ipcMain.on("restart", (e) => {
-        if (fromGui(e)) void confirmQuit().then((yes) => yes && app.relaunch());
+        if (fromGui(e)) void confirmQuit().then((yes) => (reopens = yes));
     });
     ipcMain.on("browser_shown", (e, keys: unknown) => {
         if (fromGui(e) && Array.isArray(keys)) host.shown(keys.filter((k): k is string => typeof k === "string"));
@@ -675,9 +679,17 @@ async function decideQuit(forUpdate: boolean): Promise<boolean> {
     return true;
 }
 
+/** Quitting to open again (Settings → Window's Restart). */
+let reopens = false;
+/** Quitting for an update: what puts it in place opens Cavvy again itself, and the old build opened meanwhile would be in its way. */
+let updating = false;
+
 async function quitForUpdate() {
     const child = server;
-    if (!(await confirmQuit(true))) child?.stdin.write("restart-cancelled\n");
+    updating = true;
+    if (await confirmQuit(true)) return;
+    updating = false;
+    child?.stdin.write("restart-cancelled\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -708,6 +720,7 @@ else {
         createWindow();
     });
     app.on("window-all-closed", () => app.quit());
+    app.on("will-quit", () => reopens && !updating && app.relaunch());
     app.on("before-quit", (e) => {
         if (quitting) return;
         e.preventDefault();
