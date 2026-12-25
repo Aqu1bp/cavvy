@@ -127,10 +127,12 @@ test("what counts as something else using it", () => {
     expect(usedElsewhere(ps(line("/bin/sh", 100), line("AAAA-helper", 100)), "AAAA")).toBe(false);
     expect(usedElsewhere(ps(line("/usr/bin/xcodebuild test -scheme App")), "AAAA")).toBe(true);
     expect(usedElsewhere(ps(line("node flutter_tools run -d AAAA")), "AAAA")).toBe(true);
-    expect(usedElsewhere(ps(line("/Applications/Xcode15.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator")), "AAAA")).toBe(true);
+    expect(usedElsewhere(ps(line("/Applications/Old Xcode-15.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator -NSx")), "AAAA")).toBe(true);
     expect(usedElsewhere(ps(line("/Applications/Xcode.app/Contents/Developer/usr/bin/simctl io booted recordVideo a.mov")), "AAAA")).toBe(true);
     expect(usedElsewhere(ps(line("node /p/node_modules/.bin/expo start --ios")), "AAAA")).toBe(true);
-    expect(usedElsewhere(ps(line("java -jar maestro test flow.yaml")), "AAAA")).toBe(true);
+    expect(usedElsewhere(ps(line("java -classpath /Users/me/.maestro/lib/maestro/cli.jar maestro.cli.AppKt test flow.yaml")), "AAAA")).toBe(true);
+    // An agent CLI's arguments hold its instructions.
+    expect(usedElsewhere(ps(line("/Users/me/.local/bin/claude -p --append-system-prompt Use the simulator tools, not xcrun simctl or /Applications/Simulator.app/Contents/MacOS/Simulator")), "AAAA")).toBe(false);
     expect(usedElsewhere(ps(line("vim notes-BBBB.md"), line("/usr/sbin/cfprefsd agent")), "AAAA")).toBe(false);
 });
 

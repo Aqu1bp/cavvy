@@ -731,6 +731,8 @@ export class Engine {
     private limitTimer?: ReturnType<typeof setInterval>;
     /** The simulators agents started, shut down once nothing uses them. */
     private simulators?: Leftovers;
+    /** When sessions no longer in memory last worked, by project, for those. */
+    private workedIn = new Map<string, number>();
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
     private readonly alarm = new Alarm({ now: () => this.now(), fire: () => this.sweep(), maxDelayMs: ALARM_MAX_MS });
     private now(): number {
@@ -814,7 +816,7 @@ export class Engine {
             this.simulators = new Leftovers({
                 used: simulatorUsed,
                 worked: (udid, project) => {
-                    let last: number | undefined;
+                    let last = this.workedIn.get(project);
                     for (const rt of this.runtimes.values()) {
                         if (!rt.simulator.on(udid) && projectOf(rt.ws.cwd) !== project) continue;
                         // One another machine's session uses this Mac's simulators through (guest) works there: as long as it's here.
@@ -2370,6 +2372,10 @@ export class Engine {
         this.unloadTimers.delete(id);
         this.keptSince.delete(id);
         this.runtimes.delete(id);
+        if (this.simulators) {
+            const project = projectOf(rt.ws.cwd);
+            this.workedIn.set(project, Math.max(this.workedIn.get(project) ?? 0, rt.lastActive));
+        }
         keepAwake.set(rt, false);
         this.summarySent.delete(id);
         if (this.turnsRunning.has(id)) this.idleNow(id);

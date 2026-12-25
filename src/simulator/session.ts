@@ -874,7 +874,8 @@ export class SimulatorSession {
         this.select(d.udid);
         this.agentActs();
         const started = d.state !== "booted";
-        await this.bootDevice(d, signal, true);
+        // One that's starting already is someone else's.
+        await this.bootDevice(d, signal, d.state === "shutdown");
         return { device: this.device()!, started };
     }
 
