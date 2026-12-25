@@ -16,7 +16,8 @@ const KEEP_MS = 3000;
 const TRIP_MS = 600;
 
 export class Pace {
-    private kbps?: number;
+    /** What a kbit took, averaged: a slow picture counts for the time it cost. Averaged speeds took nine pictures of 5 s each to see a line go from Wi-Fi to 3G. */
+    private msPerKbit?: number;
     private lastAck = 0;
     private changedAt: number;
     /** Until it's known, not the heaviest. */
@@ -37,11 +38,12 @@ export class Pace {
         this.lastAck = now;
         // One too small to tell says nothing.
         if (bytes < 4000) return false;
-        const seen = (bytes * 8) / ms;
-        this.kbps = this.kbps === undefined ? seen : this.kbps * 0.6 + seen * 0.4;
-        this.atOnce = (bytes * 8) / this.kbps < trip ? 2 : 1;
+        const seen = (ms * 1000) / (bytes * 8);
+        this.msPerKbit = this.msPerKbit === undefined ? seen : this.msPerKbit * 0.6 + seen * 0.4;
+        const kbps = 1000 / this.msPerKbit;
+        this.atOnce = (bytes * 8) / kbps < trip ? 2 : 1;
         const at = (k: number): Weight => BELOW.find(([, kbps]) => k < kbps)?.[0] ?? 0;
-        const next = this.weight < at(this.kbps) ? at(this.kbps) : Math.min(this.weight, at(this.kbps / PAST)) as Weight;
+        const next = this.weight < at(kbps) ? at(kbps) : Math.min(this.weight, at(kbps / PAST)) as Weight;
         if (next === this.weight || now - this.changedAt < KEEP_MS) return false;
         this.weight = next;
         this.changedAt = now;

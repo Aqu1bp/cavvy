@@ -76,3 +76,16 @@ test("fewer at once than are on their way: the next waits for those too", () => 
     feed.ack(key, got[1]!.id);
     expect(got.map((g) => g.f)).toEqual([1, 2, 3]);
 });
+
+test("light within two pictures when a fast connection turns slow, and heavy again when it's back", () => {
+    const clock = { now: 0 };
+    const p = new Pace(() => clock.now);
+    const fast = { kbps: 20_000, trip: 70 };
+    run(p, clock, fast, 40);
+    expect(p.weight).toBe(0);
+    run(p, clock, { kbps: 400, trip: 450 }, 2);
+    expect(p.weight).toBe(2);
+    const at = clock.now;
+    while (p.weight) run(p, clock, fast, 1);
+    expect(clock.now - at).toBeLessThan(8000);
+});
