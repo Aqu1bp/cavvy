@@ -38,6 +38,7 @@ import { diffOf, itemRows, liveStep, runRows, saidLive, todos, words, type Row, 
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { outsideWords } from "../outside";
 import { view } from "../view";
+import { cutOff } from "../hub";
 import { fromBefore } from "../saved";
 import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
 import { tagged } from "./turn";
@@ -136,7 +137,8 @@ view<{ id: string }>("session", (p) => {
         const conn = connFor(id);
         const opening = app.opening?.id === id ? app.opening : undefined;
         const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
-        if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error, error: opening?.error };
+        // With no line, that's the trouble, not its machine: said above, and opened once there is one.
+        if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error || cutOff(r?.machine), error: cutOff(r?.machine) ? undefined : opening?.error };
         const turns = handle.view.turns;
         // Kept from before: what it asked then may have been answered since.
         const first = fromBefore(id) ? undefined : s.interactions[0];

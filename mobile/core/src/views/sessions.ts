@@ -8,7 +8,7 @@ import { dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
-import { machineList, machineOfKey, onMachines, overviewOf, waitingAt } from "../hub";
+import { cutOff, machineList, machineOfKey, onMachines, overviewOf, waitingAt } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { act } from "../act";
 import { isLive, shortName, standingOrder, wordOf } from "../standing";
@@ -30,6 +30,7 @@ export const isAway = (key: string | undefined) => { rev(); const s = key === un
 /** Why a session isn't being heard from, as its screens say it (undefined: it is, or it's too soon to say). */
 export function awayLine(id: string): string | undefined {
     const machine = (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.machine;
+    if (rev(), cutOff(machine) && !machineOfKey(machine)?.removed) return "Waiting for connection";
     // Its machine's, whether or not it could be opened there.
     const conn = machine === undefined ? connFor(id) : connOn(machine);
     if (conn === "open") return undefined;
@@ -48,10 +49,10 @@ const kindOf = (platform: string) => (platform === "darwin" || platform === "mac
 export function machineRows() {
     rev();
     return machineList().map((m) => {
-        const state = m.removed ? "removed" : m.old ? "old" : overviewOf(m.key);
+        const state = m.removed ? "removed" : m.old ? "old" : overviewOf(m.key), cut = !m.removed && !m.old && cutOff(m.key);
         return {
-            key: m.key, name: m.name, kind: kindOf(m.platform), up: state === "connected", via: m.via && machineList().find((x) => x.id === m.via)?.name,
-            note: state === "connected" ? undefined : state === "removed" ? "Removed" : state === "old" ? "Needs an update" : state === "connecting" || state === undefined ? "Connecting" : "Offline",
+            key: m.key, name: m.name, kind: kindOf(m.platform), up: state === "connected" && !cut, cut: cut || undefined, via: m.via && machineList().find((x) => x.id === m.via)?.name,
+            note: cut ? "No connection" : state === "connected" ? undefined : state === "removed" ? "Removed" : state === "old" ? "Needs an update" : state === "connecting" || state === undefined ? "Connecting" : "Offline",
             waiting: waitingAt(m.id).map((w) => ({ name: w.name, why: w.why })),
         };
     });

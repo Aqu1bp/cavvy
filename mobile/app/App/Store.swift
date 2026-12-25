@@ -1,3 +1,4 @@
+import Network
 import Security
 import SafariServices
 import SwiftUI
@@ -255,7 +256,21 @@ struct Asked: Identifiable, Equatable {
         e.start(script: js, name: UIDevice.current.name)
         sessions = Live("sessions"); toasts = Live("toasts"); at = Live("at"); asks = Live("sheets"); outside = Live("outside")
         stand()
+        // Wi-Fi to cellular, or a network at all again: tried at once, not when the next try is due.
+        network.pathUpdateHandler = { [weak self] path in
+            let now = path.status == .satisfied ? path.availableInterfaces.map(\.name).joined(separator: " ") : ""
+            Task { @MainActor in
+                guard let self else { return }
+                let was = self.networkWas; self.networkWas = now
+                guard let was, was != now else { if now.isEmpty { await link.network(false) }; return }
+                await link.network(!now.isEmpty)
+                if !now.isEmpty { Self.engine.tell("online", []) }
+            }
+        }
+        network.start(queue: .global(qos: .utility))
     }
+    @ObservationIgnored private let network = NWPathMonitor()
+    @ObservationIgnored private var networkWas: String?
     /// A page in the app, over what's there: a sign-in that ends on this phone's own port needs the app to stay awake.
     func open(_ u: URL) { if u.scheme == "http" || u.scheme == "https" { present(SFSafariViewController(url: u)) } else { UIApplication.shared.open(u) } }
 
@@ -265,6 +280,7 @@ struct Asked: Identifiable, Equatable {
     /// The app is on screen again, or leaves it.
     func shown(_ on: Bool) {
         front = on
+        Task { await Self.link.pulse(on) { quiet, none in Self.engine.tell("line", [quiet, none]) } }
         if on { Task { await Self.link.reopen(); await Self.link.networkChanged(); if front { Self.engine.tell("shown", [true]) } } }
         else { Self.engine.tell("shown", [false]); Self.engine.settle(); keepList() }
     }

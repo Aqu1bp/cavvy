@@ -8,7 +8,7 @@
 
 import { answer, fire, online, shown, socketHeard } from "./shims";
 import { tapped } from "./platform";
-import { wake } from "./hub";
+import { line, lineSeen, wake } from "./hub";
 import { call } from "./actions";
 import { closeView, openView } from "./view";
 import "./views";
@@ -26,12 +26,17 @@ const phone = {
     tapped: (id: string) => void tapped(id),
     /** Woken off the screen, to look. */
     wake,
+    /** Whether there's a line: the machines (ids) whose connection has gone quiet, and whether nothing answers at all. */
+    line(quiet: string[], none: boolean) {
+        if (line(quiet, none)) phone.online();
+    },
     online() {
         online();
         wake();
     },
     shown(on: boolean) {
         shown(on);
+        lineSeen(on);
         if (on) dayTurned(), wake();
     },
     dayTurned,

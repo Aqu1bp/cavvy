@@ -3,6 +3,7 @@
 // (src/servers/manager.ts), with the same code watching each (src/servers/watch.ts). So a window's code finds here
 // what it finds on a Mac: "servers", their sessions, and where each one's Cavvy is.
 
+import { createSignal } from "solid-js";
 import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ServerEvent, SessionSearchResult, UsageDays, UsageSummary } from "@shared/protocol";
 import { searchServers, suggestionsOnServers, trashOnServers, withServers } from "../../../src/server/far-search";
 import { machineSummary, withMachines } from "../../../src/server/usage-machines";
@@ -66,6 +67,27 @@ export function onMachines(fn: () => void) {
     return () => listeners.delete(fn);
 }
 export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.overview().state;
+
+/** The machines (ids) whose connection isn't answered just now, and whether nothing at all answers this phone: iOS's word, and iroh's (Link.swift `pulse`). */
+let quiet: readonly string[] = [], none = false;
+const [told, tell] = createSignal(0);
+/** Off the screen nobody looks at the line, so nothing's said of it: what was last seen would stand for good. */
+let seen = true;
+export function lineSeen(on: boolean) {
+    if (!(seen = on)) (quiet = []), (none = false);
+    tell((n) => n + 1);
+    for (const fn of listeners) fn();
+}
+/** Not there because this phone has no line, or none to it yet: nothing's known of the machine itself. */
+export const cutOff = (key: string | undefined) => { told(); const m = machineOfKey(key); return Boolean(seen && m && (quiet.includes(m.id) || (none && overviewOf(m.key) !== "connected"))); };
+/** Told as it changes. Whether there's a line again, to one of them at least. */
+export function line(now: string[], nothing: boolean): boolean {
+    const back = !nothing && (none || quiet.some((id) => !now.includes(id)));
+    (quiet = now), (none = nothing);
+    tell((n) => n + 1);
+    for (const fn of listeners) fn();
+    return seen && back;
+}
 
 function keep(next: Machine[]) {
     machines = next;
