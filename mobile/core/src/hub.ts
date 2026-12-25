@@ -69,14 +69,20 @@ export const overviewOf = (key: string): MachineOverview["state"] | undefined =>
 
 /** The machines (ids) whose connection isn't answered just now, and whether nothing at all answers this phone: iOS's word, and iroh's (Link.swift `pulse`). */
 let quiet: readonly string[] = [], none = false;
+/** Off the screen nobody looks at the line, so nothing's said of it: what was last seen would stand for good. */
+let seen = true;
+export function lineSeen(on: boolean) {
+    if (!(seen = on)) (quiet = []), (none = false);
+    for (const fn of listeners) fn();
+}
 /** Not there because this phone has no line, or none to it yet: nothing's known of the machine itself. */
-export const cutOff = (key: string | undefined) => { const m = machineOfKey(key); return Boolean(m && (quiet.includes(m.id) || (none && overviewOf(m.key) !== "connected"))); };
-/** Told as it changes. Whether there's a line again. */
+export const cutOff = (key: string | undefined) => { const m = machineOfKey(key); return Boolean(seen && m && (quiet.includes(m.id) || (none && overviewOf(m.key) !== "connected"))); };
+/** Told as it changes. Whether there's a line again, to one of them at least. */
 export function line(now: string[], nothing: boolean): boolean {
-    const was = none || quiet.length > 0;
+    const back = !nothing && (none || quiet.some((id) => !now.includes(id)));
     (quiet = now), (none = nothing);
     for (const fn of listeners) fn();
-    return was && !none && !quiet.length;
+    return seen && back;
 }
 
 function keep(next: Machine[]) {

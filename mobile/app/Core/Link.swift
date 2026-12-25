@@ -72,7 +72,8 @@ actor Link {
                 let quiet = await self.quiet(relay: down.map { now - $0 > .seconds(2) } ?? false)
                 let gone = none || !quiet.isEmpty
                 if quiet != was.quiet || none != was.none {
-                    let back = !gone && (was.none || !was.quiet.isEmpty)
+                    // One that stays silent (it went to sleep meanwhile) doesn't keep the others waiting.
+                    let back = !none && (was.none || was.quiet.contains { !quiet.contains($0) })
                     was = (quiet, none)
                     if back { await self.renew() }
                     said(quiet, none)
@@ -145,9 +146,12 @@ actor Link {
         return m
     }
 
-    private func connection(_ id: String, _ relay: String?) async throws -> Connection {
+    /// `again`: how often it's tried anew for there being a line again. One that comes and goes ends as any other try does.
+    private func connection(_ id: String, _ relay: String?, again: Int = 2) async throws -> Connection {
+        let was = left[id, default: 0]
         while let t = up[id] {
             if let c = try? await t.value, c.closeReason() == nil { return c }
+            guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
             if up[id] == t { up[id] = nil }
         }
         // One for everyone who asks: the sign-in made for a connection is good on that one alone.
@@ -157,15 +161,20 @@ actor Link {
         defer { if trying[id] == t { trying[id] = nil } }
         do {
             let c = try await t.value
+            guard left[id, default: 0] == was else { try? c.close(errorCode: 0, reason: Data("bye".utf8)); throw LinkError(message: "closed") }
             watchers[id] = c.watchPaths(callback: PathWatch { [paths] in paths(id, $0) })
             Task { [paths] in _ = await c.closed(); paths(id, nil) }
             return c
         } catch {
             if up[id] == t { up[id] = nil }
-            if t.isCancelled { return try await connection(id, relay) }
+            guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
+            if t.isCancelled, again > 0 { return try await connection(id, relay, again: again - 1) }
             throw LinkError(message: "it may be asleep or offline.", code: "away")
         }
     }
+
+    /// How often each was disconnected from: what was still being tried for it then isn't tried again.
+    private var left: [String: Int] = [:]
 
     private func gone(_ id: String, _ c: Connection) -> LinkError {
         up[id] = nil
@@ -242,6 +251,8 @@ actor Link {
     func disconnect(_ id: String) {
         shut(id)
         watchers[id] = nil
+        left[id, default: 0] += 1
+        trying.removeValue(forKey: id)?.cancel()
         if let t = up.removeValue(forKey: id) { Task { try? await t.value.close(errorCode: 0, reason: Data("bye".utf8)) } }
     }
 
@@ -307,15 +318,27 @@ private final class PathWatch: PathChangeCallback, @unchecked Sendable {
 }
 
 /// `f`'s answer, or that there was none after `s` seconds. Not a task group: that waits for `f` to stop, and iroh's calls
-/// don't when they're cancelled, so one to a machine that's gone would be waited for all the same.
+/// don't when they're cancelled, so one to a machine that's gone would be waited for all the same. Cancelled, it ends at once.
 func within<T: Sendable>(_ s: Double, _ f: @escaping @Sendable () async throws -> T) async throws -> T {
-    let work = Task { try await f() }, once = Once()
-    return try await withTaskCancellationHandler {
-        try await withCheckedThrowingContinuation { (k: CheckedContinuation<T, Error>) in
-            let clock = Task { try await Task.sleep(for: .seconds(s)); once.run { work.cancel(); k.resume(throwing: LinkError(message: "No answer in time.", code: "away")) } }
-            Task { let r = await work.result; once.run { clock.cancel(); k.resume(with: r) } }
+    let work = Task { try await f() }, first = First<T>()
+    let clock = Task { try await Task.sleep(for: .seconds(s)); first.say(.failure(LinkError(message: "No answer in time.", code: "away"))); work.cancel() }
+    Task { first.say(await work.result); clock.cancel() }
+    return try await withTaskCancellationHandler { try await first.value() } onCancel: { first.say(.failure(CancellationError())); work.cancel(); clock.cancel() }
+}
+/// The first of what's said, for the one who waits for it.
+private final class First<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var said: Result<T, Error>?, waits: CheckedContinuation<T, Error>?
+    func say(_ r: Result<T, Error>) {
+        let k: CheckedContinuation<T, Error>? = lock.withLock { guard said == nil else { return nil }; said = r; defer { waits = nil }; return waits }
+        k?.resume(with: r)
+    }
+    func value() async throws -> T {
+        try await withCheckedThrowingContinuation { k in
+            let r: Result<T, Error>? = lock.withLock { if said == nil { waits = k }; return said }
+            if let r { k.resume(with: r) }
         }
-    } onCancel: { work.cancel() }
+    }
 }
 
 /// A port on this phone's loopback. Each connection to it is a stream, opened by `stream` and answered with a line first.

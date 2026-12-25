@@ -29,6 +29,34 @@ test("one that has gone quiet is said to be waited for, and nothing once it's he
     phone.tell("line", [], false);
 });
 
+test("off the screen nothing's said of the line: the Lock Screen's answer needs its machine", async () => {
+    phone.tell("line", [machine.id], false);
+    expect(mac().up).toBe(false);
+    phone.tell("shown", false);
+    expect(mac().up).toBe(true);
+    expect(mac().cut).toBeUndefined();
+    // Said late, by a look that was under way.
+    phone.tell("line", [machine.id], false);
+    expect(mac().up).toBe(true);
+    phone.tell("line", [], false);
+    phone.tell("shown", true);
+    expect(mac().up).toBe(true);
+});
+
+test("one that stays silent doesn't keep another waiting", async () => {
+    phone.away = true;
+    phone.tell("line", [machine.id, "asleep"], true);
+    phone.drop();
+    await until(() => !mac().up);
+    await Bun.sleep(3500);
+    phone.away = false;
+    const at = performance.now();
+    phone.tell("line", ["asleep"], false);
+    await until(() => s().conn === "open" && mac().up);
+    expect(performance.now() - at).toBeLessThan(1000);
+    phone.tell("line", [], false);
+}, 20_000);
+
 test("with no line at all its machine isn't blamed, and it's tried at once when there's one", async () => {
     phone.away = true;
     phone.tell("line", [machine.id], true);
