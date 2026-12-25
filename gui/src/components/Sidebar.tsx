@@ -467,7 +467,7 @@ export function SidebarFrame(p: { children: any; class?: string; tools?: JSX.Ele
         const dragStart = e.clientX;
         const widthStart = prefs.sidebarWidth;
         // Shown once a frame (the window's --rail-w), saved to the preferences on release.
-        const drag = frameDrag({
+        const drag = frameDrag<number>({
             show: setRailDrag,
             commit: (w) => batch(() => {
                 if (w !== undefined) setPrefs("sidebarWidth", w);

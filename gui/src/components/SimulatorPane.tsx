@@ -5,12 +5,12 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { Check, ChevronDown, House, Power, Smartphone, Tablet } from "lucide-solid";
 import type { SimulatorCommand, SimulatorDevice, SimulatorInput } from "@shared/protocol";
-import type { SimulatorImageFrame } from "@shared/browser-wire";
 import type { SessionHandle } from "../state/app";
 import { app, reportError } from "../state/app";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, sim, simulatorState } from "../state/simulator";
 import { settingsTab } from "../state/ui";
 import { AGENT_ACTIVE_MS, cornerRadius, deviceDetail, paneNote, placeScreen, screenFraction, takenNote, type Rect, type Size } from "../lib/simulator";
+import { simulatorPicture } from "../lib/simulator-picture";
 import { onScreen, WHEEL_ADDS_MS, WHEEL_JUMP, wheelDrags, wheelPaced, WHEEL_SERIES_MS, wheelStart, wheelSwipesAgain, wheelTurn, type WheelSwipe } from "../lib/simulator-wheel";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
@@ -41,7 +41,6 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
     let keyboard: HTMLTextAreaElement | undefined;
     let menuButton: HTMLButtonElement | undefined;
     let disposed = false;
-    let generation = 0;
     /** The screen's size in device pixels, from the pictures. */
     let screen: Size | undefined;
 
@@ -71,51 +70,6 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
         setAt(s ? placeScreen(boxSize(), s, scale()) : { x: 0, y: 0, width: 0, height: 0 });
     };
 
-    // The canvas takes each picture as it is, without copying it, and its CSS size scales it to at(): pictures come
-    // at the size it's drawn at, and after a resize one at the new size follows.
-    const show = (picture: ImageBitmap | null) => {
-        const ctx = canvas?.getContext("bitmaprenderer");
-        if (ctx) ctx.transferFromImageBitmap(picture);
-        else picture?.close();
-    };
-
-    let decoding = false;
-    let waiting: { picture: SimulatorImageFrame; epoch: number } | undefined;
-    const paint = async (f: SimulatorImageFrame, epoch: number) => {
-        decoding = true;
-        try {
-            if (!disposed && epoch === generation && watching()) {
-                const next = await createImageBitmap(new Blob([f.data]));
-                if (disposed || epoch !== generation || !watching()) {
-                    next.close();
-                    return;
-                }
-                const sized = !screen || screen.width !== f.width || screen.height !== f.height;
-                screen = { width: f.width, height: f.height };
-                if (sized) {
-                    place();
-                    // Now the screen's shape is known: the pictures can be the size it's drawn at.
-                    sideChanged();
-                }
-                show(next);
-                setHasPicture(true);
-            }
-        } catch {
-            // An undecodable picture doesn't stall the next.
-        } finally {
-            decoding = false;
-            const next = waiting;
-            waiting = undefined;
-            if (next && !disposed) void paint(next.picture, next.epoch);
-        }
-    };
-    const onPicture = (f: SimulatorImageFrame) => {
-        stream.notify("simulator.ack", { id: f.sessionId, frameId: f.frameId });
-        if (disposed || f.sessionId !== id()) return;
-        if (decoding) waiting = { picture: f, epoch: generation };
-        else void paint(f, generation);
-    };
-
     // -----------------------------------------------------------------------
     // Watching: pictures come while the pane shows and the device runs.
 
@@ -140,8 +94,23 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
         }, 250);
     };
 
+    // The canvas's CSS size scales each picture to at(): they come at the size it's drawn at, and after a resize one at
+    // the new size follows.
+    const picture = simulatorPicture({
+        stream,
+        id,
+        canvas: () => canvas,
+        on: () => watching(),
+        sized: (size) => {
+            screen = size;
+            place();
+            // Now the screen's shape is known: the pictures can be the size it's drawn at.
+            sideChanged();
+        },
+        drew: () => setHasPicture(true),
+    });
+
     onMount(() => {
-        const unframe = stream.onSimulatorFrame(onPicture);
         const unevent = stream.onEvent((e) => {
             if (e.type === "simulator.state" && e.sessionId === id()) adoptSimulatorState(id(), e.state);
         });
@@ -158,7 +127,6 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
         document.addEventListener("visibilitychange", seen);
         window.addEventListener("blur", cancelInput);
         stop = () => {
-            unframe();
             unevent();
             unstate();
             observer.disconnect();
@@ -170,14 +138,13 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
     onCleanup(() => {
         cancelInput();
         disposed = true;
-        generation++;
+        picture.close();
         stop();
         clearTimeout(ticker);
         clearTimeout(sideTimer);
         setSimulatorShown(id(), false);
         void stream.call("simulator.unwatch", { id: id() }).catch(() => undefined);
         stream.close();
-        waiting = undefined;
     });
 
     // Watched again after a reconnect or once the device runs, and not while hidden or covered. While the pane is
@@ -193,9 +160,8 @@ export function SimulatorPane(p: { handle: SessionHandle }) {
             () => (watching() ? device()?.udid : undefined),
             (udid) => {
                 // Another device, or none running: what was drawn belongs to the one before.
-                generation++;
                 cancelInput();
-                show(null);
+                picture.clear();
                 screen = undefined;
                 setHasPicture(false);
                 place();
