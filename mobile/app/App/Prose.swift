@@ -144,6 +144,10 @@ struct CodeWell: View {
     var images: [UIImage?] = []; var at = 0
     /// What's here is small: all of each is on its way, held up by the connection, or didn't come.
     private(set) var standing: Standing?
+    /// Those of which all came and can't be drawn: what's here of one is small, or nothing.
+    private var spoiled: Set<Int> = []
+    /// How the one looked at stands.
+    var now: Standing? { standing ?? (spoiled.contains(at) ? .failed(why(LinkError(message: "", code: "not_image"))) : nil) }
     typealias Whole = @MainActor (_ waits: (Bool) -> Void) async throws -> [UIImage?]
     @ObservationIgnored private var whole: Whole?
     @ObservationIgnored private var fetching: Task<Void, Never>?
@@ -152,7 +156,7 @@ struct CodeWell: View {
     /// Opens at once with what's here. `whole`: brings all of each, which take their places as they come.
     static func show(_ i: [UIImage?], at n: Int = 0, whole: Whole? = nil) {
         guard shared.screen == nil else { return }
-        shared.images = i; shared.at = n; shared.whole = whole; shared.standing = nil
+        shared.images = i; shared.at = n; shared.whole = whole; shared.standing = nil; shared.spoiled = []
         if whole != nil { shared.fetch() }
         let c = UIHostingController(rootView: ViewerScreen().environment(\.p, Store.shared.theme.palette(.dark)))
         c.modalPresentationStyle = .overFullScreen; c.overrideUserInterfaceStyle = .dark; c.view.backgroundColor = .clear
@@ -166,7 +170,7 @@ struct CodeWell: View {
                 let all = try await whole { [weak self] in if !Task.isCancelled { self?.standing = $0 ? .waiting : .loading } }
                 guard let self, !Task.isCancelled else { return }
                 // One whose whole can't be drawn stays as it was.
-                images = all.enumerated().map { $1 ?? (self.images.indices.contains($0) ? self.images[$0] : nil) }; at = min(at, all.count - 1); standing = nil
+                images = all.enumerated().map { $1 ?? (self.images.indices.contains($0) ? self.images[$0] : nil) }; at = min(at, all.count - 1); spoiled = Set(all.indices.filter { all[$0] == nil }); standing = nil
             } catch { if !Task.isCancelled { self?.standing = .failed(why(error)) } }
         }
     }
@@ -182,9 +186,9 @@ struct ViewerScreen: View {
             .offset(y: pull).scaleEffect(1 - min(pull, 400) / 2400)
             .background { Color.black.opacity(1 - Double(min(pull, 400)) / 600).ignoresSafeArea() }
             .overlay(alignment: .top) {
-                HStack { button("xmark", "Close") { v.close() }; Spacer(); button("square.and.arrow.up", "Share") { if v.images.indices.contains(v.at), let i = v.images[v.at] { share([i]) } }.disabled(v.standing != nil).opacity(v.standing != nil ? 0.4 : 1) }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
+                HStack { button("xmark", "Close") { v.close() }; Spacer(); button("square.and.arrow.up", "Share") { if v.images.indices.contains(v.at), let i = v.images[v.at] { share([i]) } }.disabled(v.now != nil).opacity(v.now != nil ? 0.4 : 1) }.padding(.horizontal, 16).padding(.top, 8).opacity(pull > 0 ? 0 : 1).animation(.smooth(duration: 0.2), value: pull > 0)
             }
-            .overlay(alignment: .bottom) { if let s = v.standing { standing(s).padding(.bottom, v.images.count > 1 ? 44 : 14).opacity(pull > 0 ? 0 : 1) } }
+            .overlay(alignment: .bottom) { if let s = v.now { standing(s).padding(.bottom, v.images.count > 1 ? 44 : 14).opacity(pull > 0 ? 0 : 1) } }
             .environment(\.colorScheme, .dark)
     }
     @ViewBuilder private func standing(_ s: Standing) -> some View {
