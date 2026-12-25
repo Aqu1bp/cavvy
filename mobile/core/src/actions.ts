@@ -16,7 +16,7 @@ import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, inspectorPane, rewindTarget, setComparePicks, setInspectorPane, setReview, setRewindOpen } from "../../../gui/src/state/ui";
 import { act } from "./act";
-import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, history, pasted, pastedBack, setGoing, stash, submit, typed, unstash } from "./composer";
+import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, history, pasted, pastedBack, setGoing, stash, submit, takeBack, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
@@ -102,6 +102,8 @@ act({
         if (await saved.show(p.id)) await activate(p.id);
     },
     leave: () => (saved.elsewhere(), setApp("activeId", undefined)),
+    /** A message that waits for a connection, taken back. */
+    unsend: (p) => takeBack(p.id),
     interrupt: (p) => interrupt(p.id),
     rename: (p) => (p.text ?? p.title)?.trim() && rename(p.id, (p.text ?? p.title).trim()),
     regenerateTitle: (p) => regenerateTitle(p.id),

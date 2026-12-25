@@ -5773,7 +5773,8 @@ export class Engine {
                     this.sessionChanged(rt);
                 }
                 if (p.mode !== undefined && !isFollowUp(p.mode)) throw new RpcError("mode must be steer or queue", "invalid");
-                return await rt.send(str(p.text ?? "", "text"), attached.length ? attached : undefined, p.literal === true, p.mode);
+                const send = () => rt.send(str(p.text ?? "", "text"), attached.length ? attached : undefined, p.literal === true, p.mode);
+                return await (typeof p.once === "string" && p.once.length <= 64 ? rt.once(p.once, send) : send());
             }
             case "session.interrupt":
                 this.runtime(p.id).interrupt();

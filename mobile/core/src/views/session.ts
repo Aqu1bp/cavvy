@@ -39,6 +39,7 @@ import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { outsideWords } from "../outside";
 import { view } from "../view";
 import { cutOff } from "../hub";
+import { unsentOf } from "../unsent";
 import { fromBefore } from "../saved";
 import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
 import { tagged } from "./turn";
@@ -147,7 +148,7 @@ view<{ id: string }>("session", (p) => {
         const steps = stepsTrayShown(id, handle.view) ? stepsLine(s.todos, s.busy) : undefined;
         const gap = handle.view.gap;
         return {
-            ...base, updating: (!base.problem && late()) || undefined, cwd: s.cwd, folder: short(s.cwd), branch: s.branch, worksIn: works && workingBranch(works), busy: s.busy || undefined, stops: canStop(s) || undefined,
+            ...base, unsent: unsentOf(id) && { text: unsentOf(id)!.text }, updating: (!base.problem && late()) || undefined, cwd: s.cwd, folder: short(s.cwd), branch: s.branch, worksIn: works && workingBranch(works), busy: s.busy || undefined, stops: canStop(s) || undefined,
             turns: turns.map((t) => t.id), held: [...heldTurns(turns)], earlier: handle.view.earlier || undefined, gap: gap && { after: gap.after, label: plural(gap.count, "later turn") }, more: (gap && gap.count) || undefined,
             // Work that isn't a turn (a compaction, one while idle): said at the end, as a turn's would be.
             live: s.busy && !fromBefore(id) && specialActivity(s.activity?.label) && !turns.some((t) => t.status === "running") ? liveLine({ blocks: [], activity: s.activity, interactions: [], showThinking: false }) : undefined,

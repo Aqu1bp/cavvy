@@ -3125,7 +3125,8 @@ export interface Methods {
     "session.shown": { params: { id?: string; reading?: string[] }; result: null };
     /** `literal`: send a leading /word as a message. Unknown commands fail with `unknown_command`, so clients keep the draft. */
     /** `mode`: what it does if a turn is running (default: the followUpBehavior setting). */
-    "session.send": { params: { id: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
+    /** `once`: a mark of the sender's own; sent again with it (the answer was lost with the connection), it's answered as the first was. */
+    "session.send": { params: { id: string; once?: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
     "session.interrupt": { params: { id: string }; result: null };
     "session.respond": { params: { id: string; interactionId: string; response: InteractionResponse }; result: null };
     "session.setModel": { params: { id: string; ref: string; persist?: boolean }; result: null };

@@ -1,8 +1,10 @@
 // The message box: what's typed and attached, by session (or Home), kept as the window keeps it, and sent by the
 // window's own send. The text field itself is Swift's: it says what's typed, and is told when the core changes it.
 
-import { createEffect, createRoot, createSignal, on, untrack } from "solid-js";
+import { batch, createEffect, createRoot, createSignal, on, untrack } from "solid-js";
+import { cutOff } from "./hub";
 import { fromBefore } from "./saved";
+import { fate, lastOf, marked, unsentOf, unwait, wait, type Unsent } from "./unsent";
 import type { CommandInfo, Interaction, InteractionResponse } from "@shared/protocol";
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
@@ -16,6 +18,7 @@ import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
 import { splitComments, takesComments, withComments } from "../../../gui/src/lib/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
 import { app, connFor, connOn, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, rpc, rpcFor, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
+import { RpcError } from "../../../gui/src/lib/rpc";
 import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
 
 const HOME = "home";
@@ -140,7 +143,7 @@ function makeBox(session: string | undefined) {
         // Sent as the app ended, and the machine never had it: back in the box.
         if (session) createEffect(() => {
             const h = handleFor(session);
-            if (!h?.ready() || showing.has(session)) return;
+            if (!h?.ready() || showing.has(session) || unsentOf(session)) return;
             const kept = localStorage.getItem(SENT + session);
             if (kept === null) return;
             localStorage.removeItem(SENT + session);
@@ -152,9 +155,67 @@ function makeBox(session: string | undefined) {
             setRev((n) => n + 1);
             toast("Not sent: back in the box", "warn");
         });
+        // One that waited for a connection.
+        if (session) createEffect(() => {
+            const u = unsentOf(session), h = handleFor(session);
+            if (!u || !h?.ready() || sending() || !connected(session)) return;
+            untrack(() => {
+                const s = h.view.state, what = fate(u, h.view.turns, s.queued ?? [], s.interactions.length > 0);
+                if (what === "send") return void deliver(boxFor(session), session, u);
+                localStorage.removeItem(SENT + session);
+                unwait(session);
+                if (what === "there") return;
+                putBack(boxFor(session), u.text);
+                toast("Not sent: back in the box", "warn");
+            });
+        });
         const setText = (t: string) => (draft.setText(t), setRev((n) => n + 1));
         return { session, state, card, base, key, draft, rev, setRev, sending, setSending, picked, setPicked, setText, late, unanswered, answering: (k?: string) => void (answered = k) };
     });
+}
+
+/** Whether what's said to session `id` gets there now. */
+const connected = (id: string) => connFor(id) === "open" && !cutOff(machineOf(id));
+/** A message back in the box, before what's there. */
+function putBack(b: Box, text: string) {
+    b.draft.edit(b.base(), (now) => ({ ...now, text: now.text.trim() ? withDraft(now.text, text, false) : text }));
+    b.setRev((n) => n + 1);
+}
+/** Taken back by who wrote it. */
+export function takeBack(session: string) {
+    const u = unsentOf(session);
+    if (!u) return;
+    unwait(session);
+    localStorage.removeItem(SENT + session);
+    putBack(boxFor(session), u.text);
+}
+/** Kept in case the app is ended before it's known to be there. As with a draft: what looks like a key is never on disk. */
+const remember = (session: string, u: Unsent) => { if (!privateText(u.text)) localStorage.setItem(SENT + session, JSON.stringify({ text: u.text, after: u.after?.id })); };
+/** A message of words alone, sent: shown as sent at once where nothing runs. Lost on the way, it waits for the connection. */
+async function deliver(b: Box, session: string, u: Unsent, opposite?: boolean): Promise<Sent> {
+    const busy = Boolean(b.state()?.busy);
+    b.setSending(true);
+    showing.add(session);
+    remember(session, u);
+    const shown = busy ? undefined : showSending(session, u.text);
+    unwait(session);
+    let ok = false;
+    try {
+        ok = Boolean(await marked(session, u, () => send(u.text, [], { to: { id: session }, literal: asides.has(session) || undefined, followUp: busy ? followUp(b, opposite) : undefined, throwErrors: true, accepted: (id) => { if (!wasDeleted(id)) composerStorage.remember(id, u.text); } })));
+    } catch (e) {
+        if (e instanceof RpcError && e.code === "disconnected") {
+            batch(() => (shown?.(false), wait(session, { ...u, maybe: (u.maybe ?? 0) + 1 })));
+            return "sent";
+        }
+        reportError(e);
+    } finally {
+        showing.delete(session);
+        b.setSending(false);
+    }
+    shown?.(ok);
+    localStorage.removeItem(SENT + session);
+    if (!ok) putBack(b, u.text);
+    return ok ? "sent" : "kept";
 }
 
 /** Sessions with a message on its way that's shown as sent. */
@@ -305,6 +366,18 @@ export async function submit(session: string | undefined, o: { text?: string; op
     if (o.text !== undefined && o.text !== b.draft.text()) b.draft.setText(o.text);
     // Not open here yet, it isn't known to be another machine's (connFor).
     const there = session && !handleFor(session) ? connOn(machineOf(session)) : connFor(session);
+    const words = b.draft.text(), alone = session !== undefined && handleFor(session) && !b.card() && words.trim() && !b.draft.attachments().length && !(takesComments(words) && reviewComments.list(session).length) && !/^\s*[/!]/.test(words);
+    // One waits already: the next is written after it's gone, in the order they're meant.
+    if (session && unsentOf(session)) return toast("Not sent: one is waiting already"), { how: "kept" };
+    if (alone && !b.sending()) {
+        const at = b.draft.capture(), u: Unsent = { text: words, once: crypto.randomUUID(), after: lastOf(handleFor(session)!.view.turns), at: Date.now() };
+        b.draft.clearSent(at, false);
+        b.setRev((n) => n + 1);
+        if (handleFor(session)!.ready() && connected(session!)) return { how: await deliver(b, session!, u, o.opposite) };
+        remember(session!, u);
+        wait(session!, u);
+        return { how: "sent" };
+    }
     if (there !== "open") return toast("Not sent: not connected"), { how: "kept" };
     if (session && !handleFor(session)) return toast("Not sent: still opening"), { how: "kept" };
     const it = b.state()?.interactions[0];
@@ -328,14 +401,6 @@ export async function submit(session: string | undefined, o: { text?: string; op
         if (!session) b.draft.edit(at.key, (d) => (d.text === text ? { text: "", attachments: keep ? d.attachments : d.attachments.filter((a) => !attachments.includes(a)) } : d));
         b.setRev((n) => n + 1);
     };
-    const quick = !card && session && handleFor(session) && !busy && !attachments.length && !comments.length && !/^\s*[/!]/.test(message) ? showSending(session, message) : undefined;
-    if (quick) {
-        const turns = b.session ? handleFor(b.session)!.view.turns : [];
-        // As with a draft: what looks like a key is never on disk.
-        if (!privateText(message)) localStorage.setItem(SENT + session, JSON.stringify({ text: message, after: turns.filter((t) => !t.id.startsWith("sending-")).at(-1)?.id }));
-        showing.add(session!);
-        clear();
-    }
     let made: string | undefined;
     try {
         if (!session && trusting.on) {
@@ -356,22 +421,17 @@ export async function submit(session: string | undefined, o: { text?: string; op
                       if (!wasDeleted(id) && text.trim()) composerStorage.remember(id, text);
                       // Typed on while it was on its way: that stays, in the box of the chat it went to.
                       // Not on another project's new session, gone to meanwhile.
-                      if (!quick && b.sending() && (session || app.homeCwd === home)) moveOn(b, at, session ? at.key : id);
+                      if (b.sending() && (session || app.homeCwd === home)) moveOn(b, at, session ? at.key : id);
                       if (comments.length) reviewComments.removeSent(id, comments);
                   },
               });
-        if (quick) {
-            quick(Boolean(ok));
-            localStorage.removeItem(SENT + session);
-            if (!ok) b.draft.putBack(at), b.setRev((n) => n + 1);
-        } else if (ok) clear(ok === "command");
+        if (ok) clear(ok === "command");
         // The window goes to what it made. Here the screen it was sent from does, if it's still the one up.
         if (!session && made !== undefined && app.activeId === made) setApp("activeId", undefined);
         if (card) ok ? b.setPicked([]) : (b.answering(), b.unanswered(at));
         // /new, /clear: the window went to a new session's screen.
         return { how: ok === "command" ? "command" : ok ? "sent" : "kept", id: made, home: (ok === "command" && session !== undefined && app.activeId === undefined) || undefined };
     } finally {
-        showing.delete(session ?? "");
         b.setSending(false);
     }
 }

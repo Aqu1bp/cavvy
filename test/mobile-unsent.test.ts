@@ -1,0 +1,84 @@
+// A message written with no connection on the phone: it waits where it can be seen, and is there once, or back in the box.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import type { Turn } from "../src/server/protocol";
+import { startMachine, startPhone, until } from "./helpers/phone-core";
+
+let machine: Awaited<ReturnType<typeof startMachine>>;
+let phone: ReturnType<typeof startPhone>;
+beforeAll(async () => {
+    machine = await startMachine();
+    phone = startPhone(machine);
+    phone.tell("open", "s", "session", JSON.stringify({ id: machine.session }));
+    phone.tell("open", "box", "box", JSON.stringify({ id: machine.session }));
+    await until(() => phone.views.get("list")?.rows?.some((r: any) => r.id === machine.session));
+    void phone.run("activate", { id: machine.session });
+    await until(() => s()?.turns?.length && !s().busy);
+}, 60_000);
+afterAll(() => (phone?.end(), machine?.stop()));
+const s = () => phone.views.get("s");
+const box = () => phone.views.get("box");
+const say = (text: string) => phone.run("submit", { id: machine.session, text });
+const prompts = async () => ((await machine.handle("session.open", { id: machine.session })) as { turns: Turn[] }).turns.map((t) => t.prompt?.text);
+const cut = async () => {
+    phone.away = true;
+    phone.tell("line", [machine.id], true);
+    phone.drop();
+    await until(() => s().conn !== "open");
+};
+const back = () => {
+    phone.away = false;
+    phone.tell("line", [], false);
+};
+
+test("it waits, can be taken back, and goes by itself once there's a connection", async () => {
+    await cut();
+    expect(await say("First")).toMatchObject({ how: "sent" });
+    expect(s().unsent).toEqual({ text: "First" });
+    expect(box().text).toBe("");
+    await phone.run("unsend", { id: machine.session });
+    expect(s().unsent).toBeUndefined();
+    expect(box().text).toBe("First");
+    await say("First, again");
+    back();
+    await until(() => !s().unsent && s().turns.length === 2 && !s().busy);
+    expect(await prompts()).toEqual(["Hello", "First, again"]);
+    expect(box().text).toBe("");
+}, 20_000);
+
+test("the conversation went on meanwhile: it's back in the box, not sent", async () => {
+    await cut();
+    await say("Then do that");
+    await machine.handle("session.send", { id: machine.session, text: "From the Mac" });
+    back();
+    await until(() => box().text === "Then do that");
+    expect(s().unsent).toBeUndefined();
+    expect(await prompts()).toEqual(["Hello", "First, again", "From the Mac"]);
+    await phone.run("typed", { id: machine.session, text: "" });
+}, 20_000);
+
+test("lost over its sending, it's there once, whether or not it had arrived", async () => {
+    await until(() => !s().busy);
+    const n = (await prompts()).length;
+    // It gets there, and the answer doesn't come back.
+    phone.deaf = true;
+    const sent = say("Once only");
+    await until(() => [...phone.sockets.values()].some((x) => [...x.asked.values()].includes("session.send")));
+    await Bun.sleep(150);
+    phone.drop();
+    await sent;
+    phone.deaf = false;
+    phone.tell("online");
+    await until(() => s().conn === "open" && !s().unsent && !s().busy);
+    await Bun.sleep(300);
+    expect((await prompts()).slice(n)).toEqual(["Once only"]);
+    expect(box().text).toBe("");
+}, 20_000);
+
+test("the same mark twice is one message", async () => {
+    const n = (await prompts()).length;
+    const p = { id: machine.session, text: "Marked", once: "a-mark" };
+    const [a, b] = await Promise.all([machine.handle("session.send", p), machine.handle("session.send", p)]);
+    expect(a).toEqual(b);
+    await machine.handle("session.send", p);
+    expect((await prompts()).slice(n)).toEqual(["Marked"]);
+});
