@@ -61,7 +61,7 @@ function drop(id: string, at = machineOf(id)) {
     // Its machine isn't known once it's off the list: looked for under each.
     void inLine(() => ask("forget", { in: at ?? "", name: id }));
 }
-const dropAll = (key: string) => void inLine(() => ask("forget", { in: key }));
+const dropAll = (key: string) => (last.clear(), void inLine(() => ask("forget", { in: key })));
 forgets.add(dropAll);
 
 /** Shown as they were kept, their machine not heard from about them yet: what they were doing then may be long over. */
@@ -93,16 +93,17 @@ export async function show(id: string): Promise<boolean> {
 }
 export const elsewhere = () => void going++;
 
-/** Heard from: it's as any open one is. Left before that, what's new there is still new. */
+/** Until its machine has said how it is, what's new there is still new; then it's as any open one is. */
 function until(id: string, seen: number | undefined) {
     createRoot((end) => {
         createEffect(() => {
             const h = handleFor(id);
             if (h && !h.ready()) {
-                if (app.activeId !== id && app.seen[id] !== seen) untrack(() => (seen === undefined ? markSeenAll([], [id]) : markSeen(id, seen)));
+                if (app.seen[id] !== seen) untrack(() => (seen === undefined ? markSeenAll([], [id]) : markSeen(id, seen)));
                 return;
             }
             setOld((s) => without(s, id));
+            if (h && untrack(() => app.activeId === id && document.visibilityState === "visible")) untrack(() => markSeen(id));
             // Its machine wouldn't open it (its folder isn't trusted any more, say): opened as any other, which says why.
             if (!h && !wasDeleted(id)) queueMicrotask(() => app.activeId === id && !handleFor(id) && void activate(id).catch(() => undefined));
             queueMicrotask(end);
