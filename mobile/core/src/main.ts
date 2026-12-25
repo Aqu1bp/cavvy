@@ -8,7 +8,7 @@
 
 import { answer, fire, online, shown, socketHeard } from "./shims";
 import { tapped } from "./platform";
-import { line, wake } from "./hub";
+import { line, lineSeen, wake } from "./hub";
 import { call } from "./actions";
 import { closeView, openView } from "./view";
 import "./views";
@@ -36,6 +36,7 @@ const phone = {
     },
     shown(on: boolean) {
         shown(on);
+        lineSeen(on);
         if (on) dayTurned(), wake();
     },
     dayTurned,

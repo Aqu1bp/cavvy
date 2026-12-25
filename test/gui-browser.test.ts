@@ -213,12 +213,31 @@ for (const browser of browsers) {
             // a window without the session open isn't told
             expect(states(other)).toEqual([]);
 
+            // A phone watching in chat sees the agent's chosen viewport, even after it stops watching.
+            const page = await rt.browser.page();
+            await page.setViewport({ width: 720, height: 900, scale: 1 });
+            const preview = window();
+            engine.clients.add(preview);
+            const watch = () => engine.handle(preview, "browser.watch", { id, preview: true, width: 1280, height: 800, scale: 1, adapt: true });
+            await watch();
+            await until(() => frames(preview).length > 0, "the agent's view in chat");
+            expect(frames(preview)[0]).toMatchObject({ tab: told.active, width: 720, height: 900 });
+            await engine.handle(preview, "browser.unwatch", { id });
+            await until(() => !page.screencasting, "the preview stream to stop");
+            expect(page.viewport).toMatchObject({ width: 720, height: 900 });
+
             const watched: BrowserState = await call("browser.watch", { id, width: 600, height: 420, scale: 2 });
             expect(watched.active).toBe(told.active);
             await until(() => frames(me).length >= 1, "the first frame");
             const first = frames(me)[0]!;
             expect(first).toMatchObject({ sessionId: id, tab: told.active, width: 600, height: 420 });
             expect(Buffer.from(first.data, "base64").subarray(0, 3).toString("hex")).toBe("ffd8ff");
+            // When a full pane already has the page, a preview follows its size.
+            await watch();
+            await until(() => frames(preview).length > 1, "the pane's view in chat");
+            expect(frames(preview).at(-1)).toMatchObject({ width: 600, height: 420 });
+            engine.dropClient(preview);
+            expect(rt.browser.watching()).toBe(true);
             // no more until it's acknowledged
             const sent = frames(me).length;
             const pid = (rt.browser as any).pool.pid as number;

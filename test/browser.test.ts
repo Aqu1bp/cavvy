@@ -525,14 +525,11 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         const frames: { width: number; height: number; data: string; tab: number; frameId: string }[] = [];
         const key = {};
         let acking = false;
-        session.watch(
-            key,
-            (f, frameId) => {
-                frames.push({ ...f, frameId });
-                if (acking) queueMicrotask(() => session.ack(key, frameId));
-            },
-            { width: 700, height: 500, scale: 2 },
-        );
+        const take = (f: any, frameId: string) => {
+            frames.push({ ...f, frameId });
+            if (acking) queueMicrotask(() => session.ack(key, frameId));
+        };
+        session.watch(key, take, { width: 700, height: 500, scale: 2 });
         await until(() => frames.length >= 1, "the first frame");
         expect(frames[0]!.width).toBe(700);
         expect(frames[0]!.height).toBe(500);
@@ -552,10 +549,10 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         // a screenshot is the same size whatever the pane's scale
         const shot = await run(BrowserScreenshotTool, {});
         expect(imageSize(Buffer.from(shot.images[0].data, "base64"))).toEqual({ width: 700, height: 500 });
-        // resizing the pane resizes the page
+        // resizing the pane (it asks again, at its new size) resizes the page
         acking = true;
         session.ack(key, frames.at(-1)!.frameId);
-        session.resize({ width: 640, height: 400, scale: 1 });
+        session.watch(key, take, { width: 640, height: 400, scale: 1 });
         await until(() => frames.at(-1)!.width === 640, "a frame at the new size");
         session.unwatch(key);
         // with nobody watching, the page is back at the agent's size
@@ -569,10 +566,11 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         const page = (session as any).tabs.get(tab);
         const frames: { width: number; height: number }[] = [];
         const key = {};
-        session.watch(key, (f, frameId) => {
+        const take = (f: any, frameId: string) => {
             frames.push(f);
             queueMicrotask(() => session.ack(key, frameId));
-        }, { width: 974, height: 645, scale: 1 });
+        };
+        session.watch(key, take, { width: 974, height: 645, scale: 1 });
         await until(() => frames.at(-1)?.width === 974, "the pane's size");
         const inner = async () => (await run(BrowserEvalTool, { expression: "innerWidth + 'x' + innerHeight" })).content;
         // Fill pane, Phone, Tablet, Laptop, rotated, in the orders a person clicks them; a still being taken as each
@@ -580,7 +578,7 @@ describe.skipIf(!chromePath)("the browser tools, with Chrome", () => {
         const sizes = { fill: [974, 645], phone: [390, 844], tablet: [820, 1180], laptop: [1280, 800], rotated: [800, 1280] } as const;
         for (const order of [["tablet", "laptop"], ["fill", "tablet", "laptop"], ["laptop", "tablet"], ["phone", "tablet", "laptop", "rotated", "laptop"], ["tablet", "fill"]] as const) {
             const shot = page.capture({ format: "jpeg", quality: 90, captureBeyondViewport: false });
-            for (const name of order) session.resize({ width: sizes[name][0], height: sizes[name][1], scale: 1 });
+            for (const name of order) session.watch(key, take, { width: sizes[name][0], height: sizes[name][1], scale: 1 });
             await shot;
             const [w, h] = sizes[order.at(-1)!];
             await until(async () => frames.at(-1)!.width === w && frames.at(-1)!.height === h && (await inner()) === `"${w}x${h}"`, `${order.join(" → ")} to end at ${w}×${h}`);
