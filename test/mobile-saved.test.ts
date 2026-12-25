@@ -82,6 +82,35 @@ test("one that can't be read is asked for as any other", async () => {
     await until(() => s()?.turns?.length === 2);
 }, 20_000);
 
+test("left before its machine answered, what's new in it is still new", async () => {
+    await until(kept);
+    await start({ away: true });
+    const seen = () => JSON.parse(phone.storage["cavvy.seen"] ?? "{}")[session];
+    const was = seen();
+    open();
+    await until(() => s()?.turns?.length === 2);
+    expect(seen()).toBeGreaterThan(was);
+    await phone.run("leave", {});
+    await until(() => seen() === was);
+    phone.away = false;
+}, 20_000);
+
+test("deleted there while the phone wasn't listening, or the phone removed there: nothing stays on it", async () => {
+    phone.kept.set("Mac/long-gone", "{}");
+    await start();
+    await until(() => !phone.kept.has("Mac/long-gone"));
+    expect(phone.kept.has(`Mac/${session}`)).toBe(true);
+    phone.away = phone.removed = true;
+    phone.drop();
+    await until(() => !phone.kept.size);
+    // Let in again.
+    phone.away = phone.removed = false;
+    phone.storage["phone.machines"] = JSON.stringify([{ key: "Mac", name: "Mac", id: machine.id, platform: "darwin" }]);
+    await start();
+    open();
+    await until(kept);
+}, 20_000);
+
 test("a machine removed, or a session deleted, leaves nothing on the phone", async () => {
     await until(kept);
     await phone.run("delete", { id: session });

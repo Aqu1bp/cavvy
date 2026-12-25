@@ -240,7 +240,7 @@ view<{ id: string; agent: string }>("agent", (p) => {
 
 /** What a session asks to do, for outside the app (outside.ts). */
 function askedOutside(id: string, wide: number, most: number): { detail?: string; it?: string } {
-    const s = handleFor(id)?.view.state;
+    const s = fromBefore(id) ? undefined : handleFor(id)?.view.state;
     const it = s?.interactions[0];
     return it?.kind === "permission" ? outsideWords(it, cardOf(id, it, s!.interactions.length), wide, most) : {};
 }
@@ -251,7 +251,7 @@ act({
         if (r?.waitingKind !== "permission") return {};
         const until = Date.now() + 6000;
         void openBeside(p.id).catch(() => undefined);
-        while (Date.now() < until && !handleFor(p.id)?.view.state.interactions.length) await new Promise((f) => setTimeout(f, 60));
+        while (Date.now() < until && (fromBefore(p.id) || !handleFor(p.id)?.view.state.interactions.length)) await new Promise((f) => setTimeout(f, 60));
         return askedOutside(p.id, 38, 12);
     },
 });

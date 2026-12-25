@@ -4,8 +4,8 @@
 import { createEffect, createRoot, createSignal, on, untrack } from "solid-js";
 import { unwrap } from "solid-js/store";
 import type { SessionSnapshot } from "@shared/protocol";
-import { app, handleFor, machineOf, openedKeeps, rpc, setApp, showKept, wasDeleted, type SessionHandle } from "../../../gui/src/state/app";
-import { forgets, machineOfKey } from "./hub";
+import { activate, app, handleFor, machineOf, markSeen, markSeenAll, openedKeeps, rpc, showKept, wasDeleted, type SessionHandle } from "../../../gui/src/state/app";
+import { forgets, machineList, machineOfKey, onMachines } from "./hub";
 import { ask } from "./shims";
 
 /** One whose last turn alone is more than this isn't kept: read and parsed, it would be slower than asking for it. */
@@ -42,9 +42,11 @@ export function snapshotOf(h: SessionHandle): SessionSnapshot | undefined {
 
 /** What was last kept of each: nothing new isn't written again. */
 const last = new Map<string, string>();
+/** Whether machine `at` lets this phone keep what it has: one that has removed it doesn't. */
+const lets = (at: string | undefined): at is string => { const m = machineOfKey(at); return Boolean(m && !m.removed); };
 function keep(id: string) {
     const h = untrack(() => handleFor(id)), at = machineOf(id);
-    if (!h || at === undefined || !machineOfKey(at)) return;
+    if (!h || !lets(at)) return;
     const mark = `${h.epoch}:${h.seq}`;
     if (last.get(id) === mark) return;
     const snap = snapshotOf(h);
@@ -59,7 +61,8 @@ function drop(id: string, at = machineOf(id)) {
     // Its machine isn't known once it's off the list: looked for under each.
     void inLine(() => ask("forget", { in: at ?? "", name: id }));
 }
-forgets.add((key) => void inLine(() => ask("forget", { in: key })));
+const dropAll = (key: string) => void inLine(() => ask("forget", { in: key }));
+forgets.add(dropAll);
 
 /** Shown as they were kept, their machine not heard from about them yet: what they were doing then may be long over. */
 const [old, setOld] = createSignal<ReadonlySet<string>>(new Set());
@@ -70,7 +73,7 @@ let going = 0;
 /** `id` as it was kept, if it isn't open here: shown before its machine is asked for it. */
 export async function show(id: string): Promise<boolean> {
     const mine = ++going, at = machineOf(id);
-    if (handleFor(id) || at === undefined || !machineOfKey(at)) return true;
+    if (handleFor(id) || !lets(at)) return true;
     const r = await inLine(() => ask<{ text?: string }>("kept", { in: at, name: id }));
     // Gone elsewhere meanwhile.
     if (mine !== going) return false;
@@ -96,10 +99,12 @@ function until(id: string, seen: number | undefined) {
         createEffect(() => {
             const h = handleFor(id);
             if (h && !h.ready()) {
-                if (app.activeId !== id && app.seen[id] !== seen) setApp("seen", id, seen!);
+                if (app.activeId !== id && app.seen[id] !== seen) untrack(() => (seen === undefined ? markSeenAll([], [id]) : markSeen(id, seen)));
                 return;
             }
             setOld((s) => without(s, id));
+            // Its machine wouldn't open it (its folder isn't trusted any more, say): opened as any other, which says why.
+            if (!h && !wasDeleted(id)) queueMicrotask(() => app.activeId === id && !handleFor(id) && void activate(id).catch(() => undefined));
             queueMicrotask(end);
         });
     });
@@ -123,6 +128,22 @@ createRoot(() => {
     });
     // Deleted, here or there: nothing of it stays on the phone.
     createEffect(() => { for (const id of been()) if (wasDeleted(id)) untrack(() => drop(id)); });
-    rpc.onEvent((e) => { if (e.type === "servers.session" && e.remove !== undefined) drop(e.remove, e.name); });
+    /** Machines heard from since their connection was last made. */
+    const heard = new Set<string>();
+    rpc.onEvent((e) => {
+        if (e.type === "servers.session" && e.remove !== undefined) drop(e.remove, e.name);
+        if (e.type !== "servers.overview") return;
+        const { name, state, sessions } = e.machine;
+        if (state !== "connected") return void heard.delete(name);
+        if (heard.has(name)) return;
+        heard.add(name);
+        // Deleted there while this phone wasn't listening: nobody says so, it's only not on the list.
+        void inLine(() => ask("only", { in: name, names: sessions.map((s) => s.id) }));
+    });
+    // One that has removed this phone: what was read there is no longer this phone's to show.
+    const told = new Set<string>();
+    const look = () => { for (const m of machineList()) if (!m.removed) told.delete(m.key); else if (!told.has(m.key)) told.add(m.key), dropAll(m.key); };
+    onMachines(look);
+    look();
     document.addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") for (const id of untrack(been)) keep(id); });
 });

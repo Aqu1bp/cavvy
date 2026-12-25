@@ -1641,11 +1641,15 @@ export async function openBeside(id: string): Promise<SessionHandle> {
 export async function showKept(snap: SessionSnapshot, on: string): Promise<void> {
     const id = snap.state.id;
     const link = await linkMade(on);
-    if (handles.has(id)) return;
-    linked(id, on, link);
-    const h = adopt(snap);
-    h.setReady(false);
-    if (link.state === "open") void reopen(h);
+    // Open, or being opened (that answer is newer).
+    if (handles.has(id) || openingNow.has(id)) return;
+    batch(() => {
+        linked(id, on, link);
+        const h = adopt(snap);
+        // Before anyone sees it: what it says may be long over.
+        h.setReady(false);
+        if (link.state === "open") void reopen(h);
+    });
 }
 
 /** Show a session in the main view. Select immediately; only the newest request may finish navigation. */

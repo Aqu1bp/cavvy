@@ -242,6 +242,7 @@ struct Asked: Identifiable, Equatable {
         e.on("lane") { var r = try await link.connect(s($0, "id"), relay: $0["relay"] as? String, brings: $0["brings"] as? Bool ?? false); r["port"] = await link.pictures(beside: r["port"] as? Int ?? 0); return r }
         e.on("keep") { try Drawer.put(s($0, "in"), s($0, "name"), s($0, "text")); return true }
         e.on("kept") { ["text": Drawer.get(s($0, "in"), s($0, "name")) as Any? ?? NSNull()] }
+        e.on("only") { Drawer.only(s($0, "in"), $0["names"] as? [String] ?? []); return true }
         e.on("forget") { Drawer.forget(s($0, "in"), $0["name"] as? String); return true }
         e.on("machines") { try await link.machines(s($0, "id")) }
         e.on("disconnect") { await link.disconnect(s($0, "id")); return true }

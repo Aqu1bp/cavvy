@@ -80,7 +80,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     let n = 0, over = false;
     const tell = (method: string, ...args: unknown[]) => over || runInContext(`phone.${method}(${args.map((a) => JSON.stringify(a)).join(",")})`, ctx);
     const phone = {
-        sockets, views, storage, kept, away: o.away ?? false, tell,
+        sockets, views, storage, kept, away: o.away ?? false, removed: false, tell,
         lanes: () => [...sockets.values()].filter((x) => x.lane),
         run: (name: string, p: object) => new Promise<any>((yes, no) => (calls.set(++n, { yes, no }), tell("call", n, name, JSON.stringify(p)))),
         drop() { for (const x of sockets.values()) x.ws.close(); },
@@ -119,12 +119,15 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
             else calls.get(id)?.no(Object.assign(new Error(v.message), { code: v.code }));
         },
         ask(id: number, op: string, params: string) {
-            const p = JSON.parse(params) as { in: string; name?: string; text: string };
+            const p = JSON.parse(params) as { in: string; name?: string; names?: string[]; text: string };
             const answer = (ok: boolean, v: unknown) => setTimeout(() => tell("answer", id, ok, JSON.stringify(v)), 0);
-            if (op === "connect" || op === "lane") answer(!phone.away, phone.away ? { message: "it may be asleep or offline.", code: "away" } : { port: m.port, token: m.token });
+            if (op === "connect" || op === "lane") answer(!phone.away, phone.away ? { message: "no", code: phone.removed ? "removed" : "away" } : { port: m.port, token: m.token });
             else if (op === "keep") kept.set(`${p.in}/${p.name}`, p.text), answer(true, true);
             else if (op === "kept") answer(true, { text: kept.get(`${p.in}/${p.name}`) ?? null });
-            else if (op === "forget") {
+            else if (op === "only") {
+                for (const k of [...kept.keys()]) if (k.startsWith(`${p.in}/`) && !p.names!.includes(k.slice(p.in.length + 1))) kept.delete(k);
+                answer(true, true);
+            } else if (op === "forget") {
                 for (const k of [...kept.keys()]) if (p.name ? k.endsWith(`/${p.name}`) : k.startsWith(`${p.in}/`)) kept.delete(k);
                 answer(true, true);
             } else answer(op !== "machines", { message: "no" });

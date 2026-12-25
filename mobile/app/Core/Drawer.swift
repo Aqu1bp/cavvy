@@ -24,6 +24,11 @@ enum Drawer {
         if !machine.isEmpty { return discard(at(machine, name)) }
         for f in files() where f.url.lastPathComponent == plain(name) { discard(f.url) }
     }
+    /// Nothing of `machine`'s but these.
+    static func only(_ machine: String, _ names: [String]) {
+        let keep = Set(names.map(plain))
+        for f in files() where f.url.deletingLastPathComponent().lastPathComponent == plain(machine) && !keep.contains(f.url.lastPathComponent) { discard(f.url) }
+    }
     private static func discard(_ u: URL) { try? FileManager.default.removeItem(at: u) }
     private static func files() -> [(url: URL, at: Date)] {
         let m = FileManager.default
