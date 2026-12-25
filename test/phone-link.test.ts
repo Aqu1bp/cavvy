@@ -209,6 +209,8 @@ test("a sign-in the phone makes is taken with what it's for, and is only that ph
     c.close(0n, enc.encode("bye"));
     await Bun.sleep(200);
     expect(link.check(mine)).toEqual({ machine: a.id });
+    // (Asked of it, so it's held until here: one nobody holds is collected, and closed.)
+    expect(again.closeReason()).toBeNull();
     link.remove(a.id);
     expect(link.check(mine)).toBeUndefined();
 });
