@@ -405,6 +405,24 @@ describe("a session's browser", () => {
         expect(session.state()).toMatchObject({ status: "ready", active: 1, tabs: [{ id: 1, owner: "agent", url: "http://localhost:4000/shop", loading: false }] });
     });
 
+    test("says when the agent last did something in it, not when it only read it", async () => {
+        const { session, nav, act, run } = open();
+        expect(session.state().agentAt).toBeUndefined();
+        const before = Date.now();
+        await nav({ url: "http://localhost:4000/shop" });
+        const opened = session.state().agentAt!;
+        expect(opened).toBeGreaterThanOrEqual(before);
+        await Bun.sleep(5);
+        await run(BrowserSnapshotTool, {});
+        expect(session.state().agentAt).toBe(opened);
+        await act({ action: "press", key: "Tab" });
+        expect(session.state().agentAt).toBeGreaterThan(opened);
+        const pressed = session.state().agentAt!;
+        await Bun.sleep(5);
+        await nav({ action: "switch_tab", tab: 1 });
+        expect(session.state().agentAt).toBeGreaterThan(pressed);
+    });
+
     test("refuses an address the policy doesn't allow before anything is asked of the browser", async () => {
         const { session, nav } = open();
         for (const url of ["javascript:alert(1)", "chrome://settings", "file:///etc/passwd", "data:text/html,x"]) {
