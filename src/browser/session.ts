@@ -427,6 +427,11 @@ export class BrowserSession implements PoolClient {
     /** The agent is about to change a tab (not just read it): it drives the tab now. */
     agentAct(page: Page) {
         page.control.agentAct();
+        this.agentUsed();
+    }
+
+    /** The agent did something here that shows: the window is told when. */
+    agentUsed() {
         this.agentAt = Date.now();
         this.announce();
     }

@@ -78,6 +78,9 @@ test("a message steered in carries the work on; a new turn starts with no screen
     // A device being started isn't the session's yet.
     for (const status of ["running", "error"]) expect(latestScreen(turns([false, 10, call("SimulatorControl", status, "boot")]))).toBeUndefined();
     expect(latestScreen(turns([false, 10, call("SimulatorControl", "ok", "boot")]))).toBe("simulator");
+    // Nor is it for a call made along with it, which waits.
+    for (const status of ["awaiting", "running"]) expect(latestScreen(turns([false, 10, call("BrowserAct"), call("SimulatorControl", status, "boot"), call("SimulatorSnapshot", "running")]))).toBe("browser");
+    expect(latestScreen(turns([false, 10, call("SimulatorControl", "ok", "boot"), call("SimulatorSnapshot", "running")]))).toBe("simulator");
     // A sub-agent's use, told by the time alone.
     expect(latestScreen(turns([false, 10]), undefined, 15)).toBe("browser");
     expect(latestScreen(turns([false, 10]), 15)).toBe("simulator");

@@ -417,6 +417,10 @@ describe("a session's browser", () => {
         expect(session.state().agentAt).toBe(opened);
         await act({ action: "press", key: "Tab" });
         expect(session.state().agentAt).toBeGreaterThan(opened);
+        const pressed = session.state().agentAt!;
+        await Bun.sleep(5);
+        await nav({ action: "switch_tab", tab: 1 });
+        expect(session.state().agentAt).toBeGreaterThan(pressed);
     });
 
     test("refuses an address the policy doesn't allow before anything is asked of the browser", async () => {
