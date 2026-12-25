@@ -9,14 +9,15 @@ const BELOW: [Weight, number][] = [[2, 1500], [1, 6000]];
 const PAST = 1.4;
 /** Each change starts the stream again, which shows: not more often than this. */
 const KEEP_MS = 3000;
-/** How long what a word there and back took still counts: it's a different one on another network. */
-const TRIP_MS = 30_000;
+/**
+ * The longest a word there and back is taken for. A phone times it with one that waits in line behind the pictures: on
+ * a 3G line of 450 ms it said 1 to 2.8 s, and the line was taken for a fast one.
+ */
+const TRIP_MS = 600;
 
 export class Pace {
     private kbps?: number;
     private lastAck = 0;
-    /** What a word there and back took at most, as of each picture lately. */
-    private trips: { at: number; ms: number }[] = [];
     private changedAt: number;
     /** Until it's known, not the heaviest. */
     weight: Weight = 1;
@@ -30,14 +31,12 @@ export class Pace {
     /** A picture of `bytes`, sent at `sentAt`, was acknowledged; a word there and back takes `trip` ms. True when `weight` changed. */
     took(bytes: number, sentAt: number, trip: number): boolean {
         const now = this.now();
-        // Its own word waits in line behind the pictures, so it's no longer than the quickest of them took, there and back.
-        this.trips = [...this.trips.filter((t) => now - t.at < TRIP_MS), { at: now, ms: Math.min(trip, now - sentAt) }];
-        trip = Math.min(...this.trips.map((t) => t.ms));
+        trip = Math.min(trip, TRIP_MS);
         // From when it could begin: the one before it is through first.
         const ms = Math.max(1, now - Math.max(sentAt + trip, this.lastAck));
         this.lastAck = now;
-        // One too small to tell says nothing, nor does the quickest: all of its time is taken for the way.
-        if (bytes < 4000 || now - sentAt <= trip) return false;
+        // One too small to tell says nothing.
+        if (bytes < 4000) return false;
         const seen = (bytes * 8) / ms;
         this.kbps = this.kbps === undefined ? seen : this.kbps * 0.6 + seen * 0.4;
         this.atOnce = (bytes * 8) / this.kbps < trip ? 2 : 1;
