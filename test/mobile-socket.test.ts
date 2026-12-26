@@ -146,9 +146,14 @@ test("two silent sockets wait for the connection verdict before retrying, unless
         if (back) p.bytes.heard++;
         await p.fire();
         if (back) {
-            // The native connection answered. The individual sockets still didn't.
+            // Traffic has only just come back. A late answer keeps the chat,
+            // but the list gets only one extra chance.
             expect(pending).toHaveLength(0);
-            expect(p.closed).toEqual([chat.id, list.id]);
+            expect(p.closed).toEqual([]);
+            p.phone.socket(chat.id, "pong", "");
+            p.bytes.heard++;
+            await p.fire();
+            expect(p.closed).toEqual([list.id]);
         } else {
             expect(pending).toHaveLength(2);
             expect(p.closed).toEqual([]);
@@ -159,6 +164,17 @@ test("two silent sockets wait for the connection verdict before retrying, unless
             expect(p.closed).toEqual([list.id]);
         }
     }
+});
+
+test("a link answering throughout doesn't prolong two stalled sockets", async () => {
+    const p = start(), chat = p.socket(), list = p.socket("?first=ask");
+    p.phone.online();
+    p.bytes.heard++;
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    p.bytes.heard++;
+    await p.fire();
+    expect(p.closed).toEqual([chat.id, list.id]);
 });
 
 test("even with a quick answer on the list, a large chat in flight finishes on its original socket", async () => {
