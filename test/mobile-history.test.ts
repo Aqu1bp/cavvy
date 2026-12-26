@@ -245,6 +245,21 @@ test("a notification whose session isn't listed gets an error after the complete
     expect(phone.requests).not.toContain("session.open");
 }, 15_000);
 
+test("an unreachable machine without saved rows isn't an empty history, and can be refreshed immediately", async () => {
+    phone = startPhone(machine, { away: true });
+    const timer = phone.timer;
+    holdRemainder();
+    await until(() => list()?.machines[0]?.note === "Offline");
+    expect(list().rows).toHaveLength(0);
+    expect(list().loaded).toBe(false);
+    phone.timer = timer;
+    phone.away = false;
+    await phone.run("refresh", {});
+    await until(() => list()?.rows.length && list().loaded);
+    expect(list().machines[0].up).toBe(true);
+    expect(list().rows.some((r: any) => r.id === machine.session)).toBe(true);
+}, 15_000);
+
 for (const retry of ["on its own", "on Try again"]) {
     test(`a rejected list connection stops showing Loading and opens the notification ${retry}`, async () => {
         // The phone reached its local port, but the machine never accepted the WebSocket.
