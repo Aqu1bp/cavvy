@@ -92,6 +92,10 @@ describe("the core on its own", () => {
         expect(names()).toEqual(["Mac", "Studio", "Mine", "Other"]);
         // Said once: only the one this phone doesn't have waits for that Mac to reach it.
         expect(views.get("v1").machines[0].waiting.map((w: any) => w.name)).toEqual(["Far"]);
+        runInContext('phone.open("usage", "usage", "{}")', ctx);
+        expect(views.get("usage").error).toContain("Far");
+        expect(views.get("usage").error).not.toContain("Box");
+        runInContext('phone.close("usage")', ctx);
         await call("machine.remove", { key: "Mac" });
         expect(names()).toEqual(["Studio", "Mine"]);
         // What it used and its accounts aren't shown any more.

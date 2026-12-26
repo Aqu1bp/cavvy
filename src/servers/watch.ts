@@ -220,6 +220,8 @@ export class MachineWatch {
             peers?: (op: string, params: Record<string, unknown>) => Promise<unknown>;
             /** Its own list of servers changed. */
             servers?: () => void;
+            /** A phone shows this machine's plans over the connection it already has for the list. */
+            plans?: (event: Extract<ServerEvent, { type: "limits" | "models.changed" }>) => void;
             /** Runs a call of one of those, through this machine's own checks. */
             lend?: (call: LentCall, signal: AbortSignal) => Promise<LentResult>;
             retryMs?: number[];
@@ -498,8 +500,8 @@ export class MachineWatch {
         return this.request(method, params, MAX_ANSWER, method === "session.regenerateTitle" ? 75_000 : undefined);
     }
 
-    /** Asks the server's Cavvy about its sessions, for an agent on another of the user's machines (src/server/far-peers.ts), or for a search here. */
-    ask(method: "peers.list" | "peers.read" | "peers.send" | "peers.start" | "sessions.search" | "sessions.searchWarm" | "usage.summary" | "mcp.callback" | "sessions.trash" | "suggestions.list" | "phones.allow" | "phones.remove" | "phones.leave", params: Record<string, unknown>, ms?: number): Promise<unknown> {
+    /** Ask over the list connection, for example for a search or this machine's usage. */
+    ask(method: "peers.list" | "peers.read" | "peers.send" | "peers.start" | "sessions.search" | "sessions.searchWarm" | "usage.summary" | "limits.get" | "limits.refresh" | "providers.list" | "mcp.callback" | "sessions.trash" | "suggestions.list" | "phones.allow" | "phones.remove" | "phones.leave", params: Record<string, unknown>, ms?: number): Promise<unknown> {
         return this.request(method, params, PEERS_ANSWER, ms);
     }
 
@@ -956,6 +958,12 @@ export class MachineWatch {
                     });
             } else if (ev.type === "servers.changed") {
                 this.o.servers?.();
+            } else if (this.o.plans && (ev.type === "limits" || ev.type === "models.changed")) {
+                if (ev.type === "limits") {
+                    const l = ev.limits;
+                    if (!l || typeof l.provider !== "string" || typeof l.at !== "number" || !Array.isArray(l.windows) || l.windows.some((w) => !w || typeof w.label !== "string")) return;
+                }
+                this.o.plans(ev);
             } else if (ev.type === "offers.cancel") {
                 if (typeof ev.callId === "string") lending.get(ev.callId)?.stop.abort();
             }
