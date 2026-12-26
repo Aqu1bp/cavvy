@@ -38,11 +38,15 @@ const controls = async () => {
     walk((await simDriver.call({op:"describe"})).tree);
     return nodes;
 };
+const caption = async (pattern:RegExp) => {
+    const vision = await simDriver.call({op:"text"},18000).catch(()=>undefined);
+    return (vision?.lines as any[]|undefined)?.find(l=>pattern.test(l.text));
+};
 const handleSheet = async (text:string) => {
-    if(text.includes("openincavvy") && text.includes("cancel")) {
+    if(text.includes("cavvy") && text.includes("open") && text.includes("cancel")) {
         // iOS asks before the first simctl URL. The button positions are the
         // same over the app as on the iPhone Air's onboarding screen.
-        const button=(await controls().catch(()=>[])).find(n=>n.label==="Open" && n.role==="AXButton");
+        const button=(await controls().catch(()=>[])).find(n=>n.label==="Open" && n.role==="AXButton") ?? await caption(/^Open$/i);
         if(button) await tap(button.frame,"open");
         else await touch(.677,.544,"open");
         await delay(1200);
@@ -67,7 +71,7 @@ const screen = () => {
     return tool([join(process.env.RUNNER_TEMP!, "phone-read"), output]).toLowerCase().replace(/[^a-z0-9]/g, "");
 };
 async function see(...words: string[]) {
-    const until = Date.now() + 50000;
+    const until = Date.now() + 65000;
     let text = "";
     while (Date.now() < until) {
         await delay(600);
@@ -143,6 +147,7 @@ try {
     for (let i = 0; i < 80; i++) {
         await delay(500);
         if ((await call("phones.state")).phones.length) { console.log("Phone paired"); break; }
+        if(i===4 || i===24) await handleSheet(screen());
     }
     await see("airport","boardingchecklist");
     const all=await call("sessions.lists",{limit:300});
@@ -243,7 +248,7 @@ try {
     {
         const input = (n:any) => /textfield|textarea|textview/i.test(n.role||"") && (String(n.value||"").includes("Keep my draft")||n.placeholder==="Reply");
         const fields = await controls();
-        const field = fields.find(input) ?? fields.find(n=>/textfield|textarea|textview/i.test(n.role||""));
+        const field = fields.find(input) ?? fields.find(n=>/textfield|textarea|textview/i.test(n.role||"")) ?? await caption(/Keep my draft/i);
         console.log("Text areas",fields.filter(n=>/textfield|textarea|textview/i.test(n.role||"")).length);
         if (!field) throw new Error("input");
         await tap(field.frame, "input");
@@ -281,7 +286,7 @@ try {
     else await open("cavvy://session/"+longer);
     await see("flightisontime","showearlier");
     say("Request earlier messages from the iPhone");
-    const earlier=(await controls()).find(n=>n.label==="Show earlier" && n.role==="AXButton");
+    const earlier=(await controls()).find(n=>n.label==="Show earlier" && n.role==="AXButton") ?? await caption(/Show earlier/i);
     if(!earlier) throw new Error("input");
     await tap(earlier.frame,"show earlier");
     await see("boardingpass");
