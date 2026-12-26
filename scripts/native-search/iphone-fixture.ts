@@ -1,8 +1,9 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
+import { median } from "./fixture";
 
 type Fixture = { port: number; token: string; id: string };
-type Row = { word: string; ms: number; right: boolean; count: number; more?: boolean };
+type Row = { word: string; ms: number; toSwiftMs: number; right: boolean; count: number; more?: boolean };
 
 // Runs before core.js: one paired Mac, reached at the test server instead of over iroh.
 function pair(fixture: Fixture) {
@@ -41,11 +42,14 @@ function probe() {
             ready = v?.rows?.length === 300 && v.archived === 300;
         }
         if (!ready || !now || !json.startsWith('{"query":')) return;
+        // Engine.emit has parsed and handed off the view. This includes the
+        // typing delay and server trip, but excludes the two callbacks below.
+        const toSwiftMs = Date.now() - now.at;
         const v = JSON.parse(json), search = now, word = v.query.toLowerCase();
         if (v.query !== search.text) return;
         if (now.done) {
             if (word === "saffron" && !v.busy && v.hits.length === 40) {
-                rows.push({ word: "expanded", ms: 0, right: true, count: 40 });
+                rows.push({ word: "expanded", ms: 0, toSwiftMs: 0, right: true, count: 40 });
                 native.store("bench", JSON.stringify(rows));
             }
             return;
@@ -58,7 +62,7 @@ function probe() {
         const right = titles ? v.sessions[0].title === "Auth" : v.hits.every((h: any) => /^Found saffron on page \d+\.$/.test(h.text) && h.text.slice(...h.match) === "saffron");
         const count = titles ? v.sessions.length : v.hits.length;
         turn(() => turn(() => {
-            rows.push({ word, ms: Date.now() - search.at, right, count, more: !!v.more });
+            rows.push({ word, ms: Date.now() - search.at, toSwiftMs, right, count, more: !!v.more });
             native.store("bench", JSON.stringify(rows));
         }));
     };
@@ -102,8 +106,13 @@ async function report(dir: string) {
             const by = rounds.map((r) => r.filter((x) => x.word === word)), rows = by.flatMap((r) => r.slice(1));
             if (by.some((r) => r.length < 4)) throw new Error(`${side}: too few "${word}" searches were timed`);
             if (side === "after" && word === "saffron" && by.flat().some((r) => r.count !== 30 || !r.more)) throw new Error("Expected 30 messages with the option to search for more");
-            const ms = rows.map((r) => r.ms).sort((a, b) => a - b), right = by.flat().every((r) => r.right);
-            console.log("iPhone", side, word, { medianMs: ms[Math.floor(ms.length / 2)], minMs: ms[0], maxMs: ms.at(-1), firstMs: by.map((r) => r[0]!.ms), runs: ms.length, results: rows[0]!.count, right });
+            const ms = rows.map((r) => r.ms), right = by.flat().every((r) => r.right);
+            const times = median(rows.map((r) => ({ ms: r.ms, toSwift: r.toSwiftMs, afterEmit: r.ms - r.toSwiftMs })));
+            console.log("iPhone", side, word, {
+                medianMs: times.ms, minMs: Math.min(...ms), maxMs: Math.max(...ms), firstMs: by.map((r) => r[0]!.ms),
+                medianToSwiftMs: times.toSwift, medianAfterEmitMs: times.afterEmit,
+                runs: ms.length, results: rows[0]!.count, right,
+            });
             if (side === "after" && !right) wrong = true;
         }
     }

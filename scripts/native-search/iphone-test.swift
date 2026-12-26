@@ -20,17 +20,19 @@ final class SearchTest: XCTestCase {
 
         let title = found.matching(NSCompoundPredicate(orPredicateWithSubpredicates: [has("Auth"), has("Audit")])).firstMatch
         let message = found.matching(has("saffron")).firstMatch
+        // Read both labels on both builds. Only the proposed build has to
+        // fix the old ranking and Markdown, but the UI work should match.
         for i in 0..<6 {
             field.typeText("auth")
             sleep(1)
             XCTAssert(title.waitForExistence(timeout: 10), "No titles found")
-            if !previous { XCTAssert(title.label.contains("Auth"), "The exact title isn't first") }
+            XCTAssert(title.label.contains("Auth") || previous, "The exact title isn't first")
             clear(4)
             field.typeText("saffron")
             // Looking for an element keeps the app's main thread busy: not while the search is timed.
             sleep(2)
             XCTAssert(message.waitForExistence(timeout: 10), "No messages found")
-            if !previous { XCTAssert(message.label.contains("Found saffron on page"), "The message shows its Markdown") }
+            XCTAssert(message.label.contains("Found saffron on page") || previous, "The message shows its Markdown")
             if i < 5 { clear(7) }
         }
         if !previous {
