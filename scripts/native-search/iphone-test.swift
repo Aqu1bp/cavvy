@@ -20,17 +20,19 @@ final class SearchTest: XCTestCase {
 
         let title = found.matching(NSCompoundPredicate(orPredicateWithSubpredicates: [has("Auth"), has("Audit")])).firstMatch
         let message = found.matching(has("saffron")).firstMatch
+        // Read both labels on both builds. Only the proposed build has to
+        // fix the old ranking and Markdown, but the UI work should match.
         for i in 0..<6 {
             field.typeText("auth")
             sleep(1)
             XCTAssert(title.waitForExistence(timeout: 10), "No titles found")
-            if !previous { XCTAssert(title.label.contains("Auth"), "The exact title isn't first") }
+            XCTAssert(title.label.contains("Auth") || previous, "The exact title isn't first")
             clear(4)
             field.typeText("saffron")
             // Looking for an element keeps the app's main thread busy: not while the search is timed.
             sleep(2)
             XCTAssert(message.waitForExistence(timeout: 10), "No messages found")
-            if !previous { XCTAssert(message.label.contains("Found saffron on page"), "The message shows its Markdown") }
+            XCTAssert(message.label.contains("Found saffron on page") || previous, "The message shows its Markdown")
             if i < 5 { clear(7) }
         }
         if !previous {
@@ -49,13 +51,20 @@ final class SearchTest: XCTestCase {
         let tapped = message.label
         message.tap()
         if !previous {
-            XCTAssert(app.staticTexts["1 of 1"].firstMatch.waitForExistence(timeout: 20), "The message didn't open at its match")
+            let count = app.staticTexts["1 of 1"].firstMatch
+            guard count.waitForExistence(timeout: 20) else {
+                if app.scrollViews["find.results.40"].exists { return XCTFail("The results sheet stayed open after the tap") }
+                if app.staticTexts["No matches"].exists { return XCTFail("The conversation found no matches") }
+                if app.buttons["Next match"].exists { return XCTFail("The conversation opened Find without the expected count") }
+                return XCTFail("The conversation's Find bar is missing after the tap")
+            }
             // All 40 messages match. Only one has the page number we tapped.
             guard let range = tapped.range(of: #"Found saffron on page [0-9]+\."#, options: .regularExpression) else {
                 return XCTFail("The selected search result lacks its page number")
             }
             let opened = app.descendants(matching: .any).matching(has(String(tapped[range]))).firstMatch
             XCTAssert(opened.waitForExistence(timeout: 10), "The tapped message isn't on screen")
+            XCTAssert(count.exists, "The conversation lost the match while displaying the message")
         }
         // The timings are written a moment after the last search.
         sleep(1)
