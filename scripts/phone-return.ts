@@ -113,7 +113,7 @@ try {
     simDriver=driver(sim);
     await simDriver.ready();
     say("Seed 600 sessions including a forty-turn conversation");
-    const {longer, route} = await history();
+    const {longer, route, runway} = await history();
     const { port, proc } = await startDemoServer({ dir: scratch, token, dist: resolve("gui/dist"), timeoutMs: 120000 });
     stop = () => proc.kill();
     await line(port);
@@ -486,6 +486,19 @@ try {
     if(recovered.interrupted!==cut.interrupted+1||recovered.upgraded!==cut.upgraded+1||recovered.denied!==cut.denied) throw new Error("drop");
     if(result.split("routeisconfirmed").length!==2) throw new Error("duplicate");
     say("The iPhone filled in the interrupted chat on its own");
+    say("Leave an open pending and cut just the chat after an answered ping");
+    await open("cavvy://home");
+    await see("airport","boardingchecklist");
+    await delay(1500);
+    const holding = await line("one-pong");
+    if (holding.windows !== 1) throw new Error("drop");
+    await open("cavvy://session/"+runway);
+    const runwayText = await see("therunwayisclear");
+    const released = await line("count");
+    console.log("Held chunks, pongs delivered, chat replacements, list replacements",released.held-holding.held,released.pongs-holding.pongs,released.chatUp-holding.chatUp,released.listUp-holding.listUp);
+    if (released.held<=holding.held || released.pongs!==holding.pongs+1 || released.chatUp!==holding.chatUp+1 || released.listUp!==holding.listUp || released.denied!==holding.denied) throw new Error("drop");
+    if (runwayText.split("therunwayisclear").length!==2) throw new Error("duplicate");
+    say("The phone recovered the chat after an answered ping without dropping the list");
     say("Check a genuinely empty machine after a fresh install");
     await device("terminate",bundle);
     await device("uninstall",bundle);
@@ -551,11 +564,16 @@ async function history() {
     const { Session } = await import("../src/agent/session");
     const { APP_VERSION } = await import("../src/config/paths");
     const archived:string[] = [];
-    let route = "";
+    let route = "", runway = "";
     for (let i=0;i<598;i++) {
         const s=new Session({id:"history-"+i+"-"+crypto.randomUUID().slice(0,6), cwd:dir, createdAt: Date.now(),version:APP_VERSION});
         s.push({role:"user", content:[{type:"text",text:"Review the work in the example project"}]});
         s.setTitle("Project notes " + (i+1));
+        if(i===596) {
+            s.push({role:"assistant",content:[{type:"text",text:"The runway is clear."}],provider:"mock",model:"mock-opus",stopReason:"end_turn"});
+            s.setTitle("Runway");
+            runway=s.meta.id;
+        }
         if(i===597) {
             // Many different rows so the response is long even with compression.
             const places = Array.from({length:380},(_,j)=> "Route "+(j+1)+" via gate "+((j*7927+13)%9001+1000)+" arrives at "+((j*113)%24).toString().padStart(2,"0")+":"+((j*11)%60).toString().padStart(2,"0")+".");
@@ -577,5 +595,5 @@ async function history() {
     const key=chat.meta.id;
     chat.release();
     await Bun.write(join(home,"gui.json"),JSON.stringify({ archived }));
-    return {longer:key, route};
+    return {longer:key, route, runway};
 }

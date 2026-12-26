@@ -5,6 +5,10 @@ let dest = 0, online = true, accepted = 0, rejected = 0, upgraded = 0, denied = 
 const sockets = new Set<Socket>(), blocked = new Set<Socket>(), windows = new Set<Socket>();
 // Deliver only the start of the next long answer on the current window.
 const cutAfter = new Map<Socket,number>();
+// Hold a chat's response while a transport check succeeds. Then lose
+// just this stream before the app can receive its pending answer.
+const onePong = new Set<Socket>();
+let pongs = 0, held = 0;
 let interrupted=0, chatUp=0, listUp=0;
 function pipe() {
     let free = 0;
@@ -13,6 +17,15 @@ function pipe() {
         while (pending.length && pending[0].at <= performance.now()) {
             const {local,dest,part} = pending.shift()!;
             if (!online || local.destroyed || dest.destroyed || blocked.has(local)) continue;
+            if (local === dest && onePong.has(local)) {
+                if (part[0]===0x8a && part[1]===part.length-2 && part.length<=127) {
+                    dest.write(part);
+                    pongs++;
+                    onePong.delete(local);
+                    blocked.add(local);
+                } else held++;
+                continue;
+            }
             const left = local===dest ? cutAfter.get(local) : undefined;
             if(left===undefined) dest.write(part);
             else {
@@ -44,6 +57,7 @@ const server = createServer((local) => {
         sockets.delete(local);
         blocked.delete(local);
         cutAfter.delete(local);
+        onePong.delete(local);
         windows.delete(local);
         local.destroy();
         remote.destroy();
@@ -75,7 +89,8 @@ onmessage = ({data}) => {
         for (const s of (data === "silent" ? sockets : windows)) blocked.add(s);
     }
     if(data==='cut') for(const s of windows) cutAfter.set(s,1400);
-    const status = { interrupted, sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied,chatUp,listUp };
+    if(data==='one-pong') for(const s of windows) onePong.add(s);
+    const status = { interrupted, sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied,chatUp,listUp,pongs,held };
     if (data === "drop" || !online) for (const s of sockets) s.destroy();
     postMessage(status);
 };
