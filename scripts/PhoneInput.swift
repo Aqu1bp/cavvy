@@ -9,7 +9,7 @@ final class PhoneInput: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let url = URL(string: "http://127.0.0.1:57727/input")!
         var result: [String: Any] = ["ready": true]
-        for _ in 0..<3500 {
+        for _ in 0..<18000 {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.httpBody = try JSONSerialization.data(withJSONObject: result)

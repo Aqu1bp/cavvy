@@ -147,6 +147,7 @@ const proc = Bun.spawn([process.execPath, "--no-env-file", `--config=${join(repo
     stdout: "inherit",
     stderr: "inherit",
 });
+if (process.env.CAVVY_SIMULATOR_SMOKE === "1") writeFileSync(join(root, "demo.pid"), String(proc.pid), { flag: "wx" });
 process.stderr.write(`\n  demo project: ${project}\n  demo site:    ${site.url}  (for the Browser pane)\n  CAVVY_HOME: ${home}\n${arg("--token") ? `  fixed link:   http://127.0.0.1:${port}/#token=${arg("--token")}\n` : ""}\n`);
 const stop = () => {
     proc.kill();

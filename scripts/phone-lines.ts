@@ -1,7 +1,7 @@
 // The simulator demo only. The server's phone port points here. The Mac side of the
 // demo continues to run locally when the phone loses connectivity.
 import { createServer, connect, type Socket } from "node:net";
-let dest = 0, online = true, accepted = 0, rejected = 0;
+let dest = 0, online = true, accepted = 0, rejected = 0, upgraded = 0, denied = 0;
 const sockets = new Set<Socket>(), blocked = new Set<Socket>(), windows = new Set<Socket>();
 function pipe() {
     let free = 0;
@@ -38,6 +38,11 @@ const server = createServer((local) => {
     };
     sockets.add(local);
     accepted++;
+    remote.once("data", b => {
+        const code=b.toString("ascii",9,12);
+        if(code==="101") upgraded++;
+        if(code==="401" || code==="403") denied++;
+    });
     local.once("data", (b) => { if (b.toString("ascii", 0, 8) === "GET /ws ") windows.add(local); });
     local.setNoDelay().on("error",end).on("close",end).on("data", b => up(b,local,remote));
     remote.setNoDelay().on("error",end).on("close",end).on("data", b => down(b,local,local));
@@ -53,7 +58,7 @@ onmessage = ({data}) => {
     if (data === "silent" || data === "window") {
         for (const s of (data === "silent" ? sockets : windows)) blocked.add(s);
     }
-    const status = { sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected };
+    const status = { sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied };
     if (data === "drop" || !online) for (const s of sockets) s.destroy();
     postMessage(status);
 };

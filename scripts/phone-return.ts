@@ -223,7 +223,7 @@ try {
     device("terminate",bundle);
     await line("halt");
     await send("Open after landing");
-    launch();
+    const restarted=launch();
     await see("airport");
     await chat();
     const offline = await see("airplanemode","overview","keepmydraft");
@@ -237,6 +237,33 @@ try {
     if (restored.split("afterlanding").length !== 2) throw new Error("duplicate");
     await waitSent();
     console.log("Phone send was accepted exactly once");
+    say("Suspend the demo server including its transport while the iPhone is away");
+    {
+        const demoPid=Number(await Bun.file(join(scratch,"demo.pid")).text());
+        if(!Number.isSafeInteger(demoPid) || demoPid<=1) throw new Error("operation");
+        hide();
+        await delay(3500);
+        const before=await line("count");
+        let turn:Promise<void>;
+        process.kill(demoPid,"SIGSTOP");
+        try {
+            turn=send("Ready for boarding");
+            if (launch()!==restarted) throw new Error("relaunch");
+            await delay(8500);
+            const during=screen();
+            copy();
+            if (!during.includes("keepmydraft") || !during.includes("afterlanding") || during.includes("readyforboarding")) throw new Error("drop");
+        } finally { process.kill(demoPid,"SIGCONT"); }
+        say("Recover without a second sign-in attempt");
+        await turn;
+        const resumed=await see("readyforboarding","overview","keepmydraft");
+        const after=await line("count");
+        console.log("Replacements on return",after.accepted-before.accepted,"upgrades",after.upgraded-before.upgraded,"refused",after.denied-before.denied);
+        if (after.denied!==before.denied || after.upgraded<before.upgraded+2) throw new Error("drop");
+        if(resumed.split("readyforboarding").length!==2) throw new Error("duplicate");
+        await waitSent("Ready for boarding");
+        console.log("The iPhone kept the draft visible and caught up once after the full outage");
+    }
     say("Use the iPhone keyboard to continue the draft after a stall");
     {
         const input = (n:any) => /textfield|textarea|textview/i.test(n.role||"") && (String(n.value||"").includes("Keep my draft")||n.placeholder==="Reply");
