@@ -61,6 +61,7 @@ import UserNotifications
     /// What's known of a session is how it is now, not from before its connection went.
     static func hears(_ session: String) -> Bool {
         let st = Store.shared, r = st.row(session)
+        if !r.exists && st.machines.contains(where: \.partial.bool) { return false }
         return !st.standing && st.sessions.v.loaded.bool && !r.off.exists && (!r.exists || st.machines.contains { $0["key"].str == r.machine.str && $0.up.bool })
     }
     /// Allow or deny, from the Lock Screen: that request, or none.

@@ -1,0 +1,287 @@
+// The bundled phone core, talking to a live Cavvy. The two sockets on one link can fail independently.
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { startMachine, startPhone, until } from "./helpers/phone-core";
+
+let machine: Awaited<ReturnType<typeof startMachine>>;
+let phone: ReturnType<typeof startPhone>;
+beforeAll(async () => { machine = await startMachine(); }, 60_000);
+afterEach(() => phone?.end());
+afterAll(() => machine?.stop());
+
+const session = () => phone.views.get("s");
+const list = () => phone.views.get("list");
+const windowSocket = () => [...phone.sockets.values()].find((x) => !x.watch && !x.lane);
+const watch = () => [...phone.sockets.values()].find((x) => x.watch);
+async function start(legacy = false) {
+    phone = startPhone(machine, { legacy });
+    await until(() => list()?.rows?.some((r: any) => r.id === machine.session));
+    return until(() => windowSocket()?.ws.readyState === WebSocket.OPEN && windowSocket()!);
+}
+async function show(id: string) {
+    phone.tell("open", "s", "session", JSON.stringify({ id }));
+    phone.tell("open", "box", "box", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => session()?.turns?.length && !session().busy);
+}
+const times = (all: string[], method: string) => all.filter((m) => m === method).length;
+
+test("the window and list share one sign-in; the first tap asks for the chat before one set of models", async () => {
+    const w = await start();
+    expect(phone.connects).toBe(1);
+    expect(w.opens).toEqual([]);
+    expect([...w.asked.values()]).not.toContain("models.list");
+    await show(machine.session);
+    await until(() => w.answers.includes("limits.get"));
+    const asked = [...w.asked.values()];
+    // Nothing shown, selected but opening, then actually readable.
+    expect(times(asked, "session.shown")).toBe(3);
+    for (const method of ["settings.get", "models.list", "providers.list", "limits.get"]) {
+        expect(times(asked, method)).toBe(1);
+        expect(asked.indexOf("session.open")).toBeLessThan(asked.indexOf(method));
+    }
+    const before = [...phone.sockets.keys()];
+    phone.tell("shown", false);
+    phone.tell("shown", true);
+    await until(() => w.pongs && watch()?.pongs);
+    expect([...phone.sockets.keys()]).toEqual(before);
+    expect(times([...w.asked.values()], "models.list")).toBe(1);
+    expect(times([...w.asked.values()], "session.shown")).toBe(5);
+    expect(w.opens).toEqual([machine.session]);
+    expect(session().problem).toBeUndefined();
+}, 15_000);
+
+test("launching just to check for notifications opens only the list until the first foreground", async () => {
+    phone = startPhone(machine, { background: true });
+    await until(() => list()?.machines[0].up);
+    expect(windowSocket()).toBeUndefined();
+    phone.tell("shown", true);
+    const w = await until(() => windowSocket()?.ws.readyState === WebSocket.OPEN && windowSocket()!);
+    expect(w.opens).toEqual([]);
+    expect([...w.asked.values()]).not.toContain("models.list");
+}, 15_000);
+
+test("live rows on the server replace the saved list even while the computer is still connecting", async () => {
+    const slow = "a".repeat(64);
+    phone = startPhone(machine, { waitingFor: slow, storage: {
+        "phone.machines": JSON.stringify([
+            { key: "Mac", name: "Mac", id: slow, platform: "darwin" },
+            { key: "Box", name: "Box", id: machine.id, platform: "linux", via: slow },
+        ]),
+        "phone.recent": "Box",
+    } });
+    await until(() => list()?.rows.some((r: any) => r.id === machine.session && r.machine === "Box"));
+    expect(list().machines[0].note).toBe("Connecting");
+    expect(list().machines[1].up).toBe(true);
+    expect(list().early).toBeUndefined();
+    await show(machine.session);
+    expect(session().conn).toBe("open");
+}, 15_000);
+
+for (const known of [true, false]) test(`a new chat with ${known ? "a saved" : "no saved"} folder waits only for the machine it needs`, async () => {
+    phone = startPhone(machine, { storage: {
+        "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: machine.id, platform: "darwin" }]),
+        ...(known && { "phone.project.Mac": machine.cwd }),
+    } });
+    phone.tell("open", "home", "home", "{}");
+    phone.tell("open", "box", "box", "{}");
+    await phone.run("start.on", { on: "Mac" });
+    await until(() => phone.views.get("home")?.cwd === machine.cwd && !phone.views.get("home").asking);
+    const w = windowSocket()!;
+    await until(() => w.answers.includes("projects.recent") && w.answers.includes("settings.get"));
+    expect(await phone.run("state", {})).toMatchObject({ on: "Mac", home: machine.cwd });
+    const asked = [...w.asked.values()];
+    expect(times(asked, "projects.recent")).toBe(1);
+    expect(times(asked, "projects.inspect")).toBe(1);
+    expect(times(asked, "models.list")).toBe(1);
+    if (known) {
+        // The first inspection can't stand in for a later change made in Settings.
+        phone.tell("open", "defaults", "page:defaults", JSON.stringify({ key: "Mac" }));
+        await until(() => phone.views.get("defaults")?.sections?.length);
+        await phone.run("defaults.set", { name: "defaultMode", value: "plan" });
+        await until(() => times(w.answers, "projects.inspect") === 2);
+        await phone.run("defaults.set", { name: "defaultMode", value: "default" });
+        await until(() => times(w.answers, "projects.inspect") === 3);
+    }
+}, 15_000);
+
+test("the list stays up when a drop interrupts the first open, and that open finishes on its own", async () => {
+    const w = await start(), listSocket = watch();
+    const send = w.ws.send.bind(w.ws);
+    w.ws.send = ((raw: string) => {
+        if (JSON.parse(raw).method === "session.open") return w.ws.close();
+        return send(raw);
+    }) as WebSocket["send"];
+    await show(machine.session);
+    expect(w.opens).toEqual([machine.session]);
+    expect(windowSocket()).not.toBe(w);
+    expect(windowSocket()?.opens).toEqual([machine.session]);
+    expect(watch()).toBe(listSocket);
+    expect(session().error).toBeUndefined();
+}, 15_000);
+
+test("an error returned by a connected server stays visible without repeatedly opening the chat", async () => {
+    const w = await start();
+    const socket = [...phone.sockets.entries()].find(([, s]) => s === w)![0];
+    const send = w.ws.send.bind(w.ws);
+    w.ws.send = ((raw: string) => {
+        const { method, id } = JSON.parse(raw);
+        if (method === "session.open" && w.opens.length === 1) {
+            const error = { code: "disconnected", message: "Connection refused" };
+            return queueMicrotask(() => phone.tell("socket", socket, "message", JSON.stringify({ id, error })));
+        }
+        return send(raw);
+    }) as WebSocket["send"];
+    phone.tell("open", "s", "session", JSON.stringify({ id: machine.session }));
+    await phone.run("activate", { id: machine.session });
+    await until(() => session()?.error || w.opens.length > 1);
+    expect(w.opens).toEqual([machine.session]);
+    expect(session().error).toBe("Connection refused");
+}, 15_000);
+
+test("a stream that silently stopped while hidden is replaced, and a healthy one on the same link stays", async () => {
+    const w = await start(), listSocket = watch();
+    await show(machine.session);
+    const n = session().turns.length;
+    await phone.run("typed", { id: machine.session, text: "Keep this draft" });
+    phone.tell("shown", false);
+    w.silent = true;
+    await machine.handle("session.send", { id: machine.session, text: "While hidden" });
+    phone.tell("shown", true);
+    // A second report about the same return mustn't restart a pending probe.
+    phone.tell("online");
+    expect(w.pings).toBe(1);
+    expect(session().turns).toHaveLength(n);
+    await until(() => session().turns.length === n + 1 && !session().busy, 12_000);
+    const turn = session().turns.at(-1);
+    phone.tell("open", "last", "turn", JSON.stringify({ session: machine.session, turn }));
+    await until(() => JSON.stringify(phone.views.get("last")?.rows)?.includes("quick overview"));
+    expect(windowSocket()).not.toBe(w);
+    expect(watch()).toBe(listSocket);
+    expect(session().conn).toBe("open");
+    expect(phone.views.get("box").text).toBe("Keep this draft");
+}, 20_000);
+
+test("the first session to catch up is the one on screen, and a server ignoring the upgrade still works", async () => {
+    const current = (await machine.handle("session.create", { cwd: machine.cwd })).state.id;
+    await machine.handle("session.send", { id: current, text: "On screen" });
+    const w = await start(true);
+    await show(machine.session);
+    phone.tell("close", "s");
+    phone.tell("close", "box");
+    await show(current);
+    phone.tell("shown", false);
+    phone.away = true;
+    phone.drop();
+    await until(() => session().conn !== "open" && !list().machines[0].up);
+    await machine.handle("session.send", { id: current, text: "Catch up" });
+    phone.away = false;
+    phone.tell("shown", true);
+    await until(() => session().turns.length === 2 && !session().busy && list().machines[0].up);
+    const back = windowSocket()!;
+    expect(back).not.toBe(w);
+    expect(back.opens).toEqual([current, machine.session]);
+    expect(back.asked.get(0)).toBe("session.open");
+    expect(times([...back.asked.values()], "models.list")).toBe(1);
+    expect(new Set(session().turns).size).toBe(2);
+}, 20_000);
+
+test("a live session catches up with the handshake once; a stale position waits for the usual open", async () => {
+    const id = machine.session;
+    const { epoch, seq } = await machine.handle("session.open", { id });
+    const testPosition = async (since: { epoch: string; seq: number }, early: boolean) => {
+        const replies: any[] = [];
+        const ws = new WebSocket(`ws://127.0.0.1:${machine.port}/ws`, [
+            "cavvy.v1", `auth.${machine.token}`, `window.${"a".repeat(32)}`, `resume.${id}.${since.epoch}.${since.seq}`,
+        ]);
+        ws.onmessage = (e) => {
+            const message = JSON.parse(String(e.data));
+            if (message.id !== undefined) replies.push(message);
+        };
+        try {
+            await until(() => ws.readyState === WebSocket.OPEN);
+            if (early) expect(await until(() => replies[0])).toMatchObject({ id: 0, result: { resumed: true, seq, ops: [] } });
+            const open = JSON.stringify({ id: 0, method: "session.open", params: { id, since } });
+            ws.send(open);
+            await until(() => replies.length);
+            // The same request asked later is a new one.
+            ws.send(open);
+            await until(() => replies.length >= 2);
+            ws.send(JSON.stringify({ id: 1, method: "sessions.lists", params: { limit: 1 } }));
+            await until(() => replies.some((r) => r.id === 1));
+            expect(replies.map((r) => r.id)).toEqual([0, 0, 1]);
+            if (!early) expect(replies[0].result.state.id).toBe(id);
+        } finally {
+            ws.close();
+        }
+    };
+    await testPosition({ epoch, seq }, true);
+    await testPosition({ epoch: "another", seq }, false);
+    await testPosition({ epoch, seq: seq + 1000 }, false);
+}, 20_000);
+
+test("the list can lose its stream alone and recover without interrupting the chat", async () => {
+    const w = await start(), was = watch()!;
+    await show(machine.session);
+    phone.tell("shown", false);
+    was.silent = true;
+    phone.tell("shown", true);
+    await until(() => watch() && watch() !== was && list().machines[0].up, 12_000);
+    expect(w.pongs).toBe(1);
+    expect(windowSocket()).toBe(w);
+    expect(w.opens).toEqual([machine.session]);
+    expect(session().conn).toBe("open");
+}, 20_000);
+
+test("a reconnect changes only the rows that differ from the last list, including removals and moves", async () => {
+    const create = async () => {
+        const id = (await machine.handle("session.create", { cwd: machine.cwd })).state.id;
+        await machine.handle("session.send", { id, text: "Hello" });
+        return id;
+    };
+    const moved = await create(), gone = await create(), local = await create();
+    await start();
+    const row = (id: string) => list().rows.find((r: any) => r.id === id);
+    const first = phone.lists[0]!;
+    expect(first.version).toBeString();
+    expect(first.changes).toBeUndefined();
+    // An event after that list mustn't change the copy it resumes from. This one
+    // will be undone while offline, so the server need not send the row again.
+    await machine.handle("session.pin", { id: machine.session, pinned: true });
+    await until(() => row(machine.session)?.pinned);
+    phone.tell("shown", false);
+    phone.away = true;
+    phone.drop();
+    await until(() => !list().machines[0].up && !watch());
+    await phone.run("pin", { id: local, on: true });
+    await until(() => row(local)?.pinned);
+    await machine.handle("session.pin", { id: machine.session, pinned: false });
+    await machine.handle("session.archive", { id: moved, archived: true });
+    await machine.handle("session.delete", { id: gone });
+    const added = await create();
+    phone.away = false;
+    phone.tell("open", "archived", "archived", "{}");
+    phone.tell("shown", true);
+    await until(() => list().machines[0].up && row(added));
+    const next = phone.lists[1]!;
+    expect(next.changes).toMatchObject({ from: first.version, removed: [gone] });
+    expect(next.sessions.some((s) => s.id === machine.session)).toBe(false);
+    expect(next.sessions.some((s) => s.id === added)).toBe(true);
+    expect(next.archived.some((s) => s.id === moved)).toBe(true);
+    expect(phone.views.get("archived").rows.some((r: any) => r.id === moved)).toBe(true);
+    expect(row(moved)).toBeUndefined();
+    expect(row(gone)).toBeUndefined();
+    expect(row(machine.session).pinned).toBeUndefined();
+    expect(row(local).pinned).toBe(true);
+    // Another connection took the server's last list. Ask from a now-stale position.
+    const other = startPhone(machine, { background: true });
+    try {
+        await until(() => other.lists.length);
+        expect(other.lists[0]!.changes).toBeUndefined();
+        watch()!.ws.close();
+        await until(() => phone.lists.length === 3 && list().machines[0].up);
+        expect(phone.lists[2]!.changes).toBeUndefined();
+        expect(row(added)).toBeDefined();
+        expect(row(gone)).toBeUndefined();
+        expect(row(local).pinned).toBe(true);
+    } finally { other.end(); }
+}, 20_000);

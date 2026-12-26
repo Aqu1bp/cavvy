@@ -1,0 +1,110 @@
+// The phone's actual WebSocket shim, with its native callbacks and clock under test control.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { createContext, runInContext } from "vm";
+import { buildCore } from "../mobile/core/build";
+
+const dir = mkdtempSync(join(tmpdir(), "cavvy-socket-"));
+let script: string;
+beforeAll(async () => { script = readFileSync((await buildCore({ outdir: dir })).path, "utf8"); }, 30_000);
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+function start() {
+    const timers = new Map<number, number>();
+    const sent: string[] = [], pings: number[] = [], closed: number[] = [];
+    const bytes = { list: 0, window: 0 };
+    let id = 0;
+    const native = {
+        log() {}, store() {}, random: (n: number) => "ab".repeat(n),
+        timer: (id: number, ms: number) => timers.set(id, ms),
+        clearTimer: (id: number) => timers.delete(id),
+        wsOpen(n: number) { id = n; },
+        wsSend: (_: number, text: string) => sent.push(text),
+        wsPing: (n: number) => pings.push(n),
+        wsClose: (n: number) => closed.push(n),
+        ask(n: number, op: string) {
+            if (op === "received") ctx.phone.answer(n, true, JSON.stringify(bytes));
+        },
+    };
+    const ctx = createContext({ native, boot: { storage: {}, name: "Phone" } });
+    runInContext(script, ctx);
+    runInContext("let now = 0; Date.now = () => now", ctx);
+    return {
+        bytes, sent, pings, closed, phone: ctx.phone,
+        idle: () => runInContext("now += 60000", ctx),
+        socket(path = "", open = true) {
+            const ws = new ctx.WebSocket("ws://127.0.0.1:1234/ws" + path);
+            if (open) ctx.phone.socket(id, "open", "");
+            return { id, ws };
+        },
+        async fire() {
+            for (const id of [...timers.keys()]) if (timers.delete(id)) ctx.phone.fire(id);
+            await Bun.sleep(0);
+        },
+    };
+}
+
+test("after idle, one check goes alongside the requests and stops on any answer", async () => {
+    const p = start(), { id, ws } = p.socket();
+    p.idle();
+    ws.send("one");
+    ws.send("two");
+    expect(p.pings).toEqual([id]);
+    expect(p.sent).toEqual(["one", "two"]);
+    p.phone.socket(id, "message", "answer");
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    p.idle();
+    ws.send("three");
+    await p.fire();
+    expect(p.closed).toEqual([id]);
+    p.phone.socket(id, "open", "");
+    expect(ws.readyState).toBe(ws.CLOSED);
+});
+
+test("a slow transfer keeps its socket and can't mask a stalled one on the same port", async () => {
+    const p = start(), chat = p.socket(), list = p.socket("?first=ask"), pictures = p.socket("?answers");
+    p.phone.shown(false);
+    p.phone.shown(true);
+    p.phone.online();
+    expect(p.pings).toEqual([chat.id, list.id]);
+    p.bytes.window += 300;
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    p.bytes.window += 500;
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    p.phone.socket(chat.id, "pong", "");
+    p.bytes.window += 4096;
+    await p.fire();
+    expect(p.closed).toEqual([list.id]);
+    expect(pictures.ws.readyState).toBe(pictures.ws.OPEN);
+});
+
+test("sleep cancels the deadline, an interrupted handshake can finish or time out on return", async () => {
+    const p = start(), chat = p.socket();
+    p.phone.online();
+    p.phone.shown(false);
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    const slow = p.socket("", false), stuck = p.socket("?first=ask", false);
+    p.phone.shown(true);
+    expect(p.pings).toEqual([chat.id, chat.id]);
+    p.phone.socket(slow.id, "open", "");
+    p.phone.socket(chat.id, "pong", "");
+    await p.fire();
+    expect(p.closed).toEqual([stuck.id]);
+});
+
+test("a fresh handshake that never opens is replaced even without another trip out of the app", async () => {
+    const p = start(), hung = p.socket("", false);
+    const closes: number[] = [];
+    hung.ws.onclose = (e: { code: number }) => closes.push(e.code);
+    await p.fire();
+    expect(p.closed).toEqual([hung.id]);
+    expect(p.pings).toEqual([]);
+    p.phone.socket(hung.id, "close", "1000");
+    expect(closes).toEqual([1006]);
+});

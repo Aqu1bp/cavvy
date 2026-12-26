@@ -9,6 +9,7 @@ import { searchServers, suggestionsOnServers, trashOnServers, withServers } from
 import { machineSummary, withMachines } from "../../../src/server/usage-machines";
 import { relayedCall } from "../../../src/servers/relay";
 import { MachineWatch } from "../../../src/servers/watch";
+import { quickRetry } from "../../../src/util/quick-retry";
 import { ask, AskError, own } from "./shims";
 import { ofItsMachine } from "./whose";
 
@@ -51,6 +52,9 @@ const read = <T>(key: string, none: T): T => {
 
 let machines: Machine[] = read(KEY, []);
 const watches = new Map<string, MachineWatch>();
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) for (const w of watches.values()) w.keepNow();
+});
 const listeners = new Set<() => void>();
 /** The connected windows (there's one), and the number each change to a list carries. */
 const windows = new Set<(ev: ServerEvent) => void>();
@@ -66,7 +70,8 @@ export function onMachines(fn: () => void) {
     listeners.add(fn);
     return () => listeners.delete(fn);
 }
-export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.overview().state;
+export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.connectionState;
+export const moreComing = (key: string) => watches.get(key)?.moreComing;
 
 /** The machines (ids) whose connection isn't answered just now, and whether nothing at all answers this phone: iOS's word, and iroh's (Link.swift `pulse`). */
 let quiet: readonly string[] = [], none = false;
@@ -146,6 +151,8 @@ export function removeMachine(key: string, mine = false) {
     w?.stop();
     w?.forget();
     watches.delete(key);
+    signingIn.delete(m.id);
+    asked.delete(key);
     askLater(m, false);
     waitingOn.delete(m.id);
     localStorage.removeItem(`phone.kept.${key}`);
@@ -172,21 +179,30 @@ export function renameMachine(key: string, name: string) {
     keep(machines.map((m) => (m.key === key ? { ...m, name: name.trim().slice(0, 60) || m.name } : m)));
 }
 
-/**
- * A sign-in at one, over the connection to its key: made if it isn't up. A machine is asked for one each time a
- * window (or the watch) connects, so one that restarted gives a new one.
- */
-async function connect(key: string): Promise<ConnectResult> {
+// The list and the window can start together. A sign-in is good for both, but only share
+// the request in flight: the machine may have restarted by the next try.
+const signingIn = new Map<string, Promise<ConnectResult>>();
+function connect(key: string): Promise<ConnectResult> {
     const m = machineOfKey(key);
-    if (!m) return { status: "failed", problem: { message: "That machine was removed." } };
+    if (!m) return Promise.resolve({ status: "failed", problem: { message: "That machine was removed." } });
+    const pending = signingIn.get(m.id);
+    if (pending) return pending;
+    const now = signIn(m).finally(() => { if (signingIn.get(m.id) === now) signingIn.delete(m.id); });
+    signingIn.set(m.id, now);
+    return now;
+}
+
+async function signIn(m: Machine): Promise<ConnectResult> {
+    const key = m.key;
     try {
         const r = await ask<{ port: number; token: string; brings?: boolean; machine?: MachineCardInfo }>("connect", { id: m.id, relay: m.relay, brings: m.brings });
+        if (machineOfKey(key)?.id !== m.id) return { status: "failed", problem: { message: "That machine was removed." } };
         if (r.machine) met(key, r);
         // Nothing was asked of it on the way in: where it is now is, behind what's waited for.
         else if (Date.now() - (asked.get(key) ?? 0) > ASK_CARD_MS) asked.set(key, Date.now()), void ask<{ brings?: boolean; machine?: MachineCardInfo }>("card", { id: m.id, relay: m.relay }).then((c) => met(key, c)).catch((e) => lost(key, e));
         return { status: "connected", url: `ws://127.0.0.1:${r.port}/ws`, token: r.token };
     } catch (e) {
-        lost(key, e);
+        if (machineOfKey(key)?.id === m.id) lost(key, e);
         return { status: "failed", problem: { message: (e as Error).message } };
     }
 }
@@ -271,10 +287,15 @@ function watch(m: Machine) {
         notice: (n) => say({ type: "servers.notify", name, ...n }),
         // One added or removed on it: known here at once. What's being asked now may be from before.
         servers: () => { const now = machineOfKey(name); if (now && !now.via) void (asking.get(now.id) ?? Promise.resolve()).then(() => askAgain(now)); },
-        kept: { read: () => read(`phone.kept.${name}`, []), write: (v) => localStorage.setItem(`phone.kept.${name}`, JSON.stringify(v)) },
+        kept: {
+            read: () => read(`phone.kept.${name}`, []),
+            write: (rows, base) => localStorage.setItem(`phone.kept.${name}`, JSON.stringify(base ? { ...base, rows } : rows)),
+        },
         pending: { read: () => read(`phone.pending.${name}`, []), write: (v) => localStorage.setItem(`phone.pending.${name}`, JSON.stringify(v)) },
         // Someone holding a phone is waiting: sooner than a Mac tries its servers.
         retryMs: [1000, 2000, 5000, 10_000],
+        retryDropped: quickRetry(),
+        resumeLists: { front: () => !document.hidden },
     });
     watches.set(name, w);
     w.start();
@@ -315,7 +336,7 @@ export async function heard(ms: number, only?: string) {
     }
 }
 
-const connected = () => new Map([...watches].filter(([, w]) => w.overview().state === "connected"));
+const connected = () => new Map([...watches].filter(([, w]) => w.connectionState === "connected"));
 
 /** Usage across the machines: each asked for its own alone, as a Mac would add its servers' in. */
 async function usage(days: UsageDays, p: Record<string, unknown>): Promise<UsageSummary> {

@@ -12,6 +12,7 @@ export interface Native {
     clearTimer(id: number): void;
     wsOpen(id: number, url: string, protocols: string): void;
     wsSend(id: number, text: string): void;
+    wsPing(id: number): void;
     wsClose(id: number, code: number): void;
     /** Kept for the next run (null: forgotten). */
     store(key: string, value: string | null): void;
@@ -29,7 +30,7 @@ declare global {
     // eslint-disable-next-line no-var
     var native: Native;
     // eslint-disable-next-line no-var
-    var boot: { storage: Record<string, string>; name: string; locale?: string };
+    var boot: { storage: Record<string, string>; name: string; locale?: string; background?: boolean };
 }
 
 const g = globalThis as unknown as Record<string, unknown>;
@@ -379,7 +380,7 @@ if (typeof g.AbortController === "undefined") {
 }
 const nothing = () => {};
 const element = () => ({ style: { setProperty: nothing, removeProperty: nothing }, dataset: {}, classList: { add: nothing, remove: nothing, toggle: nothing, contains: () => false }, setAttribute: nothing, removeAttribute: nothing, getAttribute: () => null, append: nothing, appendChild: nothing, remove: nothing, querySelector: () => null, querySelectorAll: () => [], addEventListener: nothing, removeEventListener: nothing, getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }) });
-const page = Object.assign(new Target(), { hidden: false, visibilityState: "visible", activeElement: null, documentElement: element(), head: element(), body: element(), createElement: element, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null, hasFocus: () => !page.hidden, execCommand: () => false }) as Target & { hidden: boolean; visibilityState: string };
+const page = Object.assign(new Target(), { hidden: !!boot.background, visibilityState: boot.background ? "hidden" : "visible", activeElement: null, documentElement: element(), head: element(), body: element(), createElement: element, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null, hasFocus: () => !page.hidden, execCommand: () => false }) as Target & { hidden: boolean; visibilityState: string };
 g.document = page;
 g.window = g.self = globalThis;
 const win = new Target();
@@ -412,11 +413,16 @@ export function shown(on: boolean) {
     if (page.hidden === !on) return;
     page.hidden = !on;
     page.visibilityState = on ? "visible" : "hidden";
+    for (const s of sockets.values()) on ? s.check() : s.rest();
     page.dispatchEvent({ type: "visibilitychange" });
     win.dispatchEvent({ type: on ? "focus" : "blur" });
+    if (on) win.dispatchEvent({ type: "online" });
 }
 /** There's a network again. */
-export const online = () => win.dispatchEvent({ type: "online" });
+export function online() {
+    for (const s of sockets.values()) s.check();
+    win.dispatchEvent({ type: "online" });
+}
 
 // ---------------------------------------------------------------------------
 // Asking Swift.
@@ -458,6 +464,12 @@ export interface OwnSocket {
 export const own: { open?: (say: (text: string) => void) => OwnSocket } = {};
 const sockets = new Map<number, Socket>();
 let nextSocket = 1;
+type SocketEvent = "open" | "message" | "pong" | "close";
+// A connection can outlive one of the streams on it. Check the actual sockets once on return
+// and with the first request after an idle spell. Never wait for the check to send the request.
+const SILENT_MS = 4_000;
+const HANDSHAKE_MS = 12_000;
+const IDLE_MS = 15_000;
 
 export class Socket extends Target {
     static readonly CONNECTING = 0;
@@ -477,6 +489,8 @@ export class Socket extends Target {
     onerror: ((e: unknown) => void) | null = null;
     private id = nextSocket++;
     private hub?: OwnSocket;
+    private last = 0;
+    private checking?: ReturnType<typeof setTimeout>;
     constructor(
         readonly url: string,
         protocols: string | string[] = [],
@@ -491,22 +505,63 @@ export class Socket extends Target {
         }
         sockets.set(this.id, this);
         native.wsOpen(this.id, url, JSON.stringify([protocols].flat()));
+        this.check();
     }
     send(text: string) {
         if (this.readyState !== 1) throw new Error("not open");
         if (this.hub) this.hub.message(text);
-        else native.wsSend(this.id, text);
+        else {
+            if (Date.now() - this.last > IDLE_MS) this.check();
+            native.wsSend(this.id, text);
+        }
+    }
+    check() {
+        // A large picture can occupy its own connection for a long time. A handshake
+        // interrupted by sleep gets time to finish, and can't take a ping yet.
+        if (page.hidden || this.readyState >= 2 || this.checking || this.url.includes("?answers")) return;
+        const port = Number(new URL(this.url).port), list = this.url.includes("?first=");
+        const received = () => ask<{ list: number; window: number }>("received", { port }).catch(() => ({ list: 0, window: 0 }));
+        let before = received();
+        const wait = () => {
+            const timer = this.checking = setTimeout(async () => {
+                // A complete message (and the pong behind it) can take many seconds.
+                const after = received(), a = await before, b = await after;
+                if (this.checking !== timer) return;
+                const mine = list ? b.list - a.list : b.window - a.window;
+                const other = list ? b.window - a.window : b.list - a.list;
+                // Both pongs can be queued behind one large transfer. Once the other
+                // socket has answered, traffic on it can't hide a stalled socket here.
+                if (mine > 0 || (other > 0 && [...sockets.values()].some((s) => s !== this && s.checking && Number(new URL(s.url).port) === port))) {
+                    before = after;
+                    return wait();
+                }
+                // Don't wait for the broken connection to acknowledge the close. Its late events
+                // belong to this socket only, and the next connection gets a new number.
+                this.close(1006);
+                this.heard("close", "1006");
+            }, this.readyState === 0 ? HANDSHAKE_MS : SILENT_MS);
+        };
+        wait();
+        if (this.readyState === 1) native.wsPing(this.id);
+    }
+    rest() {
+        if (this.checking) clearTimeout(this.checking);
+        this.checking = undefined;
     }
     close(code = 1000) {
         if (this.readyState >= 2) return;
+        this.rest();
         this.readyState = 2;
         if (this.hub) {
             this.hub.closed();
             queueMicrotask(() => this.heard("close", "1000"));
         } else native.wsClose(this.id, code);
     }
-    heard(kind: "open" | "message" | "close", data: string) {
-        if (this.readyState === 3) return;
+    heard(kind: SocketEvent, data: string) {
+        if (this.readyState === 3 || (this.readyState === 2 && kind !== "close")) return;
+        this.last = Date.now();
+        this.rest();
+        if (kind === "pong") return;
         if (kind === "open") {
             this.readyState = 1;
             this.onopen?.({ type: "open" });
@@ -525,4 +580,4 @@ export class Socket extends Target {
     }
 }
 g.WebSocket = Socket;
-export const socketHeard = (id: number, kind: "open" | "message" | "close", data: string) => sockets.get(id)?.heard(kind, data);
+export const socketHeard = (id: number, kind: SocketEvent, data: string) => sockets.get(id)?.heard(kind, data);

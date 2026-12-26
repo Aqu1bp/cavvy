@@ -8,7 +8,7 @@ import { dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
-import { cutOff, machineList, machineOfKey, onMachines, overviewOf, waitingAt } from "../hub";
+import { cutOff, machineList, machineOfKey, moreComing, onMachines, overviewOf, waitingAt } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { act } from "../act";
 import { isLive, shortName, standingOrder, wordOf } from "../standing";
@@ -52,6 +52,7 @@ export function machineRows() {
         const state = m.removed ? "removed" : m.old ? "old" : overviewOf(m.key), cut = !m.removed && !m.old && cutOff(m.key);
         return {
             key: m.key, name: m.name, kind: kindOf(m.platform), up: state === "connected" && !cut, cut: cut || undefined, via: m.via && machineList().find((x) => x.id === m.via)?.name,
+            partial: moreComing(m.key) || undefined,
             note: cut ? "No connection" : state === "connected" ? undefined : state === "removed" ? "Removed" : state === "old" ? "Needs an update" : state === "connecting" || state === undefined ? "Connecting" : "Offline",
             waiting: waitingAt(m.id).map((w) => ({ name: w.name, why: w.why })),
         };
@@ -88,10 +89,18 @@ view("sessions", () => () => {
     const ordered = orderSessions(app.sessions);
     const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
     const rows = standingOrder(shown.map((s) => ({ s, row: { ...sessionRow(s), day: dayOf(s, now) } })), stood);
+    const machines = machineRows();
+    // While the list is empty or all its rows are from last time, let iOS keep showing
+    // the previous list. A live row needn't wait for every other machine to answer.
+    const hold = early() && !(app.sessionsLoaded && machines.some((m) => m.up && rows.some((r) => r.machine === m.key && !r.off)));
     return {
-        conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, suggested: fresh() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines: machineRows(), rows,
+        conn: app.conn, loaded: app.sessionsLoaded, early: hold || undefined, suggested: fresh() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines, rows,
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
     };
 });
-view("archived", () => () => ({ rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) }));
+view("archived", () => () => {
+    const partial = machineRows().filter((m) => m.partial);
+    const loading = partial.length ? (partial.some((m) => m.up) ? "Loading…" : "Waiting for connection") : undefined;
+    return { loading, rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) };
+});
 view("snooze", () => () => ({ choices: snoozeChoices(Date.now()) }));

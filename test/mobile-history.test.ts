@@ -1,0 +1,146 @@
+// The first screen of a large list is usable while the rest is coming. It can't
+// tell us that anything was deleted, even when the connection dies right there.
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { startMachine, startPhone, until } from "./helpers/phone-core";
+
+let machine: Awaited<ReturnType<typeof startMachine>>;
+let phone: ReturnType<typeof startPhone>;
+const replies = Array.from({ length: 40 }, (_, i) => `Reply number ${i} ${"read this ".repeat(250)}end of reply ${i}`);
+beforeAll(async () => {
+    machine = await startMachine({ older: 88, archived: 8, conversations: [replies, ["old ".repeat(35_000), "Newest reply"]] });
+    await machine.handle("session.pin", { id: machine.older[0], pinned: true });
+}, 60_000);
+afterEach(() => phone?.end());
+afterAll(() => machine?.stop());
+const list = () => phone.views.get("list");
+
+test("a long chat opens at its latest reply and can read back in order after losing the connection", async () => {
+    phone = startPhone(machine);
+    const id = machine.older[0]!;
+    await until(() => list()?.rows?.some((r: any) => r.id === id));
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    const chat = () => phone.views.get("chat");
+    const tail: string[] = await until(() => chat()?.turns?.length && chat().turns);
+    expect(tail.length).toBeGreaterThan(1);
+    expect(tail.length).toBeLessThan(9);
+    expect(chat().earlier + tail.length).toBe(40);
+    const read = async (index: number) => {
+        const turn = chat().turns[index];
+        phone.tell("open", turn, "turn", JSON.stringify({ session: id, turn }));
+        return until(() => JSON.stringify(phone.views.get(turn)?.rows));
+    };
+    expect(await read(tail.length - 1)).toContain("end of reply 39");
+    const w = [...phone.sockets.values()].find((s) => !s.watch)!;
+    w.ws.close();
+    const back = await until(() => [...phone.sockets.values()].find((s) => s !== w && s.answers.includes("session.open")));
+    expect([...back.asked.values()]).not.toContain("session.turnsAhead");
+    for (const on of [true, false, true]) await phone.run("readingUp", { id, on });
+    await until(() => back.answers.includes("session.turnsAhead"));
+    expect(chat().turns).toEqual(tail);
+    expect(await phone.run("earlier", { id })).toBe(true);
+    expect(back.answers.filter((a) => a === "session.turnsAhead")).toHaveLength(1);
+    expect(back.answers).not.toContain("session.turns");
+    await until(() => chat().turns.length === 40);
+    expect(new Set(chat().turns).size).toBe(40);
+    expect(chat().turns.slice(-tail.length)).toEqual(tail);
+    for (let i = 0; i < 40; i++) expect(await read(i)).toContain(`end of reply ${i}`);
+}, 20_000);
+
+test("a very large previous reply can't delay the latest one", async () => {
+    phone = startPhone(machine);
+    const id = machine.older[1]!;
+    await until(() => list()?.rows?.length === 89);
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    const chat = await until(() => phone.views.get("chat")?.turns?.length && phone.views.get("chat"));
+    expect(chat.turns).toHaveLength(1);
+    expect(chat.earlier).toBe(1);
+    const w = [...phone.sockets.values()].find((s) => !s.watch)!;
+    await phone.run("readingUp", { id, on: true });
+    await until(() => w.answers.includes("session.turnsAhead"));
+    expect(await phone.run("earlier", { id })).toBe(true);
+    expect(w.answers).toContain("session.turns");
+    await until(() => phone.views.get("chat").turns.length === 2);
+}, 15_000);
+
+test("recent and pinned sessions arrive first; pruning saved chats waits for both complete lists", async () => {
+    const kept = new Map([...machine.older, ...machine.archived, "gone"].map((id) => [`Mac/${id}`, "kept"]));
+    phone = startPhone(machine, { kept });
+    phone.tell("open", "past", "archived", "{}");
+    const first = await until(() => phone.lists[0]);
+    expect(first.partial).toBe(true);
+    expect(first.sessions.length).toBeLessThan(30);
+    const ids = first.sessions.map((s) => s.id);
+    expect(ids).toContain(machine.session);
+    expect(ids).toContain(machine.older[0]!);
+    expect(first.archived).toEqual([]);
+    await until(() => phone.views.get("past")?.loading);
+    // A change between the first screen and the complete list must survive.
+    await machine.handle("session.pin", { id: machine.older[0], pinned: false });
+    await until(() => list()?.rows?.length === 89 && list().archived === 8 && !kept.has("Mac/gone"));
+    expect(phone.lists[1]!.changes?.from).toBe(first.version);
+    expect(phone.views.get("past").loading).toBeUndefined();
+    expect(new Set(list().rows.map((r: any) => r.id)).size).toBe(89);
+    await until(() => list().rows.every((r: any) => !r.pinned));
+    expect(kept.size).toBe(96);
+}, 15_000);
+
+test("the first screen survives a drop and the rest comes on the next socket", async () => {
+    phone = startPhone(machine);
+    await until(() => list()?.machines[0]?.up && list().rows.length);
+    expect(phone.lists[0]?.partial).toBe(true);
+    const watch = [...phone.sockets.values()].find((s) => s.watch)!;
+    watch.ws.close();
+    await until(() => [...phone.sockets.values()].some((s) => s.watch && s !== watch)
+        && list().machines[0].up && list().rows.length === 89 && list().archived === 8);
+    expect(phone.lists.at(-1)?.partial).toBeUndefined();
+}, 15_000);
+
+test("a background refresh asks for every row in one go", async () => {
+    phone = startPhone(machine, { background: true });
+    await until(() => list()?.machines[0]?.up && list().rows.length === 89 && list().archived === 8);
+    expect(phone.lists).toHaveLength(1);
+    expect(phone.lists[0]?.partial).toBeUndefined();
+}, 15_000);
+
+test("leaving immediately saves the complete list, including the last change", async () => {
+    phone = startPhone(machine);
+    await until(() => list()?.rows?.length === 89);
+    const id = machine.older[2]!;
+    await machine.handle("session.pin", { id, pinned: true });
+    await until(() => list().rows.find((r: any) => r.id === id)?.pinned);
+    phone.tell("shown", false);
+    const { storage } = phone;
+    phone.end();
+    phone = startPhone(machine, { storage, away: true });
+    await until(() => list()?.machines[0]?.note === "Offline");
+    expect(list().rows.length).toBe(89);
+    expect(list().rows.find((r: any) => r.id === id)?.pinned).toBe(true);
+    expect(list().archived).toBe(8);
+}, 15_000);
+
+test("relaunch reuses saved rows but rechecks edits, including one undone while the app was gone", async () => {
+    const id = machine.older[1]!;
+    phone = startPhone(machine);
+    await until(() => list()?.rows?.length === 89);
+    const version = phone.lists.at(-1)!.version;
+    const pinned = () => list().rows.find((r: any) => r.id === id)?.pinned;
+    await machine.handle("session.pin", { id, pinned: true });
+    await until(pinned);
+    const { storage } = phone;
+    await until(() => storage["phone.kept.Mac"]?.includes(id));
+    phone.end();
+    await machine.handle("session.pin", { id, pinned: false });
+
+    phone = startPhone(machine, { storage, away: true });
+    await until(() => list()?.rows?.length === 89 && pinned());
+    phone.away = false;
+    phone.tell("online");
+    await until(() => list()?.machines[0].up);
+    expect(phone.lists[0]?.changes?.from).toBe(version);
+    expect(phone.lists[0]?.sessions.length).toBeLessThan(5);
+    expect(list().rows.length).toBe(89);
+    expect(list().archived).toBe(8);
+    expect(pinned()).toBeFalsy();
+}, 15_000);

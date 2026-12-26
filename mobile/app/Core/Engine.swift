@@ -31,7 +31,7 @@ final class Engine: NSObject, @unchecked Sendable {
     }
     func on(_ name: String, _ op: @escaping Op) { ops[name] = op }
 
-    func start(script: String, name: String) {
+    func start(script: String, name: String, background: Bool) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let ready = DispatchSemaphore(value: 0)
         let t = Thread { [self] in
@@ -40,14 +40,14 @@ final class Engine: NSObject, @unchecked Sendable {
             CFRunLoopAddSource(loop, { var c = CFRunLoopSourceContext(); return CFRunLoopSourceCreate(nil, 0, &c) }(), .commonModes)
             // What's asked of it from here waits in the loop until it's up: the first screen doesn't.
             ready.signal()
-            boot(script, name)
+            boot(script, name, background)
             CFRunLoopRun()
         }
         t.name = "cavvy.core"; t.stackSize = 8 << 20; t.qualityOfService = .userInitiated
         t.start(); ready.wait()
     }
 
-    private func boot(_ script: String, _ name: String) {
+    private func boot(_ script: String, _ name: String, _ background: Bool) {
         context = JSContext()
         context.name = "Cavvy core"
         context.isInspectable = true
@@ -58,15 +58,29 @@ final class Engine: NSObject, @unchecked Sendable {
         fn("timer", { [unowned self] (id: Int, ms: Double) in timer(id, ms) } as @convention(block) (Int, Double) -> Void)
         fn("clearTimer", { [unowned self] (id: Int) in if let t = timers.removeValue(forKey: id) { CFRunLoopTimerInvalidate(t) } } as @convention(block) (Int) -> Void)
         fn("wsOpen", { [unowned self] (id: Int, url: String, p: String) in wsOpen(id, url, J.parse(p).strings) } as @convention(block) (Int, String, String) -> Void)
-        fn("wsSend", { [unowned self] (id: Int, t: String) in sockets[id]?.send(.string(t)) { _ in } } as @convention(block) (Int, String) -> Void)
-        fn("wsClose", { [unowned self] (id: Int, code: Int) in sockets[id]?.cancel(with: .init(rawValue: code) ?? .normalClosure, reason: nil) } as @convention(block) (Int, Int) -> Void)
+        fn("wsSend", { [unowned self] (id: Int, text: String) in
+            guard let t = sockets[id] else { return }
+            t.send(.string(text)) { [weak self] error in if error != nil { self?.failed(t) } }
+        } as @convention(block) (Int, String) -> Void)
+        fn("wsPing", { [unowned self] (id: Int) in
+            guard let t = sockets[id] else { return }
+            t.sendPing { [weak self] error in
+                if error != nil { self?.failed(t) } else { self?.tell("socket", [id, "pong", ""]) }
+            }
+        } as @convention(block) (Int) -> Void)
+        fn("wsClose", { [unowned self] (id: Int, code: Int) in
+            guard let t = sockets[id] else { return }
+            // A silent socket can't complete a close handshake. 1006 is local only.
+            if code == 1006 { failed(t) }
+            else { t.cancel(with: .init(rawValue: code) ?? .normalClosure, reason: nil) }
+        } as @convention(block) (Int, Int) -> Void)
         fn("store", { [unowned self] (k: String, v: JSValue) in keep(k, v.isNull ? nil : v.toString()) } as @convention(block) (String, JSValue) -> Void)
         fn("random", { (n: Int) in var b = [UInt8](repeating: 0, count: n); _ = SecRandomCopyBytes(kSecRandomDefault, n, &b); return b.map { String(format: "%02x", $0) }.joined() } as @convention(block) (Int) -> String)
         fn("emit", { [unowned self] (v: String, s: String) in emitted(v, J.parse(s)) } as @convention(block) (String, String) -> Void)
         fn("done", { [unowned self] (id: Int, ok: Bool, s: String) in finish(id, ok, J.parse(s)) } as @convention(block) (Int, Bool, String) -> Void)
         fn("ask", { [unowned self] (id: Int, op: String, s: String) in asked(id, op, s) } as @convention(block) (Int, String, String) -> Void)
         context.setObject(native, forKeyedSubscript: "native" as NSString)
-        context.setObject(["storage": stored(), "name": name, "locale": Locale.preferredLanguages.first ?? "en-US"] as [String: Any], forKeyedSubscript: "boot" as NSString)
+        context.setObject(["storage": stored(), "name": name, "locale": Locale.preferredLanguages.first ?? "en-US", "background": background] as [String: Any], forKeyedSubscript: "boot" as NSString)
         context.evaluateScript(script, withSourceURL: URL(string: "phone://core.js"))
         phone = context.objectForKeyedSubscript("phone")
         phone.invokeMethod("start", withArguments: [])
@@ -117,7 +131,6 @@ final class Engine: NSObject, @unchecked Sendable {
         sockets[id] = t
         lock.lock(); ids[ObjectIdentifier(t)] = id; lock.unlock()
         t.resume()
-        listen(id, t)
     }
     private func listen(_ id: Int, _ t: URLSessionWebSocketTask) {
         t.receive { [weak self] r in
@@ -128,6 +141,10 @@ final class Engine: NSObject, @unchecked Sendable {
             case .failure: closed(t, t.closeCode == .invalid ? 1006 : t.closeCode.rawValue)
             }
         }
+    }
+    private func failed(_ t: URLSessionWebSocketTask) {
+        closed(t, 1006)
+        t.cancel()
     }
     private func closed(_ t: URLSessionTask, _ code: Int) {
         lock.lock(); let id = ids.removeValue(forKey: ObjectIdentifier(t)); lock.unlock()
@@ -168,7 +185,11 @@ final class Engine: NSObject, @unchecked Sendable {
 extension Engine: URLSessionWebSocketDelegate {
     func urlSession(_: URLSession, webSocketTask t: URLSessionWebSocketTask, didOpenWithProtocol _: String?) {
         lock.lock(); let id = ids[ObjectIdentifier(t)]; lock.unlock()
-        if let id { tell("socket", [id, "open", ""]) }
+        guard let id else { return }
+        // The first answer can arrive with the upgrade. Queue "open" on the core
+        // thread before accepting that answer, so the request is there to receive it.
+        tell("socket", [id, "open", ""])
+        listen(id, t)
     }
     func urlSession(_: URLSession, webSocketTask t: URLSessionWebSocketTask, didCloseWith c: URLSessionWebSocketTask.CloseCode, reason _: Data?) { closed(t, c.rawValue) }
     func urlSession(_: URLSession, task t: URLSessionTask, didCompleteWithError _: Error?) { closed(t, 1006) }

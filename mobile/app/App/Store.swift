@@ -239,6 +239,7 @@ struct Asked: Identifiable, Equatable {
         @Sendable func n(_ p: [String: Any], _ k: String) -> Int { (p[k] as? NSNumber)?.intValue ?? 0 }
         e.on("pair") { try await link.pair(s($0, "url"), name: s($0, "name")) }
         e.on("connect") { try await link.connect(s($0, "id"), relay: $0["relay"] as? String, brings: $0["brings"] as? Bool ?? false) }
+        e.on("received") { await link.received(n($0, "port")) }
         e.on("card") { try await link.card(s($0, "id"), relay: $0["relay"] as? String) }
         e.on("lane") { var r = try await link.connect(s($0, "id"), relay: $0["relay"] as? String, brings: $0["brings"] as? Bool ?? false); r["port"] = await link.pictures(beside: r["port"] as? Int ?? 0); return r }
         e.on("keep") { try Drawer.put(s($0, "in"), s($0, "name"), s($0, "text")); return true }
@@ -253,7 +254,7 @@ struct Asked: Identifiable, Equatable {
         e.on("copy") { let t = s($0, "text"); await MainActor.run { UIPasteboard.general.string = t }; return true }
         e.on("open") { let u = URL(string: s($0, "url")); await MainActor.run { if let u { Store.shared.open(u) } }; return true }
         let js = Bundle.main.url(forResource: "core", withExtension: "js", subdirectory: "Script").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        e.start(script: js, name: UIDevice.current.name)
+        e.start(script: js, name: UIDevice.current.name, background: UIApplication.shared.applicationState == .background)
         sessions = Live("sessions"); toasts = Live("toasts"); at = Live("at"); asks = Live("sheets"); outside = Live("outside")
         stand()
         // Wi-Fi to cellular, or a network at all again: tried at once, not when the next try is due.
@@ -279,9 +280,18 @@ struct Asked: Identifiable, Equatable {
     @ObservationIgnored private var front = false
     /// The app is on screen again, or leaves it.
     func shown(_ on: Bool) {
+        // A temporary interruption (Control Centre, a system prompt) didn't put us to sleep.
+        if on && front { return }
         front = on
         Task { await Self.link.pulse(on) { quiet, none in Self.engine.tell("line", [quiet, none]) } }
-        if on { Task { await Self.link.reopen(); await Self.link.networkChanged(); if front { Self.engine.tell("shown", [true]) } } }
+        if on {
+            Task {
+                await Self.link.reopen()
+                guard front else { return }
+                Self.engine.tell("shown", [true])
+                await Self.link.networkChanged()
+            }
+        }
         else { Self.engine.tell("shown", [false]); Self.engine.settle(); keepList() }
     }
 }

@@ -1234,6 +1234,18 @@ export interface SessionSummary {
     making?: true;
 }
 
+export interface SessionLists {
+    sessions: SessionSummary[];
+    archived: SessionSummary[];
+    seq: number;
+    /** A phone may keep this exact answer as the starting point for its next list. */
+    version?: string;
+    /** Present only for a matching version. Start with that list, drop these ids, then put in the rows above. */
+    changes?: { from: string; removed: string[] };
+    /** Just the first screen. Ask again without `front` for everything else. */
+    partial?: true;
+}
+
 export type RunOutcome = "working" | "done" | "stopped";
 
 /** A session's place in a run: which run, and which of its models it is. */
@@ -2568,6 +2580,8 @@ export interface MachineOverview {
     state: "connecting" | "connected" | "unreachable" | "stopped" | "needs-you" | "disconnected" | "removed";
     /** Its sessions as last heard, the archived among them. While it isn't heard from, none of them is shown at work. */
     sessions: SessionSummary[];
+    /** Still listing. Absence here says nothing about whether a session was deleted. */
+    partial?: true;
     /** Connected, to a Cavvy that's another build than this one and not a newer one: updating it is offered. */
     behind?: boolean;
 }
@@ -3081,7 +3095,18 @@ export interface Methods {
      * Both lists at once, and `seq`: the last change to them sent before they were made (Engine.listSeq). A window replays
      * the changes it heard while it waited that came after it, as the list doesn't have them.
      */
-    "sessions.lists": { params: { limit?: number }; result: { sessions: SessionSummary[]; archived: SessionSummary[]; seq: number } };
+    "sessions.lists": {
+        params: {
+            limit?: number;
+            /** Phone: "" to start, then the last list's version. */
+            since?: string;
+            /** Rows edited since that list, to read back even if unchanged on the server. */
+            refresh?: string[];
+            /** A first screen ahead of a large history. */
+            front?: boolean;
+        };
+        result: SessionLists;
+    };
     /** Prompts and replies in every session containing `query` (literal, any case, 2–200 characters). `archived` limits it to archived (true) or other (false) sessions. */
     "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string; /** This computer's sessions only, not its servers' (a phone asks each of them itself). */ alone?: boolean }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
@@ -3104,6 +3129,8 @@ export interface Methods {
      * message `through`, or all of them with `all`. Fails with `gone` when the window's turns were replaced (a rewind).
      */
     "session.turns": { params: { id: string; before: string; count?: number; through?: { seg: number; index: number }; all?: boolean; fold?: boolean; upTo?: number; after?: string }; result: SessionTurnsPage };
+    /** That page on the way up to Show earlier. Null if too large to send speculatively. */
+    "session.turnsAhead": { params: { id: string; before: string; fold?: boolean }; result: SessionTurnsPage | null };
     /** A sub-agent whole: its steps, instructions and report (one the window has only part of: AgentRun.partial). */
     "session.agent": { params: { id: string; agentId: string }; result: AgentRun | null };
     /** Every sub-agent, as its row in the Agents list shows it (AgentRun.partial): those a window wasn't sent (agentsMore). */

@@ -45,13 +45,21 @@ const startName = (p: ProjectInfo | undefined) => {
 
 view("home", () => {
     const at = createMemo(() => (app.homeCwd && homeOn() !== undefined ? { cwd: app.homeCwd, on: homeOn()! } : undefined), undefined, { equals: (a, b) => a?.cwd === b?.cwd && a?.on === b?.on });
+    // A folder picked already is inspected alongside its machine's settings. As those first
+    // settings replace the phone's defaults, take the answer already on its way. A change of
+    // branch, trust or a subsequent edit of the settings always asks anew.
+    let initial: { key: string; round: number; trust: boolean; result: Promise<ProjectInfo> } | undefined;
     createEffect(
-        on([at, round, () => `${homeSettings().defaultMode}${homeSettings().allowBypass}${Boolean(trustRequest())}`], ([a]) => {
+        on([at, round, () => Boolean(trustRequest()), () => homeSettings() === app.settings, () => homeSettings().defaultMode, () => homeSettings().allowBypass], ([a, revision, trust, waiting]) => {
+            const pending = initial;
+            initial = undefined;
             if (!a) return;
             let live = true;
             onCleanup(() => (live = false));
             const key = homeKey(a.cwd, a.on);
-            inspect(rpcFor(undefined), a.on, a.cwd).then(
+            const result = pending?.key === key && pending.round === revision && pending.trust === trust ? pending.result : inspect(rpcFor(undefined), a.on, a.cwd);
+            if (waiting) initial = { key, round: revision, trust, result };
+            result.then(
                 (i) => {
                     if (!live) return;
                     setInfo({ key, info: i });
