@@ -53,7 +53,7 @@ final class PhoneInput: XCTestCase {
                         }
                         let r = n.frame
                         if !r.intersects(root.frame) || r.width < 1 || r.height < 1 { continue }
-                        let label = ["Send", "Show earlier", "Allow"].first(where: { $0 == n.label }) ?? (n.label.contains("Boarding checklist") ? "Boarding checklist" : "")
+                        let label = ["Send", "Show earlier", "Allow", "Try again"].first(where: { $0 == n.label }) ?? (n.label.contains("Boarding checklist") ? "Boarding checklist" : "")
                         let draft = (n.value as? String)?.contains("Keep my draft") == true
                         nodes.append(["frame": [r.minX,r.minY,r.width,r.height], "role":role, "label":label, "value":draft ? "Keep my draft" : ""])
                     }
