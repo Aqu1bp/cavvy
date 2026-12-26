@@ -34,15 +34,22 @@ final class SearchTest: XCTestCase {
             if i < 5 { clear(7) }
         }
         if !previous {
-            let more = app.buttons["Search for more messages"].firstMatch
+            // The session list behind the sheet is also scrollable. Swipe only
+            // the results, until SwiftUI has laid out the lazy footer on screen.
+            let results = app.scrollViews["find.results.30"].firstMatch
+            XCTAssert(results.waitForExistence(timeout: 5), "Expected a first page of 30 messages")
+            let more = results.buttons.matching(has("Search for more messages")).firstMatch
             for _ in 0..<10 {
                 if more.exists && more.isHittable { break }
-                app.scrollViews.firstMatch.swipeUp()
+                results.swipeUp(velocity: .fast)
             }
             XCTAssert(more.waitForExistence(timeout: 5), "No way to request the remaining matches")
+            XCTAssert(more.isHittable, "Cannot tap the button for more messages")
+            XCTAssertEqual(more.label, "Search for more messages")
             more.tap()
-            sleep(2)
-            XCTAssertFalse(more.exists, "The larger search did not complete")
+            let expanded = app.scrollViews["find.results.40"].firstMatch
+            XCTAssert(expanded.waitForExistence(timeout: 10), "The larger search did not show 40 messages")
+            XCTAssertFalse(expanded.buttons.matching(has("Search for more messages")).firstMatch.exists, "Unexpected third page")
         }
         message.tap()
         if !previous {

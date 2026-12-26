@@ -2,7 +2,7 @@
 import { join, resolve } from "node:path";
 
 type Fixture = { port: number; token: string; id: string };
-type Row = { word: string; ms: number; right: boolean; count: number };
+type Row = { word: string; ms: number; right: boolean; count: number; more?: boolean };
 
 // Runs before core.js: one paired Mac, reached at the test server instead of over iroh.
 function pair(fixture: Fixture) {
@@ -58,7 +58,7 @@ function probe() {
         const right = titles ? v.sessions[0].title === "Auth" : v.hits.every((h: any) => /^Found saffron on page \d+\.$/.test(h.text) && h.text.slice(...h.match) === "saffron");
         const count = titles ? v.sessions.length : v.hits.length;
         turn(() => turn(() => {
-            rows.push({ word, ms: Date.now() - search.at, right, count });
+            rows.push({ word, ms: Date.now() - search.at, right, count, more: !!v.more });
             native.store("bench", JSON.stringify(rows));
         }));
     };
@@ -85,6 +85,13 @@ function device(sdk: string, runtimes: any[]) {
     throw new Error(`No iPhone 18 Pro or 17 Pro Simulator for iOS ${sdk}`);
 }
 
+// Only synthetic counts and flags, even if XCTest stops before the report.
+async function status(path: string) {
+    const rows: Row[] = await Bun.file(path).json();
+    const last = rows.findLast((r) => r.word === "saffron");
+    console.log("iPhone message results", { initial: last?.count, more: last?.more, expanded: rows.some((r) => r.word === "expanded") });
+}
+
 async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
@@ -94,6 +101,7 @@ async function report(dir: string) {
             // Each launch's first search is apart: it's the one that loads.
             const by = rounds.map((r) => r.filter((x) => x.word === word)), rows = by.flatMap((r) => r.slice(1));
             if (by.some((r) => r.length < 4)) throw new Error(`${side}: too few "${word}" searches were timed`);
+            if (side === "after" && word === "saffron" && by.flat().some((r) => r.count !== 30 || !r.more)) throw new Error("Expected 30 messages with the option to search for more");
             const ms = rows.map((r) => r.ms).sort((a, b) => a - b), right = by.flat().every((r) => r.right);
             console.log("iPhone", side, word, { medianMs: ms[Math.floor(ms.length / 2)], minMs: ms[0], maxMs: ms.at(-1), firstMs: by.map((r) => r[0]!.ms), runs: ms.length, results: rows[0]!.count, right });
             if (side === "after" && !right) wrong = true;
@@ -106,6 +114,7 @@ if (import.meta.main) {
     const [mode, a, b] = process.argv.slice(2) as [string, string, string];
     if (mode === "core") await core(a, b, await Bun.file(process.env.CAVVY_SEARCH_FIXTURE!).json());
     else if (mode === "device") console.log(device(a, (await Bun.stdin.json()).runtimes));
+    else if (mode === "status") await status(a);
     else if (mode === "report") await report(a);
-    else throw new Error("core, device or report");
+    else throw new Error("core, device, status or report");
 }

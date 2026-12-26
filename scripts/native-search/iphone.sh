@@ -34,7 +34,7 @@ quiet() {
     if ! "$@" >"$tmp/log" 2>&1; then
         echo "$what failed" >&2
         grep -E 'error:|FAILED' "$tmp/log" | sed "s#$tmp/##g" | sort -u | head -20 >&2 || true
-        exit 1
+        return 1
     fi
 }
 xcode() {
@@ -81,13 +81,15 @@ boot() {
     xcrun simctl spawn "$phone" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
 }
 search() {
-    local side=$1 n=$2 data
+    local side=$1 n=$2 data failed=0
     kill -0 "$(cat "$tmp/server")" || { echo "The test server stopped" >&2; exit 1; }
     xcrun simctl uninstall "$phone" dev.cavvy.prototype 2>/dev/null || true
-    quiet "Search ($side $n)" xcode "$side" test-without-building -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300
+    quiet "Search ($side $n)" xcode "$side" test-without-building -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 || failed=1
     data=$(xcrun simctl get_app_container "$phone" dev.cavvy.prototype data)
     # Engine.swift names each stored key's file in base64: "bench".
     cp "$data/Library/Application Support/core/YmVuY2g=" "$tmp/$side-$n.json"
+    fixture status "$tmp/$side-$n.json"
+    return "$failed"
 }
 compare() {
     search before 1

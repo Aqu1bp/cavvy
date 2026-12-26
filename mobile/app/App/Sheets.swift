@@ -249,7 +249,7 @@ struct FindSheet: View {
                     }.buttonStyle(RowPress()) }
                     if v.more.bool { Button("Search for more messages") { store.tell("find:more") }.font(.ui(16)).padding(12) }
                     if v.older.str == "incomplete" { Text("Search was incomplete.").font(.ui(14)).foregroundStyle(p.fg3).padding(12) }
-                }.padding(.horizontal, 10) }.scrollDismissesKeyboard(.immediately) }
+                }.padding(.horizontal, 10) }.scrollDismissesKeyboard(.immediately).accessibilityIdentifier("find.results.\(hits.count)") }
             }
         }.background(p.card.ignoresSafeArea()).onAppear { on = true }.tint(p.fg).presentationDragIndicator(.hidden)
     }
