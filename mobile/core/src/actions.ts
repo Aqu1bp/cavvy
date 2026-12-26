@@ -25,7 +25,7 @@ import { addMachine, askAgain, cutOff, forgets, heard, machineList, machineOfKey
 import { backOn } from "./lane";
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
-import { ask } from "./shims";
+import { ask, IDLE_MS } from "./shims";
 import { dropCard, dropPage, openPageOf } from "./sign-in-open";
 import { dismiss, editSuggestion, openIt, pickFolder, restore, startIt } from "./suggest";
 import * as saved from "./saved";
@@ -54,6 +54,7 @@ forgets.add((key) => {
 // A tap can then ask for its chat straight away. Nothing is opened or marked read on it.
 const RECENT = "phone.recent";
 let firstScreen = true;
+let lastTyped = 0;
 function warmLast() {
     if (!firstScreen || document.hidden || rpc.state !== "open") return;
     firstScreen = false;
@@ -265,7 +266,15 @@ act({
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
 
     // ---- the message box
-    typed: (p) => typed(p.id, p.text, p.ask, p.draft),
+    typed(p) {
+        const result = typed(p.id, p.text, p.ask, p.draft);
+        // Resuming an existing draft sends no session.draft. Let its connection
+        // recover while the person types, before they press Send.
+        const now = Date.now();
+        if (now - lastTyped > IDLE_MS) linkOf(awayMachine(p.id))?.checkAfterIdle();
+        lastTyped = now;
+        return result;
+    },
     async submit(p) {
         if (p.id) return submit(p.id, p);
         const on = homeOn(), cwd = app.homeCwd, had = lastProject(on ?? ""), picked = pickedAt;

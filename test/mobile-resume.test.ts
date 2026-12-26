@@ -161,6 +161,25 @@ test("a stream that silently stopped while hidden is replaced, and a healthy one
     expect(phone.views.get("box").text).toBe("Keep this draft");
 }, 20_000);
 
+test("continuing a draft after idle recovers a silent chat before Send and keeps the draft local", async () => {
+    const w = await start(), listSocket = watch(), id = machine.session;
+    await show(id);
+    await phone.run("typed", { id, text: "Keep" });
+    await until(() => w.answers.includes("session.draft") && w.answers.includes("limits.get"));
+    const n = session().turns.length, pings = w.pings, sent = w.asked.size;
+    w.silent = true;
+    phone.idle();
+    for (const text of ["Keep my", "Keep my draft"]) await phone.run("typed", { id, text });
+    expect(w.pings).toBe(pings + 1);
+    expect(w.asked.size).toBe(sent);
+    expect(phone.views.get("box").text).toBe("Keep my draft");
+    await until(() => windowSocket() !== w && windowSocket()?.answers.includes("session.open"), 12_000);
+    expect(watch()).toBe(listSocket);
+    expect(session().turns).toHaveLength(n);
+    expect(phone.views.get("box").text).toBe("Keep my draft");
+    expect([...windowSocket()!.asked.values()]).not.toContain("session.send");
+}, 20_000);
+
 test("while reading after idle, only a change to the chat on screen checks its stream", async () => {
     const other = (await machine.handle("session.create", { cwd: machine.cwd })).state.id;
     const w = await start(), listSocket = watch()!;

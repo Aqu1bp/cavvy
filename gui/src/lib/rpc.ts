@@ -104,9 +104,9 @@ export class Rpc {
         for (const fn of this.listeners) fn(e);
     }
 
-    /** An update on the phone's list can reveal a stalled conversation while the person is just reading. */
-    sessionChanged(id: string) {
-        if (this.state === "open" && this.resume?.()?.id === id) this.ws?.checkAfterIdle?.();
+    /** The phone can notice activity on a chat even before it sends its next request. */
+    checkAfterIdle() {
+        if (this.state === "open") this.ws?.checkAfterIdle?.();
     }
 
     onState(fn: (s: ConnectionState, attempt: number) => void): () => void {

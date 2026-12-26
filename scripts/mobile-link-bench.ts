@@ -4,6 +4,7 @@
 //   bun --no-env-file scripts/mobile-link-bench.ts --history --kbps 128
 //   bun --no-env-file scripts/mobile-link-bench.ts --conversation --kbps 128
 //   bun --no-env-file scripts/mobile-link-bench.ts --idle --kbps 128 --runs 1
+//   bun --no-env-file scripts/mobile-link-bench.ts --idle --draft --kbps 128 --runs 1
 // Use --core <previous core.js> to compare on the same server. Measures the views sent to Swift,
 // including the latest reply rows. Excludes native setup, the iroh dial and drawing on the device.
 import { randomBytes } from "node:crypto";
@@ -14,7 +15,7 @@ import { startMachine, startPhone, until } from "../test/helpers/phone-core";
 const { values } = parseArgs({ options: {
     rtt: { type: "string", default: "300" }, kbps: { type: "string", default: "400" },
     runs: { type: "string", default: "3" }, core: { type: "string" }, large: { type: "boolean" }, history: { type: "boolean" },
-    conversation: { type: "boolean" }, idle: { type: "boolean" },
+    conversation: { type: "boolean" }, idle: { type: "boolean" }, draft: { type: "boolean" },
 } });
 const rtt = Number(values.rtt), kbps = Number(values.kbps), runs = Number(values.runs);
 if (!(Number.isFinite(rtt) && rtt >= 0 && Number.isFinite(kbps) && kbps > 0 && Number.isInteger(runs) && runs > 0)) throw new Error("Check --rtt, --kbps and --runs.");
@@ -73,6 +74,7 @@ async function shape(port: number) {
 }
 
 if ([values.history, values.conversation, values.large, values.idle].filter(Boolean).length > 1) throw new Error("Choose one of --history, --conversation, --large and --idle.");
+if (values.draft && !values.idle) throw new Error("Use --draft with --idle.");
 const count = values.conversation ? runs : Math.max(24, runs);
 if (values.history && count > 24) throw new Error("--history takes at most 24 runs.");
 // Code from the checkout makes the turns compress like different replies, not one repeated string.
@@ -143,11 +145,24 @@ try {
             row.listAndTapBytes = link.received();
             row.sockets = link.opened();
             if (values.idle) {
+                const text = "Hello from the plane", draft = "Hello";
+                if (values.draft) {
+                    await phone.run("typed", { id, text: draft, ask: "" });
+                    await settle();
+                }
                 // No FIN or close event. The list still works, but the first send
                 // on the idle chat gets no answer until the phone replaces its socket.
                 await Bun.sleep(17_000);
                 link.stallChat();
-                const text = "Hello from the plane";
+                if (values.draft) {
+                    for (let i = draft.length + 1; i <= text.length; i++) {
+                        await phone.run("typed", { id, text: text.slice(0, i), ask: "" });
+                        await Bun.sleep(200);
+                    }
+                    if (phone.views.get("box")?.text !== text) throw new Error("Missing draft");
+                    const current = await machine.handle("session.open", { id });
+                    if (current.turns.at(-1)?.id !== turn) throw new Error("Unexpected turn before Send");
+                }
                 start = performance.now();
                 const send = phone.run("submit", { id, text, ask: "" });
                 await lastReply(turn);

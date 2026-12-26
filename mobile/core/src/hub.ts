@@ -307,7 +307,11 @@ function watch(m: Machine) {
         },
         session: (change) => {
             say(numbered({ type: "servers.session", name, ...change }));
-            if ("session" in change && !document.hidden) linkOf(name)?.sessionChanged(change.session.id);
+            // A reply on the list can reveal a stalled chat while the person is just reading.
+            if ("session" in change && !document.hidden) {
+                const link = linkOf(name);
+                if (link?.resume?.()?.id === change.session.id) link.checkAfterIdle();
+            }
         },
         notice: (n) => say({ type: "servers.notify", name, ...n }),
         // One added or removed on it: known here at once. What's being asked now may be from before.
