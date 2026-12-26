@@ -497,6 +497,7 @@ export class Socket extends Target {
     private last = 0;
     private checking?: ReturnType<typeof setTimeout>;
     private quiet?: ReturnType<typeof setTimeout>;
+    private replyDelay = FIRST_BYTE_MS;
     private uploads = 0;
     constructor(
         readonly url: string,
@@ -525,19 +526,22 @@ export class Socket extends Target {
     }
     // A title can arrive before the chat itself. One timer for the whole burst,
     // even while events stream in. A quiet spell starts a ping, never a retry.
-    private expectReply() {
+    private expectReply(delay = FIRST_BYTE_MS) {
+        // A new request or actual message ends the backoff for a slow operation.
+        if (this.quiet && delay < this.replyDelay) this.answered();
         if (this.quiet || this.hub || this.readyState !== 1 || page.hidden || this.url.includes("?answers")) return;
+        this.replyDelay = delay;
         const check = () => {
             if (this.waiting && !this.waiting()) return this.answered();
-            const left = this.last + FIRST_BYTE_MS - Date.now();
-            if (this.waiting && left > 0 && left <= FIRST_BYTE_MS) {
+            const left = this.last + delay - Date.now();
+            if (this.waiting && left > 0 && left <= delay) {
                 this.quiet = setTimeout(check, left);
                 return;
             }
             this.quiet = undefined;
             this.check(true);
         };
-        this.quiet = setTimeout(check, FIRST_BYTE_MS);
+        this.quiet = setTimeout(check, delay);
     }
     uploading<T>(answer: Promise<T>) {
         this.uploads++;
@@ -604,6 +608,7 @@ export class Socket extends Target {
     private answered() {
         if (this.quiet) clearTimeout(this.quiet);
         this.quiet = undefined;
+        this.replyDelay = FIRST_BYTE_MS;
     }
     rest(keepReply = false) {
         if (this.checking) clearTimeout(this.checking);
@@ -623,7 +628,12 @@ export class Socket extends Target {
         if (this.readyState === 3 || (this.readyState === 2 && kind !== "close")) return;
         this.last = Date.now();
         this.rest(!!this.waiting && (kind === "message" || kind === "pong"));
-        if (kind === "pong") return;
+        if (kind === "pong") {
+            // A pong can beat a slow session.open. The socket can still go
+            // silent before the reply. Space checks out until the call ends.
+            if (this.waiting?.()) this.expectReply(Math.min(IDLE_MS, this.replyDelay * 2));
+            return;
+        }
         if (kind === "open") {
             this.readyState = 1;
             this.onopen?.({ type: "open" });

@@ -122,7 +122,7 @@ test("a fast answer on the other stream shortens a stalled send, a slow one gets
     }
 });
 
-test("a partial answer gets one check after traffic stops, and none after the last answer", async () => {
+test("a partial answer keeps its check after a pong, and none after the last answer", async () => {
     for (const complete of [false, true]) {
         const p = start(), { id, ws } = p.socket();
         let pending = 2;
@@ -139,12 +139,47 @@ test("a partial answer gets one check after traffic stops, and none after the la
         p.advance(500);
         await p.fire();
         expect(p.pings).toEqual(complete ? [] : [id]);
-        if (!complete) p.phone.socket(id, "pong", "");
+        if (!complete) {
+            p.phone.socket(id, "pong", "");
+            p.advance(2399);
+            await p.fire();
+            expect(p.pings).toEqual([id]);
+            p.advance(1);
+            await p.fire();
+            expect(p.pings).toEqual([id, id]);
+            p.phone.socket(id, "message", "second");
+        }
         p.advance(5000);
         await p.fire();
-        expect(p.pings).toEqual(complete ? [] : [id]);
+        expect(p.pings).toEqual(complete ? [] : [id, id]);
         expect(p.closed).toEqual([]);
     }
+});
+
+test("checks back off for a slow request, reset on a new one and stop during sleep", async () => {
+    const p = start(), { id, ws } = p.socket("?first=ask");
+    ws.waiting = () => true;
+    ws.send("one");
+    for (const delay of [1200, 2400, 4800, 9600, 15000, 15000]) {
+        const count = p.pings.length;
+        p.advance(delay - 1);
+        await p.fire();
+        expect(p.pings).toHaveLength(count);
+        p.advance(1);
+        await p.fire();
+        expect(p.pings).toHaveLength(count + 1);
+        p.phone.socket(id, "pong", "");
+    }
+    ws.send("two");
+    p.advance(1200);
+    await p.fire();
+    expect(p.pings).toHaveLength(7);
+    p.phone.socket(id, "pong", "");
+    p.phone.shown(false);
+    p.advance(60_000);
+    await p.fire();
+    expect(p.pings).toHaveLength(7);
+    expect(p.closed).toEqual([]);
 });
 
 test("an answer on the list just before the check cannot shorten the wait", async () => {
