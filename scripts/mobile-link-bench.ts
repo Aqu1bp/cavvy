@@ -82,7 +82,7 @@ const code = values.conversation ? await Bun.file(new URL("../src/server/runtime
 const replies = Array.from({ length: 40 }, (_, i) => `A quick overview of section ${i}\n${code.slice(i * 2560, (i + 1) * 2560)}`);
 const history = values.history ? { older: 300 - count, archived: 300 }
     : values.conversation ? { older: runs, archived: 0, conversations: Array.from({ length: runs }, () => replies) } : undefined;
-const machine = await startMachine(history);
+const machine = await startMachine(history, { keepOpen: true });
 const wait = <T>(f: () => T) => until(f, 60_000);
 const settle = () => Bun.sleep(rtt + 500);
 const samples: Record<string, number>[] = [];
