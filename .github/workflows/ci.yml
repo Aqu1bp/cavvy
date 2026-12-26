@@ -49,7 +49,23 @@ jobs:
         run: |
           cd mobile/app
           xcodegen >/dev/null
-          if ! xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -configuration Debug SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -skipPackagePluginValidation -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build -quiet build >"$RUNNER_TEMP/build.log" 2>&1; then
+          ls /Applications | grep Xcode
+          destination="platform=iOS Simulator,id=$SIM"
+          more=()
+          for xcode in /Applications/Xcode_26.{3,2,1.1}.app; do
+            if [ -d "$xcode" ]; then
+              export DEVELOPER_DIR="$xcode/Contents/Developer"
+              destination="generic/platform=iOS Simulator"
+              more+=(ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES)
+              break
+            fi
+          done
+          xcodebuild -version
+          xcrun swiftc -version
+          if ! xcrun swiftc -version |grep -q '6\.2\.'; then
+            more+=('OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -solver-scope-threshold=5000000 -Xfrontend -solver-memory-threshold -Xfrontend 1073741824 -Xfrontend -solver-expression-time-threshold=120')
+          fi
+          if ! xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -configuration Debug SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -skipPackagePluginValidation -destination "$destination" "${more[@]}" -derivedDataPath build -quiet build >"$RUNNER_TEMP/build.log" 2>&1; then
             grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g;s|$SIM|<device>|g" |cut -c1-260 |head -35 || true
             exit 1
           fi
