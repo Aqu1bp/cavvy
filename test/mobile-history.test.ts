@@ -86,6 +86,25 @@ test("recent and pinned sessions arrive first; pruning saved chats waits for bot
     expect(kept.size).toBe(96);
 }, 15_000);
 
+for (const destination of ["chat", "archive"]) test(`opening the ${destination} from the first screen releases the remaining rows without the timer`, async () => {
+    phone = startPhone(machine);
+    // Allow frames, but never fire the timer for the rest of the list.
+    const run = phone.timer;
+    phone.timer = (fire, ms) => { if (ms < 100) run(fire, ms); };
+    await until(() => list()?.machines[0]?.up && list().rows.length);
+    expect(phone.lists[0]?.partial).toBe(true);
+    expect(phone.requests).toEqual(["sessions.lists"]);
+    if (destination === "chat") {
+        const id = machine.session;
+        phone.tell("open", "chat", "session", JSON.stringify({ id }));
+        await phone.run("activate", { id });
+    } else phone.tell("open", "past", "archived", "{}");
+    await until(() => list().rows.length === 89 && list().archived === 8);
+    expect(phone.requests).toEqual(destination === "chat"
+        ? ["sessions.lists", "session.open", "sessions.lists"] : ["sessions.lists", "sessions.lists"]);
+    expect(phone.lists).toHaveLength(2);
+}, 15_000);
+
 test("the first screen survives a drop and the rest comes on the next socket", async () => {
     phone = startPhone(machine);
     await until(() => list()?.machines[0]?.up && list().rows.length);

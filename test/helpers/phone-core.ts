@@ -99,7 +99,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     const kept = o.kept ?? new Map<string, string>();
     const views = new Map<string, any>();
     const lists: SessionLists[] = [];
-    /** In wire order. The list goes with its upgrade, session.open with the window's first call. */
+    /** In wire order. Count the first list only once, with its upgrade. */
     const requests: string[] = [];
     const calls = new Map<number, { yes: (v: any) => void; no: (e: Error) => void }>();
     let n = 0, over = false;
@@ -108,6 +108,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
         sockets, views, storage, kept, lists, requests, connects: 0, received: () => ({ list: 0, window: 0 }), away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
         lanes: () => [...sockets.values()].filter((x) => x.lane),
         windowOpen: (ready: () => void) => ready(),
+        timer: (fire: () => void, ms: number) => void setTimeout(fire, ms).unref(),
         /** Time passes only on this phone. Its timers and the server's clock keep running as usual. */
         idle() { runInContext("Date.now = ((now) => () => now() + 20_000)(Date.now)", ctx); },
         run: (name: string, p: object) => new Promise<any>((yes, no) => (calls.set(++n, { yes, no }), tell("call", n, name, JSON.stringify(p)))),
@@ -117,7 +118,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     };
     const native = {
         log: () => {},
-        timer: (id: number, ms: number) => void setTimeout(() => tell("fire", id), ms).unref(),
+        timer: (id: number, ms: number) => phone.timer(() => tell("fire", id), ms),
         clearTimer: () => {},
         wsOpen(id: number, url: string, protocols: string) {
             const offered = JSON.parse(protocols) as string[];
@@ -153,6 +154,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
         },
         wsSend(id: number, t: string) {
             const v = JSON.parse(t);
+            if (v.method === "sessions.lists" && sockets.get(id)?.asked.has(v.id)) requests.push(v.method);
             sockets.get(id)?.asked.set(v.id, v.method);
             if (v.method === "session.open") {
                 requests.push(v.method);

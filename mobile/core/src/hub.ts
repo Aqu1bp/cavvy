@@ -73,6 +73,7 @@ export function onMachines(fn: () => void) {
 }
 export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.connectionState;
 export const moreComing = (key: string) => watches.get(key)?.moreComing;
+export const finishList = (key: string) => watches.get(key)?.finishList();
 
 /** The machines (ids) whose connection isn't answered just now, and whether nothing at all answers this phone: iOS's word, and iroh's (Link.swift `pulse`). */
 let quiet: readonly string[] = [], none = false;

@@ -5,7 +5,7 @@
 import { LinkError, opened } from "../../../gui/src/lib/machine-links";
 import { Rpc, RpcError } from "../../../gui/src/lib/rpc";
 import { linkedMachine, rpc } from "../../../gui/src/state/app";
-import { forgets, laneTo } from "./hub";
+import { finishList, forgets, laneTo } from "./hub";
 
 /** A picture looked at closely: all of its pixels, in far fewer bytes than the file (src/server/tool-images.ts fitted). */
 const CLOSELY = { width: 16_383, height: 16_383 };
@@ -55,8 +55,12 @@ const usual = rpc.route;
 rpc.route = (method, params) => {
     const p = params as { id?: string; sessionId?: string } | undefined;
     const id = p?.sessionId ?? p?.id;
-    const at = LARGE[method] && id !== undefined ? linkedMachine(id) : undefined;
-    return at?.on ? over(at.on, method, { ...LARGE[method], ...p }) : usual?.(method, params);
+    const at = (LARGE[method] || method === "session.open") && id !== undefined ? linkedMachine(id) : undefined;
+    if (at?.on && LARGE[method]) return over(at.on, method, { ...LARGE[method], ...p });
+    const sent = usual?.(method, params);
+    // A large list paused after the first screen can go behind the chat now.
+    if (sent && at?.on && method === "session.open") finishList(at.on);
+    return sent;
 };
 
 /** How long `backOn` waits before it says not yet: who asked may have gone meanwhile. */
