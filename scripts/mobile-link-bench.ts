@@ -97,6 +97,7 @@ try {
         ids.push(id);
         await machine.handle("session.send", { id, text: `Test prompt for chat ${ids.length}` });
     }
+    if (values.history && new Set([...ids, ...machine.older, ...machine.archived]).size !== 600) throw new Error("Expected 600 different demo sessions");
     if (values.large) for (const id of ids.slice(0, runs)) await machine.handle("session.send", { id, text: randomBytes(64_000).toString("base64") });
     for (let i = 0; i < 500; i++) {
         const list = await machine.handle("sessions.list", { limit: ids.length });
