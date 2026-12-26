@@ -389,11 +389,13 @@ actor Link {
         }
         let text = jsonText(head), first = head["pictures"] != nil, webSocket = head["open"] as? String == "cavvy"
         let t = Task {
-            try await Door(on: local, webSocket: webSocket) { [weak self] in
+            try await Door(on: local, webSocket: webSocket) { [weak self] chat in
                 guard let self else { throw LinkError(message: "closed") }
                 let c = try await self.connection(id, relay, since: was), s = try await c.openBi()
                 if first { try await s.send().setPriority(p: 1) }
-                let (line, brought) = await self.head(id, J.parse(text).v as? [String: Any] ?? [:], over: c)
+                var request = J.parse(text).v as? [String: Any] ?? [:]
+                if chat { request["chat"] = true }
+                let (line, brought) = await self.head(id, request, over: c)
                 try await s.send().writeAll(buf: line)
                 return (s, { [weak self] ok in
                     guard brought, ok["in"] as? Bool != true else { return true }
@@ -489,7 +491,7 @@ final class Door: @unchecked Sendable {
     typealias Opened = (stream: BiStream, takes: @Sendable ([String: Any]) async -> Bool, silent: @Sendable () async -> Void)
     /// How long the other end has to answer a stream's first line, on the slowest connection worth having.
     private static let answers = 10.0
-    init(on local: Int = 0, webSocket: Bool, _ stream: @escaping @Sendable () async throws -> Opened) async throws {
+    init(on local: Int = 0, webSocket: Bool, _ stream: @escaping @Sendable (Bool) async throws -> Opened) async throws {
         let p = NWParameters.tcp
         p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(clamping: local)) ?? .any)
         p.allowLocalEndpointReuse = local > 0
@@ -525,7 +527,7 @@ final class Door: @unchecked Sendable {
         }) ?? false
     }
 
-    private static func carry(_ c: NWConnection, _ counters: Traffic?, _ stream: @escaping @Sendable () async throws -> Opened) {
+    private static func carry(_ c: NWConnection, _ counters: Traffic?, _ stream: @escaping @Sendable (Bool) async throws -> Opened) {
         c.start(queue: queue)
         Task {
             do {
@@ -534,7 +536,8 @@ final class Door: @unchecked Sendable {
                 let first = counters != nil ? try await c.take(atLeast: Traffic.prefix) : nil
                 if counters != nil && first == nil { c.cancel(); return }
                 let traffic = first.flatMap { counters?.counter(for: $0) }
-                let (s, takes, silent) = try await stream(), recv = s.recv(), send = s.send()
+                let chat = traffic != nil && traffic === counters?.window
+                let (s, takes, silent) = try await stream(chat), recv = s.recv(), send = s.send()
                 let answered = Flag()
                 Task { try? await Task.sleep(for: .seconds(answers)); if !answered.on { await silent() } }
                 // Either way ending badly ends both at once: the other would wait for bytes that never come.

@@ -20,12 +20,14 @@ struct Home: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if away != nil {
+        if away != nil || shownMachines.contains(where: \.cut.bool) {
             Button("Try again") { store.act("refresh") }.buttonStyle(Press(kind: .quiet, wide: false))
         } else {
             let shown = shownMachines
             let note = shown.count == 1 ? shown[0].note.string : nil
-            let ready = store.sessions.v.loaded.bool && !shown.contains(where: \.partial.bool)
+            // A different machine can still be offline when this one's list is complete.
+            let answered = store.machine == nil ? store.sessions.v.loaded.bool : shown.first?.up.bool == true
+            let ready = answered && !shown.contains(where: \.partial.bool)
             Text(note ?? (ready ? "No sessions yet" : "Connecting")).font(.ui(16)).foregroundStyle(p.fg3)
         }
     }

@@ -69,12 +69,44 @@ test("live rows on the server replace the saved list even while the computer is 
         ]),
         "phone.recent": "Box",
     } });
+    // The phone uses this machine's own complete answer when the list is
+    // filtered to it. Never report it as empty before handing over its rows.
+    const counts: number[] = [];
+    const set = phone.views.set.bind(phone.views);
+    phone.views.set = (key, v) => {
+        if (key === "list" && v.machines[1]?.up && !v.machines[1].partial) counts.push(v.rows.length);
+        return set(key, v);
+    };
     await until(() => list()?.rows.some((r: any) => r.id === machine.session && r.machine === "Box"));
+    expect(counts.length).toBeGreaterThan(0);
+    expect(counts).not.toContain(0);
     expect(list().machines[0].note).toBe("Connecting");
     expect(list().machines[1].up).toBe(true);
     expect(list().early).toBeUndefined();
     await show(machine.session);
     expect(session().conn).toBe("open");
+}, 15_000);
+
+test("a server with only archived chats answers even when the computer goes offline", async () => {
+    const slow = "a".repeat(64);
+    const id = machine.session;
+    await machine.handle("session.archive", { id, archived: true });
+    try {
+        phone = startPhone(machine, { waitingFor: slow, storage: {
+            "phone.machines": JSON.stringify([
+                { key: "Mac", name: "Mac", id: slow, platform: "darwin" },
+                { key: "Box", name: "Box", id: machine.id, platform: "linux", via: slow },
+            ]),
+        } });
+        phone.tell("line", [slow], false);
+        await until(() => list()?.archived === 1 && list().machines[0].cut);
+        expect(list().rows).toEqual([]);
+        expect(list().loaded).toBe(false);
+        expect(list().machines[1].up).toBe(true);
+        expect(list().machines[1].partial).toBeUndefined();
+    } finally {
+        await machine.handle("session.archive", { id, archived: false });
+    }
 }, 15_000);
 
 for (const known of [true, false]) test(`a new chat with ${known ? "a saved" : "no saved"} folder waits only for the machine it needs`, async () => {
