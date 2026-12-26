@@ -96,7 +96,7 @@ try {
     chat();
     await see("overview");
     say("Set the unsent draft");
-    action("typed", { id, text: "Keep my draft" });
+    action("fill", { id, text: "Keep my draft" });
     await see("keepmydraft");
     say("Return from a short app switch");
     hide();
