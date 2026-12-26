@@ -27,6 +27,25 @@ final class PhoneInput: XCTestCase {
                 target.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
             case "swipe": app.swipeDown()
             case "type": app.typeText(" for later")
+            case "newSession":
+                // A control in Cavvy. Don't send this one to SpringBoard, even
+                // if its accessibility tree happens to include the app's buttons.
+                let button = app.buttons["New session"].firstMatch
+                guard button.waitForExistence(timeout: 8) else {
+                    result = ["found": false]
+                    continue
+                }
+                for _ in 0..<50 {
+                    if app.state == .runningForeground && button.isHittable { break }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                let ready = app.state == .runningForeground && button.isHittable
+                let f = button.frame
+                let whereOnButton = (task["position"] as! NSNumber).doubleValue
+                result = ["found": true, "ready": ready, "x": f.minX, "y": f.minY, "width": f.width, "height": f.height]
+                if ready {
+                    button.coordinate(withNormalizedOffset: CGVector(dx: whereOnButton, dy: 0.5)).tap()
+                }
             case "button":
                 let label = task["label"] as! String
                 if springboard.buttons[label].firstMatch.exists {

@@ -398,10 +398,20 @@ try {
     await see("archived","projectnotes");
     say("Start a chat in the recent folder");
     await open("cavvy://home");
-    await see("airport","boardingchecklist");
-    const adding = await simDriver.call({op:"button",label:"New session"});
-    if (adding.found===false) await open("cavvy://go/new");
-    const picked=await see("acmeplatform","mockopus");
+    let picked="";
+    for (const position of [.5,.93,.25]) {
+        await see("airport","boardingchecklist");
+        const adding = await simDriver.call({op:"newSession",position});
+        console.log("New session target",position,adding);
+        if (!adding.found || !adding.ready || adding.width<30 || adding.height<30) throw new Error("input");
+        picked=await see("acmeplatform","mockopus");
+        if (position===.25) break;
+        await touch(.096,.099,"Back from New session");
+        await see("airport","boardingchecklist");
+        await open("cavvy://go/archived");
+        await see("archived","projectnotes");
+        await touch(.096,.099,"Back from Archived");
+    }
     await action("fill",{text:"Find the departure time"});
     await see("findthedeparture","acmeplatform");
     const newSend = (await controls()).find(n=>n.label==="Send" && n.role==="AXButton");
