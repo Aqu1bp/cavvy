@@ -3,13 +3,24 @@
 import { createServer, connect, type Socket } from "node:net";
 let dest = 0, online = true, accepted = 0, rejected = 0, upgraded = 0, denied = 0;
 const sockets = new Set<Socket>(), blocked = new Set<Socket>(), windows = new Set<Socket>();
+// Deliver only the start of the next long answer on the current window.
+const cutAfter = new Map<Socket,number>();
+let interrupted=0;
 function pipe() {
     let free = 0;
     const pending: { at:number; part:Buffer; local:Socket; dest:Socket }[] = [];
     const drain = () => {
         while (pending.length && pending[0].at <= performance.now()) {
             const {local,dest,part} = pending.shift()!;
-            if (online && !local.destroyed && !dest.destroyed && !blocked.has(local)) dest.write(part);
+            if (!online || local.destroyed || dest.destroyed || blocked.has(local)) continue;
+            const left = local===dest ? cutAfter.get(local) : undefined;
+            if(left===undefined) dest.write(part);
+            else {
+                dest.write(part.subarray(0,left));
+                if(part.length>=left) {
+                    blocked.add(local); interrupted++; cutAfter.delete(local);
+                } else cutAfter.set(local, left-part.length);
+            }
         }
         if (pending.length) setTimeout(drain,Math.max(1,Math.ceil(pending[0].at-performance.now())));
     };
@@ -32,6 +43,7 @@ const server = createServer((local) => {
     const end = () => {
         sockets.delete(local);
         blocked.delete(local);
+        cutAfter.delete(local);
         windows.delete(local);
         local.destroy();
         remote.destroy();
@@ -58,7 +70,8 @@ onmessage = ({data}) => {
     if (data === "silent" || data === "window") {
         for (const s of (data === "silent" ? sockets : windows)) blocked.add(s);
     }
-    const status = { sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied };
+    if(data==='cut') for(const s of windows) cutAfter.set(s,1400);
+    const status = { interrupted, sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied };
     if (data === "drop" || !online) for (const s of sockets) s.destroy();
     postMessage(status);
 };

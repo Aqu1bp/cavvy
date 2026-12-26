@@ -96,7 +96,7 @@ try {
     simDriver=driver(sim);
     await simDriver.ready();
     say("Seed 600 sessions including a forty-turn conversation");
-    const longer = await history();
+    const {longer, route} = await history();
     const { port, proc } = await startDemoServer({ dir: scratch, token, dist: resolve("gui/dist"), timeoutMs: 120000 });
     stop = () => proc.kill();
     await line(port);
@@ -413,6 +413,19 @@ try {
     const warm = await see("welcometotheairport","overview");
     if (warm.split("welcometotheairport").length!==2) throw new Error("duplicate");
     say("The offline copy was readable and caught up once");
+    say("Cut a long reply after the first 1400 bytes");
+    await open("cavvy://home");
+    await see("airport","boardingchecklist");
+    await delay(1500);
+    const cut = await line("cut");
+    if(cut.windows!==1) throw new Error("drop");
+    await open("cavvy://session/"+route);
+    const result=await see("routeisconfirmed");
+    const recovered=await line("count");
+    console.log("Interrupted replies",recovered.interrupted-cut.interrupted,"upgrades",recovered.upgraded-cut.upgraded);
+    if(recovered.interrupted!==cut.interrupted+1||recovered.upgraded!==cut.upgraded+1||recovered.denied!==cut.denied) throw new Error("drop");
+    if(result.split("routeisconfirmed").length!==2) throw new Error("duplicate");
+    say("The iPhone filled in the interrupted chat on its own");
     say("Passed the iPhone connection checks on the shaped link");
     ws.close();
 } catch (e) {
@@ -429,10 +442,19 @@ async function history() {
     process.env.CAVVY_HOME = home;
     const { Session } = await import("../src/agent/session");
     const archived:string[] = [];
+    let route = "";
     for (let i=0;i<598;i++) {
         const s=Session.create(dir);
         s.push({role:"user", content:[{type:"text",text:"Review the work in the example project"}]});
         s.setTitle("Project notes " + (i+1));
+        if(i===597) {
+            // Many different rows so the response is long even with compression.
+            const places = Array.from({length:380},(_,j)=> "Route "+(j+1)+" via gate "+((j*7927+13)%9001+1000)+" arrives at "+((j*113)%24).toString().padStart(2,"0")+":"+((j*11)%60).toString().padStart(2,"0")+".");
+            const text=places.join("\n")+"\n\nThe route is confirmed.";
+            s.push({role:"assistant",content:[{type:"text",text}],provider:"mock",model:"mock-opus",stopReason:"end_turn"});
+            s.setTitle("Route details");
+            route=s.meta.id;
+        }
         if(i<300) archived.push(s.meta.id);
         s.release();
     }
@@ -446,5 +468,5 @@ async function history() {
     const key=chat.meta.id;
     chat.release();
     await Bun.write(join(home,"gui.json"),JSON.stringify({ archived }));
-    return key;
+    return {longer:key, route};
 }
