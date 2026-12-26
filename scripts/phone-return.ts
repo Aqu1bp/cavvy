@@ -131,18 +131,53 @@ try {
     await send("Hello from the airport");
     await call("session.rename", { id, title: "Airport demo" });
     say("Check the fresh install");
-    const pid = launch();
-    await see("scanthecode");
+    const appPath=resolve("mobile/app/build/Build/Products/Debug-iphonesimulator/Cavvy.app");
+    const installed=device("get_app_container",bundle,"app").trim();
+    const core=await Bun.file(join(installed,"Script/core.js")).text();
+    if (!core || core!==await Bun.file("mobile/app/Script/core.js").text()) throw new Error("operation");
+    console.log("Verified the installed core");
+    let pid="";
+    for(let i=0;i<4;i++) {
+        say("Check unpaired startup "+(i+1));
+        const before=performance.now();
+        pid = launch();
+        try {
+            await see("scanthecode");
+        } catch(e) {
+            const id=Number(pid.split(":").at(-1));
+            // On an unpaired demo only. Report whitelisted symbols, never a stack dump.
+            if(Number.isSafeInteger(id)&&id>1) {
+                const sample=Bun.spawnSync(["sample",String(id),"1","10","-file",join(scratch,"sample")]);
+                if(!sample.exitCode) {
+                    const raw=await Bun.file(join(scratch,"sample")).text();
+                    const keys=["cavvy.core","JavaScriptCore","CFRunLoopRun","mach_msg","Cavvy.Engine","Cavvy.Store","os_unfair_lock","dispatch_semaphore_wait","Cavvy.Live","pthread_mutex","network","JSC::"];
+                    console.log("Thread sample:",keys.map(k=>k+" "+(raw.split(k).length-1)).join(", "));
+                }
+            }
+            throw e;
+        }
+        console.log("Pairing on screen including OCR, ms",Math.round(performance.now()-before));
+        if(i<3) { device("terminate",bundle); await delay(900); }
+    }
     say("Pair the simulator with the throwaway demo");
     const url = (await call("phones.showCode")).code.url;
     console.log("Has a relay", !!new URL(url).searchParams.get("r"));
+    const stoppedAtPair=await line("halt");
     await action("pair", { url });
     for (let i = 0; i < 80; i++) {
         await delay(500);
         if ((await call("phones.state")).phones.length) { console.log("Phone paired"); break; }
         if(i===4 || i===24) await handleSheet(screen());
     }
+    say("The first list cannot get through");
+    const deniedFirst=await see("tryagain");
+    if(deniedFirst.includes("nosessionsyet") || (await line("count")).rejected<=stoppedAtPair.rejected) throw new Error("drop");
+    const again = (await controls()).find(n=>n.label==="Try again" && n.role==="AXButton");
+    if(!again)throw new Error("input");
+    await line("resume");
+    await tap(again.frame,"first list retry");
     await see("airport","boardingchecklist");
+    say("The first list recovered without an empty history");
     const all=await call("sessions.lists",{limit:300});
     if(all.sessions.length!==300 || all.archived.length!==300) throw new Error("fixture");
     console.log("The demo has 300 current and 300 archived chats");
@@ -426,6 +461,37 @@ try {
     if(recovered.interrupted!==cut.interrupted+1||recovered.upgraded!==cut.upgraded+1||recovered.denied!==cut.denied) throw new Error("drop");
     if(result.split("routeisconfirmed").length!==2) throw new Error("duplicate");
     say("The iPhone filled in the interrupted chat on its own");
+    say("Check a genuinely empty machine after a fresh install");
+    device("terminate",bundle);
+    device("uninstall",bundle);
+    device("install",appPath);
+    const bare=mkdtempSync(join(process.env.RUNNER_TEMP!,"empty-demo-"));
+    const extra=await startDemoServer({dir:bare, token, dist:resolve("gui/dist"), timeoutMs:120000});
+    try {
+        await line(extra.port);
+        const other=new WebSocket("ws://127.0.0.1:"+extra.port+"/ws",["cavvy.v1","auth."+token,"window."+crypto.randomUUID().replaceAll("-","")]);
+        await new Promise<void>((ok,no)=>{other.onopen=()=>ok();other.onerror=()=>no(new Error("socket"));});
+        const askEmpty=(method:string)=>new Promise<any>((ok,no)=>{
+            const id=++n, timeout=setTimeout(()=>no(new Error("timeout")),30000);
+            other.onmessage=e=>{
+                const v=JSON.parse(String(e.data));
+                if(v.id!==id)return;
+                clearTimeout(timeout);
+                if(v.error)no(new Error("rpc")); else ok(v.result);
+            };
+            other.send(JSON.stringify({id,method,params:{}}));
+        });
+        const empty=await askEmpty("sessions.lists");
+        if(empty.sessions.length||empty.archived.length)throw new Error("fixture");
+        launch();
+        await see("scanthecode");
+        const pair=(await askEmpty("phones.showCode")).code.url;
+        await action("pair",{url:pair});
+        const shown=await see("nosessionsyet");
+        if(shown.includes("tryagain") || shown.includes("connecting"))throw new Error("drop");
+        say("Only the empty machine shows No sessions yet");
+        other.close();
+    } finally {extra.proc.kill();}
     say("Passed the iPhone connection checks on the shaped link");
     ws.close();
 } catch (e) {

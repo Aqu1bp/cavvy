@@ -95,3 +95,21 @@ jobs:
           path: ${{ runner.temp }}/screens
           if-no-files-found: ignore
           retention-days: 1
+
+      - name: Check the bundled script with the native engine on the Mac
+        if: always()
+        run: |
+          script=mobile/app/build/Build/Products/Debug-iphonesimulator/Cavvy.app/Script/core.js
+          test -s "$script" && cmp mobile/app/Script/core.js "$script"
+          wc -c < "$script"
+          path="$RUNNER_TEMP/boot"
+          mkdir -p "$path"
+          cat scripts/PhoneBoot.swift mobile/app/Core/Engine.swift mobile/app/Core/J.swift > "$path/fresh.swift"
+          xcrun swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library -swift-version 5 "$path/fresh.swift" -o "$path/boot"
+          for kind in foreground background; do
+            echo "Native core from $kind"
+            for n in {1..20}; do "$path/boot" "$script" "$kind"; done >"$path/times" || { tail -12 "$path/times" |grep -E '^[0-9]+$|log category|never arrived'; exit 1; }
+            test "$(grep -c '^[0-9][0-9]*$' "$path/times")" -eq 20
+            echo "First empty list in ms"
+            sort -n "$path/times" |xargs
+          done
