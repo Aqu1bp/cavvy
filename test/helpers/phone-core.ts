@@ -35,8 +35,12 @@ export async function startMachine(history?: { older: number; archived: number; 
     const older: string[] = [], archived: string[] = [];
     if (history) {
         const { Session } = await import("../../src/agent/session");
+        const { APP_VERSION } = await import("../../src/config/paths");
         for (let i = 0; i < history.older + history.archived; i++) {
-            const session = Session.create(cwd);
+            // Hundreds in the same second. Keep the random suffix for compression,
+            // but never let two fixtures share a file.
+            const id = `history-${i}-${crypto.randomUUID().slice(0, 6)}`;
+            const session = new Session({ id, cwd, createdAt: Date.now(), version: APP_VERSION });
             const replies = history.conversations?.[i];
             if (replies) {
                 for (const [n, text] of replies.entries()) {
