@@ -28,7 +28,7 @@ import { shortModelRef } from "../../../../gui/src/lib/tool-words";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { homeIn } from "../paths";
 import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
-import { activate, app, connFor, connOn, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, providersFor, rpc, wasDeleted } from "../../../../gui/src/state/app";
+import { activate, app, connFor, connOn, handleFor, loadAgent, loadAgentList, machineOf, modelsFor, openBeside, providersFor, rpc, setApp, wasDeleted } from "../../../../gui/src/state/app";
 import { respond } from "../../../../gui/src/state/actions";
 import { act } from "../act";
 import { boxView } from "../composer";
@@ -40,8 +40,8 @@ import { outsideWords } from "../outside";
 import { view } from "../view";
 import { cutOff } from "../hub";
 import { unsentOf } from "../unsent";
-import { fromBefore } from "../saved";
-import { awayLine, nameOn, sessionRow } from "./sessions";
+import { fromBefore, show } from "../saved";
+import { awayLine, early, machineRows, nameOn, requestAllRows, sessionRow } from "./sessions";
 import { tagged } from "./turn";
 
 /** The first thing a session waits for you on, as a card. */
@@ -104,11 +104,22 @@ view<{ id: string }>("session", (p) => {
     const id = p.id;
     const h = createMemo(() => handleFor(id));
     const row = createMemo(() => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id));
-    // A drop during the first open leaves no handle for reopen. The list may have stayed up,
-    // and the chat may be back even before the error was shown. Wait for both, in either order.
+    // A notification can arrive before even the saved rows. Once the machine is
+    // known, read the saved chat just as for a tap, including while offline.
+    const located = async () => {
+        setApp("opening", "waitingFor", undefined);
+        if (await show(id) && app.activeId === id && app.opening?.id === id) await activate(id);
+    };
     createEffect(() => {
-        const opening = app.opening, key = row()?.machine;
-        if (app.activeId === id && opening?.id === id && opening.error && opening.disconnected && key !== undefined && connOn(key) === "open") {
+        const opening = app.opening;
+        if (app.activeId !== id || opening?.id !== id) return;
+        const key = machineOf(id);
+        if (opening.waitingFor === "machine") {
+            if (key !== undefined) untrack(() => void located().catch(() => undefined));
+            else requestAllRows();
+        } else if (opening.waitingFor === "connection" && key !== undefined && connOn(key) === "open") {
+            // A drop during the first open leaves no handle for reopen. The list
+            // may have stayed up, or the chat be back before the error was shown.
             untrack(() => void activate(id).catch(() => undefined));
         }
     });
@@ -142,6 +153,11 @@ view<{ id: string }>("session", (p) => {
         const conn = connFor(id);
         const opening = app.opening?.id === id ? app.opening : undefined;
         const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
+        if (opening?.waitingFor === "machine" && !r) {
+            const machines = machineRows();
+            const loading = !app.sessionsLoaded || early() || machines.some((m) => m.partial && m.up);
+            return { ...base, loading, error: loading ? undefined : machines.some((m) => !m.up) ? "Can't reach that machine." : "Couldn't find this session." };
+        }
         // With no line, that's the trouble, not its machine: said above, and opened once there is one.
         if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error || cutOff(r?.machine), error: cutOff(r?.machine) ? undefined : opening?.error };
         const turns = handle.view.turns;

@@ -676,7 +676,7 @@ export interface AppState {
     settings: GuiSettings;
     /** The session in the main view; none for the home screen. */
     activeId?: string;
-    opening?: { id: string; visible: boolean; error?: string; disconnected?: boolean };
+    opening?: { id: string; visible: boolean; error?: string; waitingFor?: "machine" | "connection" };
     /** The project new sessions start in. */
     homeCwd?: string;
     /** The mode picked on the home screen, which new sessions start in; the saved default until then. */
@@ -1739,14 +1739,17 @@ export async function activate(id: string | undefined, cwd?: string) {
     const prior = app.activeId && app.activeId !== id ? { id: app.activeId, cwd: app.homeCwd } : undefined;
     // Restoring the selection after a reload is silent; a pick says why it went nowhere.
     const picked = app.activeId !== id;
+    // A notification can beat the phone's first list. It has no sessions of its
+    // own to open. The session view picks this up when the machine is known.
+    const locating = isPhone && on === undefined;
     batch(() => {
         setApp("activeId", id);
-        setApp("opening", id ? { id, visible: false, error: undefined } : undefined);
+        setApp("opening", id ? { id, visible: false, error: undefined, ...(isPhone ? { waitingFor: locating ? "machine" : undefined } : {}) } : undefined);
         const row = rowOf(id);
         const where = row?.from ?? row?.cwd ?? cwd;
         if (where) setApp("homeCwd", where);
     });
-    if (!id) return;
+    if (!id || locating) return;
     const project = app.homeCwd;
     const current = () => version === openingVersion && connection === connectionVersion && app.activeId === id && app.homeCwd === project;
     // The phone draws its own progress. Waiting out a desktop spinner would also
@@ -1790,7 +1793,7 @@ export async function activate(id: string | undefined, cwd?: string) {
         const error = safeRenderText(e instanceof Error ? e.message : String(e));
         setApp("opening", {
             id, visible: true, error: error || "Opening failed. Try again.",
-            ...(isPhone ? { disconnected: e instanceof LinkError || e instanceof ConnectionLost } : {}),
+            ...(isPhone ? { waitingFor: e instanceof LinkError || e instanceof ConnectionLost ? "connection" : undefined } : {}),
         });
         if (e instanceof RpcError && e.code === "needs_trust" && project) {
             // The folder the server names (the repository, for its worktree made again): only trusting it lets Git go on.
@@ -2332,7 +2335,9 @@ export function start() {
                 // else from a fresh snapshot. (Another machine's, opened here, are on a connection of their own.)
                 const reopened = Promise.all([...handles.values()].filter((h) => !h.ready() && !away.has(h.id)).map(reopen));
                 if (machine || app.hello?.servers) void serversUi().then((m) => m.connected());
-                openAhead();
+                // The phone starts on its list. An early tap or notification is
+                // already opening its chat, possibly from a saved copy offline.
+                if (!isPhone) openAhead();
                 const providers = refreshProviders();
                 const lists = Promise.all([refreshSessions(), refreshProjects(), refreshSettings(), providers, refreshKeybindings().catch(() => undefined), prefs.themeId && themeEvents().then((m) => m.refreshThemes(), () => undefined)]);
                 // The models are asked for with the lists (the composer names its model from them, offers its efforts,
@@ -2348,7 +2353,7 @@ export function start() {
                 // A server from before app.update.get has nothing to say: no update state, no button.
                 void refreshUpdate().then(recheckUpdate, () => undefined);
                 await reopened;
-                await restoreActiveSession();
+                if (!isPhone) await restoreActiveSession();
                 // Path lookups that failed while it was down are asked again.
                 paths.retryFailed();
             } catch (e) {
