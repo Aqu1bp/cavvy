@@ -20,7 +20,9 @@ clean() {
     local status=0
     if [ -s "$tmp/server" ]; then kill "$(cat "$tmp/server")" 2>/dev/null || true; fi
     if [ -n "$phone" ]; then
+        echo "Shutting down the test iPhone"
         xcrun simctl shutdown "$phone" >/dev/null 2>&1 || true
+        echo "Deleting the test iPhone"
         xcrun simctl delete "$phone" || status=1
     fi
     rm -rf "$tmp"
@@ -36,12 +38,6 @@ quiet() {
         grep -E 'error:|FAILED' "$tmp/log" | sed "s#$tmp/##g" | sort -u | head -20 >&2 || true
         return 1
     fi
-}
-xcode() {
-    local side=$1; shift
-    (cd "$tmp/$side" && xcodebuild "$@" -project Cavvy.xcodeproj -scheme SearchTest -destination "id=$phone" \
-        -derivedDataPath build -clonedSourcePackagesDirPath "$tmp/packages" -skipPackagePluginValidation \
-        -jobs 2 ONLY_ACTIVE_ARCH=YES COMPILER_INDEX_STORE_ENABLE=NO)
 }
 
 prepare() {
@@ -72,19 +68,38 @@ build() {
     cp "$here/iphone.yml" "$tmp/$side/search.yml"
     quiet "Bundling core.js ($side)" fixture core "$from" "$tmp/$side/Script"
     (cd "$tmp/$side" && quiet "xcodegen ($side)" xcodegen --spec search.yml)
-    quiet "Building the app ($side)" xcode "$side" build-for-testing
+    (cd "$tmp/$side" && quiet "Building the app ($side)" xcodebuild build-for-testing \
+        -project Cavvy.xcodeproj -scheme SearchTest -destination "id=$phone" \
+        -derivedDataPath build -clonedSourcePackagesDirPath "$tmp/packages" -skipPackagePluginValidation \
+        -jobs 2 ONLY_ACTIVE_ARCH=YES COMPILER_INDEX_STORE_ENABLE=NO)
 }
 boot() {
     # Keep the Simulator off the runner while Xcode compiles the two apps.
+    echo "Booting the test iPhone"
     xcrun simctl boot "$phone"
-    quiet "Starting the Simulator" xcrun simctl bootstatus "$phone" -b
+    quiet "Waiting for the home screen" xcrun simctl bootstatus "$phone" -b
+    echo "Configuring the test iPhone"
     xcrun simctl spawn "$phone" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
 }
 search() {
     local side=$1 n=$2 data failed=0
     kill -0 "$(cat "$tmp/server")" || { echo "The test server stopped" >&2; exit 1; }
-    xcrun simctl uninstall "$phone" dev.cavvy.prototype 2>/dev/null || true
-    quiet "Search ($side $n)" xcode "$side" test-without-building -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 || failed=1
+    # Resolve the project and Swift packages only at build time. Each fresh
+    # build must produce exactly one test run for its own Release bundles.
+    local runs=("$tmp/$side"/build/Build/Products/*.xctestrun)
+    if [ "${#runs[@]}" -ne 1 ] || [ ! -f "${runs[0]}" ]; then
+        echo "Expected one test run for $side" >&2
+        return 1
+    fi
+    # The first launch has a new device. Remove the previous install and
+    # its saved timings before every subsequent launch.
+    if [ "$side-$n" != before-1 ]; then
+        quiet "Removing the previous install" xcrun simctl uninstall "$phone" dev.cavvy.prototype
+    fi
+    quiet "Search ($side $n)" xcodebuild test-without-building -xctestrun "${runs[0]}" \
+        -destination "platform=iOS Simulator,id=$phone" -parallel-testing-enabled NO \
+        -test-timeouts-enabled YES -default-test-execution-time-allowance 300 || failed=1
+    echo "Reading search timings ($side $n)"
     data=$(xcrun simctl get_app_container "$phone" dev.cavvy.prototype data)
     # Engine.swift names each stored key's file in base64: "bench".
     cp "$data/Library/Application Support/core/YmVuY2g=" "$tmp/$side-$n.json"
