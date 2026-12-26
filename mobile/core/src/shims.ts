@@ -526,13 +526,13 @@ export class Socket extends Target {
     }
     // A title can arrive before the chat itself. One timer for the whole burst,
     // even while events stream in. A quiet spell starts a ping, never a retry.
-    private expectReply(delay = FIRST_BYTE_MS) {
+    private expectReply(delay = FIRST_BYTE_MS, expectChange = false) {
         // A new request or actual message ends the backoff for a slow operation.
         if (this.quiet && delay < this.replyDelay) this.answered();
         if (this.quiet || this.hub || this.readyState !== 1 || page.hidden || this.url.includes("?answers")) return;
         this.replyDelay = delay;
         const check = () => {
-            if (this.waiting && !this.waiting()) return this.answered();
+            if (!expectChange && this.waiting && !this.waiting()) return this.answered();
             const left = this.last + delay - Date.now();
             if (this.waiting && left > 0 && left <= delay) {
                 this.quiet = setTimeout(check, left);
@@ -547,8 +547,11 @@ export class Socket extends Target {
         this.uploads++;
         return answer.finally(() => { this.uploads--; });
     }
-    checkAfterIdle() {
+    checkAfterIdle(expectChange = false) {
         if (Date.now() - this.last > IDLE_MS) this.check(true);
+        // The list has already seen a change to this chat. Even a recently
+        // active socket can stall. Give its own copy time to arrive first.
+        else if (expectChange && !this.checking) this.expectReply(FIRST_BYTE_MS, true);
     }
     check(afterIdle = false) {
         // A large picture can occupy its own connection for a long time. A handshake
@@ -632,6 +635,7 @@ export class Socket extends Target {
             // A pong can beat a slow session.open. The socket can still go
             // silent before the reply. Space checks out until the call ends.
             if (this.waiting?.()) this.expectReply(Math.min(IDLE_MS, this.replyDelay * 2));
+            else this.answered();
             return;
         }
         if (kind === "open") {

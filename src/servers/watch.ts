@@ -209,7 +209,7 @@ export class MachineWatch {
             /** How it's reached changed, or its sessions were listed anew. */
             changed: () => void;
             /** One of its sessions changed, or went. */
-            session?: (change: SessionChange) => void;
+            session?: (change: SessionChange, seq?: number) => void;
             notice: (n: MachineNotice) => void;
             /** What this machine lends the server's sessions (src/tools/lent.ts), said once the connection is up. */
             lends?: () => string[];
@@ -505,14 +505,14 @@ export class MachineWatch {
      * anew, which is only so often (manager.ts). `own`: one of this machine's own changes (made here while the server
      * was away, or its outcome), always told by itself: the list alone wouldn't say a row was hidden or is gone for good.
      */
-    private say(change: SessionChange, own = false) {
+    private say(change: SessionChange, own = false, seq?: number) {
         // Removed from this Cavvy (and only kept open a moment to sign out there): its sessions aren't listed any more.
         if (this.forgotten) return;
         if (own) return this.o.session?.(change);
         const now = Date.now();
         if (now - this.burst.from >= 1000) this.burst = { from: now, told: 0 };
         if (++this.burst.told > CHANGES_PER_SECOND) return this.o.changed();
-        this.o.session?.(change);
+        this.o.session?.(change, seq);
     }
 
     /**
@@ -849,7 +849,7 @@ export class MachineWatch {
                 if (!s) return;
                 this.sessions.delete(s.id);
                 this.sessions.set(s.id, s);
-                if (!this.deleting(s.id)) this.say({ session: this.shown(s) });
+                if (!this.deleting(s.id)) this.say({ session: this.shown(s) }, false, ev.seq);
                 // Bounded, whatever the server sends.
                 this.bound(true);
                 this.keepSoon();

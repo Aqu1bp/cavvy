@@ -266,14 +266,14 @@ test("continuing a draft after idle recovers a silent chat before Send and keeps
     expect([...windowSocket()!.asked.values()]).not.toContain("session.send");
 }, 20_000);
 
-test("while reading after idle, only a change to the chat on screen checks its stream", async () => {
+for (const idle of [false, true]) test(`while reading ${idle ? "after idle" : "just after opening"}, only a change to the chat on screen checks its stream`, async () => {
     const other = (await machine.handle("session.create", { cwd: machine.cwd })).state.id;
     const w = await start(), listSocket = watch()!;
     await show(machine.session);
     await until(() => w.answers.includes("limits.get"));
     const n = session().turns.length, before = w.pings, events = listSocket.events;
     w.silent = true;
-    phone.idle();
+    if (idle) phone.idle();
     await machine.handle("session.send", { id: other, text: "Other chat" });
     await until(() => listSocket.events > events && list().rows.some((r: any) => r.id === other));
     expect(w.pings).toBe(before);
@@ -284,6 +284,29 @@ test("while reading after idle, only a change to the chat on screen checks its s
     expect(watch()).toBe(listSocket);
     expect(session().conn).toBe("open");
 }, 20_000);
+
+test("a row delivered to both streams in either order needs no ping", async () => {
+    const w = await start(), l = watch()!;
+    await show(machine.session);
+    await until(() => w.answers.includes("limits.get"));
+    const row = (await machine.handle("sessions.list", {})).find((s: any) => s.id === machine.session);
+    const windowId = [...phone.sockets].find(([, s]) => s === w)![0];
+    const listId = [...phone.sockets].find(([, s]) => s === l)![0];
+    const deliver = (socket: number, seq: number) => phone.tell("socket", socket, "message", JSON.stringify({
+        event: { type: "sessions.upsert", session: { ...row, title: "Update " + seq }, seq },
+    }));
+    // When the window wins, the list's copy must not start a check. When
+    // the list wins, the window's copy cancels the pending one.
+    for (const [first, second, seq] of [[windowId, listId, 101], [listId, windowId, 102]] as const) {
+        const before = [w.pings, l.pings];
+        deliver(first, seq);
+        await Bun.sleep(50);
+        deliver(second, seq);
+        await until(() => list().rows.some((s: any) => s.title === "Update " + seq));
+        await Bun.sleep(1300);
+        expect([w.pings, l.pings]).toEqual(before);
+    }
+}, 12_000);
 
 test("the first session to catch up is the one on screen, and a server ignoring the upgrade still works", async () => {
     const current = (await machine.handle("session.create", { cwd: machine.cwd })).state.id;

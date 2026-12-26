@@ -313,12 +313,12 @@ function watch(m: Machine) {
             // window take its rows before announcing that the list is complete.
             queueMicrotask(() => { for (const fn of listeners) fn(); });
         },
-        session: (change) => {
+        session: (change, seq) => {
             say(numbered({ type: "servers.session", name, ...change }));
             // A reply on the list can reveal a stalled chat while the person is just reading.
             if ("session" in change && !document.hidden) {
                 const link = linkOf(name);
-                if (link?.resume?.()?.id === change.session.id) link.checkAfterIdle();
+                if (link?.resume?.()?.id === change.session.id) link.checkAfterIdle(seq);
             }
         },
         notice: (n) => say({ type: "servers.notify", name, ...n }),
