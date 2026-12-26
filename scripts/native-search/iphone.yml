@@ -1,0 +1,18 @@
+# Added to a temporary copy of mobile/app by iphone.sh. core.js is already built there, with the test's probe in it.
+include: [project.yml]
+targets:
+  Cavvy:
+    preBuildScripts:REPLACE: []
+  SearchTest:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [SearchTest]
+    dependencies: [{ target: Cavvy }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cavvy.searchtest
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  SearchTest:
+    build: { targets: { Cavvy: all, SearchTest: [test] } }
+    test: { config: Release, targets: [SearchTest] }

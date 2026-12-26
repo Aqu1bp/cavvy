@@ -1,0 +1,108 @@
+// iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
+import { join, resolve } from "node:path";
+
+type Fixture = { port: number; token: string; id: string };
+type Row = { word: string; ms: number; right: boolean; count: number };
+
+// Runs before core.js: one paired Mac, reached at the test server instead of over iroh.
+function pair(fixture: Fixture) {
+    const g = globalThis as any, { native, boot } = g, ask = native.ask;
+    g.boot = { ...boot, storage: { "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: fixture.id, platform: "darwin" }]) } };
+    const to = JSON.stringify({ port: fixture.port, token: fixture.token });
+    const answers: Record<string, [boolean, string]> = { connect: [true, to], lane: [true, to], received: [true, '{"list":0,"window":0}'], machines: [false, '{"message":"no"}'] };
+    native.ask = (id: number, op: string, json: string) => {
+        const a = answers[op];
+        if (a) void Promise.resolve().then(() => g.phone.answer(id, ...a));
+        else ask(id, op, json);
+    };
+}
+
+// Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
+function probe() {
+    const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
+    const rows: Row[] = [], waiting = new Map<number, () => void>();
+    let ready = false, last = 0, now: { text: string; at: number; busy?: boolean; done?: boolean } | undefined;
+    phone.call = (id: number, name: string, json: string) => {
+        if (name === "find") now = { text: JSON.parse(json).text.trim(), at: Date.now() };
+        return call(id, name, json);
+    };
+    phone.answer = (id: number, ok: boolean, json: string) => {
+        const done = waiting.get(id);
+        if (!done) return answer(id, ok, json);
+        waiting.delete(id);
+        done();
+    };
+    // An invalid URL takes a turn on the main thread without opening anything. This does not measure the final paint.
+    const turn = (done: () => void) => { waiting.set(--last, done); native.ask(last, "open", '{"url":"http://["}'); };
+    native.emit = (view: string, json: string) => {
+        emit(view, json);
+        if (!ready) {
+            const v = JSON.parse(json);
+            ready = v?.rows?.length === 300 && v.archived === 300;
+        }
+        if (!ready || !now || !json.startsWith('{"query":')) return;
+        const v = JSON.parse(json), search = now, word = v.query.toLowerCase();
+        if (v.query !== search.text) return;
+        if (now.done) {
+            if (word === "saffron" && !v.busy && v.hits.length === 40) {
+                rows.push({ word: "expanded", ms: 0, right: true, count: 40 });
+                native.store("bench", JSON.stringify(rows));
+            }
+            return;
+        }
+        search.busy ||= v.busy;
+        const titles = word === "auth" && v.sessions.length;
+        // An earlier word's results can still be up until this one's search has started.
+        if (!titles && !(word === "saffron" && v.hits.length && search.busy && !v.busy)) return;
+        search.done = true;
+        const right = titles ? v.sessions[0].title === "Auth" : v.hits.every((h: any) => /^Found saffron on page \d+\.$/.test(h.text) && h.text.slice(...h.match) === "saffron");
+        const count = titles ? v.sessions.length : v.hits.length;
+        turn(() => turn(() => {
+            rows.push({ word, ms: Date.now() - search.at, right, count });
+            native.store("bench", JSON.stringify(rows));
+        }));
+    };
+}
+
+export async function core(checkout: string, out: string, fixture: Fixture) {
+    const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
+    const { path } = await buildCore({ outdir: out });
+    await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})();`);
+    return path;
+}
+
+/** The newest iPhone runtime this Xcode's SDK covers. */
+function device(sdk: string, runtimes: any[]) {
+    const n = (v: string) => { const [a = 0, b = 0] = v.split(".").map(Number); return a * 100 + b; };
+    const r = runtimes.filter((r) => r.isAvailable && r.platform === "iOS" && n(r.version) <= n(sdk)).sort((a, b) => n(b.version) - n(a.version))[0];
+    const phones = r?.supportedDeviceTypes.filter((d: any) => d.productFamily === "iPhone") ?? [];
+    const type = phones.find((d: any) => d.name === "iPhone 17 Pro") ?? phones.at(-1);
+    if (!type) throw new Error(`No iPhone Simulator for iOS ${sdk}`);
+    return `${type.identifier} ${r.identifier}`;
+}
+
+async function report(dir: string) {
+    let wrong = false;
+    for (const side of ["before", "after"]) {
+        const rounds: Row[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}.json`)).json()));
+        if (side === "after" && rounds.some((r) => !r.some((x) => x.word === "expanded"))) throw new Error("The phone did not show all 40 hits");
+        for (const word of ["auth", "saffron"]) {
+            // Each launch's first search is apart: it's the one that loads.
+            const by = rounds.map((r) => r.filter((x) => x.word === word)), rows = by.flatMap((r) => r.slice(1));
+            if (by.some((r) => r.length < 4)) throw new Error(`${side}: too few "${word}" searches were timed`);
+            const ms = rows.map((r) => r.ms).sort((a, b) => a - b), right = by.flat().every((r) => r.right);
+            console.log("iPhone", side, word, { medianMs: ms[Math.floor(ms.length / 2)], minMs: ms[0], maxMs: ms.at(-1), firstMs: by.map((r) => r[0]!.ms), runs: ms.length, results: rows[0]!.count, right });
+            if (side === "after" && !right) wrong = true;
+        }
+    }
+    if (wrong) throw new Error("The candidate's search results are wrong");
+}
+
+if (import.meta.main) {
+    const [mode, a, b] = process.argv.slice(2) as [string, string, string];
+    if (mode === "core") await core(a, b, await Bun.file(process.env.CAVVY_SEARCH_FIXTURE!).json());
+    else if (mode === "device") console.log(device(a, (await Bun.stdin.json()).runtimes));
+    else if (mode === "report") await report(a);
+    else throw new Error("core, device or report");
+}

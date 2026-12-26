@@ -1,0 +1,69 @@
+name: Native search
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/native-search.yml
+      - scripts/native-search/**
+      - gui/src/components/CommandPalette.tsx
+      - gui/src/lib/palette-order.ts
+      - gui/src/lib/plain-snippet.ts
+      - gui/src/lib/search.ts
+      - gui/src/state/search.ts
+      - gui/src/state/app.ts
+      - mobile/core/src/views/find.ts
+      - mobile/app/App/Sheets.swift
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-search-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  search:
+    if: '!github.event.pull_request.draft'
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [Mac, iPhone]
+    name: ${{ matrix.client }} search
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      CAVVY_NO_KEYCHAIN: "1"
+      CAVVY_NO_KEEP_AWAKE: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Prepare the base and the proposed merge on the same runner
+        run: |
+          mkdir "$RUNNER_TEMP/base"
+          git archive HEAD^1 | tar -x -C "$RUNNER_TEMP/base"
+          for repo in "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"; do
+            (cd "$repo" && bun install --frozen-lockfile)
+            (cd "$repo/gui" && bun install --frozen-lockfile)
+          done
+      - name: Open a result in each packaged Mac app
+        if: matrix.client == 'Mac'
+        run: |
+          for repo in "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"; do
+            echo "Testing $(basename "$repo")"
+            (cd "$repo/desktop-electron" && bun install --frozen-lockfile)
+            (cd "$repo" && bun desktop-electron/pack.ts)
+            bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop"
+          done
+      - name: Exercise both builds in an iPhone Simulator
+        if: matrix.client == 'iPhone'
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodebuild -version
+          bun --no-env-file scripts/native-search/simulator.ts "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"
