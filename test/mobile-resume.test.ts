@@ -132,6 +132,26 @@ test("a chat going silent immediately after opening is recovered even with a hea
     expect(session().error).toBeUndefined();
 }, 15_000);
 
+test("the session title arriving before the stream stalls doesn't leave the chat loading", async () => {
+    const w = await start(), listSocket = watch();
+    const receive = w.ws.onmessage!.bind(w.ws);
+    w.ws.onmessage = (ev) => {
+        const { event } = JSON.parse(String(ev.data));
+        receive(ev);
+        // The real server sends this before the reply to session.open.
+        if (event?.type === "sessions.upsert" && event.session.id === machine.session) w.silent = true;
+    };
+    phone.tell("open", "s", "session", JSON.stringify({ id: machine.session }));
+    void phone.run("activate", { id: machine.session });
+    await until(() => w.silent);
+    expect(w.answers).not.toContain("session.open");
+    await until(() => session()?.turns?.length && !session().busy, 10_000);
+    expect(w.pings).toBe(1);
+    expect(windowSocket()?.opens).toEqual([machine.session]);
+    expect(watch()).toBe(listSocket);
+    expect(session().error).toBeUndefined();
+}, 15_000);
+
 test("an error returned by a connected server stays visible without repeatedly opening the chat", async () => {
     const w = await start();
     const socket = [...phone.sockets.entries()].find(([, s]) => s === w)![0];

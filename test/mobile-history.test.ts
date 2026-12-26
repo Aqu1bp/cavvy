@@ -152,6 +152,34 @@ test("the first screen survives a drop and the rest comes on the next socket", a
     expect(phone.lists.at(-1)?.partial).toBeUndefined();
 }, 15_000);
 
+test("a live change followed by silence can't leave Archived waiting for the rest of the list", async () => {
+    phone = startPhone(machine);
+    const timer = phone.timer;
+    // Hold only the request for remaining rows. The connection check must run.
+    phone.timer = (fire, ms) => { if (ms < 100 || ms > 750) timer(fire, ms); };
+    await until(() => list()?.machines[0]?.up && list().rows.length);
+    phone.timer = timer;
+    const watch = [...phone.sockets.values()].find((s) => s.watch)!;
+    const receive = watch.ws.onmessage!.bind(watch.ws);
+    watch.ws.onmessage = (ev) => {
+        receive(ev);
+        if (JSON.parse(String(ev.data)).event?.type === "sessions.upsert") watch.silent = true;
+    };
+    const send = watch.ws.send.bind(watch.ws);
+    watch.ws.send = ((raw: string) => {
+        if (JSON.parse(raw).method !== "sessions.lists") return send(raw);
+        // Only the intervening update gets through.
+        void machine.handle("session.rename", { id: machine.session, title: "New gate" });
+    }) as WebSocket["send"];
+    phone.tell("open", "past", "archived", "{}");
+    await until(() => watch.silent);
+    expect(phone.views.get("past").loading).toBe("Loading…");
+    await until(() => phone.views.get("past").rows.length === 8, 10_000);
+    expect(phone.views.get("past").loading).toBeUndefined();
+    expect(watch.pings).toBe(1);
+    expect(list().rows.find((r: any) => r.id === machine.session).title).toBe("New gate");
+}, 15_000);
+
 test("a notification can open a chat outside the first screen without a spurious error", async () => {
     phone = startPhone(machine);
     holdRemainder();
