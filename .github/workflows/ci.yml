@@ -1,5 +1,11 @@
 name: CI
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      previous_server:
+        type: boolean
+        description: Also cover an earlier server by running this check against it
+        default: false
 permissions:
   contents: read
 jobs:
@@ -68,6 +74,18 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIM" -b >/dev/null
           xcrun simctl install "$SIM" mobile/app/build/Build/Products/Debug-iphonesimulator/Cavvy.app
+      - name: Fetch the previous server for the compatibility check
+        if: inputs.previous_server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b33e49d4bb328fe6434516bed2e2f82fcfcd68cd
+          path: earlier
+          persist-credentials: false
+      - name: Use the earlier server in the throwaway demo
+        if: inputs.previous_server
+        run: |
+          python3 scripts/phone-older.py
+          echo "DEMO_PREVIOUS_SERVER=yes" >> "$GITHUB_ENV"
       - name: Exercise the demo through the iOS screen
         run: CAVVY_SIMULATOR_SMOKE=1 bun --no-env-file scripts/phone-return.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

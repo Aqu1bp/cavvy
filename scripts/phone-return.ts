@@ -306,15 +306,20 @@ try {
     if(stuck.blocked!==1) throw new Error("drop");
     if(boarding) await tap(boarding.frame,"long chat");
     else await open("cavvy://session/"+longer);
-    await see("flightisontime","showearlier");
+    const oldServer=process.env.DEMO_PREVIOUS_SERVER==="yes";
+    const currentPage=oldServer ? await see("flightisontime") : await see("flightisontime","showearlier");
     const moved = await line("count");
     console.log("After switching chats",moved);
     if(moved.accepted!==stuck.accepted+1) throw new Error("drop");
-    say("Request earlier messages from the iPhone");
-    const earlier=(await controls()).find(n=>n.label==="Show earlier" && n.role==="AXButton");
-    if(!earlier) throw new Error("input");
-    await tap(earlier.frame,"show earlier");
-    await delay(4000);
+    // An older server includes the preceding turn in the first page, even
+    // when it's larger than the page. Scroll to it directly in that case.
+    if (!oldServer || currentPage.includes("showearlier")) {
+        say("Request earlier messages from the iPhone");
+        const earlier=(await controls()).find(n=>n.label==="Show earlier" && n.role==="AXButton");
+        if(!earlier) throw new Error("input");
+        await tap(earlier.frame,"show earlier");
+        await delay(4000);
+    }
     for(let i=0; i<4 && !screen().includes("boardingpass");i++){
         await simDriver.call({op:"swipe"});
         await delay(1400);
@@ -366,14 +371,35 @@ try {
     while (performance.now()<end && !(await call("sessions.list",{})).some((s:any)=>s.id===later && s.status==="idle")) await delay(300);
     await call("session.rename",{id:later,title:"New gate"});
     // The simulator starts directly in that conversation, as from a notification.
+    const coldBefore = await line("count");
     await open("cavvy://session/"+later);
+    console.log("Offline attempts after launch",(await line("count")).rejected-coldBefore.rejected);
     await see("tryagain");
-    if (!(await line("count")).rejected) throw new Error("drop");
+    if ((await line("count")).rejected<=coldBefore.rejected) throw new Error("drop");
     say("Restore connectivity without tapping Try again");
     await line("resume");
     const afterLink = await see("newgateisready","overview");
     if (afterLink.includes("tryagain") || afterLink.split("newgateisready").length!==2) throw new Error("duplicate");
     say("The new row opened the right conversation on its own");
+    say("Open another unseen chat and use Try again");
+    hide();
+    await delay(3200);
+    device("terminate",bundle);
+    const stopped = await line("halt");
+    const retry = (await call("session.create", {cwd})).state.id;
+    await call("session.send",{id:retry,text:"The flight landed"});
+    const retryEnd=performance.now()+35000;
+    while (performance.now()<retryEnd && !(await call("sessions.list",{})).some((s:any)=>s.id===retry && s.status==="idle")) await delay(300);
+    await call("session.rename",{id:retry,title:"Arrival"});
+    await open("cavvy://session/"+retry);
+    await see("tryagain");
+    const button = (await controls()).find(n=>n.label.toLowerCase()==="try again" && n.role==="AXButton");
+    if(!button || (await line("count")).rejected<=stopped.rejected) throw new Error("input");
+    await line("resume");
+    await tap(button.frame,"Try again");
+    const retried = await see("theflightlanded","overview");
+    if (retried.includes("tryagain") || retried.split("theflightlanded").length!==2) throw new Error("duplicate");
+    say("Try again opened the right conversation");
     say("Open a saved chat from a cold start while offline");
     hide();
     await delay(3200);
