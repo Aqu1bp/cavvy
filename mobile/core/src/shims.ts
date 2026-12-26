@@ -468,6 +468,7 @@ type SocketEvent = "open" | "message" | "pong" | "close";
 // A connection can outlive one of the streams on it. Check the actual sockets once on return
 // and with the first request after an idle spell. Never wait for the check to send the request.
 const SILENT_MS = 4_000;
+const ONE_SILENT_MS = 2_000;
 const HANDSHAKE_MS = 12_000;
 const IDLE_MS = 15_000;
 
@@ -511,18 +512,21 @@ export class Socket extends Target {
         if (this.readyState !== 1) throw new Error("not open");
         if (this.hub) this.hub.message(text);
         else {
-            if (Date.now() - this.last > IDLE_MS) this.check();
+            if (Date.now() - this.last > IDLE_MS) this.check(true);
             native.wsSend(this.id, text);
         }
     }
-    check() {
+    check(afterIdle = false) {
         // A large picture can occupy its own connection for a long time. A handshake
         // interrupted by sleep gets time to finish, and can't take a ping yet.
         if (page.hidden || this.readyState >= 2 || this.checking || this.url.includes("?answers")) return;
         const port = Number(new URL(this.url).port), list = this.url.includes("?first=");
+        const start = Date.now();
+        const peer = this.readyState === 1 && [...sockets.values()].find((s) => s.readyState === 1 &&
+            s.url.includes("?first=") !== list && !s.url.includes("?answers") && Number(new URL(s.url).port) === port);
         const received = () => ask<{ list: number; window: number }>("received", { port }).catch(() => ({ list: 0, window: 0 }));
         let before = received();
-        const wait = () => {
+        const wait = (ms: number, early = false) => {
             const timer = this.checking = setTimeout(async () => {
                 // A complete message (and the pong behind it) can take many seconds.
                 const after = received(), a = await before, b = await after;
@@ -533,16 +537,22 @@ export class Socket extends Target {
                 // socket has answered, traffic on it can't hide a stalled socket here.
                 if (mine > 0 || (other > 0 && [...sockets.values()].some((s) => s !== this && s.checking && Number(new URL(s.url).port) === port))) {
                     before = after;
-                    return wait();
+                    return wait(SILENT_MS);
                 }
+                // Only shorten the wait if the other socket on this link answered
+                // in less than a quarter of it. Give a slow link the whole time.
+                if (early && !(peer && peer.readyState === 1 && peer.last > start && peer.last - start < ONE_SILENT_MS / 4))
+                    return wait(SILENT_MS - ms);
                 // Don't wait for the broken connection to acknowledge the close. Its late events
                 // belong to this socket only, and the next connection gets a new number.
                 this.close(1006);
                 this.heard("close", "1006");
-            }, this.readyState === 0 ? HANDSHAKE_MS : SILENT_MS);
+            }, ms);
         };
-        wait();
+        if (peer) wait(ONE_SILENT_MS, true);
+        else wait(this.readyState === 0 ? HANDSHAKE_MS : SILENT_MS);
         if (this.readyState === 1) native.wsPing(this.id);
+        if (afterIdle && peer) peer.check();
     }
     rest() {
         if (this.checking) clearTimeout(this.checking);

@@ -34,6 +34,7 @@ function start() {
     return {
         bytes, sent, pings, closed, phone: ctx.phone,
         idle: () => runInContext("now += 60000", ctx),
+        advance: (ms: number) => runInContext(`now += ${ms}`, ctx),
         socket(path = "", open = true) {
             const ws = new ctx.WebSocket("ws://127.0.0.1:1234/ws" + path);
             if (open) ctx.phone.socket(id, "open", "");
@@ -62,6 +63,38 @@ test("after idle, one check goes alongside the requests and stops on any answer"
     expect(p.closed).toEqual([id]);
     p.phone.socket(id, "open", "");
     expect(ws.readyState).toBe(ws.CLOSED);
+});
+
+test("a fast answer on the other stream shortens a stalled send, a slow one gets the full wait", async () => {
+    for (const roundTrip of [300, 900]) {
+        const p = start(), chat = p.socket(), list = p.socket("?first=ask");
+        p.idle();
+        chat.ws.send("one");
+        chat.ws.send("two");
+        expect(p.pings).toEqual([chat.id, list.id]);
+        expect(p.sent).toEqual(["one", "two"]);
+        p.advance(roundTrip);
+        p.phone.socket(list.id, "pong", "");
+        await p.fire();
+        if (roundTrip === 900) {
+            expect(p.closed).toEqual([]);
+            await p.fire();
+        }
+        expect(p.closed).toEqual([chat.id]);
+    }
+});
+
+test("even with a quick answer on the list, a large chat in flight finishes on its original socket", async () => {
+    const p = start(), chat = p.socket(), list = p.socket("?first=ask");
+    p.phone.online();
+    p.advance(300);
+    p.phone.socket(list.id, "pong", "");
+    p.bytes.window += 500;
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    p.phone.socket(chat.id, "message", "complete");
+    await p.fire();
+    expect(p.closed).toEqual([]);
 });
 
 test("a slow transfer keeps its socket and can't mask a stalled one on the same port", async () => {

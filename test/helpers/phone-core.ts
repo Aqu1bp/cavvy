@@ -95,11 +95,13 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     const kept = o.kept ?? new Map<string, string>();
     const views = new Map<string, any>();
     const lists: SessionLists[] = [];
+    /** In wire order. The list goes with its upgrade, session.open with the window's first call. */
+    const requests: string[] = [];
     const calls = new Map<number, { yes: (v: any) => void; no: (e: Error) => void }>();
     let n = 0, over = false;
     const tell = (method: string, ...args: unknown[]) => over || runInContext(`phone.${method}(${args.map((a) => JSON.stringify(a)).join(",")})`, ctx);
     const phone = {
-        sockets, views, storage, kept, lists, connects: 0, received: () => ({ list: 0, window: 0 }), away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
+        sockets, views, storage, kept, lists, requests, connects: 0, received: () => ({ list: 0, window: 0 }), away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
         lanes: () => [...sockets.values()].filter((x) => x.lane),
         run: (name: string, p: object) => new Promise<any>((yes, no) => (calls.set(++n, { yes, no }), tell("call", n, name, JSON.stringify(p)))),
         drop() { for (const x of sockets.values()) x.ws.close(); },
@@ -112,6 +114,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
         clearTimer: () => {},
         wsOpen(id: number, url: string, protocols: string) {
             const offered = JSON.parse(protocols) as string[];
+            if (url.includes("?first=")) requests.push("sessions.lists");
             const ws = new WebSocket(url, o.legacy ? offered.filter((p) => !p.startsWith("resume.")) : offered);
             const at = { ws, watch: url.includes("?first="), lane: url.includes("answers"), silent: false, pings: 0, pongs: 0, events: 0, answers: [] as string[], asked: new Map<number, string>(), opens: [] as string[] };
             sockets.set(id, at);
@@ -120,10 +123,13 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
             ws.onmessage = (x) => {
                 if (phone.deaf || at.silent) return;
                 const v = JSON.parse(String(x.data));
-                if (at.watch && v.id === 1 && v.result) lists.push(v.result);
+                if (at.watch && v.id === 1 && v.result) {
+                    if (o.legacy) delete v.result.version;
+                    lists.push(v.result);
+                }
                 if (v.event) at.events++;
                 else at.answers.push(at.asked.get(v.id)!);
-                tell("socket", id, "message", String(x.data));
+                tell("socket", id, "message", at.watch && o.legacy ? JSON.stringify(v) : String(x.data));
             };
             ws.addEventListener("pong", () => {
                 if (phone.deaf || at.silent) return;
@@ -140,7 +146,10 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
         wsSend(id: number, t: string) {
             const v = JSON.parse(t);
             sockets.get(id)?.asked.set(v.id, v.method);
-            if (v.method === "session.open") sockets.get(id)?.opens.push(v.params.id);
+            if (v.method === "session.open") {
+                requests.push(v.method);
+                sockets.get(id)?.opens.push(v.params.id);
+            }
             sockets.get(id)?.ws.send(t);
         },
         wsClose: (id: number, code: number) => sockets.get(id)?.ws.close(code === 1006 ? undefined : code),

@@ -4,6 +4,7 @@
 // what it finds on a Mac: "servers", their sessions, and where each one's Cavvy is.
 
 import { createSignal } from "solid-js";
+import { linkOf } from "../../../gui/src/lib/machine-links";
 import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ServerEvent, SessionSearchResult, UsageDays, UsageSummary } from "@shared/protocol";
 import { searchServers, suggestionsOnServers, trashOnServers, withServers } from "../../../src/server/far-search";
 import { machineSummary, withMachines } from "../../../src/server/usage-machines";
@@ -270,6 +271,25 @@ export function askAgain(m: Machine): Promise<void> {
     return now;
 }
 
+// Older servers send the entire list on every connection. While a conversation is
+// on screen, or warming up beside a saved list on launch, let its window send
+// session.open before that download can get ahead of it. Don't wait indefinitely
+// for a stuck window. A list with a version always resumes in parallel.
+function beforeFullList(name: string, rows: number) {
+    if (rows <= 80 || document.hidden) return;
+    const link = linkOf(name);
+    if (!link || link.state === "open" || (link.state !== "connecting" && !link.resume?.())) return;
+    return new Promise<void>((resolve) => {
+        const stop = link.onState((state) => { if (state === "open" || state === "unavailable") done(); });
+        const timer = setTimeout(done, 700);
+        function done() {
+            clearTimeout(timer);
+            stop();
+            resolve();
+        }
+    });
+}
+
 function watch(m: Machine) {
     if (watches.has(m.key) || m.old) return;
     const name = m.key;
@@ -295,7 +315,7 @@ function watch(m: Machine) {
         // Someone holding a phone is waiting: sooner than a Mac tries its servers.
         retryMs: [1000, 2000, 5000, 10_000],
         retryDropped: quickRetry(),
-        resumeLists: { front: () => !document.hidden },
+        resumeLists: { front: () => !document.hidden, beforeFull: (rows) => beforeFullList(name, rows) },
     });
     watches.set(name, w);
     w.start();
