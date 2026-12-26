@@ -304,7 +304,9 @@ function watch(m: Machine) {
             say(numbered({ type: "servers.overview", machine: o }));
             if (o.state === "connected" && was !== "connected" && !m.via) later.delete(m.id), void askAgain(machineOfKey(name) ?? m);
             was = o.state;
-            for (const fn of listeners) fn();
+            // The hub socket delivers that overview in a microtask. Let the
+            // window take its rows before announcing that the list is complete.
+            queueMicrotask(() => { for (const fn of listeners) fn(); });
         },
         session: (change) => {
             say(numbered({ type: "servers.session", name, ...change }));

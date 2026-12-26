@@ -40,7 +40,7 @@ interface Pending {
 }
 
 export class Rpc {
-    private ws?: WebSocket & { checkAfterIdle?: () => void };
+    private ws?: WebSocket & { checkAfterIdle?: () => void; uploading?: <T>(answer: Promise<T>) => Promise<T> };
     private frameListeners = new Set<(frame: BrowserImageFrame) => void>();
     private simulatorFrameListeners = new Set<(frame: SimulatorImageFrame) => void>();
     private next = 1;
@@ -301,12 +301,13 @@ export class Rpc {
         const first = this.first;
         this.first = undefined;
         const id = first && method === "session.open" && first === resumeProtocol(params) ? 0 : this.next++;
-        return new Promise<ResultOf<M>>((resolve, reject) => {
+        const frame = JSON.stringify({ id, method, params });
+        const answer = new Promise<ResultOf<M>>((resolve, reject) => {
             this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
             this.ages.add(id, method, performance.now());
             this.updateNotice();
             try {
-                ws.send(JSON.stringify({ id, method, params }));
+                ws.send(frame);
             } catch (e) {
                 this.pending.delete(id);
                 this.ages.remove(id);
@@ -314,6 +315,9 @@ export class Rpc {
                 reject(e);
             }
         });
+        // The phone's loopback socket can accept a whole paste or attachment
+        // while the link is still sending it. Its actual answer ends that wait.
+        return isPhone && frame.length >= 8192 && ws.uploading ? ws.uploading(answer) : answer;
     }
 
     /** Back online (the browser says so): tried at once rather than at the backoff's next turn. */

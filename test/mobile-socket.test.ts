@@ -14,7 +14,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 function start() {
     const timers = new Map<number, number>();
     const sent: string[] = [], pings: number[] = [], closed: number[] = [];
-    const bytes = { list: 0, window: 0 };
+    const bytes = { list: 0, window: 0, sent: 0, heard: 0 };
     let id = 0;
     const native = {
         log() {}, store() {}, random: (n: number) => "ab".repeat(n),
@@ -142,6 +142,53 @@ test("even with a quick answer on the list, a large chat in flight finishes on i
     p.phone.socket(chat.id, "message", "complete");
     await p.fire();
     expect(p.closed).toEqual([]);
+});
+
+test("while sending a large paste, both pongs can be behind the upload", async () => {
+    const p = start(), chat = p.socket(), list = p.socket("?first=ask");
+    const ack = Promise.withResolvers<void>();
+    chat.ws.send("x".repeat(85_000));
+    const sent = chat.ws.uploading(ack.promise);
+    p.phone.shown(false);
+    p.phone.shown(true);
+    p.advance(2000);
+    p.bytes.sent += 24_000;
+    p.bytes.heard += 90;
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    // The last packets have left the phone. Only acknowledgements are coming back.
+    p.advance(4000);
+    p.bytes.heard += 440;
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    p.phone.socket(list.id, "pong", "");
+    p.phone.socket(chat.id, "message", "accepted");
+    ack.resolve();
+    await sent;
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    expect(p.sent).toHaveLength(1);
+    // Later traffic on a different stream can't keep a stalled chat alive.
+    p.phone.online();
+    p.advance(300);
+    p.phone.socket(list.id, "pong", "");
+    p.bytes.sent += 24_000;
+    p.bytes.heard += 440;
+    await p.fire();
+    expect(p.closed).toEqual([chat.id]);
+});
+
+test("a large send alone, retransmissions and a keepalive do not postpone recovery", async () => {
+    for (const [sent, heard] of [[0, 0], [65_000, 0], [60, 34]] as const) {
+        const p = start(), chat = p.socket();
+        chat.ws.send("x".repeat(85_000));
+        chat.ws.uploading(new Promise(() => {}));
+        await p.fire();
+        Object.assign(p.bytes, { sent, heard });
+        await p.fire();
+        expect(p.closed).toEqual([chat.id]);
+        expect(p.sent).toHaveLength(1);
+    }
 });
 
 test("a slow transfer keeps its socket and can't mask a stalled one on the same port", async () => {

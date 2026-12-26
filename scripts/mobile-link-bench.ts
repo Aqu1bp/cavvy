@@ -1,6 +1,7 @@
 // The bundled phone core against an isolated Cavvy and mock model, over a shared, shaped link.
 //   bun --no-env-file scripts/mobile-link-bench.ts [--rtt 300] [--kbps 400] [--runs 3]
 //   bun --no-env-file scripts/mobile-link-bench.ts --large --kbps 64 --runs 1
+//   bun --no-env-file scripts/mobile-link-bench.ts --upload --kbps 64 --runs 1
 //   bun --no-env-file scripts/mobile-link-bench.ts --history --kbps 128
 //   bun --no-env-file scripts/mobile-link-bench.ts --conversation --kbps 128
 //   bun --no-env-file scripts/mobile-link-bench.ts --idle --kbps 128 --runs 1
@@ -15,7 +16,7 @@ import { startMachine, startPhone, until } from "../test/helpers/phone-core";
 const { values } = parseArgs({ options: {
     rtt: { type: "string", default: "300" }, kbps: { type: "string", default: "400" },
     runs: { type: "string", default: "3" }, core: { type: "string" }, large: { type: "boolean" }, history: { type: "boolean" },
-    conversation: { type: "boolean" }, idle: { type: "boolean" }, draft: { type: "boolean" },
+    conversation: { type: "boolean" }, idle: { type: "boolean" }, draft: { type: "boolean" }, upload: { type: "boolean" },
 } });
 const rtt = Number(values.rtt), kbps = Number(values.kbps), runs = Number(values.runs);
 if (!(Number.isFinite(rtt) && rtt >= 0 && Number.isFinite(kbps) && kbps > 0 && Number.isInteger(runs) && runs > 0)) throw new Error("Check --rtt, --kbps and --runs.");
@@ -23,7 +24,7 @@ if (!(Number.isFinite(rtt) && rtt >= 0 && Number.isFinite(kbps) && kbps > 0 && N
 // FIFO in each direction, shared between the list and the window. Deliver a large reply in
 // pieces so the phone can see bytes arriving long before it sees the complete message.
 async function shape(port: number) {
-    let total = 0, listBytes = 0, opened = 0;
+    let total = 0, listBytes = 0, opened = 0, sent = 0, deliveries = 0;
     const lists = new WeakSet<Socket>();
     const silent = new WeakSet<Socket>();
     const sockets = new Set<Socket>();
@@ -35,6 +36,7 @@ async function shape(port: number) {
                 const { to, part } = queue.shift()!;
                 if (to.destroyed) continue;
                 if (down) total += part.length;
+                else { sent += part.length; deliveries++; }
                 if (down && lists.has(to)) listBytes += part.length;
                 to.write(part);
             }
@@ -69,11 +71,12 @@ async function shape(port: number) {
         if (chat.length !== 1 || sockets.size !== 2) throw new Error("Expected an open list and chat");
         silent.add(chat[0]!);
     };
-    const traffic = () => ({ list: listBytes, window: total - listBytes });
+    // Delivery at the far end stands in for a transport acknowledgement.
+    const traffic = () => ({ list: listBytes, window: total - listBytes, sent, heard: total + deliveries });
     return { port: at.port, received: () => total, traffic, opened: () => opened, drop, stallChat, close: () => { drop(); server.close(); } };
 }
 
-if ([values.history, values.conversation, values.large, values.idle].filter(Boolean).length > 1) throw new Error("Choose one of --history, --conversation, --large and --idle.");
+if ([values.history, values.conversation, values.large, values.idle, values.upload].filter(Boolean).length > 1) throw new Error("Choose one of --history, --conversation, --large, --upload and --idle.");
 if (values.draft && !values.idle) throw new Error("Use --draft with --idle.");
 const count = values.conversation ? runs : Math.max(24, runs);
 if (values.history && count > 24) throw new Error("--history takes at most 24 runs.");
@@ -144,16 +147,18 @@ try {
             await settle();
             row.listAndTapBytes = link.received();
             row.sockets = link.opened();
-            if (values.idle) {
-                const text = "Hello from the plane", draft = "Hello";
+            if (values.idle || values.upload) {
+                const text = values.upload ? "Review " + randomBytes(64_000).toString("base64") : "Hello from the plane", draft = "Hello";
                 if (values.draft) {
                     await phone.run("typed", { id, text: draft, ask: "" });
                     await settle();
                 }
                 // No FIN or close event. The list still works, but the first send
                 // on the idle chat gets no answer until the phone replaces its socket.
-                await Bun.sleep(17_000);
-                link.stallChat();
+                if (values.idle) {
+                    await Bun.sleep(17_000);
+                    link.stallChat();
+                }
                 if (values.draft) {
                     for (let i = draft.length + 1; i <= text.length; i++) {
                         await phone.run("typed", { id, text: text.slice(0, i), ask: "" });
@@ -165,10 +170,17 @@ try {
                 }
                 start = performance.now();
                 const send = phone.run("submit", { id, text, ask: "" });
+                if (values.upload) {
+                    await Bun.sleep(600);
+                    phone.tell("shown", false);
+                    await Bun.sleep(300);
+                    phone.tell("shown", true);
+                }
                 await lastReply(turn);
-                row.idleReplyMs = elapsed();
+                row[values.upload ? "uploadReplyMs" : "idleReplyMs"] = elapsed();
                 await send;
                 await settle();
+                if (values.upload && link.opened() !== row.sockets) throw new Error("Reconnected during upload");
                 const result = await machine.handle("session.open", { id });
                 const matches = result.turns.filter((t: { prompt?: { text: string } }) => t.prompt?.text === text);
                 if (matches.length !== 1 || matches[0].status !== "done") throw new Error("Expected exactly one completed turn");

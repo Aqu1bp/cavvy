@@ -9,8 +9,8 @@ import UserNotifications
     fileprivate(set) var v = J()
     @ObservationIgnored nonisolated let id: String
     private static var n = 0
-    init(_ name: String, _ params: [String: Any] = [:]) {
-        Live.n += 1; id = "v\(Live.n)"
+    init(_ name: String, _ params: [String: Any] = [:], id fixed: String? = nil) {
+        Live.n += 1; id = fixed ?? "v\(Live.n)"
         Store.shared.lives[id] = .init(live: self)
         Store.engine.tell("open", [id, name, jsonText(params)])
     }
@@ -72,31 +72,41 @@ struct Asked: Identifiable, Equatable {
     // MARK: The core and the connection
 
     nonisolated static let inbox = Inbox()
-    nonisolated static let engine = Engine(folder: URL.applicationSupportDirectory.appending(path: "core"), emitted: { inbox.put($0, $1) }, log: { print("core:", $0) })
+    nonisolated private static let listID = "sessions"
+    nonisolated static let engine = Engine(folder: URL.applicationSupportDirectory.appending(path: "core"), emitted: { inbox.put($0, $1, $2) }, log: { print("core:", $0) })
     nonisolated static let link = Link(key: { try phoneKey() })
 
     /// What the core said, taken to the main thread together: a screen redraws once for all of it.
     final class Inbox: @unchecked Sendable {
         private let lock = NSLock()
         private var views: [String: J] = [:], stream: [(String, J)] = [], due = false
-        func put(_ id: String, _ v: J) {
+        // Keep just the list's original JSON, with the view it belongs to. Leaving
+        // the app shouldn't sort and encode hundreds of rows on the main thread.
+        private var list: String?
+        func put(_ id: String, _ v: J, _ json: String) {
             lock.lock(); defer { lock.unlock() }
+            if id == Store.listID { list = json }
             if id.hasPrefix("term:") { stream.append((String(id.dropFirst(5)), v)) } else { views[id] = v }
             if due { return }
             due = true
             DispatchQueue.main.async { [self] in
-                lock.lock(); let v = views, s = stream; views = [:]; stream = []; due = false; lock.unlock()
-                MainActor.assumeIsolated { Store.shared.heard(v); for (tab, out) in s { Terminals.feed(tab, out) } }
+                lock.lock(); let v = views, s = stream, text = list; views = [:]; stream = []; list = nil; due = false; lock.unlock()
+                MainActor.assumeIsolated { Store.shared.heard(v, text); for (tab, out) in s { Terminals.feed(tab, out) } }
             }
         }
     }
-    private func heard(_ all: [String: J]) {
+    private func heard(_ all: [String: J], _ list: String?) {
+        if let list { listText = list }
         for (id, v) in all { guard let l = lives[id]?.live else { lives[id] = nil; continue }; if !held(l, v) { l.v = v } }
         if all[at.id] != nil { follow() }
         if all[asks.id] != nil { asked() }
         if all[outside.id] != nil || all[sessions.id] != nil { Background.heard() }
         if all[outside.id] != nil { Island.sync() }
-        if all[sessions.id] != nil { Alerts.badge(needs.count); if standsUntil == nil, kept != machines.map({ $0["key"].str }) { keepList() }; if let m = machine, sessions.v.exists, !machines.contains(where: { $0["key"].str == m }) { machine = nil } }
+        if all[sessions.id] != nil {
+            Alerts.badge(needs.count)
+            if kept != machines.map({ $0["key"].str }) || (keptPartial && !partial) { keepList() }
+            if let m = machine, sessions.v.exists, !machines.contains(where: { $0["key"].str == m }) { machine = nil }
+        }
     }
 
     // MARK: The list as it was last seen, until the machines answer
@@ -108,18 +118,31 @@ struct Asked: Identifiable, Equatable {
     var standing: Bool { standsUntil != nil }
     private func stand() {
         guard let t = try? String(contentsOf: Self.last, encoding: .utf8) else { return }
-        sessions.v = J.parse(t); kept = machines.map { $0["key"].str }; standsUntil = .now + 3
+        sessions.v = J.parse(t); kept = machines.map { $0["key"].str }; keptPartial = partial; standsUntil = .now + 3
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in standsUntil = nil; if let e = early { early = nil; sessions.v = e; keepList(); Background.heard() } }
     }
     private func held(_ l: Live, _ v: J) -> Bool {
         guard l === sessions, standsUntil != nil else { return false }
-        if v.early.bool { early = v; return true }
+        if v.early.bool, kept == v.machines.list.map({ $0["key"].str }) { early = v; return true }
         early = nil; standsUntil = nil
         return false
     }
     /// The machines in the list as it was last kept: one paired or removed is kept at once, or a start after the app was closed for good still asks for a code.
     @ObservationIgnored private var kept: [String]?
-    private func keepList() { if standsUntil == nil, sessions.v.exists { kept = machines.map { $0["key"].str }; try? Data(jsonText(sessions.v.v ?? [:]).utf8).write(to: Self.last, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } }
+    @ObservationIgnored private var keptPartial = false
+    @ObservationIgnored private var listText: String?
+    private var partial: Bool { !sessions.v.loaded.bool || sessions.v.early.bool || machines.contains(where: \.partial.bool) }
+    private func keepList() {
+        guard standsUntil == nil, sessions.v.exists, let listText else { return }
+        let keys = machines.map { $0["key"].str }, incomplete = partial
+        // Keep a complete list across a short switch during a refresh. Pairing
+        // or removing a machine still replaces the previous list immediately.
+        if incomplete && !keptPartial && kept == keys { return }
+        do {
+            try Data(listText.utf8).write(to: Self.last, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            kept = keys; keptPartial = incomplete
+        } catch { /* Keep the previous list and try again the next time. */ }
+    }
 
     @ObservationIgnored private(set) var sessions: Live!
     @ObservationIgnored private(set) var toasts: Live!
@@ -255,7 +278,7 @@ struct Asked: Identifiable, Equatable {
         e.on("open") { let u = URL(string: s($0, "url")); await MainActor.run { if let u { Store.shared.open(u) } }; return true }
         let js = Bundle.main.url(forResource: "core", withExtension: "js", subdirectory: "Script").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         e.start(script: js, name: UIDevice.current.name, background: UIApplication.shared.applicationState == .background)
-        sessions = Live("sessions"); toasts = Live("toasts"); at = Live("at"); asks = Live("sheets"); outside = Live("outside")
+        sessions = Live("sessions", id: Self.listID); toasts = Live("toasts"); at = Live("at"); asks = Live("sheets"); outside = Live("outside")
         stand()
         // Wi-Fi to cellular, or a network at all again: tried at once, not when the next try is due.
         network.pathUpdateHandler = { [weak self] path in
