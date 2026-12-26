@@ -375,9 +375,9 @@ function forUs(e: ServerEvent): boolean {
 }
 /** The session on screen (start), undefined while the window is hidden. */
 let shownNow: () => string | undefined = () => undefined;
-// Opening a phone chat changes the selection, link and handle in quick succession.
+// Opening a chat changes the selection, link and handle in quick succession.
 // A new socket needs the full state, then only changes to it.
-const lastShown = isPhone ? new WeakMap<Rpc, { id?: string; reading: string[] }>() : undefined;
+const lastShown = new WeakMap<Rpc, { id?: string; reading: string[] }>();
 /**
  * Each machine's Cavvy is told which of its sessions is on screen, and the others that none of theirs is: so each
  * wakes this window less for what isn't (a session left on another machine streams at the hidden pace there).
@@ -394,11 +394,11 @@ function tellShown() {
     const tell = (link: Rpc) => {
         const reading = settingsTab() ? [] : shown.filter((x) => mine(x, link) && app.opening?.id !== x && handles.get(x)?.ready() === true);
         const next = { id: on(link), reading };
-        const had = lastShown?.get(link);
+        const had = lastShown.get(link);
         if (had && had.id === next.id && had.reading.length === reading.length && had.reading.every((x, i) => reading[i] === x)) return;
-        lastShown?.set(link, next);
+        lastShown.set(link, next);
         void link.call("session.shown", next).catch(() => {
-            if (lastShown?.get(link) === next) lastShown.delete(link);
+            if (lastShown.get(link) === next) lastShown.delete(link);
         });
     };
     if (app.conn === "open") tell(rpc);
@@ -461,7 +461,7 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
         };
         // Dropped and back: its sessions here have what they missed (session.open's since), as the window's own do.
         link.onState((s) => {
-            if (s !== "open") lastShown?.delete(link);
+            if (s !== "open") lastShown.delete(link);
             const mine = [...handles.values()].filter((h) => away.get(h.id) === link);
             // Ask for the chat on screen first, before a panel reacting to the connection
             // coming back can get in front of it. It may be last among eight kept open.
@@ -912,7 +912,12 @@ function adopt(snap: SessionSnapshot): SessionHandle {
         const kept = shown && forksMaking.has(id) && !state.busy && !state.queued?.length ? existing.view.turns.find((t) => t.id === shown) : undefined;
         if (shown && !kept) sending.delete(id);
         batch(() => {
-            if (fresh) setHandleVersion((v) => v + 1);
+            if (fresh) {
+                // session.shown also warms snapshots on the replacement runtime.
+                const link = away.get(id) ?? rpc;
+                if (lastShown.get(link)?.id === id) lastShown.delete(link);
+                setHandleVersion((v) => v + 1);
+            }
             existing.set(reconcile({ state, turns: kept ? [...snap.turns, { ...unwrap(kept) }] : snap.turns, agents: snap.agents ?? [], earlier: snap.earlier ?? 0, agentsMore: snap.agentsMore }, { key: "id", merge: false }));
             existing.setReady(true);
         });
@@ -2318,6 +2323,7 @@ export function start() {
     }));
     rpc.onState((s) => {
         if (s === "open") connectionVersion++;
+        else lastShown.delete(rpc);
         batch(() => {
             if (s !== "open") for (const h of handles.values()) if (!away.has(h.id)) h.setReady(false);
             setApp("conn", s);
