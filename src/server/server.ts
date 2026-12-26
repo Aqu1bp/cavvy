@@ -452,9 +452,9 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
     };
     if (o.phones) {
         const [{ PhoneLink }, { machineName }] = await Promise.all([import("../link/link"), import("../link/name")]);
-        const name = process.env.CAVVY_SIMULATOR_SMOKE === "1" ? async () => "Demo" : machineName();
+        const name = process.env.CAVVY_SIMULATOR_SMOKE === "1" ? async () => process.env.CAVVY_SIMULATOR_EMPTY === "yes" ? "Cabin" : "Demo" : machineName();
         phones = new PhoneLink({
-            port: () => process.env.CAVVY_SIMULATOR_SMOKE === "1" ? Number(process.env.CAVVY_SIMULATOR_PROXY) : port,
+            port: () => process.env.CAVVY_SIMULATOR_SMOKE === "1" ? Number(process.env.CAVVY_SIMULATOR_PROXY) || port : port,
             ...(host === "0.0.0.0" || host === "::" ? {} : { address: host }),
             name,
             introduce: (p) => engine.introducePhone(p),

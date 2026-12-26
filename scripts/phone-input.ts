@@ -27,7 +27,7 @@ export function driver(sim:string){
     async function check(){
         if(p.exitCode==null || p.exitCode===0) return;
         const diagnostics=(await log.text())+"\n"+await errors;
-        console.log("Input driver exit",p.exitCode, ["Unable to find","failed to launch","connection was lost","offline","no test","does not exist","unavailable","could not connect","connection refused","keyboard","is not hittable","synthesize","not running","Failed to install","Test runner","App Transport Security","timeout","NSURLErrorDomain","could not be opened","does not contain","detached","unexpected","did not match","cancelled","not authorized"].filter(w=>diagnostics.toLowerCase().includes(w.toLowerCase())).join(" "));
+        console.log("Input driver exit",p.exitCode, ["Unable to find","failed to launch","connection was lost","offline","no test","does not exist","unavailable","could not connect","connection refused","keyboard","is not hittable","synthesize","not running","Failed to install","Test runner","App Transport Security","timeout","NSURLErrorDomain","could not be opened","does not contain","detached","unexpected","did not match","cancelled","not authorized","timed out","HTTP","active application","interaction","SIGTERM","foreground","interrupt","waited","server","expired","network","crash","Lost connection","XCTRunner","has focus","XCUIApplication","Failed to get","lost the connection","session task","Failed to tap"].filter(w=>diagnostics.toLowerCase().includes(w.toLowerCase())).join(" "));
     }
     return {
         async ready(){

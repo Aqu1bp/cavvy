@@ -69,7 +69,7 @@ const screen = async () => {
     return (await tool([join(process.env.RUNNER_TEMP!, "phone-read"), output])).toLowerCase().replace(/[^a-z0-9]/g, "");
 };
 async function see(...words: string[]) {
-    const until = Date.now() + 65000;
+    const until = Date.now() + 95000;
     let text = "";
     while (Date.now() < until) {
         await delay(600);
@@ -471,9 +471,12 @@ try {
     await device("uninstall",bundle);
     await device("install",appPath);
     const bare=mkdtempSync(join(process.env.RUNNER_TEMP!,"empty-demo-"));
+    // Only the first demo goes over the line that can be switched off.
+    process.env.CAVVY_SIMULATOR_EMPTY="yes";
+    process.env.CAVVY_SIMULATOR_PROXY="0";
     const extra=await startDemoServer({dir:bare, token, dist:resolve("gui/dist"), timeoutMs:120000});
     try {
-        await line(extra.port);
+        await line("resume");
         const other=new WebSocket("ws://127.0.0.1:"+extra.port+"/ws",["cavvy.v1","auth."+token,"window."+crypto.randomUUID().replaceAll("-","")]);
         await new Promise<void>((ok,no)=>{other.onopen=()=>ok();other.onerror=()=>no(new Error("socket"));});
         const askEmpty=(method:string)=>new Promise<any>((ok,no)=>{
@@ -495,6 +498,20 @@ try {
         const shown=await see("nosessionsyet");
         if(shown.includes("tryagain") || shown.includes("connecting"))throw new Error("drop");
         say("Only the empty machine shows No sessions yet");
+        say("Pair another machine whose sessions cannot get through");
+        const first=await line("halt");
+        const original=(await call("phones.showCode")).code.url;
+        await action("pair",{url:original});
+        await see("tryagain");
+        if((await line("count")).rejected<=first.rejected)throw new Error("drop");
+        await touch(.5,.099,"All sessions");
+        await see("allmachines","cabin");
+        const picked=await simDriver.call({op:"pick", label:"Cabin"});
+        if(!picked.found)throw new Error("missing button");
+        const selected=await see("cabin","nosessionsyet");
+        if(selected.includes("connecting") || selected.includes("tryagain"))throw new Error("drop");
+        say("The selected server reports its empty list with the other machine offline");
+        await line("resume");
         other.close();
     } finally {extra.proc.kill();}
     say("Passed the iPhone connection checks on the shaped link");

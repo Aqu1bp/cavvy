@@ -36,6 +36,15 @@ final class PhoneInput: XCTestCase {
                 } else {
                     result = ["found": false]
                 }
+            case "pick":
+                let label = task["label"] as! String
+                let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+                if row.waitForExistence(timeout: 5) {
+                    row.tap()
+                    result = ["found":true]
+                } else {
+                    result = ["found":false]
+                }
             case "describe":
                 do {
                     let root = try app.snapshot()

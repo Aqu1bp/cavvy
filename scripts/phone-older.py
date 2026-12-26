@@ -8,7 +8,7 @@ for sub in ['node_modules','gui/node_modules']:
 server=prev/'src/server/server.ts'
 s=server.read_text()
 assert 'resumeWindow' not in s
-for a,b in [('const name = machineName();','const name = async () => "Demo";'),('port: () => port,','port: () => Number(process.env.CAVVY_SIMULATOR_PROXY),')]:
+for a,b in [('const name = machineName();','const name = async () => process.env.CAVVY_SIMULATOR_EMPTY === "yes" ? "Cabin" : "Demo";'),('port: () => port,','port: () => Number(process.env.CAVVY_SIMULATOR_PROXY) || port,')]:
     assert s.count(a)==1
     s=s.replace(a,b)
 server.write_text(s)
