@@ -22,7 +22,43 @@ const tool = (cmd: string[]) => {
     return p.stdout.toString();
 };
 const device = (op: string, ...args: string[]) => tool(["xcrun", "simctl", op, sim, ...args]);
-const open = (url: string) => device("openurl", url);
+let simDriver:SimHelper, display:any;
+const touch = async (x:number,y:number,what:string)=>{
+    console.log("Touch",what,x.toFixed(2),y.toFixed(2));
+    await simDriver.call({op:"touch",phase:"down",x,y});
+    await delay(110);
+    await simDriver.call({op:"touch",phase:"up",x,y});
+};
+const tap = async (f:number[],what:string) => touch(
+    Math.min(.97,(f[0]+f[2]*(what==="input" ? .84 : .5))*display.scale/display.width),
+    (f[1]+f[3]*.5)*display.scale/display.height, what);
+const controls = async () => {
+    const nodes:any[]=[];
+    const walk=(n:any)=>{if(n?.frame)nodes.push(n);(n?.children??[]).forEach(walk)};
+    walk((await simDriver.call({op:"describe"})).tree);
+    return nodes;
+};
+const handleSheet = async (text:string) => {
+    if(text.includes("openincavvy") && text.includes("cancel")) {
+        // iOS asks before the first simctl URL. The button positions are the
+        // same over the app as on the iPhone Air's onboarding screen.
+        const button=(await controls().catch(()=>[])).find(n=>n.label==="Open" && n.role==="AXButton");
+        if(button) await tap(button.frame,"open");
+        else await touch(.677,.544,"open");
+        await delay(1200);
+        return true;
+    }
+    if(text.includes("localnetwork") && text.includes("allow")) {
+        const allow=(await controls()).find(n=>n.role==="AXButton" && n.label==="Allow");
+        if(allow) {await tap(allow.frame,"local"); await delay(1200);return true}
+    }
+    return false;
+};
+const open = async (url: string) => {
+    device("openurl", url);
+    await delay(1200);
+    await handleSheet(screen());
+};
 const action = (name: string, p: object) => open("cavvy://act/" + name + "?p=" + encodeURIComponent(JSON.stringify(p)));
 const launch = () => device("launch", bundle).trim();
 const hide = () => device("launch", "com.apple.Preferences");
@@ -31,11 +67,12 @@ const screen = () => {
     return tool([join(process.env.RUNNER_TEMP!, "phone-read"), output]).toLowerCase().replace(/[^a-z0-9]/g, "");
 };
 async function see(...words: string[]) {
-    const until = Date.now() + 32000;
+    const until = Date.now() + 50000;
     let text = "";
     while (Date.now() < until) {
         await delay(600);
         text = screen();
+        if (await handleSheet(text)) continue;
         if (words.every((w) => text.includes(w))) {
             console.log("Screen contains", ...words);
             copy();
@@ -56,6 +93,8 @@ const line = (x?:string|number) => new Promise<any>((ok,no) => {
 let stop: (() => void) | undefined;
 try {
     process.env.CAVVY_SIMULATOR_PROXY = String(await line());
+    say("Seed 600 sessions including a forty-turn conversation");
+    const longer = await history();
     const { port, proc } = await startDemoServer({ dir: scratch, token, dist: resolve("gui/dist"), timeoutMs: 120000 });
     stop = () => proc.kill();
     await line(port);
@@ -92,21 +131,29 @@ try {
     say("Check the fresh install");
     const pid = launch();
     await see("scanthecode");
+    say("Connect the iPhone touch and keyboard driver");
+    simDriver = SimHelper.start(join(process.env.RUNNER_TEMP!, "cavvy-sim"), tool(["xcode-select","-p"]).trim(), sim, {});
+    display = await Promise.race([simDriver.ready,delay(60000).then(()=>{throw new Error("timeout")})]);
+    console.log("Input connected",display.width,display.height,simDriver.held);
+    if(simDriver.held) await simDriver.call({op:"claim"});
     say("Pair the simulator with the throwaway demo");
     const url = (await call("phones.showCode")).code.url;
     console.log("Has a relay", !!new URL(url).searchParams.get("r"));
-    action("pair", { url });
+    await action("pair", { url });
     for (let i = 0; i < 80; i++) {
         await delay(500);
         if ((await call("phones.state")).phones.length) { console.log("Phone paired"); break; }
     }
-    await see("airport");
+    await see("airport","boardingchecklist");
+    const all=await call("sessions.lists",{limit:300});
+    if(all.sessions.length!==300 || all.archived.length!==300) throw new Error("fixture");
+    console.log("The demo has 300 current and 300 archived chats");
     say("Read the first reply");
     const chat = () => open("cavvy://session/" + id);
-    chat();
+    await chat();
     await see("overview");
     say("Set the unsent draft");
-    action("fill", { id, text: "Keep my draft" });
+    await action("fill", { id, text: "Keep my draft" });
     await see("keepmydraft");
     console.log("Initial connections", await line("count"));
     say("Return from a short app switch");
@@ -121,7 +168,7 @@ try {
     console.log("Before idle send",quiet);
     if (quiet.blocked !== 1) throw new Error("drop");
     const message = "Hello from the plane";
-    action("submit",{ id, text:message, ask:"" });
+    await action("submit",{ id, text:message, ask:"" });
     const waitSent = async (expected = message) => {
         const until = performance.now() + 35000;
         while (performance.now() < until) {
@@ -137,7 +184,7 @@ try {
     const active = await line("count");
     console.log("After idle send",active);
     if (active.accepted <= quiet.accepted) throw new Error("drop");
-    action("fill",{id,text:"Keep my draft"});
+    await action("fill",{id,text:"Keep my draft"});
     await see("keepmydraft");
     say("Leave the chat open and read a reply from another window after the chat stops receiving");
     await delay(19000);
@@ -180,7 +227,7 @@ try {
     await send("Open after landing");
     launch();
     await see("airport");
-    chat();
+    await chat();
     const offline = await see("airplanemode","overview","keepmydraft");
     if (offline.includes("afterlanding")) throw new Error("drop");
     const blocked = await line("count");
@@ -193,27 +240,11 @@ try {
     await waitSent();
     console.log("Phone send was accepted exactly once");
     say("Use the iPhone keyboard to continue the draft after a stall");
-    const developer = tool(["xcode-select","-p"]).trim();
-    const simDriver = SimHelper.start(join(process.env.RUNNER_TEMP!, "cavvy-sim"), developer, sim, {});
-    try {
-        const display = await Promise.race([simDriver.ready,delay(30000).then(()=>{throw new Error("timeout")})]);
-        console.log("Input connected",display.width,display.height);
-        const tap = async (f: number[], what:string) => {
-            const x = Math.min(.97,(f[0]+f[2]*(what==="input" ? .84 : .5))*display.scale/display.width);
-            const y = (f[1]+f[3]*.5)*display.scale/display.height;
-            console.log("Touch",what,x.toFixed(2),y.toFixed(2));
-            await simDriver.call({op:"touch",phase:"down",x,y});
-            await delay(100);
-            await simDriver.call({op:"touch",phase:"up",x,y});
-        };
-        const controls = async () => {
-            const nodes:any[]=[];
-            const walk=(n:any)=>{if(n?.frame)nodes.push(n);(n?.children??[]).forEach(walk)};
-            walk((await simDriver.call({op:"describe"})).tree);
-            return nodes;
-        };
+    {
         const input = (n:any) => /textfield|textarea|textview/i.test(n.role||"") && (String(n.value||"").includes("Keep my draft")||n.placeholder==="Reply");
-        const field = (await controls()).find(input);
+        const fields = await controls();
+        const field = fields.find(input) ?? fields.find(n=>/textfield|textarea|textview/i.test(n.role||""));
+        console.log("Text areas",fields.filter(n=>/textfield|textarea|textview/i.test(n.role||"")).length);
         if (!field) throw new Error("input");
         await tap(field.frame, "input");
         await delay(1500);
@@ -241,7 +272,20 @@ try {
         const delivered = await see("keepmydraftforlater","overview");
         if(delivered.split("keepmydraftforlater").length!==2) throw new Error("duplicate");
         console.log("Typed draft stayed local until Send and the turn finished exactly once");
-    } finally { simDriver.stop() }
+    }
+    say("Open a long saved chat with a large previous reply");
+    await open("cavvy://home");
+    await see("airport","boardingchecklist");
+    const boarding=(await controls()).find(n=>String(n.label).includes("Boarding checklist") && n.frame?.[2]>10);
+    if(boarding) await tap(boarding.frame,"long chat");
+    else await open("cavvy://session/"+longer);
+    await see("flightisontime","showearlier");
+    say("Request earlier messages from the iPhone");
+    const earlier=(await controls()).find(n=>n.label==="Show earlier" && n.role==="AXButton");
+    if(!earlier) throw new Error("input");
+    await tap(earlier.frame,"show earlier");
+    await see("boardingpass");
+    console.log("The earlier answer is on screen");
     say("Passed the iPhone connection checks on the shaped link");
     ws.close();
 } catch (e) {
@@ -249,4 +293,31 @@ try {
     console.error("Failed at",stage,message);
     try { device("io", "screenshot", output); copy(); } catch {}
     process.exitCode = 1;
-} finally { stop?.(); wire.terminate(); }
+} finally { simDriver?.stop(); stop?.(); wire.terminate(); }
+// All history is synthetic and lives under this run's temporary demo home.
+async function history() {
+    const home = join(scratch,"home"), dir = join(scratch,"acme-platform");
+    mkdirSync(home,{ recursive:true });
+    mkdirSync(dir,{ recursive:true });
+    process.env.CAVVY_HOME = home;
+    const { Session } = await import("../src/agent/session");
+    const archived:string[] = [];
+    for (let i=0;i<598;i++) {
+        const s=Session.create(dir);
+        s.push({role:"user", content:[{type:"text",text:"Review the work in the example project"}]});
+        s.setTitle("Project notes " + (i+1));
+        if(i<300) archived.push(s.meta.id);
+        s.release();
+    }
+    const chat=Session.create(dir);
+    for(let i=0;i<40;i++){
+        const text=i===39?"The flight is on time.": i===38?"Review the boarding pass. ".repeat(760)+"The gate has changed.": "Checked the route.";
+        chat.push({role:"user", content:[{type:"text",text:i===39?"Check the flight":"Review stop "+(i+1)}]});
+        chat.push({role:"assistant",content:[{type:"text",text}],provider:"mock",model:"mock-opus",stopReason:"end_turn"});
+    }
+    chat.setTitle("Boarding checklist");
+    const key=chat.meta.id;
+    chat.release();
+    await Bun.write(join(home,"gui.json"),JSON.stringify({ archived }));
+    return key;
+}

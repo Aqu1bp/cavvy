@@ -5,7 +5,7 @@ permissions:
 jobs:
   simulator:
     name: Test the iPhone app before review
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 50
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
