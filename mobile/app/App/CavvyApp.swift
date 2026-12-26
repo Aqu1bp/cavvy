@@ -83,7 +83,7 @@ struct Root: View {
         .preferredColorScheme(store.theme.forced ?? store.scheme)
         .animation(.smooth(duration: 0.5), value: store.theme)
         .sensoryFeedback(.warning, trigger: store.needs.count) { a, b in b > a }
-        .onChange(of: session) { _, id in if let id { store.current = id; store.act("activate", ["id": id]); Alerts.clear(id) } else { store.current = nil; store.act("leave") } }
+        .onChange(of: session) { _, id in if let id { store.current = id; store.enter(id); Alerts.clear(id) } else { store.current = nil; store.act("leave") } }
     }
 }
 

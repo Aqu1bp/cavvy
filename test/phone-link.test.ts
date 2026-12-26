@@ -215,6 +215,40 @@ test("a sign-in the phone makes is taken with what it's for, and is only that ph
     expect(link.check(mine)).toBeUndefined();
 });
 
+test("only the start of a chat gets ahead of the list, and pictures still give way", async () => {
+    const big = "example".repeat(12_000);
+    const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(r.url.endsWith("/big") ? big : "ok") });
+    cleanup.push(() => srv.stop(true));
+    const { link } = machine({ port: () => srv.port! });
+    // Observe the priorities on the sending end of the actual iroh stream.
+    const host = link as unknown as { stream(c: Connection, phone: string, s: BiStream): Promise<void> };
+    const stream = host.stream.bind(link);
+    const priorities: number[] = [];
+    host.stream = (c, phone, s) => stream(c, phone, {
+        recv: s.recv,
+        send: {
+            setPriority(n) { priorities.push(n); return s.send.setPriority(n); },
+            writeAll: (d) => s.send.writeAll(d),
+            finish: () => s.send.finish(),
+            reset: (code) => s.send.reset(code),
+        },
+    });
+    const p = await phone(link);
+    await link.allow({ id: p.id, name: "Phone" });
+    const c = await p.connect(LINK_ALPN);
+    const read = async (head: object, large = false) => {
+        const s = await c.openBi();
+        const request = JSON.stringify({ open: "cavvy", ...head }) + "\nGET /" + (large ? "big" : "") + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        await s.send.writeAll(enc.encode(request));
+        expect((await all(s)).endsWith(large ? big : "ok")).toBe(true);
+        return priorities.splice(0);
+    };
+    expect(await read({})).toEqual([]);
+    expect(await read({ chat: true })).toEqual([1]);
+    expect(await read({ chat: true }, true)).toEqual([1, 0]);
+    expect(await read({ pictures: true }, true)).toEqual([-1]);
+});
+
 test("a phone's window over a new connection ends the one it left without a word, and nobody else's", async () => {
     let open = 0;
     const after = 300;

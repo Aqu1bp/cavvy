@@ -133,7 +133,7 @@ act({
     async stream(p) {
         const m = machineAt(p.id);
         if (!m) throw new Error("That machine was removed.");
-        const r = await ask<{ port: number; token: string }>("connect", { id: m.id, relay: m.relay });
+        const r = await ask<{ port: number; token: string }>("connect", { id: m.id, relay: m.relay, brings: m.brings });
         return { url: `ws://127.0.0.1:${r.port}/browser-stream`, protocols: ["cavvy.v1", `auth.${r.token}`, `window.${windowKey()}`] };
     },
     async "browser.do"(p) {

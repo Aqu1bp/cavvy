@@ -135,7 +135,7 @@ createRoot(() => {
     const heard = new Set<string>();
     rpc.onEvent((e) => {
         if (e.type === "servers.session" && e.remove !== undefined) drop(e.remove, e.name);
-        if (e.type !== "servers.overview") return;
+        if (e.type !== "servers.overview" || e.machine.partial) return;
         const { name, state, sessions } = e.machine;
         if (state !== "connected") return void heard.delete(name);
         if (heard.has(name)) return;

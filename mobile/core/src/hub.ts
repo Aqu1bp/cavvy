@@ -4,11 +4,13 @@
 // what it finds on a Mac: "servers", their sessions, and where each one's Cavvy is.
 
 import { createSignal } from "solid-js";
+import { linkOf } from "../../../gui/src/lib/machine-links";
 import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ServerEvent, SessionSearchResult, UsageDays, UsageSummary } from "@shared/protocol";
 import { searchServers, suggestionsOnServers, trashOnServers, withServers } from "../../../src/server/far-search";
 import { machineSummary, withMachines } from "../../../src/server/usage-machines";
 import { relayedCall } from "../../../src/servers/relay";
 import { MachineWatch } from "../../../src/servers/watch";
+import { quickRetry } from "../../../src/util/quick-retry";
 import { ask, AskError, own } from "./shims";
 import { ofItsMachine } from "./whose";
 
@@ -51,6 +53,9 @@ const read = <T>(key: string, none: T): T => {
 
 let machines: Machine[] = read(KEY, []);
 const watches = new Map<string, MachineWatch>();
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) for (const w of watches.values()) w.keepNow();
+});
 const listeners = new Set<() => void>();
 /** The connected windows (there's one), and the number each change to a list carries. */
 const windows = new Set<(ev: ServerEvent) => void>();
@@ -66,7 +71,13 @@ export function onMachines(fn: () => void) {
     listeners.add(fn);
     return () => listeners.delete(fn);
 }
-export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.overview().state;
+export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.connectionState;
+export const moreComing = (key: string) => watches.get(key)?.moreComing;
+export const finishList = (key: string) => watches.get(key)?.finishList();
+/** A notification without a row doesn't yet say which machine needs to be reached. */
+export function retryLists() {
+    for (const m of machines) if (!m.old && !m.removed && overviewOf(m.key) === "unreachable") watches.get(m.key)?.poke();
+}
 
 /** The machines (ids) whose connection isn't answered just now, and whether nothing at all answers this phone: iOS's word, and iroh's (Link.swift `pulse`). */
 let quiet: readonly string[] = [], none = false;
@@ -146,6 +157,8 @@ export function removeMachine(key: string, mine = false) {
     w?.stop();
     w?.forget();
     watches.delete(key);
+    signingIn.delete(m.id);
+    asked.delete(key);
     askLater(m, false);
     waitingOn.delete(m.id);
     localStorage.removeItem(`phone.kept.${key}`);
@@ -172,21 +185,30 @@ export function renameMachine(key: string, name: string) {
     keep(machines.map((m) => (m.key === key ? { ...m, name: name.trim().slice(0, 60) || m.name } : m)));
 }
 
-/**
- * A sign-in at one, over the connection to its key: made if it isn't up. A machine is asked for one each time a
- * window (or the watch) connects, so one that restarted gives a new one.
- */
-async function connect(key: string): Promise<ConnectResult> {
+// The list and the window can start together. A sign-in is good for both, but only share
+// the request in flight: the machine may have restarted by the next try.
+const signingIn = new Map<string, Promise<ConnectResult>>();
+function connect(key: string): Promise<ConnectResult> {
     const m = machineOfKey(key);
-    if (!m) return { status: "failed", problem: { message: "That machine was removed." } };
+    if (!m) return Promise.resolve({ status: "failed", problem: { message: "That machine was removed." } });
+    const pending = signingIn.get(m.id);
+    if (pending) return pending;
+    const now = signIn(m).finally(() => { if (signingIn.get(m.id) === now) signingIn.delete(m.id); });
+    signingIn.set(m.id, now);
+    return now;
+}
+
+async function signIn(m: Machine): Promise<ConnectResult> {
+    const key = m.key;
     try {
         const r = await ask<{ port: number; token: string; brings?: boolean; machine?: MachineCardInfo }>("connect", { id: m.id, relay: m.relay, brings: m.brings });
+        if (machineOfKey(key)?.id !== m.id) return { status: "failed", problem: { message: "That machine was removed." } };
         if (r.machine) met(key, r);
         // Nothing was asked of it on the way in: where it is now is, behind what's waited for.
         else if (Date.now() - (asked.get(key) ?? 0) > ASK_CARD_MS) asked.set(key, Date.now()), void ask<{ brings?: boolean; machine?: MachineCardInfo }>("card", { id: m.id, relay: m.relay }).then((c) => met(key, c)).catch((e) => lost(key, e));
         return { status: "connected", url: `ws://127.0.0.1:${r.port}/ws`, token: r.token };
     } catch (e) {
-        lost(key, e);
+        if (machineOfKey(key)?.id === m.id) lost(key, e);
         return { status: "failed", problem: { message: (e as Error).message } };
     }
 }
@@ -254,27 +276,63 @@ export function askAgain(m: Machine): Promise<void> {
     return now;
 }
 
+// Older servers send the entire list on every connection. While a conversation is
+// on screen, or warming up beside a saved list on launch, let its window send
+// session.open before that download can get ahead of it. Don't wait indefinitely
+// for a stuck window. A list with a version always resumes in parallel.
+function beforeFullList(name: string, rows: number) {
+    if (rows <= 80 || document.hidden) return;
+    const link = linkOf(name);
+    if (!link || link.state === "open" || (link.state !== "connecting" && !link.resume?.())) return;
+    return new Promise<void>((resolve) => {
+        const stop = link.onState((state) => { if (state === "open" || state === "unavailable") done(); });
+        // At 650 ms RTT and 64 kbps the upgrade alone took over 700 ms. A
+        // stalled window still mustn't hold the whole list past this point.
+        const timer = setTimeout(done, 1500);
+        function done() {
+            clearTimeout(timer);
+            stop();
+            resolve();
+        }
+    });
+}
+
 function watch(m: Machine) {
     if (watches.has(m.key) || m.old) return;
     const name = m.key;
     let was: MachineOverview["state"] | undefined;
     const w = new MachineWatch(name, {
         reach: () => connect(name),
+        viaLocalPort: true,
         changed: () => {
             const o = w.overview();
             say(numbered({ type: "servers.overview", machine: o }));
             if (o.state === "connected" && was !== "connected" && !m.via) later.delete(m.id), void askAgain(machineOfKey(name) ?? m);
             was = o.state;
-            for (const fn of listeners) fn();
+            // The hub socket delivers that overview in a microtask. Let the
+            // window take its rows before announcing that the list is complete.
+            queueMicrotask(() => { for (const fn of listeners) fn(); });
         },
-        session: (change) => say(numbered({ type: "servers.session", name, ...change })),
+        session: (change, seq) => {
+            say(numbered({ type: "servers.session", name, ...change }));
+            // A reply on the list can reveal a stalled chat while the person is just reading.
+            if ("session" in change && !document.hidden) {
+                const link = linkOf(name);
+                if (link?.resume?.()?.id === change.session.id) link.checkAfterIdle(seq);
+            }
+        },
         notice: (n) => say({ type: "servers.notify", name, ...n }),
         // One added or removed on it: known here at once. What's being asked now may be from before.
         servers: () => { const now = machineOfKey(name); if (now && !now.via) void (asking.get(now.id) ?? Promise.resolve()).then(() => askAgain(now)); },
-        kept: { read: () => read(`phone.kept.${name}`, []), write: (v) => localStorage.setItem(`phone.kept.${name}`, JSON.stringify(v)) },
+        kept: {
+            read: () => read(`phone.kept.${name}`, []),
+            write: (rows, base) => localStorage.setItem(`phone.kept.${name}`, JSON.stringify(base ? { ...base, rows } : rows)),
+        },
         pending: { read: () => read(`phone.pending.${name}`, []), write: (v) => localStorage.setItem(`phone.pending.${name}`, JSON.stringify(v)) },
         // Someone holding a phone is waiting: sooner than a Mac tries its servers.
         retryMs: [1000, 2000, 5000, 10_000],
+        retryDropped: quickRetry(),
+        resumeLists: { front: () => !document.hidden, beforeFull: (rows) => beforeFullList(name, rows) },
     });
     watches.set(name, w);
     w.start();
@@ -315,7 +373,7 @@ export async function heard(ms: number, only?: string) {
     }
 }
 
-const connected = () => new Map([...watches].filter(([, w]) => w.overview().state === "connected"));
+const connected = () => new Map([...watches].filter(([, w]) => w.connectionState === "connected"));
 
 /** Usage across the machines: each asked for its own alone, as a Mac would add its servers' in. */
 async function usage(days: UsageDays, p: Record<string, unknown>): Promise<UsageSummary> {

@@ -153,6 +153,7 @@ import type {
     SessionSnapshot,
     SessionSearchHit,
     SessionSearchResult,
+    SessionLists,
     SessionSummary,
     WorktreeInfo,
     PluginActionParams,
@@ -331,6 +332,8 @@ export interface EngineClient {
     window?: string;
     /** On a server: the computer its connection signed in as. Sync keeps what each one sent apart. */
     signedInAs?: string;
+    /** On a connection signed in by the phone link, which paired phone it belongs to. */
+    phone?: string;
     /** The session on its screen (null: none). Undefined until it says, and then all count. */
     shown?: string | null;
     /** Those on its screen that can be read there (session.shown's `reading`): what they have to see is seen. */
@@ -1009,6 +1012,40 @@ export class Engine {
      * reach it before the list does, and the list doesn't have them.
      */
     private listSeq = 0;
+
+    // Only the most recent phone list, and only row ids and digests. A missed answer,
+    // another phone or a server restart just means sending both lists in full again.
+    private phoneList?: { phone: string; version: string; rows: Map<string, string> };
+    private phoneChanges(phone: string, since: string, full: SessionLists, front: boolean, refresh: unknown): SessionLists {
+        // A list can be longer than requested to include every waiting session.
+        // Never base a later answer on rows the watch might have had to cut off.
+        if (full.sessions.length > 300 || full.archived.length > 300) return full;
+        if (front && !since && full.sessions.length + full.archived.length > 80) {
+            // Only when the phone has no list yet. Bring every request and running
+            // session, plus pinned and recent visible rows, before the rest of history.
+            let recent = 0;
+            const sessions = full.sessions.filter((s) => s.status === "waiting" || s.status === "running" || (!s.settled && !s.snoozedUntil && (s.pinned || recent++ < 24)));
+            if (sessions.length && sessions.length < full.sessions.length + full.archived.length) full = { sessions, archived: [], seq: full.seq, partial: true };
+        }
+        const last = this.phoneList;
+        const base = last?.phone === phone && last.version === since ? last.rows : undefined;
+        const again = base && Array.isArray(refresh) ? new Set(refresh.slice(0, 32)) : undefined;
+        const rows = new Map<string, string>();
+        // Compare the actual answer, including a change of live status or a session
+        // pushed past the list limit. The sequence of events alone can't tell us those.
+        const changed = (row: SessionSummary) => {
+            const digest = Bun.CryptoHasher.hash("sha256", JSON.stringify(row), "base64");
+            rows.set(row.id, digest);
+            return base?.get(row.id) !== digest || again?.has(row.id);
+        };
+        const sessions = full.sessions.filter(changed), archived = full.archived.filter(changed);
+        const version = randomUUID();
+        this.phoneList = { phone, version, rows };
+        if (!base) return { ...full, version };
+        const removed = [...base.keys()].filter((id) => !rows.has(id));
+        if (removed.length >= rows.size) return { ...full, version };
+        return { sessions, archived, seq: full.seq, version, changes: { from: since, removed } };
+    }
 
     /** A change to a window's lists, numbered (listSeq); any other event as it is. */
     private numbered<E extends ServerEvent>(ev: E): E {
@@ -2573,6 +2610,23 @@ export class Engine {
             this.keptSince.set(id, Date.now());
             this.unloadLater(id);
         }
+    }
+
+    /**
+     * The phone reconnecting a window already has this session, up to `seq`. Only reattach if
+     * everything it missed is still in memory. Never open a session, restore a worktree or take
+     * a draft from a handshake. In all other cases its ordinary session.open follows.
+     */
+    resumeWindow(client: EngineClient, id: string, epoch: string, seq: number) {
+        if (this.stopping || this.closing.has(id) || this.forking.has(id)) return;
+        const rt = this.runtimes.get(id);
+        if (!rt || rt.epoch !== epoch || rt.ws.absent || readStore().taskDrafts?.some((d) => d.session === id)) return;
+        // resume flushes pending ops to existing clients before this one subscribes.
+        const r = rt.resume(epoch, seq);
+        if (!r) return;
+        this.watch(client, id);
+        if (!rt.side) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));
+        return r;
     }
 
     /** The window shows the session from now on. If it went away while the session was being set up, it's closed later. */
@@ -5608,7 +5662,8 @@ export class Engine {
             case "sessions.lists": {
                 if (this.alarm.due()) this.sweep();
                 const seq = this.listSeq;
-                return { sessions: this.listSessions(num(p.limit, 200), false), archived: this.listSessions(num(p.limit, 200), true), seq };
+                const full = { sessions: this.listSessions(num(p.limit, 200), false), archived: this.listSessions(num(p.limit, 200), true), seq };
+                return client.phone && typeof p.since === "string" ? this.phoneChanges(client.phone, p.since, full, p.front === true, p.refresh) : full;
             }
             case "sessions.trash": {
                 // `servers`: what was deleted on the servers this machine is connected to instead (the user's own
@@ -5683,7 +5738,7 @@ export class Engine {
                 if (resumed) return resumed;
                 // Its earlier turns waited for only when what's asked for reaches them (a first open builds them after).
                 const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;
-                const budget = typeof p.budget === "number" && p.budget > 0 ? p.budget : undefined;
+                const budget = typeof p.budget === "number" && p.budget > 0 ? (client.phone ? { maximum: p.budget } : p.budget) : undefined;
                 try {
                     return await rt.snapshotSoon(last, budget, p.fold === true);
                 } catch (e) {
@@ -5703,6 +5758,7 @@ export class Engine {
                     return await again.snapshotSoon(last, budget, p.fold === true);
                 }
             }
+            case "session.turnsAhead":
             case "session.turns": {
                 const rt = this.runtimes.get(str(p.id, "id"));
                 // Only a session this window has open: its ops come to it, so what it's sent stays right.
@@ -5713,6 +5769,9 @@ export class Engine {
                 await rt.turnsBuilt();
                 const page = rt.turnsBefore(str(p.before, "before"), { count: typeof p.count === "number" ? p.count : undefined, through, all: p.all === true, fold: p.fold === true, upTo: typeof p.upTo === "number" && p.upTo > 0 ? Math.min(Math.floor(p.upTo), 1000) : undefined, after: typeof p.after === "string" ? p.after : undefined });
                 if (!page) throw new RpcError("Those turns were replaced.", "gone");
+                // A separate method so an older server can't send an unbounded
+                // page before it was requested. The button can still ask in full.
+                if (method === "session.turnsAhead" && Buffer.byteLength(JSON.stringify(page)) > 128 * 1024) return null;
                 return page;
             }
             case "session.find": {

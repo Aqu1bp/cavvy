@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { Socket } from "./helpers/gui-socket";
 import { Rpc } from "../gui/src/lib/rpc";
 import { RequestAges, requestNoticeMs } from "../gui/src/lib/request-age";
+import { quickRetry } from "../src/util/quick-retry";
 
 test("request notices use 15s / 60s thresholds and clear only when the last slow reply arrives", () => {
     const ages = new RequestAges();
@@ -68,6 +69,40 @@ function setup() {
         },
     };
 }
+
+test("one quick retry per connection, even if a flapping line keeps completing handshakes", () => {
+    const { advance } = setup();
+    const chat = quickRetry(), list = quickRetry();
+    expect(chat()).toBe(true);
+    expect(list()).toBe(true);
+    expect(chat()).toBe(false);
+    advance(9999);
+    expect(chat()).toBe(false);
+    advance(1);
+    expect(chat()).toBe(true);
+});
+
+test("switching chats during the handshake can't hand the old chat's updates to the next", async () => {
+    const { client } = setup();
+    let id = "one";
+    client.resume = () => ({ id, since: { epoch: "live", seq: 10 } });
+    let opened: Promise<unknown> | undefined;
+    client.onState((s) => { if (s === "open") opened = client.call("session.open", client.resume!()!); });
+    await client.connect();
+    const old = Socket.instances[0]!;
+    id = "two";
+    old.open();
+    await Promise.resolve();
+    expect(old.readyState).toBe(3);
+    expect(old.sent).toEqual([]);
+    const fresh = Socket.instances[1]!;
+    fresh.open();
+    old.message({ id: 0, result: "old" });
+    expect(fresh.sent).toHaveLength(1);
+    expect(fresh.sent[0]).toMatchObject({ method: "session.open", params: { id: "two" } });
+    fresh.message({ id: fresh.sent[0]!.id, result: "new" });
+    expect(await opened).toBe("new");
+});
 
 test("slow feedback never cancels work and clears on replies, errors, and disconnect", async () => {
     const { client, advance } = setup();

@@ -91,7 +91,7 @@ export interface LinkState {
     code?: PairingCode;
 }
 
-type Head = { open: "hello" } | { open: "cavvy"; pictures?: boolean; token?: string } | { open: "port"; port: number } | { open: "machines" };
+type Head = { open: "hello" } | { open: "cavvy"; pictures?: boolean; chat?: boolean; token?: string } | { open: "port"; port: number } | { open: "machines" };
 
 const same = (a: string, b: string) => {
     const x = Buffer.from(a);
@@ -573,7 +573,11 @@ export class PhoneLink {
                 if (head.pictures !== true) this.windowOn(c, phone);
                 // Pictures give way: an answer or a list isn't to wait in line behind them.
                 if (head.pictures === true) await s.send.setPriority(-1);
-                return splice(s, this.host.port(), rest, [this.host.address ?? "127.0.0.1"], brought ? { ok: true, in: true } : undefined);
+                // A tap can arrive while the rest of a large list is already on its way.
+                // Let a short first reply through. A long one shares the line with the list.
+                const chat = head.chat === true && head.pictures !== true;
+                if (chat) await s.send.setPriority(1);
+                return splice(s, this.host.port(), rest, [this.host.address ?? "127.0.0.1"], brought ? { ok: true, in: true } : undefined, chat ? 16 * 1024 : 0);
             }
             case "port": {
                 const port = Number(head.port);
@@ -592,7 +596,7 @@ async function refuse(s: BiStream, why: string) {
 }
 
 /** A stream and a port on this machine's loopback, each the other's bytes until both are done. */
-async function splice(s: BiStream, port: number, first: Uint8Array, addresses: string[], ok: object = { ok: true }): Promise<void> {
+async function splice(s: BiStream, port: number, first: Uint8Array, addresses: string[], ok: object = { ok: true }, priorityBytes = 0): Promise<void> {
     let over!: () => void;
     const ended = new Promise<void>((r) => (over = r));
     /** Bytes on their way out to the phone, and what's told once the socket takes more. */
@@ -610,6 +614,10 @@ async function splice(s: BiStream, port: number, first: Uint8Array, addresses: s
                     const copy = new Uint8Array(d);
                     queued += copy.length;
                     if (queued > HIGH_WATER) k.pause();
+                    if (priorityBytes > 0) {
+                        priorityBytes -= copy.length;
+                        if (priorityBytes <= 0) out = out.then(() => s.send.setPriority(0));
+                    }
                     out = out.then(() => s.send.writeAll(copy)).then(
                         () => {
                             queued -= copy.length;

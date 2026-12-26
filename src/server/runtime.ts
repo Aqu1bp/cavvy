@@ -1896,21 +1896,25 @@ export class Runtime {
         return { resumed: true, seq: this.batch, ops: this.sentLately.slice(at).flatMap((b) => b.ops) };
     }
 
-    snapshot(last?: number, budget?: number, fold = false, upTo?: number): SessionSnapshot {
+    snapshot(last?: number, budget?: number | { maximum: number }, fold = false, upTo?: number): SessionSnapshot {
         this.flush();
         // Those up to a turn (forkPreview), or all.
         const all = upTo === undefined ? this.view.turns : this.view.turns.slice(0, upTo + 1);
         let from = last !== undefined && last >= 0 && all.length > last ? all.length - last : 0;
         // No more than fit the budget, back from the latest (what's measured is what's sent: no more than that), one at least.
         const sent: Turn[] = [];
+        const limit = typeof budget === "number" ? budget : budget?.maximum;
         let size = 0;
         for (let i = all.length - 1; i >= from; i--) {
             const t = this.sent(all[i]!, fold);
             sent.push(t);
-            if (budget === undefined || i === from) continue;
+            if (limit === undefined || (i === from && (sent.length === 1 || typeof budget === "number"))) continue;
             size += JSON.stringify(t).length;
-            if (size >= budget) {
-                from = i;
+            if (size >= limit) {
+                // On a phone even one earlier turn can take seconds to transfer.
+                // Never split a turn or leave out the latest, however large.
+                if (typeof budget === "object" && size > limit && sent.length > 1) sent.pop();
+                from = all.length - sent.length;
                 break;
             }
         }
@@ -2024,7 +2028,7 @@ export class Runtime {
      * As snapshot, waiting for the turns before the latest segment's (buildEarlier) only if what's asked for reaches
      * them: one asking for the last turns that fit 64 KB is answered at once.
      */
-    async snapshotSoon(last?: number, budget?: number, fold = false): Promise<SessionSnapshot> {
+    async snapshotSoon(last?: number, budget?: number | { maximum: number }, fold = false): Promise<SessionSnapshot> {
         // More asked for than an open from the store read: as many more read.
         if (this.unread && (last === undefined || last > this.view.turns.length)) this.readStored(last === undefined ? Infinity : last - this.view.turns.length);
         if (this.earlierBuilt) {

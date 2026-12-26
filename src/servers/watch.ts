@@ -6,7 +6,7 @@
 // It never starts or sets up anything there: a server that's stopped, or that needs the user's word, is left as it
 // is and said to be so.
 
-import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionSummary } from "../server/protocol";
+import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionLists, SessionSummary } from "../server/protocol";
 import { SUGGEST_LIMITS } from "../agent/suggest-limits";
 import { lendKind, type Lendable } from "../tools/lent";
 import { openBoundedSocket, type BoundedSocket } from "./bounded-socket";
@@ -96,6 +96,7 @@ const SLOW_BYTES_PER_MS = 16;
  * many in play, as many archived: what a window lists of its own machine).
  */
 const HEARD = 300;
+const listVersion = (v: unknown): v is string => typeof v === "string" && /^[\w-]{1,64}$/.test(v);
 /** How soon after its sessions change they're written down (kept). */
 export const KEEP_MS = 2000;
 /** How long the archived list is waited for before the sessions in play are told without it. */
@@ -187,6 +188,11 @@ const INSTALL_RECHECK_MS = 20_000;
 export class MachineWatch {
     private ws?: BoundedSocket;
     private sessions = new Map<string, SessionSummary>();
+    /** The last lists before later events and local edits. Only the map is copied:
+     * rows are replaced, never modified. Recheck rows edited before a restart. */
+    private listBase?: { version: string; rows: Map<string, SessionSummary>; refresh?: string[] };
+    private partial = false;
+    private afterFront?: () => void;
     private state: MachineOverview["state"] = "connecting";
     private stopped = false;
     private tries = 0;
@@ -203,7 +209,7 @@ export class MachineWatch {
             /** How it's reached changed, or its sessions were listed anew. */
             changed: () => void;
             /** One of its sessions changed, or went. */
-            session?: (change: SessionChange) => void;
+            session?: (change: SessionChange, seq?: number) => void;
             notice: (n: MachineNotice) => void;
             /** What this machine lends the server's sessions (src/tools/lent.ts), said once the connection is up. */
             lends?: () => string[];
@@ -223,12 +229,22 @@ export class MachineWatch {
             /** Runs a call of one of those, through this machine's own checks. */
             lend?: (call: LentCall, signal: AbortSignal) => Promise<LentResult>;
             retryMs?: number[];
+            /** Reaching a local forwarder doesn't establish that the remote machine is available. */
+            viaLocalPort?: boolean;
+            /** Try again at once after losing a connection that had its list. */
+            retryDropped?: () => boolean;
+            /** Accept changes to the last list. On a first load, whether to ask for the first screen ahead. */
+            resumeLists?: {
+                front: () => boolean;
+                /** With no version to ask from, let an open chat go first on a slow link. */
+                beforeFull?: (knownRows: number) => Promise<void> | undefined;
+            };
             idleRetryMs?: number;
             /**
              * Its sessions as last heard, kept from one run to the next: listed (none at work) while it can't be
              * reached, though it couldn't be from the start.
              */
-            kept?: { read: () => unknown; write: (sessions: SessionSummary[]) => void };
+            kept?: { read: () => unknown; write: (sessions: SessionSummary[], base?: { version: string; refresh: string[] }) => void };
             /** The changes made here while it couldn't be reached and not sent yet, kept from one run to the next. */
             pending?: { read: () => unknown; write: (changes: PendingChange[]) => void };
         },
@@ -243,10 +259,21 @@ export class MachineWatch {
             }
         }
         if (this.o.kept && !this.sessions.size) {
-            const rows = this.o.kept.read();
+            const saved = this.o.kept.read();
+            const base = this.o.resumeLists && saved && typeof saved === "object" && !Array.isArray(saved)
+                ? saved as { rows?: unknown; version?: unknown; refresh?: unknown } : undefined;
+            const rows = base ? base.rows : saved;
             for (const v of Array.isArray(rows) ? rows.slice(0, 2 * HEARD) : []) {
                 const s = heardSession(v, true);
-                if (s) this.sessions.set(s.id, this.resting(s));
+                // shown() presents these as offline until the machine has answered.
+                if (s) this.sessions.set(s.id, base ? s : this.resting(s));
+            }
+            if (base && Array.isArray(rows) && rows.length === this.sessions.size && listVersion(base.version)
+                && Array.isArray(base.refresh) && base.refresh.length <= 32
+                && base.refresh.every((id) => typeof id === "string" && /^[\w.-]{1,120}$/.test(id))) {
+                const same = new Map(this.sessions);
+                for (const id of base.refresh) same.delete(id);
+                this.listBase = { version: base.version, rows: same, refresh: base.refresh };
             }
         }
         void this.attempt(false);
@@ -263,15 +290,38 @@ export class MachineWatch {
         return { ...rest, status: "idle", live: false, waitingKind: undefined, turnStartedAt: undefined, ...(was ? { away } : {}) };
     }
 
+    private keepList() {
+        if (this.forgotten || !this.o.kept) return;
+        const rows = [...this.sessions.values()], base = this.listBase;
+        if (base && !this.partial) {
+            // Keep one copy, including live status, and the ids that no longer match
+            // the server's version. Even an edit undone meanwhile must be read back.
+            const refresh = new Set(base.refresh);
+            for (const s of rows) if (base.rows.get(s.id) !== s) refresh.add(s.id);
+            for (const id of base.rows.keys()) if (!this.sessions.has(id)) refresh.add(id);
+            // Bound the next upgrade. A busy list can always start again in full.
+            if (refresh.size <= 32) return this.o.kept.write(rows, { version: base.version, refresh: [...refresh] });
+        }
+        this.o.kept.write(rows.map((s) => this.resting(s)));
+    }
+
     /** Its sessions written down a moment after they change: one write for a burst of changes. */
     private keepTimer?: ReturnType<typeof setTimeout>;
     private keepSoon() {
         if (!this.o.kept || this.keepTimer || this.forgotten) return;
         this.keepTimer = setTimeout(() => {
             this.keepTimer = undefined;
-            this.o.kept?.write([...this.sessions.values()].map((s) => this.resting(s)));
+            this.keepList();
         }, KEEP_MS);
         (this.keepTimer as { unref?: () => void }).unref?.();
+    }
+
+    /** The app's leaving the screen. It might not run the pending write. */
+    keepNow() {
+        if (!this.keepTimer) return;
+        clearTimeout(this.keepTimer);
+        this.keepTimer = undefined;
+        this.keepList();
     }
 
     /** Something changed for this server (a window connected to it, it came back): tried now, not when the wait is over. */
@@ -279,6 +329,7 @@ export class MachineWatch {
         // Connected, or a connection is being opened: that one stands.
         if (this.stopped || this.ws) return;
         this.tries = 0;
+        if (this.o.viaLocalPort && this.state === "unreachable") this.set("connecting");
         void this.attempt(false);
     }
 
@@ -314,9 +365,18 @@ export class MachineWatch {
         return this.isConnected();
     }
 
+    /** Reading the connection alone doesn't have to prepare and sort the list. */
+    get connectionState(): MachineOverview["state"] {
+        return this.state;
+    }
+    get moreComing(): boolean { return this.partial; }
+
+    /** The phone asked for a chat or went to the archive. The rest of the list can follow now. */
+    finishList() { this.afterFront?.(); }
+
     /** Its sessions as last heard, archived ones among them, the most recent first. */
     overview(): MachineOverview {
-        return { name: this.name, state: this.state, sessions: [...this.sessions.values()].filter((s) => !this.deleting(s.id)).map((s) => this.shown(s)).sort((a, b) => b.updatedAt - a.updatedAt) };
+        return { name: this.name, state: this.state, ...(this.partial && { partial: true }), sessions: [...this.sessions.values()].filter((s) => !this.deleting(s.id)).map((s) => this.shown(s)).sort((a, b) => b.updatedAt - a.updatedAt) };
     }
 
     /** Changes made here while the server couldn't be reached, oldest first: sent once it's back. */
@@ -338,6 +398,7 @@ export class MachineWatch {
     private forgotten = false;
     forget() {
         this.forgotten = true;
+        this.listBase = undefined;
         this.pending = [];
         clearTimeout(this.pendingTimer);
         clearTimeout(this.keepTimer);
@@ -401,7 +462,7 @@ export class MachineWatch {
                 // before the change is let go, so a restart in between can't bring back what was.
                 if (s && gone) this.sessions.delete(id);
                 else if (s) this.sessions.set(id, changed(s, c));
-                if (!this.forgotten) this.o.kept?.write([...this.sessions.values()].map((x) => this.resting(x)));
+                this.keepList();
             }
             this.pending = this.pending.filter((x) => x !== c);
             this.savePending();
@@ -444,14 +505,14 @@ export class MachineWatch {
      * anew, which is only so often (manager.ts). `own`: one of this machine's own changes (made here while the server
      * was away, or its outcome), always told by itself: the list alone wouldn't say a row was hidden or is gone for good.
      */
-    private say(change: SessionChange, own = false) {
+    private say(change: SessionChange, own = false, seq?: number) {
         // Removed from this Cavvy (and only kept open a moment to sign out there): its sessions aren't listed any more.
         if (this.forgotten) return;
         if (own) return this.o.session?.(change);
         const now = Date.now();
         if (now - this.burst.from >= 1000) this.burst = { from: now, told: 0 };
         if (++this.burst.told > CHANGES_PER_SECOND) return this.o.changed();
-        this.o.session?.(change);
+        this.o.session?.(change, seq);
     }
 
     /**
@@ -702,6 +763,11 @@ export class MachineWatch {
                     this.later(at.status === "failed" ? undefined : (this.o.idleRetryMs ?? IDLE_RETRY_MS));
                     return;
                 }
+                const wait = !this.listBase && this.o.resumeLists?.beforeFull?.(this.sessions.size);
+                if (wait) {
+                    await wait;
+                    if (this.stopped) return;
+                }
                 this.listen(at.url, at.token, renew);
             } finally {
                 this.trying = false;
@@ -729,6 +795,7 @@ export class MachineWatch {
         // One connection at a time: an earlier one that's still there is let go, and isn't listened to any more.
         const before = this.ws;
         this.ws = undefined;
+        this.afterFront = undefined;
         this.settleWs?.(false);
         this.wsReady = new Promise<boolean>((r) => {
             this.settleWs = r;
@@ -782,7 +849,7 @@ export class MachineWatch {
                 if (!s) return;
                 this.sessions.delete(s.id);
                 this.sessions.set(s.id, s);
-                if (!this.deleting(s.id)) this.say({ session: this.shown(s) });
+                if (!this.deleting(s.id)) this.say({ session: this.shown(s) }, false, ev.seq);
                 // Bounded, whatever the server sends.
                 this.bound(true);
                 this.keepSoon();
@@ -805,16 +872,47 @@ export class MachineWatch {
                 if (listed) return;
                 // A Cavvy from before sessions.lists: each list asked for (3, then 2), as before.
                 if (msg.id === 1 && (msg as { error?: { code?: unknown } }).error?.code === "unknown_method") return void ws.send(JSON.stringify({ id: 3, method: "sessions.list", params: { limit: HEARD } }));
-                clearTimeout(timeout);
-                listed = true;
-                this.tries = 0;
-                this.sessions.clear();
-                const both = msg.id === 1 && msg.result && typeof msg.result === "object" ? (msg.result as { sessions?: unknown; archived?: unknown; seq?: unknown }) : undefined;
+                const both = msg.id === 1 && msg.result && typeof msg.result === "object" ? (msg.result as Partial<SessionLists>) : undefined;
+                if (both?.partial && (!front || this.partial || both.changes)) return ws.close();
+                const changes = both?.changes;
+                if (changes) {
+                    const base = this.listBase;
+                    if (!base || changes.from !== base.version || !Array.isArray(changes.removed) || changes.removed.length > 2 * HEARD) {
+                        // No matching list here. Keep showing what we have and ask in full.
+                        this.listBase = undefined;
+                        return ws.close();
+                    }
+                    this.sessions = new Map(base.rows);
+                    for (const id of changes.removed) if (typeof id === "string") this.sessions.delete(id);
+                } else this.sessions.clear();
                 list(both ? both.sessions : msg.result, false);
                 if (both) {
                     list(both.archived, true);
                     archivedListed = true;
                 }
+                this.listBase = this.o.resumeLists && listVersion(both?.version) ? { version: both.version, rows: new Map(this.sessions) } : undefined;
+                this.partial = both?.partial === true;
+                if (this.partial) {
+                    // On a slow link, starting a large download just ahead of a tap
+                    // can hold the chat up for seconds. Let a session.open go first,
+                    // then follow it at once. If nobody taps, wait at most two first
+                    // screen trips (100–750 ms). Keep buffering events meanwhile.
+                    this.afterFront = () => {
+                        if (this.ws !== ws) return;
+                        this.afterFront = undefined;
+                        clearTimeout(told);
+                        ws.send(request(false));
+                    };
+                    const delay = Math.min(750, Math.max(100, 2 * (performance.now() - started)));
+                    told = setTimeout(this.afterFront, delay);
+                    this.set("connected");
+                    return;
+                }
+                this.afterFront = undefined;
+                clearTimeout(timeout);
+                clearTimeout(told);
+                listed = true;
+                this.tries = 0;
                 this.state = "connected";
                 this.settleWs?.(true);
                 this.settleWs = undefined;
@@ -960,7 +1058,16 @@ export class MachineWatch {
                 if (typeof ev.callId === "string") lending.get(ev.callId)?.stop.abort();
             }
         };
-        const ask = JSON.stringify({ id: 1, method: "sessions.lists", params: { limit: HEARD } });
+        const front = !this.sessions.size && !this.listBase && this.o.resumeLists?.front() === true;
+        const started = front ? performance.now() : 0;
+        const request = (first: boolean) => JSON.stringify({
+            id: 1, method: "sessions.lists", params: {
+                limit: HEARD,
+                ...(this.o.resumeLists && { since: this.listBase?.version ?? "", refresh: this.listBase?.refresh }),
+                ...(first && { front: true }),
+            },
+        });
+        const ask = request(front);
         const ws = openBoundedSocket({
             port: Number(new URL(url).port),
             path: "/ws",
@@ -971,6 +1078,7 @@ export class MachineWatch {
             // wait to go out, where otherwise this end says next to nothing.
             ...(this.o.lend ? { maxUnsent: LENT_UNSENT } : {}),
             first: ask,
+            ...(this.o.viaLocalPort && { waiting: () => !listed || this.calls.size > 0 }),
             onOpen: () => ws.send(ask),
             onMessage: (text) => {
                 try {
@@ -986,6 +1094,7 @@ export class MachineWatch {
                 for (const entry of lending.values()) entry.stop.abort();
                 lending.clear();
                 if (this.ws !== ws) return;
+                this.afterFront = undefined;
                 // Nor can what a window asked of a session there be answered.
                 for (const [id, call] of this.calls) {
                     this.calls.delete(id);
@@ -996,11 +1105,16 @@ export class MachineWatch {
                 this.settleWs?.(false);
                 this.settleWs = undefined;
                 if (this.stopped) return;
+                // On a phone, reaching the local port doesn't mean the machine
+                // answered. After the fresh sign-in also fails, stop showing
+                // Loading between attempts. Keep retrying in the background.
+                const failed = this.o.viaLocalPort && !listed && (renewed || this.state === "unreachable");
+                this.set(why === "too-much" || failed ? "unreachable" : "connecting");
                 // More than a list of sessions ever is: not read, and this server isn't listened to for a while.
-                this.set(why === "too-much" ? "unreachable" : "connecting");
-                // Closed before it answered once: the sign-in may be one the server has forgotten. A new one, once.
                 if (why === "too-much") this.later(this.o.idleRetryMs ?? IDLE_RETRY_MS);
+                // Closed before it answered once: the sign-in may be one the server has forgotten. A new one, once.
                 else if (!listed && !renewed) void this.attempt(true);
+                else if (listed && this.o.retryDropped?.()) this.later(0);
                 else this.later();
             },
         });
