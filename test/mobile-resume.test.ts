@@ -184,6 +184,27 @@ test("the session title arriving before the stream stalls doesn't leave the chat
     expect(session().error).toBeUndefined();
 }, 15_000);
 
+test("the chat can stop answering after a successful ping while it is still opening", async () => {
+    const w = await start(), listSocket = watch();
+    const send = w.ws.send.bind(w.ws);
+    // Model an open on which the server still has work to do. Its WebSocket
+    // can answer a ping first, then go silent before that work is done.
+    w.ws.send = ((raw: string) => {
+        if (JSON.parse(raw).method !== "session.open") return send(raw);
+    }) as WebSocket["send"];
+    phone.tell("open", "s", "session", JSON.stringify({ id: machine.session }));
+    void phone.run("activate", { id: machine.session });
+    await until(() => w.pongs === 1);
+    expect(session().loading).toBe(true);
+    w.silent = true;
+    await until(() => session()?.turns?.length && !session().busy, 10_000);
+    expect(w.pings).toBe(2);
+    expect(windowSocket()).not.toBe(w);
+    expect(windowSocket()?.opens).toEqual([machine.session]);
+    expect(watch()).toBe(listSocket);
+    expect(session().error).toBeUndefined();
+}, 15_000);
+
 test("an error returned by a connected server stays visible without repeatedly opening the chat", async () => {
     const w = await start();
     const socket = [...phone.sockets.entries()].find(([, s]) => s === w)![0];
