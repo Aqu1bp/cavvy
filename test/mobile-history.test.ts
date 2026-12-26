@@ -104,6 +104,29 @@ test("a background refresh asks for every row in one go", async () => {
     expect(phone.lists[0]?.partial).toBeUndefined();
 }, 15_000);
 
+test("returning to a chat on an older server asks for it before downloading both full lists", async () => {
+    phone = startPhone(machine, { background: true, legacy: true });
+    await until(() => list()?.rows?.length === 89 && list().archived === 8);
+    expect(phone.lists[0]?.version).toBeUndefined();
+    phone.tell("shown", true);
+    const id = machine.session;
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    const chat = () => phone.views.get("chat");
+    await until(() => chat()?.turns?.length);
+    phone.tell("shown", false);
+    phone.away = true;
+    phone.drop();
+    await until(() => chat().conn !== "open" && !list().machines[0].up);
+    phone.requests.length = 0;
+    phone.away = false;
+    phone.tell("shown", true);
+    await until(() => chat().conn === "open" && list().machines[0].up);
+    expect(phone.requests).toEqual(["session.open", "sessions.lists"]);
+    expect(list().rows).toHaveLength(89);
+    expect(list().archived).toBe(8);
+}, 15_000);
+
 test("leaving immediately saves the complete list, including the last change", async () => {
     phone = startPhone(machine);
     await until(() => list()?.rows?.length === 89);

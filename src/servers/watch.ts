@@ -231,7 +231,11 @@ export class MachineWatch {
             /** Try again at once after losing a connection that had its list. */
             retryDropped?: () => boolean;
             /** Accept changes to the last list. On a first load, whether to ask for the first screen ahead. */
-            resumeLists?: { front: () => boolean };
+            resumeLists?: {
+                front: () => boolean;
+                /** With no version to ask from, let an open chat go first on a slow link. */
+                beforeFull?: (knownRows: number) => Promise<void> | undefined;
+            };
             idleRetryMs?: number;
             /**
              * Its sessions as last heard, kept from one run to the next: listed (none at work) while it can't be
@@ -751,6 +755,11 @@ export class MachineWatch {
                     this.set(at.status === "stopped" ? "stopped" : at.status === "failed" ? "unreachable" : "needs-you");
                     this.later(at.status === "failed" ? undefined : (this.o.idleRetryMs ?? IDLE_RETRY_MS));
                     return;
+                }
+                const wait = !this.listBase && this.o.resumeLists?.beforeFull?.(this.sessions.size);
+                if (wait) {
+                    await wait;
+                    if (this.stopped) return;
                 }
                 this.listen(at.url, at.token, renew);
             } finally {

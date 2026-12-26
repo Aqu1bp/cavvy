@@ -3,6 +3,7 @@
 //   bun --no-env-file scripts/mobile-link-bench.ts --large --kbps 64 --runs 1
 //   bun --no-env-file scripts/mobile-link-bench.ts --history --kbps 128
 //   bun --no-env-file scripts/mobile-link-bench.ts --conversation --kbps 128
+//   bun --no-env-file scripts/mobile-link-bench.ts --idle --kbps 128 --runs 1
 // Use --core <previous core.js> to compare on the same server. Measures the views sent to Swift,
 // including the latest reply rows. Excludes native setup, the iroh dial and drawing on the device.
 import { randomBytes } from "node:crypto";
@@ -13,7 +14,7 @@ import { startMachine, startPhone, until } from "../test/helpers/phone-core";
 const { values } = parseArgs({ options: {
     rtt: { type: "string", default: "300" }, kbps: { type: "string", default: "400" },
     runs: { type: "string", default: "3" }, core: { type: "string" }, large: { type: "boolean" }, history: { type: "boolean" },
-    conversation: { type: "boolean" },
+    conversation: { type: "boolean" }, idle: { type: "boolean" },
 } });
 const rtt = Number(values.rtt), kbps = Number(values.kbps), runs = Number(values.runs);
 if (!(Number.isFinite(rtt) && rtt >= 0 && Number.isFinite(kbps) && kbps > 0 && Number.isInteger(runs) && runs > 0)) throw new Error("Check --rtt, --kbps and --runs.");
@@ -23,6 +24,7 @@ if (!(Number.isFinite(rtt) && rtt >= 0 && Number.isFinite(kbps) && kbps > 0 && N
 async function shape(port: number) {
     let total = 0, listBytes = 0, opened = 0;
     const lists = new WeakSet<Socket>();
+    const silent = new WeakSet<Socket>();
     const sockets = new Set<Socket>();
     const pipe = (down: boolean) => {
         let free = 0;
@@ -54,18 +56,23 @@ async function shape(port: number) {
         sockets.add(local);
         local.once("data", (d) => { if (d.toString("ascii", 0, 14) === "GET /ws?first=") lists.add(local); });
         const end = () => { sockets.delete(local); local.destroy(); remote.destroy(); };
-        local.setNoDelay().on("data", (d) => up(remote, d)).on("close", end).on("error", end);
-        remote.setNoDelay().on("data", (d) => down(local, d)).on("close", end).on("error", end);
+        local.setNoDelay().on("data", (d) => { if (!silent.has(local)) up(remote, d); }).on("close", end).on("error", end);
+        remote.setNoDelay().on("data", (d) => { if (!silent.has(local)) down(local, d); }).on("close", end).on("error", end);
     });
     await new Promise<void>((resolve, reject) => server.on("error", reject).listen(0, "127.0.0.1", resolve));
     const at = server.address();
     if (!at || typeof at === "string") throw new Error("No port");
     const drop = () => { for (const s of sockets) s.destroy(); };
+    const stallChat = () => {
+        const chat = [...sockets].filter((s) => !lists.has(s));
+        if (chat.length !== 1 || sockets.size !== 2) throw new Error("Expected an open list and chat");
+        silent.add(chat[0]!);
+    };
     const traffic = () => ({ list: listBytes, window: total - listBytes });
-    return { port: at.port, received: () => total, traffic, opened: () => opened, drop, close: () => { drop(); server.close(); } };
+    return { port: at.port, received: () => total, traffic, opened: () => opened, drop, stallChat, close: () => { drop(); server.close(); } };
 }
 
-if ([values.history, values.conversation, values.large].filter(Boolean).length > 1) throw new Error("Choose one of --history, --conversation and --large.");
+if ([values.history, values.conversation, values.large, values.idle].filter(Boolean).length > 1) throw new Error("Choose one of --history, --conversation, --large and --idle.");
 const count = values.conversation ? runs : Math.max(24, runs);
 if (values.history && count > 24) throw new Error("--history takes at most 24 runs.");
 // Code from the checkout makes the turns compress like different replies, not one repeated string.
@@ -105,7 +112,7 @@ try {
         const lastReply = async (except?: string) => {
             const turn = await wait(() => {
                 const t = chat()?.turns?.at(-1);
-                return t && t !== except && !chat().busy && t;
+                return t && t !== except && !t.startsWith("sending-") && !chat().busy && t;
             });
             open(turn, "turn", { session: id, turn });
             await wait(() => JSON.stringify(phone.views.get(turn)?.rows)?.includes("quick overview"));
@@ -135,7 +142,22 @@ try {
             await settle();
             row.listAndTapBytes = link.received();
             row.sockets = link.opened();
-            if (values.conversation) {
+            if (values.idle) {
+                // No FIN or close event. The list still works, but the first send
+                // on the idle chat gets no answer until the phone replaces its socket.
+                await Bun.sleep(17_000);
+                link.stallChat();
+                const text = "Hello from the plane";
+                start = performance.now();
+                const send = phone.run("submit", { id, text, ask: "" });
+                await lastReply(turn);
+                row.idleReplyMs = elapsed();
+                await send;
+                await settle();
+                const result = await machine.handle("session.open", { id });
+                const matches = result.turns.filter((t: { prompt?: { text: string } }) => t.prompt?.text === text);
+                if (matches.length !== 1 || matches[0].status !== "done") throw new Error("Expected exactly one completed turn");
+            } else if (values.conversation) {
                 row.firstTurns = chat().turns.length;
                 // The same gesture on both versions. Allow 1.2 seconds to scroll
                 // up to the Show earlier button, then time the button itself.
