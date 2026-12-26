@@ -1,5 +1,5 @@
 // Only run inside the isolated simulator check. Neither transcripts, links nor ids go into the log.
-import { mkdtempSync, copyFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, copyFileSync, mkdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { driver } from "./phone-input";
 import { startDemoServer } from "./demo-server";
@@ -304,19 +304,62 @@ try {
     await see("airport","boardingchecklist");
     const adding = await simDriver.call({op:"button",label:"New session"});
     if (adding.found===false) await open("cavvy://go/new");
-    await see("acmeplatform","mockopus");
+    const picked=await see("acmeplatform","mockopus");
     await action("fill",{text:"Find the departure time"});
     await see("findthedeparture","acmeplatform");
     const newSend = (await controls()).find(n=>n.label==="Send" && n.role==="AXButton");
     if(!newSend) throw new Error("input");
     await tap(newSend.frame,"send in recent folder");
     await see("findthedeparture","overview");
+    say("Count the new sessions");
     const beforeNew = new Set(all.sessions.map((s:any)=>s.id));
-    const fresh = (await call("sessions.list", {})).filter((s:any)=>!beforeNew.has(s.id));
-    if (fresh.length!==1 || fresh[0].projectName!=="acme-platform" || fresh[0].cwd!==all.sessions.find((s:any)=>s.id===id).cwd) throw new Error("duplicate");
+    const fresh = (await call("sessions.list", {limit:310})).filter((s:any)=>!beforeNew.has(s.id));
+    console.log("New sessions",fresh.length);
+    if(fresh.length!==1) throw new Error("duplicate");
+    say("Check the new session is under the picked project");
+    // A project started in its own worktree has a new cwd. Its source must still
+    // be the picked folder, not a different project that happens to share its name.
+    const row = fresh[0];
+    if (picked.includes("itsownworktree") && (!row.from || row.cwd===row.from)) throw new Error("operation");
+    if (row.projectName!=="acme-platform" || realpathSync(row.from??row.cwd)!==realpathSync(cwd)) throw new Error("operation");
+    say("Count the turns in the new session");
     const newTurns = (await call("session.open",{id:fresh[0].id})).turns;
-    if (newTurns.length!==1 || newTurns[0].prompt.text!=="Find the departure time") throw new Error("duplicate");
+    console.log("New turns",newTurns.length);
+    if (newTurns.length!==1) throw new Error("duplicate");
+    if (newTurns[0].prompt.text!=="Find the departure time") throw new Error("input");
     say("A single reply appeared in the chosen project");
+    say("Open a chat created while the phone was off, before its row arrives");
+    hide();
+    await delay(3200);
+    device("terminate",bundle);
+    await line("halt");
+    const later = (await call("session.create", {cwd})).state.id;
+    await call("session.send",{id:later,text:"The new gate is ready"});
+    const end=performance.now()+35000;
+    while (performance.now()<end && !(await call("sessions.list",{})).some((s:any)=>s.id===later && s.status==="idle")) await delay(300);
+    await call("session.rename",{id:later,title:"New gate"});
+    // The simulator starts directly in that conversation, as from a notification.
+    await open("cavvy://session/"+later);
+    await see("tryagain");
+    if (!(await line("count")).rejected) throw new Error("drop");
+    say("Restore connectivity without tapping Try again");
+    await line("resume");
+    const afterLink = await see("newgateisready","overview");
+    if (afterLink.includes("tryagain") || afterLink.split("newgateisready").length!==2) throw new Error("duplicate");
+    say("The new row opened the right conversation on its own");
+    say("Open a saved chat from a cold start while offline");
+    hide();
+    await delay(3200);
+    device("terminate",bundle);
+    await line("halt");
+    await open("cavvy://session/"+id);
+    const cold = await see("keepmydraftforlater","overview");
+    if (cold.includes("tryagain")) throw new Error("drop");
+    await send("Welcome to the airport");
+    await line("resume");
+    const warm = await see("welcometotheairport","overview");
+    if (warm.split("welcometotheairport").length!==2) throw new Error("duplicate");
+    say("The offline copy was readable and caught up once");
     say("Passed the iPhone connection checks on the shaped link");
     ws.close();
 } catch (e) {
