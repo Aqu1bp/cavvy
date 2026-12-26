@@ -1,5 +1,5 @@
 // Only run inside the isolated simulator check. Neither transcripts, links nor ids go into the log.
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, copyFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { startDemoServer } from "./demo-server";
 const scratch = mkdtempSync(join(process.env.RUNNER_TEMP!, "ios-demo-"));
@@ -7,6 +7,10 @@ const sim = process.env.SIM!;
 const bundle = "dev.cavvy.prototype";
 const output = join(scratch, "screen.png");
 const delay = Bun.sleep;
+const results = join(process.env.RUNNER_TEMP!, "screens");
+mkdirSync(results);
+let index = 0;
+const copy = () => copyFileSync(output, join(results, "demo-" + (++index) + ".png"));
 const token = crypto.randomUUID().replaceAll("-", "");
 let stage = "demo startup";
 const say = (s: string) => console.log(stage = s);
@@ -32,18 +36,20 @@ async function see(...words: string[]) {
         text = screen();
         if (words.every((w) => text.includes(w))) {
             console.log("Screen contains", ...words);
+            copy();
             return text;
         }
     }
     const known = ["scan", "home", "code", "cavvy", "message", "acme", "untitled", "connect", "session", "plan", "background", "waiting", "overview", "later", "return", "settings", "allow", "permission", "retry", "update", "invalid", "problem", "earlier", "offline", "ready", "notifications", "failed", "new", "error", "notnow", "continue", "paste", "ok", "keyboard", "unreachable", "safari", "photos", "network", "local", "draft", "welcome", "simulator"];
     console.log("Screen length", text.length, "recognized", known.filter((w)=>text.includes(w)).join(" "));
+    copy();
     throw new Error("screen");
 }
 let stop: (() => void) | undefined;
 try {
     const { port, proc } = await startDemoServer({ dir: scratch, token, dist: resolve("gui/dist"), timeoutMs: 120000 });
     stop = () => proc.kill();
-    const ws = new WebSocket("ws://127.0.0.1:" + port + "/ws", ["cavvy.v1", "auth." + token, "window." + crypto.randomUUID()]);
+    const ws = new WebSocket("ws://127.0.0.1:" + port + "/ws", ["cavvy.v1", "auth." + token, "window." + crypto.randomUUID().replaceAll("-", "")]);
     let n = 0;
     await new Promise<void>((ok, no) => { ws.onopen = () => ok(); ws.onerror = () => no(new Error("socket")); });
     const call = (method: string, params: object = {}) => new Promise<any>((ok, no) => {
@@ -71,7 +77,7 @@ try {
         }
         throw new Error("mock");
     };
-    await send("Hello from the demo");
+    await send("Hello from the airport");
     await call("session.rename", { id, title: "Airport demo" });
     say("Check the fresh install");
     const pid = launch();

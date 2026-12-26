@@ -41,7 +41,7 @@ jobs:
         run: |
           cd mobile/app
           xcodegen >/dev/null
-          if ! xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -configuration Debug -skipPackagePluginValidation -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build -quiet build >"$RUNNER_TEMP/build.log" 2>&1; then
+          if ! xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -configuration Debug SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -skipPackagePluginValidation -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build -quiet build >"$RUNNER_TEMP/build.log" 2>&1; then
             grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g;s|$SIM|<device>|g" |cut -c1-260 |head -35 || true
             exit 1
           fi
@@ -51,3 +51,10 @@ jobs:
         run: |
           bun run gui:build >"$RUNNER_TEMP/gui.log" 2>&1
           CAVVY_SIMULATOR_SMOKE=1 bun --no-env-file scripts/phone-return.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: simulator-demo
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+          retention-days: 1

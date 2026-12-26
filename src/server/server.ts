@@ -445,14 +445,15 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
         let n = 0;
         for (const ws of [...sockets]) {
             if (ws.data.machine !== id || (client !== undefined && ws.data.signedInBy !== client)) continue;
-            ws.close(4001, "Signed out");
+            if (process.env.CAVVY_SIMULATOR_SMOKE === "1") ws.terminate();
+            else ws.close(4001, "Signed out");
             n++;
         }
         return n;
     };
     if (o.phones) {
         const [{ PhoneLink }, { machineName }] = await Promise.all([import("../link/link"), import("../link/name")]);
-        const name = machineName();
+        const name = process.env.CAVVY_SIMULATOR_SMOKE === "1" ? async () => "Demo" : machineName();
         phones = new PhoneLink({
             port: () => port,
             ...(host === "0.0.0.0" || host === "::" ? {} : { address: host }),
