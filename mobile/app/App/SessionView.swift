@@ -6,6 +6,7 @@ import SwiftUI
     @ObservationIgnored let live: Live
     @ObservationIgnored let box: Live
     @ObservationIgnored lazy var panels = Live("panels", ["id": id])
+    @ObservationIgnored lazy var find = Live("inside", ["id": id])
     @ObservationIgnored private var turns: [String: Live] = [:]
     /// Everything it opened with is here: shown at once, at its end, rather than piling up.
     var ready = false
@@ -36,7 +37,7 @@ struct SessionView: View {
     @Environment(\.nav) private var nav
     @State private var renaming = false
     @State private var name = ""
-    @State private var find: Live
+    private var find: Live { t.find }
     @FocusState private var typing: Bool
     @State private var tight = false
     /// How much of its foot the composer, and what waits over it, take.
@@ -44,7 +45,6 @@ struct SessionView: View {
     @AppStorage("preview.left") private var previewLeft = false
     @Environment(\.verticalSizeClass) private var height
     private var v: J { t.live.v }
-    init(t: Talk) { self.t = t; _find = State(initialValue: Live("inside", ["id": t.id])) }
 
     var body: some View {
         let preview = find.v.on.bool || tight ? J() : t.panels.v.preview

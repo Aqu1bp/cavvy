@@ -2,7 +2,7 @@
 // has and, asked of the server, those it hasn't. Where a match is, the turn is brought in and its folds are opened.
 // It starts at the newest match, where the reader is. A result picked in Search lands here too, on that message.
 
-import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import { foldCase, type SessionFindMatch, type Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { answerReads, answersOf, cardOf } from "../../../../gui/src/lib/cards";
@@ -66,7 +66,22 @@ function rowOf(session: string, t: Turn, m: FindMatch, query: string): { row: st
     return { row: m.part, down: downIn(all, at) };
 }
 
+// SwiftUI can mount a replacement before retiring the old screen. Share the
+// selected match and pending count until the last view of this chat closes.
+const searches = new Map<string, { read: ReturnType<typeof conversationSearch>; end: () => void; views: number }>();
 view<{ id: string }>("inside", ({ id }) => {
+    const search = searches.get(id) ?? createRoot((end) => ({ read: conversationSearch(id), end, views: 0 }));
+    if (++search.views === 1) searches.set(id, search);
+    onCleanup(() => {
+        if (--search.views) return;
+        searches.delete(id);
+        search.end();
+    });
+    return search.read;
+});
+
+function conversationSearch(id: string) {
+    let closed = false;
     const h = createMemo(() => handleFor(id));
     const here = createMemo(() => (finding()?.id === id ? finding() : undefined));
     const text = createMemo(() => here()?.text.trim() ?? "");
@@ -84,6 +99,7 @@ view<{ id: string }>("inside", ({ id }) => {
         untrack(() => {
             setJumpTarget(undefined);
             const land = () => {
+                if (closed) return;
                 const t = turnAt(turns(), j.seg, j.index);
                 setFinding({ id, text: j.query, near: t && { turn: t.id, mine: j.role === "user" } });
             };
@@ -114,7 +130,11 @@ view<{ id: string }>("inside", ({ id }) => {
             }, 200);
         }),
     );
-    onCleanup(() => (clearTimeout(wait), here() && setFinding(undefined)));
+    onCleanup(() => {
+        closed = true;
+        clearTimeout(wait);
+        if (finding()?.id === id) setFinding(undefined);
+    });
 
     const counted = createMemo(() => Boolean(text()) && there().about === about());
     const matches = createMemo<FindMatch[]>((had) => {
@@ -172,7 +192,7 @@ view<{ id: string }>("inside", ({ id }) => {
             label: !text() ? "" : n ? `${cur() + 1} of ${n >= MAX_MATCHES ? `${MAX_MATCHES}+` : n}` : counted() ? "No matches" : "",
         };
     };
-});
+}
 
 act({
     /** Opens it, searches for `text`, or (no text) closes it. */

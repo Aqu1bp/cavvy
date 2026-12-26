@@ -13,6 +13,8 @@ on:
       - gui/src/state/search.ts
       - gui/src/state/app.ts
       - mobile/core/src/views/find.ts
+      - mobile/core/src/views/inside.ts
+      - mobile/app/App/SessionView.swift
       - mobile/app/App/Sheets.swift
 
 permissions:
