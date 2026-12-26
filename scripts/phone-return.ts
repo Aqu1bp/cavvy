@@ -137,6 +137,17 @@ try {
     if (active.accepted <= quiet.accepted) throw new Error("drop");
     action("fill",{id,text:"Keep my draft"});
     await see("keepmydraft");
+    say("Leave the chat open and read a reply from another window after the chat stops receiving");
+    await delay(19000);
+    const reading = await line("window");
+    console.log("Before passive read",reading);
+    if (!reading.blocked) throw new Error("drop");
+    await send("Hello from the other window");
+    const read = await see("otherwindow", "overview", "keepmydraft");
+    if (read.split("otherwindow").length !== 2) throw new Error("duplicate");
+    const caughtUp = await line("count");
+    console.log("After passive read",caughtUp);
+    if (caughtUp.accepted !== reading.accepted + 1) throw new Error("drop");
     say("Background the app and silently stop both phone streams");
     hide();
     await delay(3500);
@@ -184,5 +195,6 @@ try {
 } catch (e) {
     const message = e instanceof Error && ["rpc","socket","screen","timeout","operation","mock","relaunch","drop","duplicate"].includes(e.message) ? e.message : "failure";
     console.error("Failed at",stage,message);
+    try { device("io", "screenshot", output); copy(); } catch {}
     process.exitCode = 1;
 } finally { stop?.(); wire.terminate(); }
