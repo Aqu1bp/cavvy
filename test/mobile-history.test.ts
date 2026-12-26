@@ -13,6 +13,20 @@ beforeAll(async () => {
 afterEach(() => phone?.end());
 afterAll(() => machine?.stop());
 const list = () => phone.views.get("list");
+// Allow frames, but never fire the timer for the rest of the list.
+function holdRemainder() {
+    const run = phone.timer;
+    phone.timer = (fire, ms) => { if (ms < 100) run(fire, ms); };
+}
+function chatErrors() {
+    const errors: string[] = [];
+    const set = phone.views.set.bind(phone.views);
+    phone.views.set = (key, v) => {
+        if (key === "chat" && v.error) errors.push(v.error);
+        return set(key, v);
+    };
+    return errors;
+}
 
 test("a long chat opens at its latest reply and can read back in order after losing the connection", async () => {
     phone = startPhone(machine);
@@ -80,7 +94,7 @@ test("a list handed to the phone as complete contains all the rows, even between
 test("recent and pinned sessions arrive first; pruning saved chats waits for both complete lists", async () => {
     const kept = new Map([...machine.older, ...machine.archived, "gone"].map((id) => [`Mac/${id}`, "kept"]));
     phone = startPhone(machine, { kept });
-    phone.tell("open", "past", "archived", "{}");
+    holdRemainder();
     const first = await until(() => phone.lists[0]);
     expect(first.partial).toBe(true);
     expect(first.sessions.length).toBeLessThan(30);
@@ -88,9 +102,10 @@ test("recent and pinned sessions arrive first; pruning saved chats waits for bot
     expect(ids).toContain(machine.session);
     expect(ids).toContain(machine.older[0]!);
     expect(first.archived).toEqual([]);
-    await until(() => phone.views.get("past")?.loading);
     // A change between the first screen and the complete list must survive.
     await machine.handle("session.pin", { id: machine.older[0], pinned: false });
+    phone.tell("open", "past", "archived", "{}");
+    expect(phone.views.get("past").loading).toBe("Loading…");
     await until(() => list()?.rows?.length === 89 && list().archived === 8 && !kept.has("Mac/gone"));
     expect(phone.lists[1]!.changes?.from).toBe(first.version);
     expect(phone.views.get("past").loading).toBeUndefined();
@@ -99,11 +114,19 @@ test("recent and pinned sessions arrive first; pruning saved chats waits for bot
     expect(kept.size).toBe(96);
 }, 15_000);
 
+test("opening Archived before the first screen requests its rows as soon as possible", async () => {
+    phone = startPhone(machine);
+    holdRemainder();
+    phone.tell("open", "past", "archived", "{}");
+    expect(phone.views.get("past").loading).toBe("Loading…");
+    await until(() => phone.views.get("past").rows.length === 8);
+    expect(phone.views.get("past").loading).toBeUndefined();
+    expect(phone.requests).toEqual(["sessions.lists", "sessions.lists"]);
+}, 15_000);
+
 for (const destination of ["chat", "archive"]) test(`opening the ${destination} from the first screen releases the remaining rows without the timer`, async () => {
     phone = startPhone(machine);
-    // Allow frames, but never fire the timer for the rest of the list.
-    const run = phone.timer;
-    phone.timer = (fire, ms) => { if (ms < 100) run(fire, ms); };
+    holdRemainder();
     await until(() => list()?.machines[0]?.up && list().rows.length);
     expect(phone.lists[0]?.partial).toBe(true);
     expect(phone.requests).toEqual(["sessions.lists"]);
@@ -127,6 +150,98 @@ test("the first screen survives a drop and the rest comes on the next socket", a
     await until(() => [...phone.sockets.values()].some((s) => s.watch && s !== watch)
         && list().machines[0].up && list().rows.length === 89 && list().archived === 8);
     expect(phone.lists.at(-1)?.partial).toBeUndefined();
+}, 15_000);
+
+test("a notification can open a chat outside the first screen without a spurious error", async () => {
+    phone = startPhone(machine);
+    holdRemainder();
+    const id = machine.older[4]!;
+    const errors = chatErrors();
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => phone.lists.length > 0);
+    expect(phone.lists[0]!.partial).toBe(true);
+    expect(phone.lists[0]!.sessions.some((s) => s.id === id)).toBe(false);
+    expect(errors).toEqual([]);
+    await until(() => phone.views.get("chat")?.turns?.length);
+    expect(errors).toEqual([]);
+    expect(phone.requests).toEqual(["sessions.lists", "sessions.lists", "session.open"]);
+}, 15_000);
+
+test("a saved row opens offline even before the core has any list", async () => {
+    const id = machine.older[5]!;
+    const snap = await machine.handle("session.open", { id });
+    const kept = new Map([[`Mac/${id}`, JSON.stringify(snap)]]);
+    phone = startPhone(machine, { kept, away: true });
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id, on: "Mac" });
+    expect(list().rows.length).toBe(0);
+    expect(phone.views.get("chat").turns).toHaveLength(1);
+    expect(phone.views.get("chat").error).toBeUndefined();
+    phone.away = false;
+    phone.tell("online");
+    await until(() => phone.views.get("chat").conn === "open" && list().rows.length === 89);
+    expect(phone.views.get("chat").turns).toHaveLength(1);
+}, 15_000);
+
+test("a notification that beats the saved rows still opens the offline copy", async () => {
+    const id = machine.older[7]!;
+    const snap = await machine.handle("session.open", { id });
+    const kept = new Map([[`Mac/${id}`, JSON.stringify(snap)]]);
+    const storage = {
+        "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: machine.id, platform: "darwin" }]),
+        "phone.kept.Mac": JSON.stringify(await machine.handle("sessions.list", {})),
+    };
+    phone = startPhone(machine, { storage, kept, away: true });
+    const errors = chatErrors();
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => list()?.machines[0]?.note === "Offline" && phone.views.get("chat")?.turns?.length);
+    expect(phone.views.get("chat").turns).toHaveLength(1);
+    expect(phone.views.get("chat").error).toBeUndefined();
+    expect(errors).toEqual([]);
+    phone.away = false;
+    phone.tell("online");
+    await until(() => phone.views.get("chat").conn === "open" && phone.requests.includes("session.open"));
+    expect(phone.requests.filter((r) => r === "session.open")).toHaveLength(1);
+}, 15_000);
+
+test("a notification whose session isn't listed gets an error after the complete list", async () => {
+    phone = startPhone(machine);
+    const id = "not-listed";
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id, on: "unknown" });
+    await until(() => list()?.rows.length === 89);
+    expect(phone.views.get("chat").loading).toBe(false);
+    expect(phone.views.get("chat").error).toBe("Couldn't find this session.");
+    expect(phone.requests).not.toContain("session.open");
+}, 15_000);
+
+test("a row arriving after leaving a notification doesn't reopen the chat", async () => {
+    phone = startPhone(machine, { away: true });
+    const id = machine.older[6]!;
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => list()?.machines[0]?.note === "Offline");
+    await phone.run("leave", {});
+    phone.away = false;
+    phone.tell("online");
+    await until(() => list().rows.length === 89);
+    expect(phone.requests).not.toContain("session.open");
+}, 15_000);
+
+test("switching chats while a notification waits opens just the one still on screen", async () => {
+    phone = startPhone(machine);
+    holdRemainder();
+    const id = machine.older[8]!;
+    const picked = machine.session;
+    await until(() => list()?.machines[0]?.partial);
+    phone.tell("open", "chat", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    phone.tell("open", "next", "session", JSON.stringify({ id: picked }));
+    await phone.run("activate", { id: picked });
+    await until(() => list().rows.length === 89 && phone.views.get("next")?.turns?.length);
+    expect([...phone.sockets.values()].flatMap((s) => s.opens)).toEqual([picked]);
 }, 15_000);
 
 test("a background refresh asks for every row in one go", async () => {

@@ -1,6 +1,6 @@
 // The sessions, as the list shows them: each with how it stands, in the window's words and order, and the machines.
 
-import { createSignal } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
 import type { SessionSummary } from "@shared/protocol";
 import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, usualBranch } from "../../../../gui/src/components/Sidebar";
 import { asking } from "../../../../gui/src/lib/rail";
@@ -41,7 +41,7 @@ export function awayLine(id: string): string | undefined {
 }
 
 /** A machine hasn't answered yet, so what its sessions are doing isn't known. */
-export const early = () => (rev(), machineList().some((m) => !m.removed && (overviewOf(m.key) ?? "connecting") === "connecting"));
+export const early = () => (rev(), machineList().some((m) => !m.removed && !m.old && (overviewOf(m.key) ?? "connecting") === "connecting"));
 
 /** What a machine is, for its symbol: the user's computer, or a server. */
 const kindOf = (platform: string) => (platform === "darwin" || platform === "macos" ? "mac" : "server");
@@ -99,11 +99,17 @@ view("sessions", () => () => {
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
     };
 });
-view("archived", () => {
+/** A notification or the archive may be opened before even the first screen.
+ * As soon as it arrives, ask for the rest without waiting for a tap. */
+export function requestAllRows() {
+    rev();
     for (const m of machineList()) finishList(m.key);
+}
+view("archived", () => {
+    createEffect(requestAllRows);
     return () => {
         const partial = machineRows().filter((m) => m.partial);
-        const loading = partial.length ? (partial.some((m) => m.up) ? "Loading…" : "Waiting for connection") : undefined;
+        const loading = !app.sessionsLoaded || early() || partial.some((m) => m.up) ? "Loading…" : partial.length ? "Waiting for connection" : undefined;
         return { loading, rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) };
     };
 });

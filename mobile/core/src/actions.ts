@@ -12,7 +12,7 @@ import { pickOption } from "../../../gui/src/lib/question-pick";
 import { restoreWaits } from "../../../gui/src/lib/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
 import { undoRestore } from "../../../gui/src/state/rewind-undo";
-import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
+import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, inspectorPane, rewindTarget, setComparePicks, setInspectorPane, setReview, setRewindOpen } from "../../../gui/src/state/ui";
@@ -138,6 +138,11 @@ act({
     // ---- sessions
     async activate(p) {
         homing++, setGoing(undefined);
+        // Stop waiting for a late row even while reading the next chat's saved copy.
+        if (app.opening?.waitingFor === "machine" && app.opening.id !== p.id) setApp("opening", undefined);
+        // Only a saved row from a machine still paired here. A current row wins.
+        const hint = p.on === undefined ? undefined : machineOfKey(p.on);
+        if (hint && !hint.removed && !hint.old && machineOf(p.id) === undefined) restoredFrom(p.id, hint.key);
         const key = machineOf(p.id);
         if (key !== undefined) {
             localStorage.setItem(RECENT, key);

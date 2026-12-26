@@ -217,7 +217,12 @@ struct Asked: Identifiable, Equatable {
     @ObservationIgnored var placed = false
     /// To the lists: a session's project's, or the last one's.
     func github(_ kind: String, session: String? = nil, in nav: Nav) { var q: [String: Any] = [:]; q["session"] = session; q["on"] = machine; act("gh.enter", q); nav.go(.github(kind)) }
-    func enter(_ id: String) { act("activate", ["id": id]) }
+    func enter(_ id: String) {
+        // A tap can land on the saved list before the core has its rows.
+        var p = ["id": id]
+        if standing { p["on"] = row(id).machine.string }
+        act("activate", p)
+    }
     private func clear() { for s in sheets { away(s) } }
     /// From New session to what it made. A side chat asked for with it is the core's own and stays; the sheets of the screen it was sent from go.
     func made(_ id: String) { sheets.removeAll { !$0.core }; nav.path = [.session(id)] }
