@@ -72,14 +72,17 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     return path;
 }
 
-/** The newest iPhone runtime this Xcode's SDK covers. */
+/** Prefer the device in the app build guide. Some runtimes support only a different iPhone. */
 function device(sdk: string, runtimes: any[]) {
     const n = (v: string) => { const [a = 0, b = 0] = v.split(".").map(Number); return a * 100 + b; };
-    const r = runtimes.filter((r) => r.isAvailable && r.platform === "iOS" && n(r.version) <= n(sdk)).sort((a, b) => n(b.version) - n(a.version))[0];
-    const phones = r?.supportedDeviceTypes.filter((d: any) => d.productFamily === "iPhone") ?? [];
-    const type = phones.find((d: any) => d.name === "iPhone 17 Pro") ?? phones.at(-1);
-    if (!type) throw new Error(`No iPhone Simulator for iOS ${sdk}`);
-    return `${type.identifier} ${r.identifier}`;
+    const available = runtimes.filter((r) => r.isAvailable && r.platform === "iOS" && n(r.version) <= n(sdk)).sort((a, b) => n(b.version) - n(a.version));
+    for (const name of ["iPhone 18 Pro", "iPhone 17 Pro"]) {
+        for (const r of available) {
+            const type = r.supportedDeviceTypes.find((d: any) => d.name === name);
+            if (type) return `${type.identifier} ${r.identifier}`;
+        }
+    }
+    throw new Error(`No iPhone 18 Pro or 17 Pro Simulator for iOS ${sdk}`);
 }
 
 async function report(dir: string) {
