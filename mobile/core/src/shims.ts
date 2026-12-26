@@ -490,6 +490,8 @@ export class Socket extends Target {
     onmessage: ((e: { data: unknown }) => void) | null = null;
     onclose: ((e: { code: number; reason: string }) => void) | null = null;
     onerror: ((e: unknown) => void) | null = null;
+    /** Any requests still waiting, even if an unrelated message has arrived. */
+    waiting?: () => boolean;
     private id = nextSocket++;
     private hub?: OwnSocket;
     private last = 0;
@@ -518,16 +520,24 @@ export class Socket extends Target {
         else {
             this.checkAfterIdle();
             native.wsSend(this.id, text);
-            // A stream can go silent just after it opens, even before the first
-            // list or chat arrives. One check for the burst, cancelled on any
-            // answer. The deadline starts a ping, never a retry of the request.
-            if (!this.checking && !this.quiet && !page.hidden && !this.url.includes("?answers")) {
-                this.quiet = setTimeout(() => {
-                    this.quiet = undefined;
-                    this.check(true);
-                }, FIRST_BYTE_MS);
-            }
+            if (this.waiting ? this.waiting() : !this.checking) this.expectReply();
         }
+    }
+    // A title can arrive before the chat itself. One timer for the whole burst,
+    // even while events stream in. A quiet spell starts a ping, never a retry.
+    private expectReply() {
+        if (this.quiet || this.hub || this.readyState !== 1 || page.hidden || this.url.includes("?answers")) return;
+        const check = () => {
+            if (this.waiting && !this.waiting()) return this.answered();
+            const left = this.last + FIRST_BYTE_MS - Date.now();
+            if (this.waiting && left > 0 && left <= FIRST_BYTE_MS) {
+                this.quiet = setTimeout(check, left);
+                return;
+            }
+            this.quiet = undefined;
+            this.check(true);
+        };
+        this.quiet = setTimeout(check, FIRST_BYTE_MS);
     }
     uploading<T>(answer: Promise<T>) {
         this.uploads++;
@@ -591,11 +601,14 @@ export class Socket extends Target {
         if (this.readyState === 1) native.wsPing(this.id);
         if (afterIdle && peer) peer.check();
     }
-    rest() {
-        if (this.checking) clearTimeout(this.checking);
+    private answered() {
         if (this.quiet) clearTimeout(this.quiet);
-        this.checking = undefined;
         this.quiet = undefined;
+    }
+    rest(keepReply = false) {
+        if (this.checking) clearTimeout(this.checking);
+        this.checking = undefined;
+        if (!keepReply) this.answered();
     }
     close(code = 1000) {
         if (this.readyState >= 2) return;
@@ -609,7 +622,7 @@ export class Socket extends Target {
     heard(kind: SocketEvent, data: string) {
         if (this.readyState === 3 || (this.readyState === 2 && kind !== "close")) return;
         this.last = Date.now();
-        this.rest();
+        this.rest(!!this.waiting && (kind === "message" || kind === "pong"));
         if (kind === "pong") return;
         if (kind === "open") {
             this.readyState = 1;
@@ -619,6 +632,8 @@ export class Socket extends Target {
             const e = { type: "message", data };
             this.onmessage?.(e);
             this.dispatchEvent(e);
+            if (this.waiting?.()) this.expectReply();
+            else if (this.waiting) this.answered();
         } else {
             this.readyState = 3;
             sockets.delete(this.id);

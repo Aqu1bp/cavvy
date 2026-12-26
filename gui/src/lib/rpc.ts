@@ -40,7 +40,7 @@ interface Pending {
 }
 
 export class Rpc {
-    private ws?: WebSocket & { checkAfterIdle?: () => void; uploading?: <T>(answer: Promise<T>) => Promise<T> };
+    private ws?: WebSocket & { waiting?: () => boolean; checkAfterIdle?: () => void; uploading?: <T>(answer: Promise<T>) => Promise<T> };
     private frameListeners = new Set<(frame: BrowserImageFrame) => void>();
     private simulatorFrameListeners = new Set<(frame: SimulatorImageFrame) => void>();
     private next = 1;
@@ -168,6 +168,7 @@ export class Rpc {
         if (first) protocols.push(first);
         const ws = new WebSocket(creds.url, protocols);
         this.ws = ws;
+        if (isPhone) this.ws.waiting = () => this.pending.size > 0;
         ws.binaryType = "arraybuffer";
         let opened = false;
         ws.onopen = () => {

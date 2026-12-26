@@ -122,6 +122,31 @@ test("a fast answer on the other stream shortens a stalled send, a slow one gets
     }
 });
 
+test("a partial answer gets one check after traffic stops, and none after the last answer", async () => {
+    for (const complete of [false, true]) {
+        const p = start(), { id, ws } = p.socket();
+        let pending = 2;
+        ws.waiting = () => pending > 0;
+        ws.onmessage = () => pending--;
+        ws.send("first");
+        ws.send("second");
+        p.advance(500);
+        p.phone.socket(id, "message", "first");
+        p.advance(700);
+        await p.fire();
+        expect(p.pings).toEqual([]);
+        if (complete) p.phone.socket(id, "message", "second");
+        p.advance(500);
+        await p.fire();
+        expect(p.pings).toEqual(complete ? [] : [id]);
+        if (!complete) p.phone.socket(id, "pong", "");
+        p.advance(5000);
+        await p.fire();
+        expect(p.pings).toEqual(complete ? [] : [id]);
+        expect(p.closed).toEqual([]);
+    }
+});
+
 test("an answer on the list just before the check cannot shorten the wait", async () => {
     const p = start(), chat = p.socket(), list = p.socket("?first=ask");
     p.idle();

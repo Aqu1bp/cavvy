@@ -1078,6 +1078,7 @@ export class MachineWatch {
             // wait to go out, where otherwise this end says next to nothing.
             ...(this.o.lend ? { maxUnsent: LENT_UNSENT } : {}),
             first: ask,
+            ...(this.o.viaLocalPort && { waiting: () => !listed || this.calls.size > 0 }),
             onOpen: () => ws.send(ask),
             onMessage: (text) => {
                 try {
