@@ -103,6 +103,8 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     const phone = {
         sockets, views, storage, kept, lists, requests, connects: 0, received: () => ({ list: 0, window: 0 }), away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
         lanes: () => [...sockets.values()].filter((x) => x.lane),
+        /** Time passes only on this phone. Its timers and the server's clock keep running as usual. */
+        idle() { runInContext("Date.now = ((now) => () => now() + 20_000)(Date.now)", ctx); },
         run: (name: string, p: object) => new Promise<any>((yes, no) => (calls.set(++n, { yes, no }), tell("call", n, name, JSON.stringify(p)))),
         drop() { for (const x of sockets.values()) x.ws.close(); },
         /** The app is ended: nothing of it runs any more. */

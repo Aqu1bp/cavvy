@@ -466,7 +466,7 @@ const sockets = new Map<number, Socket>();
 let nextSocket = 1;
 type SocketEvent = "open" | "message" | "pong" | "close";
 // A connection can outlive one of the streams on it. Check the actual sockets once on return
-// and with the first request after an idle spell. Never wait for the check to send the request.
+// and the first time the chat is used after an idle spell. Never hold up a request for the check.
 const SILENT_MS = 4_000;
 const ONE_SILENT_MS = 2_000;
 const HANDSHAKE_MS = 12_000;
@@ -512,9 +512,12 @@ export class Socket extends Target {
         if (this.readyState !== 1) throw new Error("not open");
         if (this.hub) this.hub.message(text);
         else {
-            if (Date.now() - this.last > IDLE_MS) this.check(true);
+            this.checkAfterIdle();
             native.wsSend(this.id, text);
         }
+    }
+    checkAfterIdle() {
+        if (Date.now() - this.last > IDLE_MS) this.check(true);
     }
     check(afterIdle = false) {
         // A large picture can occupy its own connection for a long time. A handshake
