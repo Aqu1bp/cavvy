@@ -247,9 +247,14 @@ struct FindSheet: View {
                         VStack(alignment: .leading, spacing: 5) { HStack(spacing: 8) { Text(h.title.str).font(.ui(16, .medium)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 4); Text(h.ago.str).font(.ui(14)).foregroundStyle(p.fg3) }
                             Text(snippet(h)).font(.ui(15)).foregroundStyle(p.fg3).lineLimit(2).multilineTextAlignment(.leading) }.padding(.horizontal, 10).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(RowPress()) }
-                    if v.more.bool { Button("Search for more messages") { store.tell("find:more") }.font(.ui(16)).padding(12) }
                     if v.older.str == "incomplete" { Text("Search was incomplete.").font(.ui(14)).foregroundStyle(p.fg3).padding(12) }
-                }.padding(.horizontal, 10) }.scrollDismissesKeyboard(.immediately) }
+                }.padding(.horizontal, 10) }.scrollDismissesKeyboard(.immediately).accessibilityIdentifier("find.results.\(hits.count)") }
+                if v.more.bool {
+                    Button("Search for more messages") { store.tell("find:more") }
+                        .buttonStyle(Press(kind: .quiet, height: 44))
+                        .accessibilityIdentifier("find.more")
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                }
             }
         }.background(p.card.ignoresSafeArea()).onAppear { on = true }.tint(p.fg).presentationDragIndicator(.hidden)
     }

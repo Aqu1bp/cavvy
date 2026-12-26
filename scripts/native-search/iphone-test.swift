@@ -34,20 +34,28 @@ final class SearchTest: XCTestCase {
             if i < 5 { clear(7) }
         }
         if !previous {
-            let more = app.buttons["Search for more messages"].firstMatch
-            for _ in 0..<10 {
-                if more.exists && more.isHittable { break }
-                app.scrollViews.firstMatch.swipeUp()
-            }
+            let results = app.scrollViews["find.results.30"].firstMatch
+            XCTAssert(results.waitForExistence(timeout: 5), "Expected a first page of 30 messages")
+            // The action should be reachable with the keyboard up, before any scrolling.
+            let more = app.buttons["find.more"].firstMatch
             XCTAssert(more.waitForExistence(timeout: 5), "No way to request the remaining matches")
+            XCTAssert(more.isHittable, "Cannot tap the button for more messages")
+            XCTAssertEqual(more.label, "Search for more messages")
             more.tap()
-            sleep(2)
-            XCTAssertFalse(more.exists, "The larger search did not complete")
+            let expanded = app.scrollViews["find.results.40"].firstMatch
+            XCTAssert(expanded.waitForExistence(timeout: 10), "The larger search did not show 40 messages")
+            XCTAssertFalse(more.exists, "Unexpected third page")
         }
+        let tapped = message.label
         message.tap()
         if !previous {
             XCTAssert(app.staticTexts["1 of 1"].firstMatch.waitForExistence(timeout: 20), "The message didn't open at its match")
-            XCTAssert(app.descendants(matching: .any).matching(has("Found saffron on page")).firstMatch.exists, "The message isn't on screen")
+            // All 40 messages match. Only one has the page number we tapped.
+            guard let range = tapped.range(of: #"Found saffron on page [0-9]+\."#, options: .regularExpression) else {
+                return XCTFail("The selected search result lacks its page number")
+            }
+            let opened = app.descendants(matching: .any).matching(has(String(tapped[range]))).firstMatch
+            XCTAssert(opened.waitForExistence(timeout: 10), "The tapped message isn't on screen")
         }
         // The timings are written a moment after the last search.
         sleep(1)
