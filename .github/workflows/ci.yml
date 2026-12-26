@@ -1,19 +1,12 @@
 name: CI
-on:
-  workflow_dispatch:
-    inputs:
-      controls:
-        required: false
-        description: Include a clean build of main for comparison
-        type: boolean
-        default: false
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
   simulator:
     name: Test the iPhone app before review
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: macos-26-intel
+    timeout-minutes: 50
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       CAVVY_NO_KEYCHAIN: "1"
@@ -66,6 +59,8 @@ jobs:
             exit 1
           fi
           test -e build/Build/Products/Debug-iphonesimulator/Cavvy.app/Cavvy
+      - name: Compile Cavvy simulator input for a real typing check
+        run: xcrun swiftc -O -swift-version 5 -suppress-warnings -o "$RUNNER_TEMP/cavvy-sim" src/simulator/helper.swift
       - name: Build the demo
         run: bun run gui:build >"$RUNNER_TEMP/gui.log" 2>&1
       - name: Boot and install on the iPhone
@@ -81,54 +76,3 @@ jobs:
           path: ${{ runner.temp }}/screens
           if-no-files-found: ignore
           retention-days: 1
-  control:
-    if: ${{ inputs.controls }}
-    name: Build unchanged main on the default Xcode
-    runs-on: macos-26
-    timeout-minutes: 45
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      CAVVY_NO_KEYCHAIN: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 4a66d0e4870946977a23e67c558b3bfdb0319624
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.4
-      - name: Select an iPhone
-        run: |
-          xcodebuild -version
-          python3 - <<'PY'
-          import json, os, subprocess
-          devices=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","-j"]))["devices"]
-          choices=sorted((rt,d["name"],d["udid"]) for rt,ds in devices.items() if "iOS-26-" in rt for d in ds if d["name"].startswith("iPhone"))
-          if not choices: raise RuntimeError("No iOS 26 simulator")
-          rt,name,uid=choices[-1]
-          print(name,rt.split(".")[-1])
-          with open(os.environ["GITHUB_ENV"],"a") as f: print("SIM="+uid,file=f)
-          PY
-      - name: Install XcodeGen
-        run: |
-          cd "$RUNNER_TEMP"
-          curl --max-time 240 --fail --silent --show-error -L "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o xcodegen.zip
-          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
-          unzip -q xcodegen.zip
-          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-          test -x ./xcodegen/bin/xcodegen
-      - name: Install server dependencies
-        run: bun install --frozen-lockfile >/dev/null
-      - name: Install GUI dependencies
-        run: (cd gui && bun install --frozen-lockfile >/dev/null)
-      - name: Build the mobile core
-        run: bun mobile/core/build.ts
-      - name: Build the unmodified Cavvy app
-        run: |
-          cd mobile/app
-          xcodegen >/dev/null
-          if ! xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -configuration Debug SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -skipPackagePluginValidation -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build -quiet build >"$RUNNER_TEMP/build.log" 2>&1; then
-            grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g;s|$SIM|<device>|g" |cut -c1-260 |head -35 || true
-            exit 1
-          fi
-          test -e build/Build/Products/Debug-iphonesimulator/Cavvy.app/Cavvy

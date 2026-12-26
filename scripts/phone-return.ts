@@ -1,6 +1,8 @@
 // Only run inside the isolated simulator check. Neither transcripts, links nor ids go into the log.
 import { mkdtempSync, copyFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { SimHelper } from "../src/simulator/helper";
+import { strokesForText, strokesForPress } from "../src/simulator/keys";
 import { startDemoServer } from "./demo-server";
 const scratch = mkdtempSync(join(process.env.RUNNER_TEMP!, "ios-demo-"));
 const sim = process.env.SIM!;
@@ -120,11 +122,11 @@ try {
     if (quiet.blocked !== 1) throw new Error("drop");
     const message = "Hello from the plane";
     action("submit",{ id, text:message, ask:"" });
-    const waitSent = async () => {
+    const waitSent = async (expected = message) => {
         const until = performance.now() + 35000;
         while (performance.now() < until) {
             await delay(500);
-            const turns = (await call("session.open",{id})).turns.filter((t:any)=>t.prompt?.text===message);
+            const turns = (await call("session.open",{id})).turns.filter((t:any)=>t.prompt?.text===expected);
             if (turns.length > 1) throw new Error("duplicate");
             if (turns.length===1 && turns[0].status === "done") return;
         }
@@ -190,10 +192,60 @@ try {
     if (restored.split("afterlanding").length !== 2) throw new Error("duplicate");
     await waitSent();
     console.log("Phone send was accepted exactly once");
+    say("Use the iPhone keyboard to continue the draft after a stall");
+    const developer = tool(["xcode-select","-p"]).trim();
+    const simDriver = SimHelper.start(join(process.env.RUNNER_TEMP!, "cavvy-sim"), developer, sim, {});
+    try {
+        const display = await Promise.race([simDriver.ready,delay(30000).then(()=>{throw new Error("timeout")})]);
+        console.log("Input connected",display.width,display.height);
+        const tap = async (f: number[], what:string) => {
+            const x = Math.min(.97,(f[0]+f[2]*(what==="input" ? .84 : .5))*display.scale/display.width);
+            const y = (f[1]+f[3]*.5)*display.scale/display.height;
+            console.log("Touch",what,x.toFixed(2),y.toFixed(2));
+            await simDriver.call({op:"touch",phase:"down",x,y});
+            await delay(100);
+            await simDriver.call({op:"touch",phase:"up",x,y});
+        };
+        const controls = async () => {
+            const nodes:any[]=[];
+            const walk=(n:any)=>{if(n?.frame)nodes.push(n);(n?.children??[]).forEach(walk)};
+            walk((await simDriver.call({op:"describe"})).tree);
+            return nodes;
+        };
+        const input = (n:any) => /textfield|textarea|textview/i.test(n.role||"") && (String(n.value||"").includes("Keep my draft")||n.placeholder==="Reply");
+        const field = (await controls()).find(input);
+        if (!field) throw new Error("input");
+        await tap(field.frame, "input");
+        await delay(1500);
+        await simDriver.call({op:"keys",keys:strokesForPress("ArrowRight",["cmd"])});
+        await delay(19000);
+        const before = await line("window");
+        if (!before.blocked) throw new Error("drop");
+        const continued = "Keep my draft for later";
+        await simDriver.call({op:"keys",keys:strokesForText(" for later"),gapMs:210});
+        await see("keepmydraftforlater");
+        const until = performance.now() + 10000;
+        let after = await line("count");
+        while (after.accepted === before.accepted && performance.now() < until) {
+            await delay(100);
+            after = await line("count");
+        }
+        console.log("Replacements before Send",after.accepted-before.accepted);
+        if (after.accepted !== before.accepted+1) throw new Error("drop");
+        if ((await call("session.open",{id})).turns.some((t:any)=>t.prompt?.text===continued)) throw new Error("early");
+        say("Press Send on the iPhone and read the reply");
+        const submit = (await controls()).find(n=>n.label==="Send" && n.role==="AXButton");
+        if (!submit) throw new Error("input");
+        await tap(submit.frame, "send");
+        await waitSent(continued);
+        const delivered = await see("keepmydraftforlater","overview");
+        if(delivered.split("keepmydraftforlater").length!==2) throw new Error("duplicate");
+        console.log("Typed draft stayed local until Send and the turn finished exactly once");
+    } finally { simDriver.stop() }
     say("Passed the iPhone connection checks on the shaped link");
     ws.close();
 } catch (e) {
-    const message = e instanceof Error && ["rpc","socket","screen","timeout","operation","mock","relaunch","drop","duplicate"].includes(e.message) ? e.message : "failure";
+    const message = e instanceof Error && ["rpc","socket","screen","timeout","operation","mock","relaunch","drop","duplicate","input","early"].includes(e.message) ? e.message : "failure";
     console.error("Failed at",stage,message);
     try { device("io", "screenshot", output); copy(); } catch {}
     process.exitCode = 1;
