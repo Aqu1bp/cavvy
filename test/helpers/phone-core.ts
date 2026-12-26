@@ -103,6 +103,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     const phone = {
         sockets, views, storage, kept, lists, requests, connects: 0, received: () => ({ list: 0, window: 0 }), away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
         lanes: () => [...sockets.values()].filter((x) => x.lane),
+        windowOpen: (ready: () => void) => ready(),
         /** Time passes only on this phone. Its timers and the server's clock keep running as usual. */
         idle() { runInContext("Date.now = ((now) => () => now() + 20_000)(Date.now)", ctx); },
         run: (name: string, p: object) => new Promise<any>((yes, no) => (calls.set(++n, { yes, no }), tell("call", n, name, JSON.stringify(p)))),
@@ -120,7 +121,8 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
             const ws = new WebSocket(url, o.legacy ? offered.filter((p) => !p.startsWith("resume.")) : offered);
             const at = { ws, watch: url.includes("?first="), lane: url.includes("answers"), silent: false, pings: 0, pongs: 0, events: 0, answers: [] as string[], asked: new Map<number, string>(), opens: [] as string[] };
             sockets.set(id, at);
-            ws.onopen = () => tell("socket", id, "open", "");
+            const ready = () => { tell("socket", id, "open", ""); };
+            ws.onopen = () => at.watch || at.lane ? ready() : phone.windowOpen(ready);
             ws.onclose = (e) => (sockets.delete(id), tell("socket", id, "close", String(e.code)));
             ws.onmessage = (x) => {
                 if (phone.deaf || at.silent) return;

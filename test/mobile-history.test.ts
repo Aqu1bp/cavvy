@@ -104,7 +104,9 @@ test("a background refresh asks for every row in one go", async () => {
     expect(phone.lists[0]?.partial).toBeUndefined();
 }, 15_000);
 
-test("returning to a chat on an older server asks for it before downloading both full lists", async () => {
+for (const stalled of [false, true]) test(stalled
+    ? "a stalled chat can't keep an older server's list from coming back"
+    : "returning to a chat on an older server asks for it before downloading both full lists", async () => {
     phone = startPhone(machine, { background: true, legacy: true });
     await until(() => list()?.rows?.length === 89 && list().archived === 8);
     expect(phone.lists[0]?.version).toBeUndefined();
@@ -120,9 +122,11 @@ test("returning to a chat on an older server asks for it before downloading both
     await until(() => chat().conn !== "open" && !list().machines[0].up);
     phone.requests.length = 0;
     phone.away = false;
+    phone.windowOpen = (ready) => { if (!stalled) setTimeout(ready, 900); };
     phone.tell("shown", true);
-    await until(() => chat().conn === "open" && list().machines[0].up);
-    expect(phone.requests).toEqual(["session.open", "sessions.lists"]);
+    await until(() => list().machines[0].up);
+    expect(phone.requests).toEqual(stalled ? ["sessions.lists"] : ["session.open", "sessions.lists"]);
+    expect(chat().conn === "open").toBe(!stalled);
     expect(list().rows).toHaveLength(89);
     expect(list().archived).toBe(8);
 }, 15_000);
