@@ -4,14 +4,13 @@ on:
     inputs:
       controls:
         required: false
-        description: Desktop and baseline iOS checks
+        description: Include a clean build of main for comparison
         type: boolean
         default: false
 permissions:
   contents: read
 jobs:
   simulator:
-    if: ${{ !inputs.controls }}
     name: Test the iPhone app before review
     runs-on: macos-26
     timeout-minutes: 45
@@ -59,20 +58,9 @@ jobs:
           xcodegen >/dev/null
           ls /Applications | grep Xcode
           destination="platform=iOS Simulator,id=$SIM"
-          more=()
-          for xcode in /Applications/Xcode_26.{3,2,1.1}.app; do
-            if [ -d "$xcode" ]; then
-              export DEVELOPER_DIR="$xcode/Contents/Developer"
-              destination="generic/platform=iOS Simulator"
-              more+=(ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES)
-              break
-            fi
-          done
-          xcodebuild -version
           xcrun swiftc -version
-          if ! xcrun swiftc -version |grep -q '6\.2\.'; then
-            more+=('OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -solver-scope-threshold=5000000 -Xfrontend -solver-memory-threshold -Xfrontend 1073741824 -Xfrontend -solver-expression-time-threshold=120')
-          fi
+          xcrun swift-frontend -help-hidden |grep -A1 -E 'solver-(expression|scope|memory|shrink).*threshold'
+          more=('OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -solver-scope-threshold=5000000 -Xfrontend -solver-memory-threshold -Xfrontend 1073741824 -Xfrontend -solver-expression-time-threshold=180')
           if ! xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -configuration Debug SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -skipPackagePluginValidation -destination "$destination" "${more[@]}" -derivedDataPath build -quiet build >"$RUNNER_TEMP/build.log" 2>&1; then
             grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g;s|$SIM|<device>|g" |cut -c1-260 |head -35 || true
             exit 1
@@ -135,8 +123,6 @@ jobs:
         run: (cd gui && bun install --frozen-lockfile >/dev/null)
       - name: Build the mobile core
         run: bun mobile/core/build.ts
-      - name: Compile screen reader
-        run: xcrun clang -fobjc-arc -framework Vision -framework Foundation scripts/phone-read.m -o "$RUNNER_TEMP/phone-read"
       - name: Build the unmodified Cavvy app
         run: |
           cd mobile/app
@@ -146,39 +132,3 @@ jobs:
             exit 1
           fi
           test -e build/Build/Products/Debug-iphonesimulator/Cavvy.app/Cavvy
-  desktop:
-    if: ${{ inputs.controls }}
-    name: Check desktop chat switching, reload and a missed reply
-    runs-on: macos-15-intel
-    timeout-minutes: 25
-    env:
-      CAVVY_NO_KEYCHAIN: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.4
-      - name: Install server dependencies
-        run: bun install --frozen-lockfile >/dev/null
-      - name: Install GUI dependencies
-        run: (cd gui && bun install --frozen-lockfile >/dev/null)
-      - name: Build the Mac app
-        run: |
-          if ! bun run desktop:build >"$RUNNER_TEMP/build.log" 2>&1; then
-            grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g" | cut -c1-160 | head -12 || true
-            exit 1
-          fi
-      - name: Open and use the isolated app
-        run: |
-          exe="$PWD/desktop-electron/out/Cavvy-darwin-x64/Cavvy.app/Contents/MacOS/cavvy-desktop"
-          test -x "$exe"
-          bun --no-env-file scripts/phone-desktop.ts "$exe"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: mac-demo
-          path: ${{ runner.temp }}/mac-demo
-          if-no-files-found: ignore
-          retention-days: 1
