@@ -91,13 +91,6 @@ search() {
     fixture status "$tmp/$side-$n.json"
     return "$failed"
 }
-compare() {
-    search before 1
-    search after 1
-    search after 2
-    search before 2
-    fixture report "$tmp"
-}
 
 if [ "$#" -eq 2 ]; then
     trap clean EXIT
@@ -106,14 +99,19 @@ if [ "$#" -eq 2 ]; then
     build before "$1"
     build after "$2"
     boot
-    compare
+    search before 1
+    search after 1
+    search after 2
+    search before 2
+    fixture report "$tmp"
 else
     case "$1" in
         prepare) echo "CAVVY_SEARCH_DIR=$tmp" >>"${GITHUB_ENV:?}"; prepare ;;
         before) build before "$RUNNER_TEMP/base" ;;
         after) build after "$GITHUB_WORKSPACE" ;;
         boot) boot ;;
-        compare) compare ;;
+        before-1|after-1|after-2|before-2) search "${1%-*}" "${1#*-}" ;;
+        report) fixture report "$tmp" ;;
         clean) clean ;;
         *) exit 2 ;;
     esac
