@@ -470,6 +470,7 @@ type SocketEvent = "open" | "message" | "pong" | "close";
 const SILENT_MS = 4_000;
 const ONE_SILENT_MS = 2_000;
 const HANDSHAKE_MS = 12_000;
+const FIRST_BYTE_MS = 1_200;
 export const IDLE_MS = 15_000;
 
 export class Socket extends Target {
@@ -492,6 +493,7 @@ export class Socket extends Target {
     private hub?: OwnSocket;
     private last = 0;
     private checking?: ReturnType<typeof setTimeout>;
+    private quiet?: ReturnType<typeof setTimeout>;
     constructor(
         readonly url: string,
         protocols: string | string[] = [],
@@ -514,6 +516,15 @@ export class Socket extends Target {
         else {
             this.checkAfterIdle();
             native.wsSend(this.id, text);
+            // A stream can go silent just after it opens, even before the first
+            // list or chat arrives. One check for the burst, cancelled on any
+            // answer. The deadline starts a ping, never a retry of the request.
+            if (!this.checking && !this.quiet && !page.hidden && !this.url.includes("?answers")) {
+                this.quiet = setTimeout(() => {
+                    this.quiet = undefined;
+                    this.check(true);
+                }, FIRST_BYTE_MS);
+            }
         }
     }
     checkAfterIdle() {
@@ -527,6 +538,7 @@ export class Socket extends Target {
         const start = Date.now();
         const peer = this.readyState === 1 && [...sockets.values()].find((s) => s.readyState === 1 &&
             s.url.includes("?first=") !== list && !s.url.includes("?answers") && Number(new URL(s.url).port) === port);
+        const lastPeerAnswer = peer && peer.last;
         const received = () => ask<{ list: number; window: number }>("received", { port }).catch(() => ({ list: 0, window: 0 }));
         let before = received();
         const wait = (ms: number, early = false) => {
@@ -544,7 +556,7 @@ export class Socket extends Target {
                 }
                 // Only shorten the wait if the other socket on this link answered
                 // in less than a quarter of it. Give a slow link the whole time.
-                if (early && !(peer && peer.readyState === 1 && peer.last > start && peer.last - start < ONE_SILENT_MS / 4))
+                if (early && !(peer && peer.readyState === 1 && peer.last !== lastPeerAnswer && peer.last >= start && peer.last - start < ONE_SILENT_MS / 4))
                     return wait(SILENT_MS - ms);
                 // Don't wait for the broken connection to acknowledge the close. Its late events
                 // belong to this socket only, and the next connection gets a new number.
@@ -559,7 +571,9 @@ export class Socket extends Target {
     }
     rest() {
         if (this.checking) clearTimeout(this.checking);
+        if (this.quiet) clearTimeout(this.quiet);
         this.checking = undefined;
+        this.quiet = undefined;
     }
     close(code = 1000) {
         if (this.readyState >= 2) return;

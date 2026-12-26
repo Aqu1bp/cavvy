@@ -65,8 +65,43 @@ test("after idle, one check goes alongside the requests and stops on any answer"
     expect(ws.readyState).toBe(ws.CLOSED);
 });
 
+test("a fresh chat or list can go silent after the upgrade but before its first answer", async () => {
+    for (const path of ["", "?first=ask"]) {
+        const p = start(), { id, ws } = p.socket(path);
+        ws.send("first");
+        ws.send("second");
+        expect(p.sent).toEqual(["first", "second"]);
+        expect(p.pings).toEqual([]);
+        await p.fire();
+        expect(p.pings).toEqual([id]);
+        expect(p.closed).toEqual([]);
+        await p.fire();
+        expect(p.closed).toEqual([id]);
+        expect(p.sent).toEqual(["first", "second"]);
+    }
+});
+
+test("a prompt reply cancels the check; a slow or sleeping socket isn't closed over it", async () => {
+    const p = start(), { id, ws } = p.socket();
+    ws.send("first");
+    p.phone.socket(id, "message", "answer");
+    await p.fire();
+    expect(p.pings).toEqual([]);
+    ws.send("second");
+    await p.fire();
+    expect(p.pings).toEqual([id]);
+    p.bytes.window++;
+    await p.fire();
+    p.phone.socket(id, "message", "the rest of the answer");
+    ws.send("third");
+    p.phone.shown(false);
+    await p.fire();
+    expect(p.pings).toEqual([id]);
+    expect(p.closed).toEqual([]);
+});
+
 test("a fast answer on the other stream shortens a stalled send, a slow one gets the full wait", async () => {
-    for (const roundTrip of [300, 900]) {
+    for (const roundTrip of [0, 300, 900]) {
         const p = start(), chat = p.socket(), list = p.socket("?first=ask");
         p.idle();
         chat.ws.send("one");
@@ -82,6 +117,18 @@ test("a fast answer on the other stream shortens a stalled send, a slow one gets
         }
         expect(p.closed).toEqual([chat.id]);
     }
+});
+
+test("an answer on the list just before the check cannot shorten the wait", async () => {
+    const p = start(), chat = p.socket(), list = p.socket("?first=ask");
+    p.idle();
+    p.phone.socket(list.id, "message", "earlier");
+    chat.ws.send("one");
+    await p.fire();
+    expect(p.closed).toEqual([]);
+    p.phone.socket(list.id, "pong", "");
+    await p.fire();
+    expect(p.closed).toContain(chat.id);
 });
 
 test("even with a quick answer on the list, a large chat in flight finishes on its original socket", async () => {
