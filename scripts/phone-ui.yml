@@ -1,0 +1,21 @@
+
+  PhoneInput:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [PhoneInput]
+    dependencies: [{ target: Cavvy }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cavvy.prototype.driver
+        TEST_TARGET_NAME: Cavvy
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  PhoneCheck:
+    build:
+      targets:
+        Cavvy: all
+        PhoneInput: [test]
+    test:
+      targets:
+        - PhoneInput
+      gatherCoverageData: false

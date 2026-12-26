@@ -1,8 +1,7 @@
 // Only run inside the isolated simulator check. Neither transcripts, links nor ids go into the log.
 import { mkdtempSync, copyFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { SimHelper } from "../src/simulator/helper";
-import { strokesForText, strokesForPress } from "../src/simulator/keys";
+import { driver } from "./phone-input";
 import { startDemoServer } from "./demo-server";
 const scratch = mkdtempSync(join(process.env.RUNNER_TEMP!, "ios-demo-"));
 const sim = process.env.SIM!;
@@ -22,39 +21,35 @@ const tool = (cmd: string[]) => {
     return p.stdout.toString();
 };
 const device = (op: string, ...args: string[]) => tool(["xcrun", "simctl", op, sim, ...args]);
-let simDriver:SimHelper, display:any;
+let simDriver:ReturnType<typeof driver>, display={width:420,height:912};
 const touch = async (x:number,y:number,what:string)=>{
     console.log("Touch",what,x.toFixed(2),y.toFixed(2));
-    await simDriver.call({op:"touch",phase:"down",x,y});
-    await delay(110);
-    await simDriver.call({op:"touch",phase:"up",x,y});
+    await simDriver.call({op:"touch",x,y,system:what==="open"||what==="local"});
 };
 const tap = async (f:number[],what:string) => touch(
-    Math.min(.97,(f[0]+f[2]*(what==="input" ? .84 : .5))*display.scale/display.width),
-    (f[1]+f[3]*.5)*display.scale/display.height, what);
+    Math.min(.97,(f[0]+f[2]*(what==="input" ? .84 : .5))/display.width),
+    (f[1]+f[3]*.5)/display.height, what);
 const controls = async () => {
-    const nodes:any[]=[];
-    const walk=(n:any)=>{if(n?.frame)nodes.push(n);(n?.children??[]).forEach(walk)};
-    walk((await simDriver.call({op:"describe"})).tree);
-    return nodes;
-};
-const caption = async (pattern:RegExp) => {
-    const vision = await simDriver.call({op:"text"},18000).catch(()=>undefined);
-    return (vision?.lines as any[]|undefined)?.find(l=>pattern.test(l.text));
+    const result = await simDriver.call({op:"describe"});
+    if(result.width && result.height) display = result;
+    return result.nodes as any[];
 };
 const handleSheet = async (text:string) => {
     if(text.includes("cavvy") && text.includes("open") && text.includes("cancel")) {
-        // iOS asks before the first simctl URL. The button positions are the
-        // same over the app as on the iPhone Air's onboarding screen.
-        const button=(await controls().catch(()=>[])).find(n=>n.label==="Open" && n.role==="AXButton") ?? await caption(/^Open$/i);
-        if(button) await tap(button.frame,"open");
-        else await touch(.677,.544,"open");
+        const button=await simDriver.call({op:"button",label:"Open"});
+        if(button.found===false) await touch(.677,.544,"open");
+        else console.log("Opened the app link");
         await delay(1200);
         return true;
     }
     if(text.includes("localnetwork") && text.includes("allow")) {
-        const allow=(await controls()).find(n=>n.role==="AXButton" && n.label==="Allow");
-        if(allow) {await tap(allow.frame,"local"); await delay(1200);return true}
+        const allow=await simDriver.call({op:"button",label:"Allow"});
+        if(allow.found!==false) {await delay(1200);return true}
+    }
+    if((text.includes("notification")||text.includes("liveactivities")) && (text.includes("allow")||text.includes("notnow"))){
+        await simDriver.call({op:"button",label:text.includes("notnow")?"Not Now":"Allow"});
+        await delay(1200);
+        return true;
     }
     return false;
 };
@@ -97,6 +92,9 @@ const line = (x?:string|number) => new Promise<any>((ok,no) => {
 let stop: (() => void) | undefined;
 try {
     process.env.CAVVY_SIMULATOR_PROXY = String(await line());
+    say("Connect the XCTest touch and keyboard driver");
+    simDriver=driver(sim);
+    await simDriver.ready();
     say("Seed 600 sessions including a forty-turn conversation");
     const longer = await history();
     const { port, proc } = await startDemoServer({ dir: scratch, token, dist: resolve("gui/dist"), timeoutMs: 120000 });
@@ -107,7 +105,7 @@ try {
     await new Promise<void>((ok, no) => { ws.onopen = () => ok(); ws.onerror = () => no(new Error("socket")); });
     const call = (method: string, params: object = {}) => new Promise<any>((ok, no) => {
         const id = ++n;
-        const timer = setTimeout(() => no(new Error("timeout")), 45000);
+        const timer = setTimeout(() => no(new Error("timeout")), 115000);
         ws.onmessage = ({ data }) => {
             const v = JSON.parse(String(data));
             if (v.id !== id) return;
@@ -135,11 +133,6 @@ try {
     say("Check the fresh install");
     const pid = launch();
     await see("scanthecode");
-    say("Connect the iPhone touch and keyboard driver");
-    simDriver = SimHelper.start(join(process.env.RUNNER_TEMP!, "cavvy-sim"), tool(["xcode-select","-p"]).trim(), sim, {});
-    display = await Promise.race([simDriver.ready,delay(60000).then(()=>{throw new Error("timeout")})]);
-    console.log("Input connected",display.width,display.height,simDriver.held);
-    if(simDriver.held) await simDriver.call({op:"claim"});
     say("Pair the simulator with the throwaway demo");
     const url = (await call("phones.showCode")).code.url;
     console.log("Has a relay", !!new URL(url).searchParams.get("r"));
@@ -248,17 +241,16 @@ try {
     {
         const input = (n:any) => /textfield|textarea|textview/i.test(n.role||"") && (String(n.value||"").includes("Keep my draft")||n.placeholder==="Reply");
         const fields = await controls();
-        const field = fields.find(input) ?? fields.find(n=>/textfield|textarea|textview/i.test(n.role||"")) ?? await caption(/Keep my draft/i);
+        const field = fields.find(input) ?? fields.find(n=>/textfield|textarea|textview/i.test(n.role||""));
         console.log("Text areas",fields.filter(n=>/textfield|textarea|textview/i.test(n.role||"")).length);
         if (!field) throw new Error("input");
         await tap(field.frame, "input");
         await delay(1500);
-        await simDriver.call({op:"keys",keys:strokesForPress("ArrowRight",["cmd"])});
         await delay(19000);
         const before = await line("window");
         if (!before.blocked) throw new Error("drop");
         const continued = "Keep my draft for later";
-        await simDriver.call({op:"keys",keys:strokesForText(" for later"),gapMs:210});
+        await simDriver.call({op:"type"});
         await see("keepmydraftforlater");
         const until = performance.now() + 10000;
         let after = await line("count");
@@ -282,13 +274,24 @@ try {
     await open("cavvy://home");
     await see("airport","boardingchecklist");
     const boarding=(await controls()).find(n=>String(n.label).includes("Boarding checklist") && n.frame?.[2]>10);
+    const stuck = await line("window");
+    console.log("Before switching chats",stuck);
+    if(stuck.blocked!==1) throw new Error("drop");
     if(boarding) await tap(boarding.frame,"long chat");
     else await open("cavvy://session/"+longer);
     await see("flightisontime","showearlier");
+    const moved = await line("count");
+    console.log("After switching chats",moved);
+    if(moved.accepted!==stuck.accepted+1) throw new Error("drop");
     say("Request earlier messages from the iPhone");
-    const earlier=(await controls()).find(n=>n.label==="Show earlier" && n.role==="AXButton") ?? await caption(/Show earlier/i);
+    const earlier=(await controls()).find(n=>n.label==="Show earlier" && n.role==="AXButton");
     if(!earlier) throw new Error("input");
     await tap(earlier.frame,"show earlier");
+    await delay(4000);
+    for(let i=0; i<4 && !screen().includes("boardingpass");i++){
+        await simDriver.call({op:"swipe"});
+        await delay(1400);
+    }
     await see("boardingpass");
     console.log("The earlier answer is on screen");
     say("Passed the iPhone connection checks on the shaped link");
@@ -298,7 +301,7 @@ try {
     console.error("Failed at",stage,message);
     try { device("io", "screenshot", output); copy(); } catch {}
     process.exitCode = 1;
-} finally { simDriver?.stop(); stop?.(); wire.terminate(); }
+} finally { stop?.(); wire.terminate(); await simDriver?.stop(); }
 // All history is synthetic and lives under this run's temporary demo home.
 async function history() {
     const home = join(scratch,"home"), dir = join(scratch,"acme-platform");

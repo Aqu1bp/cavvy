@@ -48,19 +48,20 @@ jobs:
       - name: Build the unmodified Cavvy app
         run: |
           cd mobile/app
+          mkdir -p PhoneInput
+          cp ../../scripts/PhoneInput.swift PhoneInput/
+          cat ../../scripts/phone-ui.yml >>project.yml
           xcodegen >/dev/null
           ls /Applications | grep Xcode
           destination="platform=iOS Simulator,id=$SIM"
           xcrun swiftc -version
           xcrun swift-frontend -help-hidden |grep -A1 -E 'solver-(expression|scope|memory|shrink).*threshold'
           more=('OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -solver-scope-threshold=5000000 -Xfrontend -solver-memory-threshold=1073741824 -Xfrontend -solver-expression-time-threshold=180')
-          if ! xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -configuration Debug SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -skipPackagePluginValidation -destination "$destination" "${more[@]}" -derivedDataPath build -quiet build >"$RUNNER_TEMP/build.log" 2>&1; then
+          if ! xcodebuild -project Cavvy.xcodeproj -scheme PhoneCheck -configuration Debug SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -skipPackagePluginValidation -destination "$destination" "${more[@]}" -derivedDataPath build -quiet build-for-testing >"$RUNNER_TEMP/build.log" 2>&1; then
             grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g;s|$SIM|<device>|g" |cut -c1-260 |head -35 || true
             exit 1
           fi
           test -e build/Build/Products/Debug-iphonesimulator/Cavvy.app/Cavvy
-      - name: Compile Cavvy simulator input for a real typing check
-        run: xcrun swiftc -O -swift-version 5 -suppress-warnings -o "$RUNNER_TEMP/cavvy-sim" src/simulator/helper.swift
       - name: Build the demo
         run: bun run gui:build >"$RUNNER_TEMP/gui.log" 2>&1
       - name: Boot and install on the iPhone

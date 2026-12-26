@@ -1,0 +1,67 @@
+// On an ephemeral iOS simulator. XCTest applies the requested gestures. The
+// screenshots are taken independently by simctl and read on the Mac with Vision.
+import XCTest
+
+final class PhoneInput: XCTestCase {
+    @MainActor
+    func testInput() async throws {
+        let app = XCUIApplication(bundleIdentifier: "dev.cavvy.prototype")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let url = URL(string: "http://127.0.0.1:57727/input")!
+        var result: [String: Any] = ["ready": true]
+        for _ in 0..<3500 {
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.httpBody = try JSONSerialization.data(withJSONObject: result)
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let task = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            result = ["ok": true]
+            switch task["op"] as! String {
+            case "done": return
+            case "wait": try await Task.sleep(nanoseconds: 130_000_000)
+            case "touch":
+                let x = (task["x"] as! NSNumber).doubleValue
+                let y = (task["y"] as! NSNumber).doubleValue
+                let target = task["system"] as? Bool == true ? springboard : app
+                target.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+            case "swipe": app.swipeDown()
+            case "type": app.typeText(" for later")
+            case "button":
+                let label = task["label"] as! String
+                if springboard.buttons[label].firstMatch.exists {
+                    springboard.buttons[label].firstMatch.tap()
+                } else if app.buttons[label].firstMatch.exists {
+                    app.buttons[label].firstMatch.tap()
+                } else {
+                    result = ["found": false]
+                }
+            case "describe":
+                do {
+                    let root = try app.snapshot()
+                    var stack = [root]
+                    var nodes = [[String: Any]]()
+                    while let n = stack.popLast() {
+                        stack.append(contentsOf: n.children)
+                        let role: String
+                        switch n.elementType {
+                        case .button: role = "AXButton"
+                        case .textView: role = "AXTextArea"
+                        case .textField: role = "AXTextField"
+                        default:
+                            if !n.label.contains("Boarding checklist") { continue }
+                            role = "label"
+                        }
+                        let r = n.frame
+                        if !r.intersects(root.frame) || r.width < 1 || r.height < 1 { continue }
+                        let label = ["Send", "Show earlier", "Allow"].first(where: { $0 == n.label }) ?? (n.label.contains("Boarding checklist") ? "Boarding checklist" : "")
+                        let draft = (n.value as? String)?.contains("Keep my draft") == true
+                        nodes.append(["frame": [r.minX,r.minY,r.width,r.height], "role":role, "label":label, "value":draft ? "Keep my draft" : ""])
+                    }
+                    result = ["nodes":nodes, "width":root.frame.width, "height":root.frame.height]
+                } catch { result = ["nodes":[]] }
+            default: XCTFail("Unrecognized test action"); return
+            }
+        }
+        XCTFail("The input driver did not finish")
+    }
+}
