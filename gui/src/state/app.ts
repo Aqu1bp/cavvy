@@ -1788,8 +1788,10 @@ export async function activate(id: string | undefined, cwd?: string) {
             return void serversUi().then((m) => m.switchMachine(on, id), reportError);
         }
         const error = safeRenderText(e instanceof Error ? e.message : String(e));
-        const disconnected = e instanceof LinkError || e instanceof ConnectionLost;
-        setApp("opening", { id, visible: true, error: error || "Opening failed. Try again.", disconnected });
+        setApp("opening", {
+            id, visible: true, error: error || "Opening failed. Try again.",
+            ...(isPhone ? { disconnected: e instanceof LinkError || e instanceof ConnectionLost } : {}),
+        });
         if (e instanceof RpcError && e.code === "needs_trust" && project) {
             // The folder the server names (the repository, for its worktree made again): only trusting it lets Git go on.
             // Else the folder it works in, which may not be Home's (a worktree of its own outside the project).
