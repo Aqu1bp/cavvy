@@ -294,6 +294,29 @@ try {
     }
     await see("boardingpass");
     console.log("The earlier answer is on screen");
+    say("Open the archive and read an archived title");
+    await open("cavvy://home");
+    await see("airport","boardingchecklist");
+    await open("cavvy://go/archived");
+    await see("archived","projectnotes");
+    say("Start a chat in the recent folder");
+    await open("cavvy://home");
+    await see("airport","boardingchecklist");
+    const adding = await simDriver.call({op:"button",label:"New session"});
+    if (adding.found===false) await open("cavvy://go/new");
+    await see("acmeplatform","mockopus");
+    await action("fill",{text:"Find the departure time"});
+    await see("findthedeparture","acmeplatform");
+    const newSend = (await controls()).find(n=>n.label==="Send" && n.role==="AXButton");
+    if(!newSend) throw new Error("input");
+    await tap(newSend.frame,"send in recent folder");
+    await see("findthedeparture","overview");
+    const beforeNew = new Set(all.sessions.map((s:any)=>s.id));
+    const fresh = (await call("sessions.list", {})).filter((s:any)=>!beforeNew.has(s.id));
+    if (fresh.length!==1 || fresh[0].projectName!=="acme-platform" || fresh[0].cwd!==all.sessions.find((s:any)=>s.id===id).cwd) throw new Error("duplicate");
+    const newTurns = (await call("session.open",{id:fresh[0].id})).turns;
+    if (newTurns.length!==1 || newTurns[0].prompt.text!=="Find the departure time") throw new Error("duplicate");
+    say("A single reply appeared in the chosen project");
     say("Passed the iPhone connection checks on the shaped link");
     ws.close();
 } catch (e) {
