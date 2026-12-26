@@ -9,13 +9,27 @@ struct Home: View {
     @State private var picked: Set<String>?
 
     private func mine(_ l: J) -> [J] { l.list.filter { store.machine == nil || $0.machine.str == store.machine } }
+    private var shownMachines: [J] { store.machines.filter { store.machine == nil || $0["key"].str == store.machine } }
 
     /// The machines shown here that can't be reached.
     private var away: String? {
-        let shown = store.machines.filter { store.machine == nil || $0["key"].str == store.machine }
+        let shown = shownMachines
         if !shown.isEmpty, shown.allSatisfy(\.cut.bool) { return "Waiting for connection" }
-        let off = store.machines.filter { $0.note.str == "Offline" && (store.machine == nil || $0["key"].str == store.machine) }
+        let off = shown.filter { $0.note.str == "Offline" }
         return off.isEmpty ? nil : off.count > 1 ? "\(off.count) machines are offline" : store.machine != nil || store.machines.count < 2 ? "Offline" : "\(off[0].name.str) is offline"
+    }
+
+    @ViewBuilder private var empty: some View {
+        if away != nil || shownMachines.contains(where: \.cut.bool) {
+            Button("Try again") { store.act("refresh") }.buttonStyle(Press(kind: .quiet, wide: false))
+        } else {
+            let shown = shownMachines
+            let note = shown.count == 1 ? shown[0].note.string : nil
+            // A different machine can still be offline when this one's list is complete.
+            let answered = store.machine == nil ? store.sessions.v.loaded.bool : shown.first?.up.bool == true
+            let ready = answered && !shown.contains(where: \.partial.bool)
+            Text(note ?? (ready ? "No sessions yet" : "Connecting")).font(.ui(16)).foregroundStyle(p.fg3)
+        }
     }
 
     var body: some View {
@@ -29,7 +43,7 @@ struct Home: View {
         List {
             if !live.isEmpty { Section { ForEach(live, id: \.id.str) { s in row(s, one, card: true, first: s.id.str == live[0].id.str) } } }
             ForEach(days, id: \.name) { d in Section { ForEach(d.rows, id: \.id.str) { row($0, one) } } header: { Text(d.name).font(.ui(14.5, .medium)).foregroundStyle(p.fg3).textCase(nil).padding(.leading, 32).padding(.bottom, 4).listRowInsets(.init()) }.listSectionMargins(.horizontal, 0) }
-            if l.isEmpty { Text(v.loaded.bool ? "No sessions yet" : "Connecting").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 180).plainRow() }
+            if l.isEmpty { empty.frame(maxWidth: .infinity).padding(.top, 180).plainRow() }
             more("Snoozed", mine(v.snoozed), one); more("Settled", mine(v.settled), one)
         }
         .listStyle(.insetGrouped).listSectionSpacing(18).contentMargins(.top, 8, for: .scrollContent).scrollContentBackground(.hidden).scrollEdgeEffectStyle(.soft, for: .all).environment(\.defaultMinListRowHeight, 0).environment(\.defaultMinListHeaderHeight, 0)
@@ -232,7 +246,7 @@ struct ArchivedScreen: View {
                         .swipeActions(edge: .trailing) { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }.tint(p.lineStrong) }
                         .contextMenu { Button("Restore", systemImage: "tray.and.arrow.up") { store.act("archive", ["id": s.id.str, "on": false]) }; Button("Delete", systemImage: "trash", role: .destructive) { store.act("delete", ["id": s.id.str]) } }
                 }
-                if l.isEmpty, v.exists { Text(q.isEmpty ? "Nothing archived" : "No matches").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 160).plainRow() }
+                if l.isEmpty, v.exists { Text(v.loading.string ?? (q.isEmpty ? "Nothing archived" : "No matches")).font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).padding(.top, 160).plainRow() }
             }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0).searchable(text: $q, prompt: "Search archived")
         }.background { Floor() }.safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
             .navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .principal) { Text("Archived").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }

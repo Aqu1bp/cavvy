@@ -12,6 +12,7 @@ export interface Native {
     clearTimer(id: number): void;
     wsOpen(id: number, url: string, protocols: string): void;
     wsSend(id: number, text: string): void;
+    wsPing(id: number): void;
     wsClose(id: number, code: number): void;
     /** Kept for the next run (null: forgotten). */
     store(key: string, value: string | null): void;
@@ -29,7 +30,7 @@ declare global {
     // eslint-disable-next-line no-var
     var native: Native;
     // eslint-disable-next-line no-var
-    var boot: { storage: Record<string, string>; name: string; locale?: string };
+    var boot: { storage: Record<string, string>; name: string; locale?: string; background?: boolean };
 }
 
 const g = globalThis as unknown as Record<string, unknown>;
@@ -379,7 +380,7 @@ if (typeof g.AbortController === "undefined") {
 }
 const nothing = () => {};
 const element = () => ({ style: { setProperty: nothing, removeProperty: nothing }, dataset: {}, classList: { add: nothing, remove: nothing, toggle: nothing, contains: () => false }, setAttribute: nothing, removeAttribute: nothing, getAttribute: () => null, append: nothing, appendChild: nothing, remove: nothing, querySelector: () => null, querySelectorAll: () => [], addEventListener: nothing, removeEventListener: nothing, getBoundingClientRect: () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }) });
-const page = Object.assign(new Target(), { hidden: false, visibilityState: "visible", activeElement: null, documentElement: element(), head: element(), body: element(), createElement: element, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null, hasFocus: () => !page.hidden, execCommand: () => false }) as Target & { hidden: boolean; visibilityState: string };
+const page = Object.assign(new Target(), { hidden: !!boot.background, visibilityState: boot.background ? "hidden" : "visible", activeElement: null, documentElement: element(), head: element(), body: element(), createElement: element, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null, hasFocus: () => !page.hidden, execCommand: () => false }) as Target & { hidden: boolean; visibilityState: string };
 g.document = page;
 g.window = g.self = globalThis;
 const win = new Target();
@@ -412,11 +413,16 @@ export function shown(on: boolean) {
     if (page.hidden === !on) return;
     page.hidden = !on;
     page.visibilityState = on ? "visible" : "hidden";
+    for (const s of sockets.values()) on ? s.check() : s.rest();
     page.dispatchEvent({ type: "visibilitychange" });
     win.dispatchEvent({ type: on ? "focus" : "blur" });
+    if (on) win.dispatchEvent({ type: "online" });
 }
 /** There's a network again. */
-export const online = () => win.dispatchEvent({ type: "online" });
+export function online() {
+    for (const s of sockets.values()) s.check();
+    win.dispatchEvent({ type: "online" });
+}
 
 // ---------------------------------------------------------------------------
 // Asking Swift.
@@ -458,6 +464,15 @@ export interface OwnSocket {
 export const own: { open?: (say: (text: string) => void) => OwnSocket } = {};
 const sockets = new Map<number, Socket>();
 let nextSocket = 1;
+type SocketEvent = "open" | "message" | "pong" | "close";
+// A connection can outlive one of the streams on it. Check the actual sockets once on return
+// and the first time the chat is used after an idle spell. Never hold up a request for the check.
+const SILENT_MS = 4_000;
+const ONE_SILENT_MS = 2_000;
+const HANDSHAKE_MS = 12_000;
+const FIRST_BYTE_MS = 1_200;
+export const IDLE_MS = 15_000;
+type Traffic = { list: number; window: number; sent: number; heard: number };
 
 export class Socket extends Target {
     static readonly CONNECTING = 0;
@@ -475,8 +490,15 @@ export class Socket extends Target {
     onmessage: ((e: { data: unknown }) => void) | null = null;
     onclose: ((e: { code: number; reason: string }) => void) | null = null;
     onerror: ((e: unknown) => void) | null = null;
+    /** Any requests still waiting, even if an unrelated message has arrived. */
+    waiting?: () => boolean;
     private id = nextSocket++;
     private hub?: OwnSocket;
+    private last = 0;
+    private checking?: ReturnType<typeof setTimeout>;
+    private quiet?: ReturnType<typeof setTimeout>;
+    private replyDelay = FIRST_BYTE_MS;
+    private uploads = 0;
     constructor(
         readonly url: string,
         protocols: string | string[] = [],
@@ -491,22 +513,131 @@ export class Socket extends Target {
         }
         sockets.set(this.id, this);
         native.wsOpen(this.id, url, JSON.stringify([protocols].flat()));
+        this.check();
     }
     send(text: string) {
         if (this.readyState !== 1) throw new Error("not open");
         if (this.hub) this.hub.message(text);
-        else native.wsSend(this.id, text);
+        else {
+            this.checkAfterIdle();
+            native.wsSend(this.id, text);
+            if (this.waiting ? this.waiting() : !this.checking) this.expectReply();
+        }
+    }
+    // A title can arrive before the chat itself. One timer for the whole burst,
+    // even while events stream in. A quiet spell starts a ping, never a retry.
+    private expectReply(delay = FIRST_BYTE_MS, expectChange = false) {
+        // A new request or actual message ends the backoff for a slow operation.
+        if (this.quiet && delay < this.replyDelay) this.answered();
+        if (this.quiet || this.hub || this.readyState !== 1 || page.hidden || this.url.includes("?answers")) return;
+        this.replyDelay = delay;
+        const check = () => {
+            if (!expectChange && this.waiting && !this.waiting()) return this.answered();
+            const left = this.last + delay - Date.now();
+            if (this.waiting && left > 0 && left <= delay) {
+                this.quiet = setTimeout(check, left);
+                return;
+            }
+            this.quiet = undefined;
+            this.check(true);
+        };
+        this.quiet = setTimeout(check, delay);
+    }
+    uploading<T>(answer: Promise<T>) {
+        this.uploads++;
+        return answer.finally(() => { this.uploads--; });
+    }
+    checkAfterIdle(expectChange = false) {
+        if (Date.now() - this.last > IDLE_MS) this.check(true);
+        // The list has already seen a change to this chat. Even a recently
+        // active socket can stall. Give its own copy time to arrive first.
+        else if (expectChange && !this.checking) this.expectReply(FIRST_BYTE_MS, true);
+    }
+    check(afterIdle = false) {
+        // A large picture can occupy its own connection for a long time. A handshake
+        // interrupted by sleep gets time to finish, and can't take a ping yet.
+        if (page.hidden || this.readyState >= 2 || this.checking || this.url.includes("?answers")) return;
+        const port = Number(new URL(this.url).port), list = this.url.includes("?first=");
+        const start = Date.now();
+        const peer = this.readyState === 1 && [...sockets.values()].find((s) => s.readyState === 1 &&
+            s.url.includes("?first=") !== list && !s.url.includes("?answers") && Number(new URL(s.url).port) === port);
+        const lastPeerAnswer = peer && peer.last;
+        const received = (ifQuiet?: number) => ask<Traffic>("received", { port, ifQuiet }).catch(() => ({ list: 0, window: 0, sent: 0, heard: 0 }));
+        let before = received();
+        const wait = (ms: number, early = false, silentStart = false) => {
+            const timer = this.checking = setTimeout(async () => {
+                // A complete message (and the pong behind it) can take many seconds.
+                const a = await before;
+                if (this.checking !== timer) return;
+                // Only a final deadline with no traffic can wait for the native
+                // connection check. A first sample or early check never does.
+                const after = received(early ? undefined : a.heard), b = await after;
+                if (this.checking !== timer) return;
+                const mine = list ? b.list - a.list : b.window - a.window;
+                const other = list ? b.window - a.window : b.list - a.list;
+                // The end of an upload can be in flight for several seconds after
+                // the last packet left the phone. Count a stream of acknowledgements
+                // too, not a lone keepalive or retransmissions on a dead link.
+                const heard = b.heard - a.heard;
+                const uploading = (this.uploads || (peer && peer.uploads))
+                    && heard > 0 && (b.sent - a.sent >= 1024 || (other === 0 && heard >= 128));
+                // Both pongs can be queued behind one large transfer. Once the other
+                // socket has answered, traffic on it can't hide a stalled socket here.
+                if (mine > 0 || uploading || (other > 0 && [...sockets.values()].some((s) => s !== this && s.checking && Number(new URL(s.url).port) === port))) {
+                    before = after;
+                    return wait(SILENT_MS);
+                }
+                // Only shorten the wait if the other socket on this link answered
+                // in less than a quarter of it. Give a slow link the whole time.
+                if (early && !(peer && peer.readyState === 1 && peer.last !== lastPeerAnswer && peer.last >= start && peer.last - start < ONE_SILENT_MS / 4))
+                    return wait(SILENT_MS - ms, false, heard === 0);
+                // The link only came back in the second half of the wait. Give both
+                // replies one chance to arrive behind the first returning packets.
+                if (silentStart && heard > 0 && mine === 0 && other === 0 && peer && peer.checking) {
+                    before = after;
+                    return wait(FIRST_BYTE_MS);
+                }
+                // Don't wait for the broken connection to acknowledge the close. Its late events
+                // belong to this socket only, and the next connection gets a new number.
+                this.close(1006);
+                this.heard("close", "1006");
+            }, ms);
+        };
+        if (peer) wait(ONE_SILENT_MS, true);
+        else wait(this.readyState === 0 ? HANDSHAKE_MS : SILENT_MS);
+        if (this.readyState === 1) native.wsPing(this.id);
+        if (afterIdle && peer) peer.check();
+    }
+    private answered() {
+        if (this.quiet) clearTimeout(this.quiet);
+        this.quiet = undefined;
+        this.replyDelay = FIRST_BYTE_MS;
+    }
+    rest(keepReply = false) {
+        if (this.checking) clearTimeout(this.checking);
+        this.checking = undefined;
+        if (!keepReply) this.answered();
     }
     close(code = 1000) {
         if (this.readyState >= 2) return;
+        this.rest();
         this.readyState = 2;
         if (this.hub) {
             this.hub.closed();
             queueMicrotask(() => this.heard("close", "1000"));
         } else native.wsClose(this.id, code);
     }
-    heard(kind: "open" | "message" | "close", data: string) {
-        if (this.readyState === 3) return;
+    heard(kind: SocketEvent, data: string) {
+        if (this.readyState === 3 || (this.readyState === 2 && kind !== "close")) return;
+        this.last = Date.now();
+        this.rest(!!this.waiting && (kind === "message" || kind === "pong"));
+        if (kind === "pong") {
+            // A pong can beat a slow session.open. The socket can still go
+            // silent before the reply. Space checks out until the call ends.
+            if (this.waiting?.()) this.expectReply(Math.min(IDLE_MS, this.replyDelay * 2));
+            else this.answered();
+            return;
+        }
         if (kind === "open") {
             this.readyState = 1;
             this.onopen?.({ type: "open" });
@@ -515,6 +646,8 @@ export class Socket extends Target {
             const e = { type: "message", data };
             this.onmessage?.(e);
             this.dispatchEvent(e);
+            if (this.waiting?.()) this.expectReply();
+            else if (this.waiting) this.answered();
         } else {
             this.readyState = 3;
             sockets.delete(this.id);
@@ -525,4 +658,4 @@ export class Socket extends Target {
     }
 }
 g.WebSocket = Socket;
-export const socketHeard = (id: number, kind: "open" | "message" | "close", data: string) => sockets.get(id)?.heard(kind, data);
+export const socketHeard = (id: number, kind: SocketEvent, data: string) => sockets.get(id)?.heard(kind, data);

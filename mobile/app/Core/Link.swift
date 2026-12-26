@@ -35,8 +35,10 @@ actor Link {
 
     /// Wi-Fi to cellular, or back from sleep: iroh looks at its paths again.
     func networkChanged() async {
+        // A connection made while the paths were changing has just answered.
+        let before = up.filter { !making($0.value) }
         if let e = try? await binding?.value { await e.networkChange() }
-        for (id, t) in up where !asking.contains(id) { asking.insert(id); Task { await check(id, t) } }
+        for (id, t) in before where up[id] == t { silent(id) }
     }
 
     // MARK: Whether there's a line at all
@@ -164,20 +166,22 @@ actor Link {
     }
 
     /// What was opened to it isn't answered: is it there at all?
-    private func silent(_ id: String) async {
-        guard let t = up[id], !asking.contains(id) else { return }
-        asking.insert(id); await check(id, t)
+    private func silent(_ id: String) {
+        guard let t = up[id], asking[id]?.on != t else { return }
+        asking[id] = (t, Task { await check(id, t) })
     }
-    private var asking: Set<String> = []
+    private var asking: [String: (on: Task<Connection, Error>, done: Task<Void, Never>)] = [:]
     /// Asleep, a phone's clock stands still: a connection its machine gave up long ago looks as if it were there, for
     /// as long again as it takes to give one up. It's asked, and one that doesn't answer is made anew. (A machine says no to
     /// this one, which is an answer.)
     private func check(_ id: String, _ t: Task<Connection, Error>) async {
-        defer { asking.remove(id) }
-        guard let c = try? await t.value, c.closeReason() == nil else { return }
+        defer { if asking[id]?.on == t { asking[id] = nil } }
+        guard let c = try? await t.value, c.closeReason() == nil, up[id] == t else { return }
+        let heard = c.stats().udpRxBytes
         if (try? await within(4) { try await Self.ask(c, ["open": "there"]) }) != nil { return }
-        guard c.closeReason() == nil else { return }
-        if up[id] == t { up[id] = nil }
+        // A busy link can take longer to answer the extra stream. Keep what's still coming in.
+        guard up[id] == t, c.closeReason() == nil, c.stats().udpRxBytes == heard else { return }
+        up[id] = nil
         try? c.close(errorCode: 0, reason: Data("silent".utf8))
     }
 
@@ -330,8 +334,30 @@ actor Link {
         if let t = up.removeValue(forKey: id) { Task { try? await t.value.close(errorCode: 0, reason: Data("bye".utf8)) } }
     }
 
-    /// iOS closes a suspended app's listening ports: those are made again as they're asked for.
-    func reopen() async { for (k, d) in doors where !(await d.answers()) { d.close(); if doors[k] === d { doors[k] = nil } } }
+    /// iOS may close a suspended app's listening ports. Check one only when it's about to be
+    /// used again. An existing socket needs no listener, and a chat needn't wait on other ports.
+    private var toCheck = Set<String>()
+    func reopen() { toCheck = Set(doors.keys) }
+
+    /// The two streams' incoming bytes, and progress on the underlying link.
+    /// Sending to loopback can finish long before a large upload leaves the phone.
+    func received(_ port: Int, ifQuiet: Int64? = nil) async -> [String: Int] {
+        // Both the WebSocket and its connection can time out on the same beat.
+        // Only at that deadline, with no reply on the entire connection, let
+        // its check finish first. A retry signed in just before the connection
+        // is retired would arrive on its replacement with the wrong sign-in.
+        if let ifQuiet, let (id, _) = ways[port], let check = asking[id],
+           up[id] == check.on, let m = made[id], m.by == check.on, m.on.stats().udpRxBytes == ifQuiet {
+            await check.done.value
+        }
+        var counts = doors.values.first { $0.port == port }?.received ?? [:]
+        if let (id, _) = ways[port], let m = made[id], up[id] == m.by {
+            let s = m.on.stats()
+            counts["sent"] = Int(s.udpTxBytes)
+            counts["heard"] = Int(s.udpRxBytes)
+        }
+        return counts
+    }
 
     /// Beside `port`, which reaches a machine's Cavvy: another that does, for pictures. Its streams give way there to the
     /// rest, so what's said and asked doesn't wait behind a picture; what a finger does goes first from here.
@@ -346,19 +372,30 @@ actor Link {
         let was = since ?? left[id, default: 0]
         guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
         let key = id + jsonText(head) + (local > 0 ? "@\(local)" : "")
-        if let d = doors[key], d.open { return d.port }
+        if let d = doors[key], d.open {
+            if !toCheck.contains(key) { return d.port }
+            let alive = await d.answers()
+            guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
+            // Another caller may have replaced it while we waited.
+            guard doors[key] === d else { return try await port(id, relay, to: head, local: local, since: was) }
+            toCheck.remove(key)
+            if alive && d.open { return d.port }
+            d.close(); ways[d.port] = nil; doors[key] = nil
+        }
         if let t = making[key] {
             let d = try await t.value
             guard d.open, making[key] == t || doors[key] === d else { throw LinkError(message: "closed") }
             return d.port
         }
-        let text = jsonText(head), first = head["pictures"] != nil
+        let text = jsonText(head), first = head["pictures"] != nil, webSocket = head["open"] as? String == "cavvy"
         let t = Task {
-            try await Door(on: local) { [weak self] in
+            try await Door(on: local, webSocket: webSocket) { [weak self] chat in
                 guard let self else { throw LinkError(message: "closed") }
                 let c = try await self.connection(id, relay, since: was), s = try await c.openBi()
                 if first { try await s.send().setPriority(p: 1) }
-                let (line, brought) = await self.head(id, J.parse(text).v as? [String: Any] ?? [:], over: c)
+                var request = J.parse(text).v as? [String: Any] ?? [:]
+                if chat { request["chat"] = true }
+                let (line, brought) = await self.head(id, request, over: c)
                 try await s.send().writeAll(buf: line)
                 return (s, { [weak self] ok in
                     guard brought, ok["in"] as? Bool != true else { return true }
@@ -373,6 +410,7 @@ actor Link {
         let wanted = making[key] == t
         if wanted { making[key] = nil }
         guard wanted, d.open else { d.close(); throw LinkError(message: "closed") }
+        toCheck.remove(key)
         doors[key] = d
         if head["open"] as? String == "cavvy", !first { ways[d.port] = (id, relay) }
         return d.port
@@ -446,18 +484,21 @@ final class Door: @unchecked Sendable {
     private(set) var port = 0
     private(set) var open = true
     private static let queue = DispatchQueue(label: "cavvy.door")
+    private let traffic: Traffic?
+    var received: [String: Int] { ["list": traffic?.list.received ?? 0, "window": traffic?.window.received ?? 0] }
 
     /// A stream, whether its answer says it's what was asked for, and what to do when none comes.
     typealias Opened = (stream: BiStream, takes: @Sendable ([String: Any]) async -> Bool, silent: @Sendable () async -> Void)
     /// How long the other end has to answer a stream's first line, on the slowest connection worth having.
     private static let answers = 10.0
-    init(on local: Int = 0, _ stream: @escaping @Sendable () async throws -> Opened) async throws {
+    init(on local: Int = 0, webSocket: Bool, _ stream: @escaping @Sendable (Bool) async throws -> Opened) async throws {
         let p = NWParameters.tcp
         p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(clamping: local)) ?? .any)
         p.allowLocalEndpointReuse = local > 0
         (p.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
         listener = try NWListener(using: p)
-        listener.newConnectionHandler = { c in Door.carry(c, stream) }
+        traffic = webSocket ? Traffic() : nil
+        listener.newConnectionHandler = { [traffic] c in Door.carry(c, traffic, stream) }
         let l = listener
         try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
             let once = Once()
@@ -478,18 +519,25 @@ final class Door: @unchecked Sendable {
         guard open else { return false }
         let c = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
         defer { c.cancel() }
-        return await withCheckedContinuation { k in
-            let once = Once()
-            c.stateUpdateHandler = { s in switch s { case .ready: once.run { k.resume(returning: true) }; case .waiting, .failed, .cancelled: once.run { k.resume(returning: false) }; default: break } }
+        return (try? await within(1) {
+            let first = First<Bool>()
+            c.stateUpdateHandler = { s in switch s { case .ready: first.say(.success(true)); case .waiting, .failed, .cancelled: first.say(.success(false)); default: break } }
             c.start(queue: Self.queue)
-        }
+            return try await first.value()
+        }) ?? false
     }
 
-    private static func carry(_ c: NWConnection, _ stream: @escaping @Sendable () async throws -> Opened) {
+    private static func carry(_ c: NWConnection, _ counters: Traffic?, _ stream: @escaping @Sendable (Bool) async throws -> Opened) {
         c.start(queue: queue)
         Task {
             do {
-                let (s, takes, silent) = try await stream(), recv = s.recv(), send = s.send()
+                // A listener check connects and sends nothing. Only a real WebSocket upgrade
+                // needs a remote stream. A forwarded port may speak first, so don't wait on it.
+                let first = counters != nil ? try await c.take(atLeast: Traffic.prefix) : nil
+                if counters != nil && first == nil { c.cancel(); return }
+                let traffic = first.flatMap { counters?.counter(for: $0) }
+                let chat = traffic != nil && traffic === counters?.window
+                let (s, takes, silent) = try await stream(chat), recv = s.recv(), send = s.send()
                 let answered = Flag()
                 Task { try? await Task.sleep(for: .seconds(answers)); if !answered.on { await silent() } }
                 // Either way ending badly ends both at once: the other would wait for bytes that never come.
@@ -504,13 +552,24 @@ final class Door: @unchecked Sendable {
                             let at = head.firstIndex(of: 10)!
                             guard let ok = try JSONSerialization.jsonObject(with: head[..<at]) as? [String: Any], ok["ok"] as? Bool == true, await takes(ok) else { throw LinkError(message: "refused") }
                             let rest = Data(head[(at + 1)...])
-                            if !rest.isEmpty { try await c.put(rest) }
-                            while true { let d = try await recv.read(sizeLimit: 262_144); if d.isEmpty { break }; try await c.put(d) }
+                            if !rest.isEmpty { traffic?.add(rest.count); try await c.put(rest) }
+                            while true {
+                                let d = try await recv.read(sizeLimit: 262_144)
+                                if d.isEmpty { break }
+                                traffic?.add(d.count)
+                                try await c.put(d)
+                            }
                             c.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
                         } catch { await ended(); throw error }
                     }
                     // What's said here goes at once, behind that first line: it waits for its answer there, not here.
-                    g.addTask { do { while let d = try await c.take() { try await send.writeAll(buf: d) }; try await send.finish() } catch { await ended(); throw error } }
+                    g.addTask {
+                        do {
+                            if let first { try await send.writeAll(buf: first) }
+                            while let d = try await c.take() { try await send.writeAll(buf: d) }
+                            try await send.finish()
+                        } catch { await ended(); throw error }
+                    }
                     try await g.waitForAll()
                 }
                 c.cancel()
@@ -519,6 +578,23 @@ final class Door: @unchecked Sendable {
     }
 }
 
+// The loopback HTTP upgrade tells the two users of this port apart. A busy list, browser or
+// picture stream mustn't keep a dead chat alive. Never change or hold back the request.
+private struct Traffic: Sendable {
+    static let prefix = "GET /ws?first=".utf8.count
+    let list = Counter(), window = Counter()
+    func counter(for request: Data) -> Counter? {
+        if request.starts(with: "GET /ws?first=".utf8) { return list }
+        if request.starts(with: "GET /ws ".utf8) { return window }
+        return nil
+    }
+}
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func add(_ n: Int) { lock.withLock { count += n } }
+    var received: Int { lock.withLock { count } }
+}
 private final class Flag: @unchecked Sendable { private var v = false; private let lock = NSLock(); var on: Bool { get { lock.withLock { v } } set { lock.withLock { v = newValue } } } }
 private final class Once: @unchecked Sendable { private var done = false; private let lock = NSLock(); func run(_ f: () -> Void) { lock.lock(); let go = !done; done = true; lock.unlock(); if go { f() } } }
 
@@ -527,9 +603,9 @@ private extension NWConnection {
         try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in send(content: d, completion: .contentProcessed { e in if let e { k.resume(throwing: e) } else { k.resume() } }) }
     }
     /// What came, or nil once the other end is done.
-    func take() async throws -> Data? {
+    func take(atLeast minimum: Int = 1) async throws -> Data? {
         try await withCheckedThrowingContinuation { k in
-            receive(minimumIncompleteLength: 1, maximumLength: 262_144) { d, _, end, e in
+            receive(minimumIncompleteLength: minimum, maximumLength: 262_144) { d, _, end, e in
                 if let d, !d.isEmpty { k.resume(returning: d) } else if let e { k.resume(throwing: e) } else if end { k.resume(returning: nil) } else { k.resume(returning: Data()) }
             }
         }

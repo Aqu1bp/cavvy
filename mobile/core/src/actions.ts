@@ -6,12 +6,13 @@ import { regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/
 import { signInPressed } from "../../../gui/src/lib/card-keys";
 import { composerDrafts } from "../../../gui/src/lib/composer-draft";
 import { composerStorage } from "../../../gui/src/lib/drafts";
+import { dropLink, linkOf } from "../../../gui/src/lib/machine-links";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
 import { restoreWaits } from "../../../gui/src/lib/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
 import { undoRestore } from "../../../gui/src/state/rewind-undo";
-import { activate, app, awayMachine, connOn, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, reportError, rpc, runToastChoice, setApp, setHomeDirect, toast } from "../../../gui/src/state/app";
+import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, inspectorPane, rewindTarget, setComparePicks, setInspectorPane, setReview, setRewindOpen } from "../../../gui/src/state/ui";
@@ -20,11 +21,11 @@ import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, 
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
-import { addMachine, askAgain, cutOff, forgets, heard, machineList, machineOfKey, onWake, overviewOf, removeMachine, renameMachine } from "./hub";
+import { addMachine, askAgain, cutOff, forgets, heard, machineList, machineOfKey, onMachines, onWake, overviewOf, removeMachine, renameMachine, retryLists } from "./hub";
 import { backOn } from "./lane";
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
-import { ask } from "./shims";
+import { ask, IDLE_MS } from "./shims";
 import { dropCard, dropPage, openPageOf } from "./sign-in-open";
 import { dismiss, editSuggestion, openIt, pickFolder, restore, startIt } from "./suggest";
 import * as saved from "./saved";
@@ -40,7 +41,8 @@ forgets.add((key) => {
     const was = b && { text: b.draft.text(), attachments: [...b.draft.attachments()] };
     // A new session was to be there: nowhere now, so its draft isn't the next one's by that name.
     if (homeOn() === key) homeHere(), setApp("homeCwd", "");
-    renewed.delete(key);
+    dropLink(key);
+    if (localStorage.getItem(RECENT) === key) localStorage.removeItem(RECENT);
     forgetCommands(key);
     localStorage.removeItem(`phone.project.${key}`);
     composerStorage.delete(`home@${key}`);
@@ -48,15 +50,28 @@ forgets.add((key) => {
     if (b && was) setGoing(undefined), (was.text.trim() || was.attachments.length) && b.draft.putBack({ key: b.key(), draft: was });
 });
 
-/** The machines whose settings and models were asked for since the app came to the front: changed on the machine itself, nothing says so. */
-const renewed = new Set<string>();
-onWake(() => (renewed.clear(), app.activeId !== undefined && renew(machineOf(app.activeId))));
+// Open a window alongside the list for just the last machine used (or the only one).
+// A tap can then ask for its chat straight away. Nothing is opened or marked read on it.
+const RECENT = "phone.recent";
+let firstScreen = true;
+let lastTyped = 0;
+function warmLast() {
+    if (!firstScreen || document.hidden || rpc.state !== "open") return;
+    firstScreen = false;
+    const all = machineList();
+    const m = machineOfKey(going() ?? localStorage.getItem(RECENT) ?? localStorage.getItem(LAST) ?? undefined) ?? (all.length === 1 ? all[0] : undefined);
+    if (m && !m.removed && !m.old) warmLink(m.key);
+}
+rpc.onState(warmLast);
+onWake(warmLast);
+// Back on screen. Ask for settings that could have changed elsewhere on a surviving link.
+// A dropped link asks for them after catching up with its sessions (app.ts linkMade).
+onWake(() => renew(app.activeId === undefined ? homeOn() : machineOf(app.activeId)));
 function renew(on: string | undefined) {
-    if (on === undefined || renewed.has(on)) return;
-    renewed.add(on);
-    void linkFor(on).then((link) => machineReady(on, link)).catch(() => undefined)
-        // Lost meanwhile: asked again next time.
-        .then(() => connOn(on) !== "open" && renewed.delete(on));
+    if (on === undefined) return;
+    const link = linkOf(on);
+    if (link?.idle) link.reconnectNow();
+    else if (link?.state === "open") void machineReady(on, link, true);
 }
 
 /** Counts where the app went: a machine asked about for a new session, and left meanwhile, isn't gone to. */
@@ -65,12 +80,33 @@ let homing = 0;
 let pickedAt = 0;
 /** Where the last new session was started, or was last asked for. */
 const LAST = "phone.on";
+/** Wake as soon as the machine answers, including when the chat socket beats the list.
+ * The timeout also checks for a change of mind or a draft written in the meantime. */
+function waitForMachine(key: string | undefined) {
+    return new Promise<void>((resolve) => {
+        const off = onMachines(done);
+        const stop = key === undefined ? undefined : linkOf(key)?.onState((s) => s === "open" && done());
+        const timer = setTimeout(done, 200);
+        function done() {
+            off();
+            stop?.();
+            clearTimeout(timer);
+            resolve();
+        }
+    });
+}
 /** A new session goes to machine `key`, in the folder it was last in there, unless it's sent elsewhere meanwhile (`mine`). */
 async function goTo(key: string, mine: number, cwd?: string) {
-    renew(key);
     const link = await linkFor(key);
-    const list = await link.call("projects.recent", {});
-    if (mine === homing) batch(() => (homeOnLink(key, cwd ?? lastProject(key) ?? list[0]?.path ?? "", link), setGoing(undefined)));
+    if (mine !== homing) return;
+    // A folder already picked wins over the list. Its inspection, the menus and settings
+    // can all come together, without a round trip before inspection even starts.
+    const path = cwd ?? lastProject(key);
+    if (path) return batch(() => (homeOnLink(key, path, link), setGoing(undefined)));
+    const recent = link.call("projects.recent", {});
+    void machineReady(key, link, true);
+    const list = await recent;
+    if (mine === homing) batch(() => (homeOnLink(key, list[0]?.path ?? "", link, list), setGoing(undefined)));
 }
 
 /** Its session's window view, opened if it isn't: a row's Allow, say. */
@@ -101,7 +137,18 @@ act({
 
     // ---- sessions
     async activate(p) {
-        homing++, setGoing(undefined), renew(machineOf(p.id));
+        homing++, setGoing(undefined);
+        // Stop waiting for a late row even while reading the next chat's saved copy.
+        if (app.opening?.waitingFor === "machine" && app.opening.id !== p.id) setApp("opening", undefined);
+        // Only a saved row from a machine still paired here. A current row wins.
+        const hint = p.on === undefined ? undefined : machineOfKey(p.on);
+        if (hint && !hint.removed && !hint.old && machineOf(p.id) === undefined) restoredFrom(p.id, hint.key);
+        const key = machineOf(p.id);
+        if (key !== undefined) {
+            localStorage.setItem(RECENT, key);
+            if (handleFor(p.id)) renew(key);
+            else warmLink(key);
+        } else retryLists();
         if (await saved.show(p.id)) await activate(p.id);
     },
     leave: () => (saved.elsewhere(), setApp("activeId", undefined)),
@@ -155,7 +202,11 @@ act({
         const h = handleFor(p.id);
         return h ? fillGap(h) : false;
     },
-    readingUp: (p) => setReadingUp(p.id, p.on),
+    readingUp(p) {
+        setReadingUp(p.id, p.on);
+        const h = p.on && handleFor(p.id);
+        if (h) prepareEarlier(h);
+    },
     async whole(p) {
         const [, set] = fetched(`${p.session}:${p.id}`);
         try {
@@ -220,7 +271,15 @@ act({
     resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
 
     // ---- the message box
-    typed: (p) => typed(p.id, p.text, p.ask, p.draft),
+    typed(p) {
+        const result = typed(p.id, p.text, p.ask, p.draft);
+        // Resuming an existing draft sends no session.draft. Let its connection
+        // recover while the person types, before they press Send.
+        const now = Date.now();
+        if (now - lastTyped > IDLE_MS) linkOf(awayMachine(p.id))?.checkAfterIdle();
+        lastTyped = now;
+        return result;
+    },
     async submit(p) {
         if (p.id) return submit(p.id, p);
         const on = homeOn(), cwd = app.homeCwd, had = lastProject(on ?? ""), picked = pickedAt;
@@ -298,16 +357,20 @@ act({
         if (p.keep && settled()) return setGoing(undefined), renew(homeOn()), { on: true };
         const wanted = [p.on, localStorage.getItem(LAST)].find((k) => k && machineOfKey(k)) as string | undefined;
         while (mine === homing) {
-            const key = (machineOfKey(wanted) ?? machineOfKey(homeOn()) ?? machineList()[0])?.key;
+            const m = machineOfKey(wanted) ?? machineOfKey(homeOn()) ?? machineList()[0];
+            const key = m?.key;
             if (key !== undefined && homeOn() === key && settled() && overviewOf(key) === "connected") return setGoing(undefined), renew(key), { on: true };
-            if (going() !== key) setGoing(key);
-            const how = key === undefined ? undefined : overviewOf(key);
+            if (going() !== key) {
+                setGoing(key);
+                if (m && !m.removed && !m.old && rpc.state === "open") warmLink(m.key);
+            }
+            const how = key === undefined ? undefined : linkOf(key)?.state === "open" && !m?.removed ? "connected" : overviewOf(key);
             const other = machineList().find((m) => m.key !== key && overviewOf(m.key) === "connected")?.key;
             const waits = how === undefined || how === "connecting" || how === "connected";
             const b = boxFor(undefined).draft;
             const to = how === "connected" ? key : (waits && Date.now() < until) || b.text().trim() || b.attachments().length ? undefined : other;
             if (to !== undefined) await (setGoing(to), goTo(to, mine)).catch(() => undefined);
-            if (mine === homing && going() !== undefined) await new Promise((r) => setTimeout(r, 200));
+            if (mine === homing && going() !== undefined) await waitForMachine(key);
             else if (mine === homing) return { on: true };
         }
         return { on: homing === pickedAt };
@@ -317,8 +380,7 @@ act({
     async homeOn(p) {
         const mine = (pickedAt = ++homing);
         localStorage.setItem(LAST, p.machine);
-        renew(p.machine);
-        if (homeOn() === p.machine && machineOfKey(p.machine) && app.homeCwd) return void setGoing(undefined);
+        if (homeOn() === p.machine && machineOfKey(p.machine) && app.homeCwd) return renew(p.machine), void setGoing(undefined);
         setGoing(p.machine);
         try {
             await goTo(p.machine, mine, p.cwd);

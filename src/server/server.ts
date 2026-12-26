@@ -23,6 +23,7 @@ import { errorProblem } from "../util/problems";
 import { encodeBrowserFrame, encodeSimulatorFrame } from "./browser-wire";
 import { attachDesktopHost, detachDesktopHost, type DesktopHost } from "../browser/host";
 import { wireReplacer } from "./timeline";
+import { resumePosition, resumeProtocol } from "./resume-wire";
 import type { PhoneLink } from "../link/link";
 import { orderedSender, streamCoalescer, type OrderedSender } from "./ws-send";
 
@@ -114,6 +115,8 @@ interface Conn {
     answers?: boolean;
     /** What was asked in the socket's address, answered as it opens: the same message sent after it isn't done twice. */
     first?: string;
+    /** An authenticated phone's window, rejoining one live session. Never dispatched as an RPC. */
+    resume?: string;
     /** The machine it signed in as (with `signIns`), and which of that machine's clients made the sign-in. */
     machine?: string;
     signedInBy?: string;
@@ -231,6 +234,12 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
         } catch {
             return;
         }
+        if (ws.data.resume) {
+            const first = ws.data.resume;
+            ws.data.resume = undefined;
+            // A phone sends its normal first request too, for older servers.
+            if (msg?.id === 0 && msg.method === "session.open" && first === resumeProtocol(msg.params)) return;
+        }
         if (typeof msg?.method !== "string") return;
         if (ws.data.browser && !msg.method.startsWith("browser.") && !msg.method.startsWith("simulator.")) { ws.close(1008, "Browser methods only"); return; }
         // High-rate inputs and acknowledgements don't need a response or pending-RPC bookkeeping.
@@ -315,6 +324,10 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                 const remote = url.pathname === "/ws" && (who !== undefined || (host !== "127.0.0.1" && host !== "localhost" && req.headers.get("host")?.toLowerCase() === `${host}:${port}`));
                 // "/ws?answers": a phone's second connection, for what's large. It's only answered: what happens is told on the first.
                 const conn: Conn = { browser: url.pathname === "/browser-stream", ...(url.searchParams.has("answers") ? { answers: true } : {}), ...(url.searchParams.has("first") ? { first: url.searchParams.get("first")! } : {}), machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === "/browser-host" ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
+                if (phone) conn.client.phone = phone.machine;
+                if (phone && window && url.pathname === "/ws" && !conn.answers && conn.first === undefined) {
+                    conn.resume = protocols.find((p) => p.startsWith("resume."));
+                }
                 // Compression is offered to the windows on another machine only: one on this machine would compress what
                 // it sends, and the server take it apart on its one thread (a 12 MB send held every session 62 ms, against 11; Linux, Chrome).
                 if (!remote) req.headers.delete("sec-websocket-extensions");
@@ -391,6 +404,11 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                 if (ws.data.first !== undefined) {
                     if (isListAsk(ws.data.first)) void answer(ws, ws.data.first);
                     else ws.data.first = undefined;
+                } else if (ws.data.resume) {
+                    const r = resumePosition(ws.data.resume);
+                    const result = r && engine.resumeWindow(c, r.id, r.epoch, r.seq);
+                    if (result) out.send(JSON.stringify({ id: 0, result } satisfies ServerMessage, wireReplacer));
+                    else ws.data.resume = undefined;
                 }
             },
             message(ws: ServerWebSocket<Conn>, raw) {

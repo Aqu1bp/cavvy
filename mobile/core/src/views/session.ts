@@ -1,7 +1,7 @@
 // One session's screen, but for its turns (views/turn.ts): what it's called and where it is, what it waits for you
 // on, what's queued, its steps and background work, and the message box.
 
-import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
 import { sessionTitle } from "../../../../gui/src/components/Header";
 import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
@@ -28,7 +28,7 @@ import { shortModelRef } from "../../../../gui/src/lib/tool-words";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { homeIn } from "../paths";
 import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
-import { activate, app, connFor, handleFor, loadAgent, loadAgentList, modelsFor, openBeside, providersFor, rpc, wasDeleted } from "../../../../gui/src/state/app";
+import { activate, app, connFor, connOn, handleFor, loadAgent, loadAgentList, machineOf, modelsFor, openBeside, providersFor, rpc, setApp, wasDeleted } from "../../../../gui/src/state/app";
 import { respond } from "../../../../gui/src/state/actions";
 import { act } from "../act";
 import { boxView } from "../composer";
@@ -40,8 +40,8 @@ import { outsideWords } from "../outside";
 import { view } from "../view";
 import { cutOff } from "../hub";
 import { unsentOf } from "../unsent";
-import { fromBefore } from "../saved";
-import { awayLine, nameOn, reachable, sessionRow } from "./sessions";
+import { fromBefore, show } from "../saved";
+import { awayLine, listProgress, nameOn, requestAllRows, sessionRow } from "./sessions";
 import { tagged } from "./turn";
 
 /** The first thing a session waits for you on, as a card. */
@@ -104,10 +104,25 @@ view<{ id: string }>("session", (p) => {
     const id = p.id;
     const h = createMemo(() => handleFor(id));
     const row = createMemo(() => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id));
-    // It couldn't be opened while its machine was away: opened as that one comes back.
-    createEffect(on(() => reachable(row()?.machine), (up, was) => {
-        if (up && was === false && app.opening?.id === id && app.opening.error) void activate(id).catch(() => undefined);
-    }));
+    // A notification can arrive before even the saved rows. Once the machine is
+    // known, read the saved chat just as for a tap, including while offline.
+    const located = async () => {
+        setApp("opening", "waitingFor", undefined);
+        if (await show(id) && app.activeId === id && app.opening?.id === id) await activate(id);
+    };
+    createEffect(() => {
+        const opening = app.opening;
+        if (app.activeId !== id || opening?.id !== id) return;
+        const key = machineOf(id);
+        if (opening.waitingFor === "machine") {
+            if (key !== undefined) untrack(() => void located().catch(() => undefined));
+            else requestAllRows();
+        } else if (opening.waitingFor === "connection" && key !== undefined && connOn(key) === "open") {
+            // A drop during the first open leaves no handle for reopen. The list
+            // may have stayed up, or the chat be back before the error was shown.
+            untrack(() => void activate(id).catch(() => undefined));
+        }
+    });
     // A sign-in's page calls back on the machine: its port is brought over to this phone while the card asks (SignInCard.tsx).
     const asks = createMemo(() => { const it = h()?.view.state.interactions[0]; return it?.kind === "signin" && it.forward && it.target ? { it: it.id, port: it.forward, target: it.target } : undefined; }, undefined, { equals: (a, b) => a?.it === b?.it && a?.port === b?.port && a?.target === b?.target });
     createEffect(on(asks, (a) => {
@@ -138,6 +153,10 @@ view<{ id: string }>("session", (p) => {
         const conn = connFor(id);
         const opening = app.opening?.id === id ? app.opening : undefined;
         const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
+        if (opening?.waitingFor === "machine" && !r) {
+            const progress = listProgress();
+            return { ...base, loading: progress === "loading", error: progress === "loading" ? undefined : progress === "offline" ? "Can't reach that machine." : "Couldn't find this session." };
+        }
         // With no line, that's the trouble, not its machine: said above, and opened once there is one.
         if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error || cutOff(r?.machine), error: cutOff(r?.machine) ? undefined : opening?.error };
         const turns = handle.view.turns;

@@ -1,6 +1,6 @@
 // The sessions, as the list shows them: each with how it stands, in the window's words and order, and the machines.
 
-import { createSignal } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
 import type { SessionSummary } from "@shared/protocol";
 import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, usualBranch } from "../../../../gui/src/components/Sidebar";
 import { asking } from "../../../../gui/src/lib/rail";
@@ -8,7 +8,7 @@ import { dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
-import { cutOff, machineList, machineOfKey, onMachines, overviewOf, waitingAt } from "../hub";
+import { cutOff, finishList, machineList, machineOfKey, moreComing, onMachines, overviewOf, waitingAt } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { act } from "../act";
 import { isLive, shortName, standingOrder, wordOf } from "../standing";
@@ -41,7 +41,7 @@ export function awayLine(id: string): string | undefined {
 }
 
 /** A machine hasn't answered yet, so what its sessions are doing isn't known. */
-export const early = () => (rev(), machineList().some((m) => !m.removed && (overviewOf(m.key) ?? "connecting") === "connecting"));
+export const early = () => (rev(), machineList().some((m) => !m.removed && !m.old && (overviewOf(m.key) ?? "connecting") === "connecting"));
 
 /** What a machine is, for its symbol: the user's computer, or a server. */
 const kindOf = (platform: string) => (platform === "darwin" || platform === "macos" ? "mac" : "server");
@@ -52,6 +52,7 @@ export function machineRows() {
         const state = m.removed ? "removed" : m.old ? "old" : overviewOf(m.key), cut = !m.removed && !m.old && cutOff(m.key);
         return {
             key: m.key, name: m.name, kind: kindOf(m.platform), up: state === "connected" && !cut, cut: cut || undefined, via: m.via && machineList().find((x) => x.id === m.via)?.name,
+            partial: moreComing(m.key) || undefined,
             note: cut ? "No connection" : state === "connected" ? undefined : state === "removed" ? "Removed" : state === "old" ? "Needs an update" : state === "connecting" || state === undefined ? "Connecting" : "Offline",
             waiting: waitingAt(m.id).map((w) => ({ name: w.name, why: w.why })),
         };
@@ -88,10 +89,35 @@ view("sessions", () => () => {
     const ordered = orderSessions(app.sessions);
     const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
     const rows = standingOrder(shown.map((s) => ({ s, row: { ...sessionRow(s), day: dayOf(s, now) } })), stood);
+    const machines = machineRows();
+    // While the list is empty or all its rows are from last time, let iOS keep showing
+    // the previous list. A live row needn't wait for every other machine to answer.
+    const hold = early() && !(app.sessionsLoaded && machines.some((m) => m.up && rows.some((r) => r.machine === m.key && !r.off)));
+    const loaded = app.sessionsLoaded && (rows.length > 0 || !listProgress());
     return {
-        conn: app.conn, loaded: app.sessionsLoaded, early: early() || undefined, suggested: fresh() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines: machineRows(), rows,
+        conn: app.conn, loaded, early: hold || undefined, suggested: fresh() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines, rows,
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
     };
 });
-view("archived", () => () => ({ rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) }));
+/** A notification or the archive may be opened before even the first screen.
+ * As soon as it arrives, ask for the rest without waiting for a tap. */
+export function requestAllRows() {
+    rev();
+    for (const m of machineList()) finishList(m.key);
+}
+/** A missing row is conclusive only once every available machine has answered. */
+export function listProgress() {
+    if (!app.sessionsLoaded || early()) return "loading";
+    const machines = machineList().filter((m) => !m.old && !m.removed);
+    if (machines.some((m) => moreComing(m.key) && reachable(m.key) && !cutOff(m.key))) return "loading";
+    if (machines.some((m) => cutOff(m.key) || !reachable(m.key))) return "offline";
+}
+view("archived", () => {
+    createEffect(requestAllRows);
+    return () => {
+        const progress = listProgress();
+        const loading = progress === "loading" ? "Loading…" : progress === "offline" ? "Waiting for connection" : undefined;
+        return { loading, rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) };
+    };
+});
 view("snooze", () => () => ({ choices: snoozeChoices(Date.now()) }));
