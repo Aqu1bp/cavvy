@@ -1,5 +1,5 @@
 // Only run inside the isolated simulator check. Neither transcripts, links nor ids go into the log.
-import { mkdtempSync, writeFileSync, copyFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, copyFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { startDemoServer } from "./demo-server";
 const scratch = mkdtempSync(join(process.env.RUNNER_TEMP!, "ios-demo-"));
@@ -45,10 +45,18 @@ async function see(...words: string[]) {
     copy();
     throw new Error("screen");
 }
+const wire = new Worker(new URL("./phone-lines.ts",import.meta.url).href);
+const line = (x?:string|number) => new Promise<any>((ok,no) => {
+    const timeout=setTimeout(()=>no(new Error("timeout")),5000);
+    wire.onmessage = e => {clearTimeout(timeout); ok(e.data)};
+    if (x !== undefined) wire.postMessage(x);
+});
 let stop: (() => void) | undefined;
 try {
+    process.env.CAVVY_SIMULATOR_PROXY = String(await line());
     const { port, proc } = await startDemoServer({ dir: scratch, token, dist: resolve("gui/dist"), timeoutMs: 120000 });
     stop = () => proc.kill();
+    await line(port);
     const ws = new WebSocket("ws://127.0.0.1:" + port + "/ws", ["cavvy.v1", "auth." + token, "window." + crypto.randomUUID().replaceAll("-", "")]);
     let n = 0;
     await new Promise<void>((ok, no) => { ws.onopen = () => ok(); ws.onerror = () => no(new Error("socket")); });
@@ -98,36 +106,83 @@ try {
     say("Set the unsent draft");
     action("fill", { id, text: "Keep my draft" });
     await see("keepmydraft");
+    console.log("Initial connections", await line("count"));
     say("Return from a short app switch");
     hide();
     await delay(3500);
     if (launch() !== pid) throw new Error("relaunch");
     await see("overview", "keepmydraft");
-    say("Background the app, close both server sockets and send a new turn");
+    console.log("After a short app switch", await line("count"));
+    say("Leave the phone idle with a silent chat while the list still works");
+    await delay(19000);
+    const quiet = await line("window");
+    console.log("Before idle send",quiet);
+    if (quiet.blocked !== 1) throw new Error("drop");
+    const message = "Hello from the plane";
+    action("submit",{ id, text:message, ask:"" });
+    const waitSent = async () => {
+        const until = performance.now() + 35000;
+        while (performance.now() < until) {
+            await delay(500);
+            const turns = (await call("session.open",{id})).turns.filter((t:any)=>t.prompt?.text===message);
+            if (turns.length > 1) throw new Error("duplicate");
+            if (turns.length===1 && turns[0].status === "done") return;
+        }
+        throw new Error("timeout");
+    };
+    await waitSent();
+    await see("fromtheplane","overview");
+    const active = await line("count");
+    console.log("After idle send",active);
+    if (active.accepted <= quiet.accepted) throw new Error("drop");
+    action("fill",{id,text:"Keep my draft"});
+    await see("keepmydraft");
+    say("Background the app and silently stop both phone streams");
+    hide();
+    await delay(3500);
+    const gone = await line("silent");
+    console.log("Stalled streams",gone);
+    if (gone.blocked < 2) throw new Error("drop");
+    await send("Greetings from the crew");
+    if (launch() !== pid) throw new Error("relaunch");
+    const seen = await see("fromthecrew", "overview", "keepmydraft");
+    if (seen.split("fromthecrew").length !== 2) throw new Error("duplicate");
+    const back = await line("count");
+    console.log("After two silent streams",back);
+    if (back.accepted < gone.accepted+2) throw new Error("drop");
+    say("Background the app for 35 seconds, disconnect both streams and send a new turn");
     hide();
     await delay(35000);
-    writeFileSync(join(scratch,"drop"),"");
-    await delay(1100);
-    const dropped = Number(await Bun.file(join(scratch, "dropped")).text());
-    console.log("Phone sockets dropped", dropped);
-    if (!(dropped >= 2)) throw new Error("drop");
+    const dropped = await line("drop");
+    console.log("Phone sockets dropped",dropped.sockets);
     await send("Back from airplane mode");
     if (launch() !== pid) throw new Error("relaunch");
     const text = await see("airplanemode", "keepmydraft", "overview");
     if (text.split("airplanemode").length !== 2) throw new Error("duplicate");
-    say("Cold relaunch and another reply");
+    say("Stop the app, block the connection and launch again offline");
     hide();
     await delay(3000);
     device("terminate",bundle);
+    await line("halt");
     await send("Open after landing");
     launch();
     await see("airport");
     chat();
-    await see("afterlanding", "overview", "keepmydraft");
-    say("Passed iPhone simulator return and relaunch");
+    const offline = await see("airplanemode","overview","keepmydraft");
+    if (offline.includes("afterlanding")) throw new Error("drop");
+    const blocked = await line("count");
+    console.log("While offline",blocked);
+    if (!blocked.rejected) throw new Error("drop");
+    say("Restore the connection and check for the missed reply");
+    await line("resume");
+    const restored = await see("afterlanding", "overview", "keepmydraft");
+    if (restored.split("afterlanding").length !== 2) throw new Error("duplicate");
+    await waitSent();
+    console.log("Phone send was accepted exactly once");
+    say("Passed the iPhone connection checks on the shaped link");
     ws.close();
 } catch (e) {
     const message = e instanceof Error && ["rpc","socket","screen","timeout","operation","mock","relaunch","drop","duplicate"].includes(e.message) ? e.message : "failure";
     console.error("Failed at",stage,message);
     process.exitCode = 1;
-} finally { stop?.(); }
+} finally { stop?.(); wire.terminate(); }

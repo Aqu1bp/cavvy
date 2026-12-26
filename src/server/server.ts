@@ -445,8 +445,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
         let n = 0;
         for (const ws of [...sockets]) {
             if (ws.data.machine !== id || (client !== undefined && ws.data.signedInBy !== client)) continue;
-            if (process.env.CAVVY_SIMULATOR_SMOKE === "1") ws.terminate();
-            else ws.close(4001, "Signed out");
+            ws.close(4001, "Signed out");
             n++;
         }
         return n;
@@ -455,7 +454,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
         const [{ PhoneLink }, { machineName }] = await Promise.all([import("../link/link"), import("../link/name")]);
         const name = process.env.CAVVY_SIMULATOR_SMOKE === "1" ? async () => "Demo" : machineName();
         phones = new PhoneLink({
-            port: () => port,
+            port: () => process.env.CAVVY_SIMULATOR_SMOKE === "1" ? Number(process.env.CAVVY_SIMULATOR_PROXY) : port,
             ...(host === "0.0.0.0" || host === "::" ? {} : { address: host }),
             name,
             introduce: (p) => engine.introducePhone(p),

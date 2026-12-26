@@ -103,18 +103,6 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
         show(redact(message));
     });
     const srv = await startServer({ host, port, token, origins, allowBypass, staticDir: defaultStatic(), startCwd: process.cwd(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p), phones: true });
-    // Only the isolated demo on this test branch. Lose the phone streams at a known moment.
-    if (process.env.CAVVY_SIMULATOR_SMOKE === "1" && process.env.CAVVY_HOME) {
-        const marker = process.env.CAVVY_HOME + "/../drop";
-        const fs = await import("node:fs");
-        setInterval(() => {
-            if (!fs.existsSync(marker)) return;
-            fs.unlinkSync(marker);
-            let n = 0;
-            for (const id of srv.machines().keys()) n += srv.dropMachine(id);
-            fs.writeFileSync(marker + "ped", String(n));
-        }, 100).unref();
-    }
     for (const n of env.notes) log(`note: ${n}`);
     show = (message) => srv.engine.configWarning(message);
     early.forEach(show);

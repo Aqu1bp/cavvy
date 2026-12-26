@@ -30,13 +30,22 @@ jobs:
           with open(os.environ["GITHUB_ENV"],"a") as f: print("SIM="+uid,file=f)
           subprocess.run(["xcrun","simctl","boot",uid],check=True,stdout=subprocess.DEVNULL)
           PY
-      - name: Install dependencies
+      - name: Install XcodeGen
         run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
-          bun install --frozen-lockfile >/dev/null
-          (cd gui && bun install --frozen-lockfile >/dev/null)
-          bun mobile/core/build.ts
-          swiftc scripts/phone-read.swift -o "$RUNNER_TEMP/phone-read"
+          cd "$RUNNER_TEMP"
+          curl --max-time 90 --fail --silent --show-error -L "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          test -x ./xcodegen/bin/xcodegen
+      - name: Install server dependencies
+        run: bun install --frozen-lockfile >/dev/null
+      - name: Install GUI dependencies
+        run: (cd gui && bun install --frozen-lockfile >/dev/null)
+      - name: Build the mobile core
+        run: bun mobile/core/build.ts
+      - name: Compile screen reader
+        run: swiftc scripts/phone-read.swift -o "$RUNNER_TEMP/phone-read"
       - name: Build and install the unmodified Cavvy app
         run: |
           cd mobile/app
@@ -47,10 +56,10 @@ jobs:
           fi
           xcrun simctl bootstatus "$SIM" >/dev/null
           xcrun simctl install "$SIM" build/Build/Products/Debug-iphonesimulator/Cavvy.app
+      - name: Build the demo
+        run: bun run gui:build >"$RUNNER_TEMP/gui.log" 2>&1
       - name: Exercise the demo through the iOS screen
-        run: |
-          bun run gui:build >"$RUNNER_TEMP/gui.log" 2>&1
-          CAVVY_SIMULATOR_SMOKE=1 bun --no-env-file scripts/phone-return.ts
+        run: CAVVY_SIMULATOR_SMOKE=1 bun --no-env-file scripts/phone-return.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -58,3 +67,43 @@ jobs:
           path: ${{ runner.temp }}/screens
           if-no-files-found: ignore
           retention-days: 1
+  desktop:
+    name: Try the packaged Mac app against the demo
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    env:
+      CAVVY_NO_KEYCHAIN: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e3ff0382f6b659ee8a7339287d9b385a154f9bd4
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Install server dependencies
+        run: bun install --frozen-lockfile >/dev/null
+      - name: Install GUI dependencies
+        run: (cd gui && bun install --frozen-lockfile >/dev/null)
+      - name: Build the Mac app
+        run: |
+          if ! bun run desktop:build >"$RUNNER_TEMP/build.log" 2>&1; then
+            grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g" | cut -c1-160 | head -12 || true
+            exit 1
+          fi
+      - name: Open and use the isolated app
+        run: |
+          exe="$PWD/desktop-electron/out/Cavvy-darwin-x64/Cavvy.app/Contents/MacOS/cavvy-desktop"
+          test -x "$exe"
+          mkdir -p desktop-electron/bench-results
+          bun --no-env-file desktop-electron/bench-ux.ts --label smoke --app "$exe" >"$RUNNER_TEMP/demo.log" 2>&1
+          python3 - <<'PY'
+          import json,sys
+          log=json.load(open('desktop-electron/bench-results/bench-ux-smoke.json'))
+          cases=log.get('interactions',{})
+          bad=[n for n,value in cases.items() if value.get('error')]
+          print("Interactions completed",len(cases),"failures",bad)
+          if log.get('error'):
+              print("Demo error", next((s for s in ("demo didn't start", "no window", "not found", "timeout", "closed", "unavailable") if s in log['error']),"other"))
+          if log.get('error') or bad or not cases: sys.exit(1)
+          PY
