@@ -161,6 +161,25 @@ test("a stream that silently stopped while hidden is replaced, and a healthy one
     expect(phone.views.get("box").text).toBe("Keep this draft");
 }, 20_000);
 
+test("while reading after idle, only a change to the chat on screen checks its stream", async () => {
+    const other = (await machine.handle("session.create", { cwd: machine.cwd })).state.id;
+    const w = await start(), listSocket = watch()!;
+    await show(machine.session);
+    await until(() => w.answers.includes("limits.get"));
+    const n = session().turns.length, before = w.pings, events = listSocket.events;
+    w.silent = true;
+    phone.idle();
+    await machine.handle("session.send", { id: other, text: "Other chat" });
+    await until(() => listSocket.events > events && list().rows.some((r: any) => r.id === other));
+    expect(w.pings).toBe(before);
+    await machine.handle("session.send", { id: machine.session, text: "Hello from the other window" });
+    await until(() => session().turns.length === n + 1 && !session().busy, 12_000);
+    expect(w.pings).toBe(before + 1);
+    expect(windowSocket()).not.toBe(w);
+    expect(watch()).toBe(listSocket);
+    expect(session().conn).toBe("open");
+}, 20_000);
+
 test("the first session to catch up is the one on screen, and a server ignoring the upgrade still works", async () => {
     const current = (await machine.handle("session.create", { cwd: machine.cwd })).state.id;
     await machine.handle("session.send", { id: current, text: "On screen" });

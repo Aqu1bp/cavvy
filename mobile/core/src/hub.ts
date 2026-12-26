@@ -303,7 +303,10 @@ function watch(m: Machine) {
             was = o.state;
             for (const fn of listeners) fn();
         },
-        session: (change) => say(numbered({ type: "servers.session", name, ...change })),
+        session: (change) => {
+            say(numbered({ type: "servers.session", name, ...change }));
+            if ("session" in change && !document.hidden) linkOf(name)?.sessionChanged(change.session.id);
+        },
         notice: (n) => say({ type: "servers.notify", name, ...n }),
         // One added or removed on it: known here at once. What's being asked now may be from before.
         servers: () => { const now = machineOfKey(name); if (now && !now.via) void (asking.get(now.id) ?? Promise.resolve()).then(() => askAgain(now)); },

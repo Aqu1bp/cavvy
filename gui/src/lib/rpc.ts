@@ -40,7 +40,7 @@ interface Pending {
 }
 
 export class Rpc {
-    private ws?: WebSocket;
+    private ws?: WebSocket & { checkAfterIdle?: () => void };
     private frameListeners = new Set<(frame: BrowserImageFrame) => void>();
     private simulatorFrameListeners = new Set<(frame: SimulatorImageFrame) => void>();
     private next = 1;
@@ -102,6 +102,11 @@ export class Rpc {
     /** Something heard over another connection (another machine's, for its session open here), told as if heard here. */
     hear(e: ServerEvent) {
         for (const fn of this.listeners) fn(e);
+    }
+
+    /** An update on the phone's list can reveal a stalled conversation while the person is just reading. */
+    sessionChanged(id: string) {
+        if (this.state === "open" && this.resume?.()?.id === id) this.ws?.checkAfterIdle?.();
     }
 
     onState(fn: (s: ConnectionState, attempt: number) => void): () => void {
