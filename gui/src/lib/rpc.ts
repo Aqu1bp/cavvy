@@ -40,7 +40,7 @@ interface Pending {
 }
 
 export class Rpc {
-    private ws?: WebSocket & { waiting?: () => boolean; checkAfterIdle?: () => void; uploading?: <T>(answer: Promise<T>) => Promise<T> };
+    private ws?: WebSocket & { waiting?: () => boolean; rowSeq?: number; checkAfterIdle?: (expectChange: boolean) => void; uploading?: <T>(answer: Promise<T>) => Promise<T> };
     private frameListeners = new Set<(frame: BrowserImageFrame) => void>();
     private simulatorFrameListeners = new Set<(frame: SimulatorImageFrame) => void>();
     private next = 1;
@@ -105,8 +105,12 @@ export class Rpc {
     }
 
     /** The phone can notice activity on a chat even before it sends its next request. */
-    checkAfterIdle() {
-        if (this.state === "open") this.ws?.checkAfterIdle?.();
+    checkAfterIdle(seq?: number) {
+        const ws = this.ws;
+        // The same row goes to both sockets. If this window got it first,
+        // there's nothing to wait for. A new socket starts with no sequence.
+        if (!ws || this.state !== "open" || (seq !== undefined && ws.rowSeq !== undefined && ws.rowSeq >= seq)) return;
+        ws.checkAfterIdle?.(seq !== undefined);
     }
 
     onState(fn: (s: ConnectionState, attempt: number) => void): () => void {
@@ -263,6 +267,7 @@ export class Rpc {
             return;
         }
         if ("event" in msg) {
+            if (isPhone && this.ws && msg.event?.type === "sessions.upsert") this.ws.rowSeq = msg.event.seq;
             for (const fn of this.listeners) {
                 try {
                     fn(msg.event);
