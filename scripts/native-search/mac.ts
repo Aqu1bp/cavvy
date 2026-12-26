@@ -3,9 +3,27 @@
 // selected message actually opens. Only counts and durations go to the log.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { CdpClient } from "../../src/browser/cdp";
+import { CdpClient, CdpError } from "../../src/browser/cdp";
 import { isolate } from "../../test/helpers/isolate";
 import { desktop, history, median } from "./fixture";
+
+// Electron can advertise the target before it has replaced the startup document.
+// Keep the wait outside the page. Once search begins, a lost context fails the run.
+async function waitForHistory(client: CdpClient) {
+    const expression = `document.readyState === "complete" && !!document.querySelector('.nav-row[title^="Search"]') && document.body.innerText.includes("Audit the homepage")`;
+    for (let i = 0; i < 300; i++) {
+        try {
+            const response = await client.send("Runtime.evaluate", { expression, returnByValue: true });
+            if (response.exceptionDetails) throw new Error("Could not inspect the Mac window");
+            if (response.result.value) return;
+        } catch (error) {
+            if (!(error instanceof CdpError) || error.code !== -32000 || client.closed) throw error;
+            if (!/Execution context was destroyed|Inspected target navigated or closed/.test(error.message)) throw error;
+        }
+        await Bun.sleep(100);
+    }
+    throw new Error("Search and the sample sessions did not appear in the Mac window");
+}
 
 const exe = resolve(process.argv[2]!);
 const { home, cleanup } = isolate();
@@ -42,6 +60,8 @@ try {
         else await Bun.sleep(100);
     }
     if (!client) throw new Error("No packaged Mac window");
+    await waitForHistory(client);
+    console.log("Sample sessions visible, starting Mac search");
     const response = await client.send("Runtime.evaluate", {
         expression: `(${desktop})(25).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
         awaitPromise: true, returnByValue: true,
