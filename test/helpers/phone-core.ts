@@ -19,7 +19,7 @@ export async function until<T>(f: () => T, ms = 5000): Promise<NonNullable<T>> {
 }
 
 /** A machine with one live session, whose project has a picture (shot.png). */
-export async function startMachine(history?: { older: number; archived: number; conversations?: string[][] }) {
+export async function startMachine(history?: { older: number; archived: number; conversations?: string[][] }, { keepOpen = false } = {}) {
     const iso = isolate();
     const { startServer } = await import("../../src/server/server");
     const { loadIroh } = await import("../../src/link/native");
@@ -70,12 +70,16 @@ export async function startMachine(history?: { older: number; archived: number; 
     const { token } = JSON.parse(said) as { token: string };
     copyFileSync(join(import.meta.dir, "..", "..", "design", "logo", "preview.png"), join(cwd, "shot.png"));
     const window = { subs: new Set<string>(), send() {} };
-    const handle = (method: string, p: object) => s.engine.handle(window as never, method as never, p as never) as Promise<any>;
+    // For a turn sent from a second window while the phone is away, the server
+    // needs to know that window still has the conversation open.
+    if (keepOpen) s.engine.clients.add(window);
+    const handle = (method: string, p: object) => s.engine.handle(window, method as never, p as never) as Promise<any>;
     const session = ((await handle("session.create", { cwd })) as { state: { id: string } }).state.id;
     await handle("session.send", { id: session, text: "Hello" });
     return {
         dir, cwd, session, older, archived, handle, id: card.id, port: s.port, token, script: readFileSync((await buildCore({ outdir: dir })).path, "utf8"),
         async stop() {
+            if (keepOpen) s.engine.dropClient(window);
             // (Held until now: the sign-in is good for as long as its connection is there.)
             c.close(0n, enc.encode("bye"));
             await ep.close();
