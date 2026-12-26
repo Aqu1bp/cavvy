@@ -78,12 +78,14 @@ jobs:
         run: bash scripts/native-search/iphone.sh after
       - name: Boot the iPhone Simulator
         if: matrix.client == 'iPhone'
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: bash scripts/native-search/iphone.sh boot
       # Keep both pairs on the same runner. Reverse the order for the second pair.
       - name: Search on iPhone (1 of 4, base)
         if: matrix.client == 'iPhone'
-        timeout-minutes: 12
+        # The first launch also starts the UI testing service. XCTest
+        # enforces the same execution allowance on all four runs.
+        timeout-minutes: 18
         run: bash scripts/native-search/iphone.sh before-1
       - name: Search on iPhone (2 of 4, proposed)
         if: matrix.client == 'iPhone'
@@ -102,5 +104,5 @@ jobs:
         run: bash scripts/native-search/iphone.sh report
       - name: Remove the test iPhone and stop the server
         if: always() && matrix.client == 'iPhone' && env.CAVVY_SEARCH_DIR != ''
-        timeout-minutes: 2
+        timeout-minutes: 5
         run: bash scripts/native-search/iphone.sh clean
