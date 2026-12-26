@@ -41,7 +41,7 @@ import { view } from "../view";
 import { cutOff } from "../hub";
 import { unsentOf } from "../unsent";
 import { fromBefore, show } from "../saved";
-import { awayLine, early, machineRows, nameOn, requestAllRows, sessionRow } from "./sessions";
+import { awayLine, listProgress, nameOn, requestAllRows, sessionRow } from "./sessions";
 import { tagged } from "./turn";
 
 /** The first thing a session waits for you on, as a card. */
@@ -154,9 +154,8 @@ view<{ id: string }>("session", (p) => {
         const opening = app.opening?.id === id ? app.opening : undefined;
         const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
         if (opening?.waitingFor === "machine" && !r) {
-            const machines = machineRows();
-            const loading = !app.sessionsLoaded || early() || machines.some((m) => m.partial && m.up);
-            return { ...base, loading, error: loading ? undefined : machines.some((m) => !m.up) ? "Can't reach that machine." : "Couldn't find this session." };
+            const progress = listProgress();
+            return { ...base, loading: progress === "loading", error: progress === "loading" ? undefined : progress === "offline" ? "Can't reach that machine." : "Couldn't find this session." };
         }
         // With no line, that's the trouble, not its machine: said above, and opened once there is one.
         if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error || cutOff(r?.machine), error: cutOff(r?.machine) ? undefined : opening?.error };

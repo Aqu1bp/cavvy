@@ -547,7 +547,7 @@ export class Socket extends Target {
         const lastPeerAnswer = peer && peer.last;
         const received = (ifQuiet?: number) => ask<Traffic>("received", { port, ifQuiet }).catch(() => ({ list: 0, window: 0, sent: 0, heard: 0 }));
         let before = received();
-        const wait = (ms: number, early = false) => {
+        const wait = (ms: number, early = false, silentStart = false) => {
             const timer = this.checking = setTimeout(async () => {
                 // A complete message (and the pong behind it) can take many seconds.
                 const a = await before;
@@ -573,7 +573,13 @@ export class Socket extends Target {
                 // Only shorten the wait if the other socket on this link answered
                 // in less than a quarter of it. Give a slow link the whole time.
                 if (early && !(peer && peer.readyState === 1 && peer.last !== lastPeerAnswer && peer.last >= start && peer.last - start < ONE_SILENT_MS / 4))
-                    return wait(SILENT_MS - ms);
+                    return wait(SILENT_MS - ms, false, heard === 0);
+                // The link only came back in the second half of the wait. Give both
+                // replies one chance to arrive behind the first returning packets.
+                if (silentStart && heard > 0 && mine === 0 && other === 0 && peer && peer.checking) {
+                    before = after;
+                    return wait(FIRST_BYTE_MS);
+                }
                 // Don't wait for the broken connection to acknowledge the close. Its late events
                 // belong to this socket only, and the next connection gets a new number.
                 this.close(1006);
