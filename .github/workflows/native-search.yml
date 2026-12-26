@@ -35,7 +35,7 @@ jobs:
             runner: xcode-27
     name: ${{ matrix.client }} search
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.client == 'iPhone' && 55 || 35 }}
+    timeout-minutes: ${{ matrix.client == 'iPhone' && 75 || 35 }}
     env:
       CAVVY_NO_KEYCHAIN: "1"
       CAVVY_NO_KEEP_AWAKE: "1"
@@ -65,9 +65,30 @@ jobs:
             (cd "$repo" && bun desktop-electron/pack.ts)
             bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop"
           done
-      - name: Exercise both builds in an iPhone Simulator
+      - name: Prepare the iPhone and local search server
         if: matrix.client == 'iPhone'
+        timeout-minutes: 5
         run: |
           command -v xcodegen || brew install xcodegen
           xcodebuild -version
-          bun --no-env-file scripts/native-search/simulator.ts "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"
+          bash scripts/native-search/iphone.sh prepare
+      - name: Build the base iPhone app in Release
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 20
+        run: bash scripts/native-search/iphone.sh before
+      - name: Build the proposed iPhone app in Release
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 20
+        run: bash scripts/native-search/iphone.sh after
+      - name: Boot the iPhone Simulator
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 5
+        run: bash scripts/native-search/iphone.sh boot
+      - name: Compare search in both iPhone apps
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 22
+        run: bash scripts/native-search/iphone.sh compare
+      - name: Remove the test iPhone and stop the server
+        if: always() && matrix.client == 'iPhone' && env.CAVVY_SEARCH_DIR != ''
+        timeout-minutes: 2
+        run: bash scripts/native-search/iphone.sh clean
