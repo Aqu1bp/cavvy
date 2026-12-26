@@ -28,10 +28,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        client: [Mac, iPhone]
+        include:
+          - client: Mac
+            runner: macos-26
+          - client: iPhone
+            runner: xcode-27
     name: ${{ matrix.client }} search
-    runs-on: macos-26
-    timeout-minutes: 35
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.client == 'iPhone' && 55 || 35 }}
     env:
       CAVVY_NO_KEYCHAIN: "1"
       CAVVY_NO_KEEP_AWAKE: "1"

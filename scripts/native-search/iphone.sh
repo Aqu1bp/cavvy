@@ -34,13 +34,17 @@ xcode() {
 
 # Its own iPhone, so no other Simulator's data is touched.
 xcrun simctl list runtimes -j >"$tmp/runtimes.json"
-read -r type runtime <<<"$(fixture device "$(xcrun --sdk iphonesimulator --show-sdk-version)" <"$tmp/runtimes.json")"
+sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+device=$(fixture device "$sdk" <"$tmp/runtimes.json")
+read -r type runtime <<<"$device"
+echo "Testing both builds on $type ($runtime)"
 phone=$(xcrun simctl create cavvy-search "$type" "$runtime")
 # It starts while the app builds.
 xcrun simctl boot "$phone"
 
 build() {
     local side=$1 from=$2
+    echo "Building the app ($side)"
     cp -R "$from/mobile/app" "$tmp/$side"
     mkdir -p "$tmp/$side/SearchTest"
     sed "s/@BUILD@/$side/g" "$here/iphone-test.swift" >"$tmp/$side/SearchTest/Search.swift"
