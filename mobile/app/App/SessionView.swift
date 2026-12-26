@@ -48,6 +48,7 @@ struct SessionView: View {
 
     var body: some View {
         let preview = find.v.on.bool || tight ? J() : t.panels.v.preview
+        let heading = v.title.string ?? store.row(t.id).title.str
         // On its side an approval can fill the space above the composer: the preview goes beside them.
         let beside: CGFloat? = height == .compact && v.card.exists && preview.exists ? 214 : nil
         Conversation(t: t, dock: AnyView(dock), find: find.v, pill: next.map { n in AnyView(NextPill(n: n)) }) { docked = $0 }
@@ -57,7 +58,11 @@ struct SessionView: View {
             .background { Ground(veil: .reading) }
             .navigationBarTitleDisplayMode(.inline).roomToType($tight)
             .toolbar {
-                ToolbarItem(placement: .principal) { title }
+                // A notification can open before we know the session. A menu
+                // installed with an empty label can stay invisible after retry.
+                if !heading.isEmpty || v.project.exists {
+                    ToolbarItem(placement: .principal) { title(heading) }
+                }
                 ToolbarItem(placement: .topBarTrailing) { panels(t.panels.v) }
             }
             .alert("Rename session", isPresented: $renaming) { TextField("Name", text: $name); Button("Cancel", role: .cancel) {}; Button("Suggest one") { store.act("regenerateTitle", ["id": t.id]) }; Button("Rename") { store.act("rename", ["id": t.id, "text": name]) } }
@@ -68,7 +73,7 @@ struct SessionView: View {
     /// Once this one's answered, the next that waits is one tap away.
     private var next: J? { v.card.exists || typing ? nil : store.needs.first { $0.id.str != t.id } }
 
-    private var title: some View {
+    private func title(_ heading: String) -> some View {
         Menu {
             Section([v.project.string, v.on.string].compactMap { $0 }.joined(separator: " · ")) {
                 if let b = v.worksIn.string ?? v.branch.string { Button { store.act("copy", ["text": b, "said": "Branch copied"]) } label: { Label(b, icon: "git.branch") } }
@@ -96,7 +101,7 @@ struct SessionView: View {
             }
         } label: {
             VStack(spacing: 1) {
-                Text(v.title.string ?? store.row(t.id).title.str).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.88)
+                Text(heading).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.88)
                 if v.updating.bool { Waiting(text: "Updating", size: 12.5) }
                 else { Text(v.problem.string ?? v.project.str).font(.ui(12.5)).foregroundStyle(v.problem.exists ? p.warn : p.fg3).lineLimit(1) }
             }.frame(maxWidth: 236)
