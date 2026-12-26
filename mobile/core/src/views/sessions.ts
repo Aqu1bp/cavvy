@@ -8,7 +8,7 @@ import { dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
-import { cutOff, machineList, machineOfKey, moreComing, onMachines, overviewOf, waitingAt } from "../hub";
+import { cutOff, finishList, machineList, machineOfKey, moreComing, onMachines, overviewOf, waitingAt } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { act } from "../act";
 import { isLive, shortName, standingOrder, wordOf } from "../standing";
@@ -98,9 +98,12 @@ view("sessions", () => () => {
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
     };
 });
-view("archived", () => () => {
-    const partial = machineRows().filter((m) => m.partial);
-    const loading = partial.length ? (partial.some((m) => m.up) ? "Loading…" : "Waiting for connection") : undefined;
-    return { loading, rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) };
+view("archived", () => {
+    for (const m of machineList()) finishList(m.key);
+    return () => {
+        const partial = machineRows().filter((m) => m.partial);
+        const loading = partial.length ? (partial.some((m) => m.up) ? "Loading…" : "Waiting for connection") : undefined;
+        return { loading, rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) };
+    };
 });
 view("snooze", () => () => ({ choices: snoozeChoices(Date.now()) }));

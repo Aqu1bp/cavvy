@@ -192,6 +192,7 @@ export class MachineWatch {
      * rows are replaced, never modified. Recheck rows edited before a restart. */
     private listBase?: { version: string; rows: Map<string, SessionSummary>; refresh?: string[] };
     private partial = false;
+    private afterFront?: () => void;
     private state: MachineOverview["state"] = "connecting";
     private stopped = false;
     private tries = 0;
@@ -366,6 +367,9 @@ export class MachineWatch {
         return this.state;
     }
     get moreComing(): boolean { return this.partial; }
+
+    /** The phone asked for a chat or went to the archive. The rest of the list can follow now. */
+    finishList() { this.afterFront?.(); }
 
     /** Its sessions as last heard, archived ones among them, the most recent first. */
     overview(): MachineOverview {
@@ -788,6 +792,7 @@ export class MachineWatch {
         // One connection at a time: an earlier one that's still there is let go, and isn't listened to any more.
         const before = this.ws;
         this.ws = undefined;
+        this.afterFront = undefined;
         this.settleWs?.(false);
         this.wsReady = new Promise<boolean>((r) => {
             this.settleWs = r;
@@ -885,12 +890,22 @@ export class MachineWatch {
                 this.listBase = this.o.resumeLists && listVersion(both?.version) ? { version: both.version, rows: new Map(this.sessions) } : undefined;
                 this.partial = both?.partial === true;
                 if (this.partial) {
-                    // Give a tap on that first screen a head start over the large transfer.
-                    // Keep the timeout and keep buffering events until the complete answer.
+                    // On a slow link, starting a large download just ahead of a tap
+                    // can hold the chat up for seconds. Let a session.open go first,
+                    // then follow it at once. If nobody taps, wait at most two first
+                    // screen trips (100–750 ms). Keep buffering events meanwhile.
+                    this.afterFront = () => {
+                        if (this.ws !== ws) return;
+                        this.afterFront = undefined;
+                        clearTimeout(told);
+                        ws.send(request(false));
+                    };
+                    const delay = Math.min(750, Math.max(100, 2 * (performance.now() - started)));
+                    told = setTimeout(this.afterFront, delay);
                     this.set("connected");
-                    told = setTimeout(() => this.ws === ws && ws.send(request(false)), 300);
                     return;
                 }
+                this.afterFront = undefined;
                 clearTimeout(timeout);
                 clearTimeout(told);
                 listed = true;
@@ -1041,6 +1056,7 @@ export class MachineWatch {
             }
         };
         const front = !this.sessions.size && !this.listBase && this.o.resumeLists?.front() === true;
+        const started = front ? performance.now() : 0;
         const request = (first: boolean) => JSON.stringify({
             id: 1, method: "sessions.lists", params: {
                 limit: HEARD,
@@ -1074,6 +1090,7 @@ export class MachineWatch {
                 for (const entry of lending.values()) entry.stop.abort();
                 lending.clear();
                 if (this.ws !== ws) return;
+                this.afterFront = undefined;
                 // Nor can what a window asked of a session there be answered.
                 for (const [id, call] of this.calls) {
                     this.calls.delete(id);
