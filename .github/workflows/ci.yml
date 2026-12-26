@@ -1,9 +1,17 @@
 name: CI
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      controls:
+        required: false
+        description: Desktop and baseline iOS checks
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   simulator:
+    if: ${{ !inputs.controls }}
     name: Test the iPhone app before review
     runs-on: macos-26
     timeout-minutes: 45
@@ -83,5 +91,94 @@ jobs:
         with:
           name: simulator-demo
           path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+          retention-days: 1
+  control:
+    if: ${{ inputs.controls }}
+    name: Build unchanged main on the default Xcode
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      CAVVY_NO_KEYCHAIN: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 4a66d0e4870946977a23e67c558b3bfdb0319624
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Select an iPhone
+        run: |
+          xcodebuild -version
+          python3 - <<'PY'
+          import json, os, subprocess
+          devices=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","-j"]))["devices"]
+          choices=sorted((rt,d["name"],d["udid"]) for rt,ds in devices.items() if "iOS-26-" in rt for d in ds if d["name"].startswith("iPhone"))
+          if not choices: raise RuntimeError("No iOS 26 simulator")
+          rt,name,uid=choices[-1]
+          print(name,rt.split(".")[-1])
+          with open(os.environ["GITHUB_ENV"],"a") as f: print("SIM="+uid,file=f)
+          PY
+      - name: Install XcodeGen
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --max-time 240 --fail --silent --show-error -L "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          test -x ./xcodegen/bin/xcodegen
+      - name: Install server dependencies
+        run: bun install --frozen-lockfile >/dev/null
+      - name: Install GUI dependencies
+        run: (cd gui && bun install --frozen-lockfile >/dev/null)
+      - name: Build the mobile core
+        run: bun mobile/core/build.ts
+      - name: Compile screen reader
+        run: xcrun clang -fobjc-arc -framework Vision -framework Foundation scripts/phone-read.m -o "$RUNNER_TEMP/phone-read"
+      - name: Build the unmodified Cavvy app
+        run: |
+          cd mobile/app
+          xcodegen >/dev/null
+          if ! xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -configuration Debug SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG -skipPackagePluginValidation -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build -quiet build >"$RUNNER_TEMP/build.log" 2>&1; then
+            grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g;s|$SIM|<device>|g" |cut -c1-260 |head -35 || true
+            exit 1
+          fi
+          test -e build/Build/Products/Debug-iphonesimulator/Cavvy.app/Cavvy
+  desktop:
+    if: ${{ inputs.controls }}
+    name: Check desktop chat switching, reload and a missed reply
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    env:
+      CAVVY_NO_KEYCHAIN: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Install server dependencies
+        run: bun install --frozen-lockfile >/dev/null
+      - name: Install GUI dependencies
+        run: (cd gui && bun install --frozen-lockfile >/dev/null)
+      - name: Build the Mac app
+        run: |
+          if ! bun run desktop:build >"$RUNNER_TEMP/build.log" 2>&1; then
+            grep -iE 'error:|failed|not found|unsupported' "$RUNNER_TEMP/build.log" | sed -E "s|$HOME|~|g" | cut -c1-160 | head -12 || true
+            exit 1
+          fi
+      - name: Open and use the isolated app
+        run: |
+          exe="$PWD/desktop-electron/out/Cavvy-darwin-x64/Cavvy.app/Contents/MacOS/cavvy-desktop"
+          test -x "$exe"
+          bun --no-env-file scripts/phone-desktop.ts "$exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: mac-demo
+          path: ${{ runner.temp }}/mac-demo
           if-no-files-found: ignore
           retention-days: 1
