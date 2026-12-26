@@ -19,7 +19,7 @@ export async function until<T>(f: () => T, ms = 5000): Promise<NonNullable<T>> {
 }
 
 /** A machine with one live session, whose project has a picture (shot.png). */
-export async function startMachine(history?: { older: number; archived: number; conversations?: string[][] }, { keepOpen = false } = {}) {
+export async function startMachine(history?: { older: number; archived: number; conversations?: string[][]; titles?: string[] }, { keepOpen = false, staticDir }: { keepOpen?: boolean; staticDir?: string } = {}) {
     const iso = isolate();
     const { startServer } = await import("../../src/server/server");
     const { loadIroh } = await import("../../src/link/native");
@@ -41,6 +41,8 @@ export async function startMachine(history?: { older: number; archived: number; 
             // but never let two fixtures share a file.
             const id = `history-${i}-${crypto.randomUUID().slice(0, 6)}`;
             const session = new Session({ id, cwd, createdAt: Date.now(), version: APP_VERSION });
+            const title = history.titles?.[i];
+            if (title) session.setTitle(title);
             const replies = history.conversations?.[i];
             if (replies) {
                 for (const [n, text] of replies.entries()) {
@@ -53,7 +55,7 @@ export async function startMachine(history?: { older: number; archived: number; 
         }
         writeFileSync(join(iso.home, "gui.json"), JSON.stringify({ archived }));
     }
-    const s = await startServer({ phones: { local: true }, listModels: async () => [] });
+    const s = await startServer({ staticDir, phones: { local: true }, listModels: async () => [] });
     // Let in as a phone is, for the sign-in one has.
     const iroh = loadIroh();
     const b = iroh.Endpoint.builder();
@@ -81,7 +83,7 @@ export async function startMachine(history?: { older: number; archived: number; 
     const session = ((await handle("session.create", { cwd })) as { state: { id: string } }).state.id;
     await handle("session.send", { id: session, text: "Hello" });
     return {
-        dir, cwd, session, older, archived, handle, id: card.id, port: s.port, token, script: readFileSync((await buildCore({ outdir: dir })).path, "utf8"),
+        dir, cwd, session, older, archived, handle, loginUrl: s.loginUrl, id: card.id, port: s.port, token, script: readFileSync((await buildCore({ outdir: dir })).path, "utf8"),
         async stop() {
             if (keepOpen) s.engine.dropClient(window);
             // (Held until now: the sign-in is good for as long as its connection is there.)

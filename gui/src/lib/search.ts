@@ -34,7 +34,7 @@ export async function searchRounds(ask: (rest?: boolean) => Promise<SessionSearc
             if (!current() || r.stale) return;
         }
         const again = r.partial && i < rounds;
-        show({ hits: r.hits, more: again, incomplete: r.partial && !again });
+        show({ hits: r.hits, more: again, incomplete: !again && (r.partial || !!r.unavailable) });
         if (!again) return;
     }
 }

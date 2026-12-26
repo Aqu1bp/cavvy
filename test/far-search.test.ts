@@ -29,6 +29,7 @@ test("a server that's stuck, fails, answers stale or in another shape finds noth
     expect(waited).toEqual([50]);
     expect(there.map((t) => [t.hits.map((h) => h.id), t.partial])).toEqual([[[], false], [[], false], [[], false], [[], false], [["ok"], false], [["b"], true]]);
     expect(withServers({ hits: [hit("m1", 2)], partial: false }, there.slice(0, 5), 5).partial).toBe(false);
+    expect(withServers({ hits: [], partial: false }, there.slice(0, 5), 5).unavailable).toBe(true);
     expect(withServers({ hits: [hit("m1", 2)], partial: false }, there, 5).partial).toBe(true);
     const alone = { hits: [hit("m1", 2)], partial: false };
     expect(withServers(alone, [], 5)).toBe(alone);

@@ -114,12 +114,20 @@ export async function checkPaletteDelete(root: HTMLElement) {
         // Undo happened elsewhere while disconnected: no upsert reaches this window.
         available.add(hits[0]!.id);
         available.add(hits[1]!.id);
-        const recent = Array.from({ length: 300 }, (_, i) => ({ ...summary(hits[0]!), id: `recent-${i}`, updatedAt: hits[0]!.at + 300 - i }));
+        const recent = Array.from({ length: 300 }, (_, i) => ({ ...summary(hits[0]!), id: `recent-${i}`, title: i === 299 ? "New" : `New chat ${i}`, projectName: "my-github", updatedAt: hits[0]!.at + 300 - i }));
         listed = [...recent, summary(hits[0]!), summary(hits[1]!, true)];
         connection("open", 0);
         await until(() => app.sessions.length === 300 && !wasDeleted(hits[1]!.id));
         check(wasDeleted(hits[0]!.id) && !app.sessions.some((s) => s.id === hits[0]!.id), "the restored 301st session remains outside the capped reconnect list");
         check(app.archived.some((s) => s.id === hits[1]!.id), "reconnect sees the restored archived session");
+        type("ne");
+        const kept = rows().find((r) => r.querySelector(".pal-label")?.textContent === "New chat 0");
+        type("new");
+        check(kept && rows().includes(kept), "ranking a better match above a row preserves that row");
+        const labels = () => rows().map((r) => r.querySelector(".pal-label")?.textContent);
+        check(labels()[0] === "New" && labels().includes("New session"), "exact titles and actions survive a screen of prefixes");
+        type("github");
+        check(labels().includes("Issues") && labels().includes("Pull requests"), "matching project names do not crowd out actions");
         type("palettequokka");
         await until(() => messageRows().length === 3);
         check(messageRows().some((r) => r.textContent?.includes("Fixture removed")), "a fresh search finds the restored 301st session despite its old marker");

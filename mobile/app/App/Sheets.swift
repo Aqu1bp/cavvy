@@ -240,14 +240,15 @@ struct FindSheet: View {
             VStack(spacing: 0) {
                 HStack(spacing: 10) { HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(v.busy.bool ? p.fg : p.fg3).shine(v.busy.bool); TextField("Search sessions", text: $q.said { store.tell("find", ["text": $0]) }).font(.ui(17)).tint(p.accent).focused($on).autocorrectionDisabled() }.padding(.horizontal, 16).frame(height: 48).background(p.fill, in: .capsule); Button("Cancel") { close() }.font(.ui(16)).foregroundStyle(p.fg2).padding(.horizontal, 4) }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 8)
                 let named = v.sessions.list, hits = v.hits.list
-                if named.isEmpty, hits.isEmpty { Spacer(); if !v.query.str.isEmpty, !v.busy.bool { Text("No matches").font(.ui(16)).foregroundStyle(p.fg3) }; Spacer(); Spacer() }
+                if named.isEmpty, hits.isEmpty { Spacer(); if !v.query.str.isEmpty, !v.busy.bool { Text(v.older.str == "incomplete" ? "Search was incomplete." : "No matches").font(.ui(16)).foregroundStyle(p.fg3) }; Spacer(); Spacer() }
                 else { ScrollView { LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(named, id: \.id.str) { s in Button { store.show(s.id.str) } label: { SessionRow(s: s, found: true) }.buttonStyle(RowPress()).padding(.horizontal, -6) }
-                    ForEach(hits, id: \.key.str) { h in Button { let a = ["id": h.id, "seg": h.seg, "index": h.index, "role": h.role, "machine": h.machine, "cwd": h.cwd].compactMapValues(\.v); store.act("find.open", a); store.show(h.id.str) } label: {
+                    ForEach(hits, id: \.key.str) { h in Button { let a = ["id": h.id, "seg": h.seg, "index": h.index, "role": h.role, "machine": h.machine, "cwd": h.cwd, "query": v.hitQuery].compactMapValues(\.v); store.act("find.open", a); store.show(h.id.str) } label: {
                         VStack(alignment: .leading, spacing: 5) { HStack(spacing: 8) { Text(h.title.str).font(.ui(16, .medium)).foregroundStyle(p.fg).lineLimit(1); Spacer(minLength: 4); Text(h.ago.str).font(.ui(14)).foregroundStyle(p.fg3) }
                             Text(snippet(h)).font(.ui(15)).foregroundStyle(p.fg3).lineLimit(2).multilineTextAlignment(.leading) }.padding(.horizontal, 10).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(RowPress()) }
-                    if v.older.str == "incomplete" { Text("Some machines didn't answer.").font(.ui(14)).foregroundStyle(p.fg3).padding(12) }
+                    if v.more.bool { Button("Search for more messages") { store.tell("find:more") }.font(.ui(16)).padding(12) }
+                    if v.older.str == "incomplete" { Text("Search was incomplete.").font(.ui(14)).foregroundStyle(p.fg3).padding(12) }
                 }.padding(.horizontal, 10) }.scrollDismissesKeyboard(.immediately) }
             }
         }.background(p.card.ignoresSafeArea()).onAppear { on = true }.tint(p.fg).presentationDragIndicator(.hidden)

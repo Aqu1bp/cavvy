@@ -1,20 +1,19 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
 import { Search } from "lucide-solid";
-import { MODE_LABELS, type SessionSearchHit } from "@shared/protocol";
+import { MODE_LABELS, type SessionSummary } from "@shared/protocol";
 import { machine as windowMachine, os } from "../lib/platform";
-import { activate, app, handleFor, reportError, restoredFrom, rpc, sessionPresenceVersion } from "../state/app";
+import { activate, app, handleFor, reportError, rpc, sessionPresenceVersion } from "../state/app";
 import { archive, chooseProject, exportSession, fork, newSession, openProject, openReview, setMode, togglePanel, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
-import { openGithub, openGit, paletteOpen, setAgentFocus, setJumpTarget, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
+import { openGithub, openGit, paletteOpen, setAgentFocus, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
 import { ago, tildify } from "../lib/format";
 import { recentProjects } from "../lib/home-project";
 import { MODES } from "./ModePicker";
 import { Dialog } from "./ui/Dialog";
 import { deleteOpen } from "./Header";
 import { Spinner } from "./ui/bits";
-import { searchRounds } from "../lib/search";
-import { plainSnippet } from "../lib/plain-snippet";
+import { createMessageSearch, createSessionSearch, openSearchHit } from "../state/search";
 import { entryScore, groupSections, keepSelection, messagesShown } from "../lib/palette-order";
 
 /** "box · " before a server's session's project; nothing for this computer's. */
@@ -41,10 +40,7 @@ interface Entry {
     run: () => void;
 }
 
-/** Message search starts at this many characters (server: 2–200). */
-const MIN_SEARCH = 2;
-const MAX_SEARCH = 200;
-const MAX_HITS = 50;
+const MAX_ENTRIES = 40;
 /** With a query, the results' groups in this order (the mockup's Sessions, Messages, Actions); the rest follow. */
 const SECTION_ORDER = ["Sessions", "Messages", "Projects", "Actions", "Session", "Permission mode", "Theme"];
 
@@ -73,69 +69,20 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
     const close = () => setPaletteOpen(false);
     const id = () => app.activeId;
 
-    // What was said, from the server: typed slowly enough, and only the latest answer.
-    // With the query they were found for: they stay on the list while the next one is asked, and open with their own.
-    const [hits, setHits] = createSignal<{ query: string; hits: SessionSearchHit[] }>({ query: "", hits: [] });
-    const [searching, setSearching] = createSignal(false);
-    // Past the server's budget: reading older sessions still, or stopped before all were read.
-    const [older, setOlder] = createSignal<"more" | "servers" | "incomplete">();
-    let asked = 0;
-    let wait: ReturnType<typeof setTimeout> | undefined;
-    createEffect(
-        on([q, sessionPresenceVersion], ([raw, version], prev) => {
-            clearTimeout(wait);
-            // Undo can clear a marker; don't let pre-delete hits reappear with it.
-            // Refresh this query too, so restored sessions need no extra typing.
-            if (prev && version !== prev[1]) setHits({ query: "", hits: [] });
-            const query = raw.trim();
-            const mine = ++asked;
-            setOlder(undefined);
-            if (query.length < MIN_SEARCH || query.length > MAX_SEARCH) {
-                setHits({ query: "", hits: [] });
-                setSearching(false);
-                return;
-            }
-            setSearching(true);
-            // Asked at once (a task later, so a paste or keys in one go ask once): each keystroke's search stops the
-            // one before it on the server, which takes 1-8 ms with 10,000 sessions. Waited for 140 ms, a key's
-            // results showed 160-170 ms after it (on a Mac).
-            wait = setTimeout(async () => {
-                try {
-                    await searchRounds(
-                        (rest) => rpc.call("sessions.search", { query, limit: MAX_HITS, ...(rest ? { rest } : {}) }),
-                        () => mine === asked && version === sessionPresenceVersion(),
-                        (r) => {
-                            // A message is selected: every message stays in sight, so later hits that join them
-                            // (a slow server's) can't push it out from under the selection.
-                            if (results()[sel()]?.section === "Messages") setAllMessages(true);
-                            setHits({ query, hits: r.hits });
-                            setOlder(r.servers ? "servers" : r.more ? "more" : r.incomplete ? "incomplete" : undefined);
-                        },
-                    );
-                } catch {
-                    if (mine === asked) (setHits({ query: "", hits: [] }), setOlder(undefined));
-                } finally {
-                    if (mine === asked) setSearching(false);
-                }
-            }, 0);
-        }),
-    );
-    onCleanup(() => clearTimeout(wait));
+    const { found: hits, busy: searching, older } = createMessageSearch(q, {
+        // One task coalesces synchronous input. A 140 ms wait used to push results to 160–170 ms on Mac.
+        delay: 0,
+        presence: sessionPresenceVersion,
+        beforeShow() {
+            // Late hits must not fold the selected message behind Show more.
+            if (results()[sel()]?.section === "Messages") setAllMessages(true);
+        },
+    });
     // Opened: the server reads what search looks through while the query's typed (the first search after a start
     // would otherwise read every session then).
     createEffect(on(paletteOpen, (open) => {
         if (open) void rpc.call("sessions.searchWarm", {}).catch(() => undefined);
     }));
-    const openHit = (h: SessionSearchHit, query: string) => {
-        // Back to the conversation, from wherever the palette was opened over.
-        setSettingsTab(undefined);
-        setAgentFocus(undefined);
-        setJumpTarget({ sessionId: h.id, seg: h.seg, index: h.index, role: h.role, query });
-        // One on a server, maybe not in the list: opened from there.
-        if (h.machine !== undefined) restoredFrom(h.id, h.machine);
-        void activate(h.id, h.cwd);
-    };
-
     // Built while it's open: closed, nothing shows them (a session list's change would rebuild them for nothing).
     const entries = createMemo<Entry[]>(() => {
         if (!paletteOpen()) return [];
@@ -192,27 +139,27 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
                 run: () => setPrefs("scheme", v),
             })),
         );
-        for (const s of app.sessions) out.push({ id: `s-${s.id}`, section: "Sessions", label: s.title, meta: `${atMachine(s.machine)}${s.projectName} · ${ago(s.updatedAt)}`, keywords: `${s.projectName} ${s.machine ?? ""}`, run: () => void activate(s.id) });
         for (const p of recentProjects(app.projects)) out.push({ id: `p-${p.path}`, section: "Projects", label: `New session in ${p.name}`, meta: tildify(p.path, app.hello?.homeDir), keywords: p.path, run: () => void openProject(p.path) });
         return out;
     });
 
-    const results = createMemo<Entry[]>(() => {
-        if (!paletteOpen()) return [];
+    const sessionEntry = (s: SessionSummary): Entry => ({
+        id: `s-${s.id}`, section: "Sessions", label: s.title,
+        meta: `${atMachine(s.machine)}${s.projectName} · ${ago(s.updatedAt)}`,
+        run: () => void activate(s.id),
+    });
+    const named = createSessionSearch(q, () => app.sessions, { limit: MAX_ENTRIES, row: sessionEntry, open: paletteOpen });
+    const matches = createMemo(() => {
         const query = q().trim();
-        if (!query) {
-            // Recent sessions first, then the actions.
-            const recent = entries().filter((e) => e.section === "Sessions").slice(0, 6);
-            const actions = entries().filter((e) => e.section === "Actions" || e.section === "Session");
-            return [...recent.map((e) => ({ ...e, section: "Recent sessions" })), ...actions];
-        }
-        const found = entries()
+        if (!paletteOpen() || !query) return [];
+        const sessions = named.ranked().map(({ score }, i) => ({ e: named.rows()[i]!, s: score }));
+        const other = entries()
             .map((e) => ({ e, s: entryScore(query, { label: e.label, keywords: e.keywords, end: e.meta, kbd: e.kbd && keyText(e.kbd) }) }))
-            .filter((x) => x.s > 0)
-            .sort((a, b) => b.s - a.s)
-            .slice(0, 40)
-            .map((x) => x.e);
-        // As they come: the messages that say it, between the sessions and the actions.
+            .filter((x) => x.s > 0);
+        return [...other, ...sessions].sort((a, b) => b.s - a.s).slice(0, MAX_ENTRIES).map((x) => x.e);
+    });
+
+    const messageEntries = createMemo<Entry[]>(() => {
         const said = hits();
         // Fresh answers are authoritative, even if a capped session list missed
         // an Undo. The generation check above drops answers predating deletion.
@@ -220,8 +167,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
         // Named by what it is, not where it stands: hits that arrive later (a slow server's) move it, and the
         // selection goes with it. Several in one message are told apart by their order there.
         const seen = new Map<string, number>();
-        const messages: Entry[] = said.hits.map((h) => {
-            const sn = plainSnippet(h.snippet, h.match);
+        return said.hits.map(({ hit: h, snippet: sn }) => {
             const at = `m-${JSON.stringify([h.machine ?? "", h.id, h.seg, h.index])}`;
             const nth = seen.get(at) ?? 0;
             seen.set(at, nth + 1);
@@ -231,9 +177,24 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
                 label: sn.text,
                 meta: `${h.title} · ${atMachine(hitMachine(h.machine))}${h.projectName}${h.archived ? " · archived" : ""} · ${ago(h.at)}`,
                 snippet: sn,
-                run: () => openHit(h, said.query),
+                run: () => {
+                    setSettingsTab(undefined);
+                    setAgentFocus(undefined);
+                    void openSearchHit(h, said.query);
+                },
             };
         });
+    });
+
+    const results = createMemo<Entry[]>(() => {
+        if (!paletteOpen()) return [];
+        if (!q().trim()) {
+            const recent = app.sessions.slice(0, 6).map(sessionEntry);
+            const actions = entries().filter((e) => e.section === "Actions" || e.section === "Session");
+            return [...recent.map((e) => ({ ...e, section: "Recent sessions" })), ...actions];
+        }
+        const found = matches();
+        const messages = messageEntries();
         // The first few, so the actions under them stay in sight; the rest a click away.
         const shown = messagesShown(messages.length, found.length, allMessages());
         const more: Entry[] =
@@ -306,7 +267,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
                 <span class="kbd-group" aria-hidden="true"><kbd class="kbd">esc</kbd></span>
             </div>
             <div class="pal-list" ref={list} role="listbox" aria-label="Results">
-                <For each={results()} fallback={<Show when={!status()}><div class="pal-empty">{older() === "incomplete" ? "Nothing found. Some older sessions weren't searched." : "Nothing matches."}</div></Show>}>
+                <For each={results()} fallback={<Show when={!status()}><div class="pal-empty">{older() === "incomplete" ? "Search was incomplete." : "Nothing matches."}</div></Show>}>
                     {(e, i) => (
                         <div class="pal-group">
                             <Show when={i() === 0 || results()[i() - 1]!.section !== e.section}>
@@ -342,7 +303,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
                     )}
                 </For>
             </div>
-            <Show when={status()} fallback={<Show when={older() === "incomplete" && results().length}><div class="pal-foot">Some older sessions weren't searched.</div></Show>}>
+            <Show when={status()} fallback={<Show when={older() === "incomplete" && results().length}><div class="pal-foot">Search was incomplete.</div></Show>}>
                 {(t) => (
                     <div class="pal-foot" role="status">
                         <Spinner size={12} />

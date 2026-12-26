@@ -1366,6 +1366,8 @@ export interface SessionSearchResult {
     hits: SessionSearchHit[];
     /** The time or size budget ran out before every session was read. */
     partial: boolean;
+    /** A machine did not answer. Unlike a partial scan this does not trigger another round. */
+    unavailable?: boolean;
     /** A newer search from the same window replaced this one; its hits are dropped. */
     stale?: boolean;
     /** These are this machine's own: its servers hadn't answered yet. Asked again with `rest`, theirs come with them. */

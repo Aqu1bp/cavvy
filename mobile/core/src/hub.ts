@@ -429,8 +429,10 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
         }
         case "sessions.search": {
             const limit = Math.max(1, Math.min(Number(p.limit) || 50, 200));
-            const none: SessionSearchResult = { hits: [], partial: false };
-            const there = await searchServers(connected(), { query: String(p.query ?? ""), limit, alone: true, ...(typeof p.archived === "boolean" ? { archived: p.archived } : {}) });
+            const up = connected();
+            const missing = machines.some((m) => !m.removed && !m.old && !up.has(m.key));
+            const none: SessionSearchResult = { hits: [], partial: false, unavailable: missing };
+            const there = await searchServers(up, { query: String(p.query ?? ""), limit, alone: true, ...(typeof p.archived === "boolean" ? { archived: p.archived } : {}) });
             // Each asked for its own. One from before that has its servers' too: each session once, from the machine it's on.
             const all = withServers(none, there, limit * 4);
             const at = new Map([...watches].flatMap(([k, w]) => w.overview().sessions.map((s) => [s.id, k] as const)));
