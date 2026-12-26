@@ -64,6 +64,19 @@ test("a very large previous reply can't delay the latest one", async () => {
     await until(() => phone.views.get("chat").turns.length === 2);
 }, 15_000);
 
+test("a list handed to the phone as complete contains all the rows, even between updates", async () => {
+    phone = startPhone(machine);
+    const frames: number[] = [];
+    const set = phone.views.set.bind(phone.views);
+    phone.views.set = (id, v) => {
+        if (id === "list" && v.loaded && !v.machines[0]?.partial) frames.push(v.rows.length);
+        return set(id, v);
+    };
+    await until(() => list()?.rows?.length === 89 && list().archived === 8);
+    expect(frames).toContain(89);
+    expect(frames.filter((n) => n !== 89)).toEqual([]);
+}, 15_000);
+
 test("recent and pinned sessions arrive first; pruning saved chats waits for both complete lists", async () => {
     const kept = new Map([...machine.older, ...machine.archived, "gone"].map((id) => [`Mac/${id}`, "kept"]));
     phone = startPhone(machine, { kept });

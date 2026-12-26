@@ -23,10 +23,10 @@ final class Engine: NSObject, @unchecked Sendable {
     private var calls: [Int: CheckedContinuation<J, Error>] = [:]
     private var nextCall = 1
     /// A view's new value: on the core's thread, already parsed.
-    let emitted: @Sendable (String, J) -> Void
+    let emitted: @Sendable (String, J, String) -> Void
     let log: @Sendable (String) -> Void
 
-    init(folder: URL, emitted: @escaping @Sendable (String, J) -> Void, log: @escaping @Sendable (String) -> Void) {
+    init(folder: URL, emitted: @escaping @Sendable (String, J, String) -> Void, log: @escaping @Sendable (String) -> Void) {
         self.folder = folder; self.emitted = emitted; self.log = log
     }
     func on(_ name: String, _ op: @escaping Op) { ops[name] = op }
@@ -76,7 +76,7 @@ final class Engine: NSObject, @unchecked Sendable {
         } as @convention(block) (Int, Int) -> Void)
         fn("store", { [unowned self] (k: String, v: JSValue) in keep(k, v.isNull ? nil : v.toString()) } as @convention(block) (String, JSValue) -> Void)
         fn("random", { (n: Int) in var b = [UInt8](repeating: 0, count: n); _ = SecRandomCopyBytes(kSecRandomDefault, n, &b); return b.map { String(format: "%02x", $0) }.joined() } as @convention(block) (Int) -> String)
-        fn("emit", { [unowned self] (v: String, s: String) in emitted(v, J.parse(s)) } as @convention(block) (String, String) -> Void)
+        fn("emit", { [unowned self] (v: String, s: String) in emitted(v, J.parse(s), s) } as @convention(block) (String, String) -> Void)
         fn("done", { [unowned self] (id: Int, ok: Bool, s: String) in finish(id, ok, J.parse(s)) } as @convention(block) (Int, Bool, String) -> Void)
         fn("ask", { [unowned self] (id: Int, op: String, s: String) in asked(id, op, s) } as @convention(block) (Int, String, String) -> Void)
         context.setObject(native, forKeyedSubscript: "native" as NSString)

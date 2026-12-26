@@ -93,8 +93,9 @@ view("sessions", () => () => {
     // While the list is empty or all its rows are from last time, let iOS keep showing
     // the previous list. A live row needn't wait for every other machine to answer.
     const hold = early() && !(app.sessionsLoaded && machines.some((m) => m.up && rows.some((r) => r.machine === m.key && !r.off)));
+    const loaded = app.sessionsLoaded && (rows.length > 0 || (!hold && !machines.some((m) => m.partial)));
     return {
-        conn: app.conn, loaded: app.sessionsLoaded, early: hold || undefined, suggested: fresh() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines, rows,
+        conn: app.conn, loaded, early: hold || undefined, suggested: fresh() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines, rows,
         settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
     };
 });
