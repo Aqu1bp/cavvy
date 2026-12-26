@@ -119,6 +119,19 @@ test("the list stays up when a drop interrupts the first open, and that open fin
     expect(session().error).toBeUndefined();
 }, 15_000);
 
+test("a chat going silent immediately after opening is recovered even with a healthy list", async () => {
+    const w = await start(), listSocket = watch();
+    w.silent = true;
+    phone.tell("open", "s", "session", JSON.stringify({ id: machine.session }));
+    void phone.run("activate", { id: machine.session });
+    await until(() => session()?.turns?.length && !session().busy, 10_000);
+    expect(w.pings).toBe(1);
+    expect(windowSocket()).not.toBe(w);
+    expect(windowSocket()?.opens).toEqual([machine.session]);
+    expect(watch()).toBe(listSocket);
+    expect(session().error).toBeUndefined();
+}, 15_000);
+
 test("an error returned by a connected server stays visible without repeatedly opening the chat", async () => {
     const w = await start();
     const socket = [...phone.sockets.entries()].find(([, s]) => s === w)![0];
