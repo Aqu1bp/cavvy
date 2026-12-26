@@ -267,7 +267,7 @@ struct Asked: Identifiable, Equatable {
         @Sendable func n(_ p: [String: Any], _ k: String) -> Int { (p[k] as? NSNumber)?.intValue ?? 0 }
         e.on("pair") { try await link.pair(s($0, "url"), name: s($0, "name")) }
         e.on("connect") { try await link.connect(s($0, "id"), relay: $0["relay"] as? String, brings: $0["brings"] as? Bool ?? false) }
-        e.on("received") { await link.received(n($0, "port")) }
+        e.on("received") { await link.received(n($0, "port"), ifQuiet: ($0["ifQuiet"] as? NSNumber)?.int64Value) }
         e.on("card") { try await link.card(s($0, "id"), relay: $0["relay"] as? String) }
         e.on("lane") { var r = try await link.connect(s($0, "id"), relay: $0["relay"] as? String, brings: $0["brings"] as? Bool ?? false); r["port"] = await link.pictures(beside: r["port"] as? Int ?? 0); return r }
         e.on("keep") { try Drawer.put(s($0, "in"), s($0, "name"), s($0, "text")); return true }

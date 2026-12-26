@@ -545,12 +545,16 @@ export class Socket extends Target {
         const peer = this.readyState === 1 && [...sockets.values()].find((s) => s.readyState === 1 &&
             s.url.includes("?first=") !== list && !s.url.includes("?answers") && Number(new URL(s.url).port) === port);
         const lastPeerAnswer = peer && peer.last;
-        const received = () => ask<Traffic>("received", { port }).catch(() => ({ list: 0, window: 0, sent: 0, heard: 0 }));
+        const received = (ifQuiet?: number) => ask<Traffic>("received", { port, ifQuiet }).catch(() => ({ list: 0, window: 0, sent: 0, heard: 0 }));
         let before = received();
         const wait = (ms: number, early = false) => {
             const timer = this.checking = setTimeout(async () => {
                 // A complete message (and the pong behind it) can take many seconds.
-                const after = received(), a = await before, b = await after;
+                const a = await before;
+                if (this.checking !== timer) return;
+                // Only a final deadline with no traffic can wait for the native
+                // connection check. A first sample or early check never does.
+                const after = received(early ? undefined : a.heard), b = await after;
                 if (this.checking !== timer) return;
                 const mine = list ? b.list - a.list : b.window - a.window;
                 const other = list ? b.window - a.window : b.list - a.list;
