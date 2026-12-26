@@ -38,6 +38,7 @@ A machine listens for phones only while a code is showing or it has a phone, and
 - **Suggested** ([suggested-tasks.md](suggested-tasks.md)), in the menu at the top of the sessions list, has the tasks agents have suggested on all your machines, the most important first once they're sorted. Tap one to read it, start it, ask about it or dismiss it; hold one to pick several. A dot on the menu says some came in since you last looked on the phone.
 - **Signing in** ([sign-in.md](sign-in.md)) happens on the phone: the page opens there, and nothing opens in the Mac's browser. In a terminal opened from the phone, a command that goes by `BROWSER` (`gh`, `claude`, `codex`) prints its link instead of opening it; tap it, and a page that ends by calling the command back reaches it.
 - **New sessions** start in a folder on any machine, with the model, mode, branch and start the desktop offers.
+- **Usage** shows **Cost** at API prices and **Tokens** for the same time range. Compare the same range and machines on your Mac. Each machine contributes its own usage as it answers. A subtotal names any missing machines, and the last complete total stays dated for comparison. **Limits** shows when each plan last reported. Pull down to check again.
 - **Settings** changes the settings of the machine you pick.
 
 Left out: what's only for a desktop (keyboard shortcuts, app updates, windows) and themes made by agents; the phone has Cavvy's own.

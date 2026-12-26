@@ -57,6 +57,7 @@ export async function startMachine() {
     await handle("session.send", { id: session, text: "Hello" });
     return {
         dir, cwd, session, handle, id: card.id, port: s.port, token, script: readFileSync((await buildCore({ outdir: dir })).path, "utf8"),
+        limitsReported: s.engine.limitsReported.bind(s.engine),
         async stop() {
             // (Held until now: the sign-in is good for as long as its connection is there.)
             c.close(0n, enc.encode("bye"));
@@ -70,7 +71,7 @@ export async function startMachine() {
 }
 
 /** The app, started on what it had kept (`storage`, `kept`: its files). `away`: the machine can't be reached. */
-export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { storage?: Record<string, string>; kept?: Map<string, string>; away?: boolean } = {}) {
+export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { storage?: Record<string, string>; kept?: Map<string, string>; away?: boolean; ports?: Record<string, number> } = {}) {
     /** Its sockets, by the core's number: which connection each is, and what came on it. */
     const sockets = new Map<number, { ws: WebSocket; lane: boolean; events: number; answers: string[]; asked: Map<number, string> }>();
     const storage: Record<string, string> = o.storage ?? { "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: m.id, platform: "darwin" }]) };
@@ -120,9 +121,9 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
             else calls.get(id)?.no(Object.assign(new Error(v.message), { code: v.code }));
         },
         ask(id: number, op: string, params: string) {
-            const p = JSON.parse(params) as { in: string; name?: string; names?: string[]; text: string };
+            const p = JSON.parse(params) as { id: string; in: string; name?: string; names?: string[]; text: string };
             const answer = (ok: boolean, v: unknown) => setTimeout(() => tell("answer", id, ok, JSON.stringify(v)), 0);
-            if (op === "connect" || op === "lane") answer(!phone.away, phone.away ? { message: "no", code: phone.removed ? "removed" : "away" } : { port: m.port, token: m.token });
+            if (op === "connect" || op === "lane") answer(!phone.away, phone.away ? { message: "no", code: phone.removed ? "removed" : "away" } : { port: o.ports?.[p.id] ?? m.port, token: m.token });
             else if (op === "keep") kept.set(`${p.in}/${p.name}`, p.text), answer(true, true);
             else if (op === "kept") answer(true, { text: kept.get(`${p.in}/${p.name}`) ?? null });
             else if (op === "only") {

@@ -4,9 +4,8 @@
 // what it finds on a Mac: "servers", their sessions, and where each one's Cavvy is.
 
 import { createSignal } from "solid-js";
-import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ServerEvent, SessionSearchResult, UsageDays, UsageSummary } from "@shared/protocol";
+import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ParamsOf, ResultOf, ServerEvent, SessionSearchResult } from "@shared/protocol";
 import { searchServers, suggestionsOnServers, trashOnServers, withServers } from "../../../src/server/far-search";
-import { machineSummary, withMachines } from "../../../src/server/usage-machines";
 import { relayedCall } from "../../../src/servers/relay";
 import { MachineWatch } from "../../../src/servers/watch";
 import { ask, AskError, own } from "./shims";
@@ -269,6 +268,7 @@ function watch(m: Machine) {
         },
         session: (change) => say(numbered({ type: "servers.session", name, ...change })),
         notice: (n) => say({ type: "servers.notify", name, ...n }),
+        plans: (e) => { for (const fn of planChanges) fn(name, e); },
         // One added or removed on it: known here at once. What's being asked now may be from before.
         servers: () => { const now = machineOfKey(name); if (now && !now.via) void (asking.get(now.id) ?? Promise.resolve()).then(() => askAgain(now)); },
         kept: { read: () => read(`phone.kept.${name}`, []), write: (v) => localStorage.setItem(`phone.kept.${name}`, JSON.stringify(v)) },
@@ -317,15 +317,15 @@ export async function heard(ms: number, only?: string) {
 
 const connected = () => new Map([...watches].filter(([, w]) => w.overview().state === "connected"));
 
-/** Usage across the machines: each asked for its own alone, as a Mac would add its servers' in. */
-async function usage(days: UsageDays, p: Record<string, unknown>): Promise<UsageSummary> {
-    const up = connected();
-    const said = await Promise.all(
-        machines.map(async (m) => ({ name: m.name, summary: machineSummary(await up.get(m.key)?.ask("usage.summary", { ...p, days, first: undefined, alone: true }, 60_000).catch(() => undefined), days) })),
-    );
-    const first = said.find((x) => x.summary);
-    if (!first) throw new Error(machines.length ? "None of your machines answered." : "Connect a machine first.");
-    return withMachines(first.summary!, said.filter((x) => x !== first));
+/** Usage reads each machine independently over the list's connection, which hears the plan reports too. */
+export type PlanChange = Extract<ServerEvent, { type: "limits" | "models.changed" }>;
+export const planChanges = new Set<(key: string, event: PlanChange) => void>();
+export async function askUsage<M extends "usage.summary" | "limits.get" | "limits.refresh" | "providers.list">(key: string, method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
+    const watch = watches.get(key);
+    if (!watch) throw new Error("That machine was removed.");
+    // A cold scan alone can take two minutes (usage-reader.ts totalMs). It doesn't hold up the other machines.
+    const ms = method === "usage.summary" ? 150_000 : method === "limits.refresh" ? 60_000 : undefined;
+    return watch.ask(method, params, ms) as Promise<ResultOf<M>>;
 }
 
 async function handle(method: string, p: Record<string, unknown>): Promise<unknown> {
@@ -398,8 +398,6 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
             const listed = () => [...watches].flatMap(([k, w]) => w.overview().sessions.map((s) => [s.id, k] as const));
             return { rows: ofItsMachine(r.rows, listed()), sorting: ofItsMachine(r.sorting ?? [], listed()), silent: [...r.silent, ...away].sort() };
         }
-        case "usage.summary":
-            return usage(p.days as UsageDays, p);
         // A sign-in's page calls back on the machine it's for: that port, on this phone, while the card asks.
         case "servers.forward": {
             const m = machineOfKey(String(p.name));
