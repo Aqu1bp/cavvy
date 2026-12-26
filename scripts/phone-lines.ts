@@ -5,16 +5,24 @@ let dest = 0, online = true, accepted = 0, rejected = 0;
 const sockets = new Set<Socket>(), blocked = new Set<Socket>(), windows = new Set<Socket>();
 function pipe() {
     let free = 0;
+    const pending: { at:number; part:Buffer; local:Socket; dest:Socket }[] = [];
+    const drain = () => {
+        while (pending.length && pending[0].at <= performance.now()) {
+            const {local,dest,part} = pending.shift()!;
+            if (online && !local.destroyed && !dest.destroyed && !blocked.has(local)) dest.write(part);
+        }
+        if (pending.length) setTimeout(drain,Math.max(1,Math.ceil(pending[0].at-performance.now())));
+    };
     return (data: Buffer, local: Socket, dest: Socket) => {
         if (blocked.has(local)) return;
+        const start = !pending.length;
         for (let i = 0; i < data.length; i += 1200) {
             const part = Buffer.from(data.subarray(i, i + 1200));
             const now = performance.now();
             free = Math.max(free, now) + part.length * 8 / 128;
-            setTimeout(() => {
-                if (online && !local.destroyed && !dest.destroyed && !blocked.has(local)) dest.write(part);
-            }, Math.ceil(free - now) + 150);
+            pending.push({at:free+150,local,dest,part});
         }
+        if (start) drain();
     };
 }
 const up = pipe(), down = pipe();
