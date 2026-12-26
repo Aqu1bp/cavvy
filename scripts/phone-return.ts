@@ -529,10 +529,11 @@ async function history() {
     mkdirSync(dir,{ recursive:true });
     process.env.CAVVY_HOME = home;
     const { Session } = await import("../src/agent/session");
+    const { APP_VERSION } = await import("../src/config/paths");
     const archived:string[] = [];
     let route = "";
     for (let i=0;i<598;i++) {
-        const s=Session.create(dir);
+        const s=new Session({id:"history-"+i+"-"+crypto.randomUUID().slice(0,6), cwd:dir, createdAt: Date.now(),version:APP_VERSION});
         s.push({role:"user", content:[{type:"text",text:"Review the work in the example project"}]});
         s.setTitle("Project notes " + (i+1));
         if(i===597) {
