@@ -21,7 +21,7 @@ import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, 
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
-import { addMachine, askAgain, cutOff, forgets, heard, machineList, machineOfKey, onMachines, onWake, overviewOf, removeMachine, renameMachine } from "./hub";
+import { addMachine, askAgain, cutOff, forgets, heard, machineList, machineOfKey, onMachines, onWake, overviewOf, removeMachine, renameMachine, retryLists } from "./hub";
 import { backOn } from "./lane";
 import { sendAnswer } from "./outside";
 import { copyText, openExternal } from "./platform";
@@ -148,7 +148,7 @@ act({
             localStorage.setItem(RECENT, key);
             if (handleFor(p.id)) renew(key);
             else warmLink(key);
-        }
+        } else retryLists();
         if (await saved.show(p.id)) await activate(p.id);
     },
     leave: () => (saved.elsewhere(), setApp("activeId", undefined)),

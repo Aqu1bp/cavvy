@@ -105,11 +105,18 @@ export function requestAllRows() {
     rev();
     for (const m of machineList()) finishList(m.key);
 }
+/** A missing row is conclusive only once every available machine has answered. */
+export function listProgress() {
+    if (!app.sessionsLoaded || early()) return "loading";
+    const machines = machineList().filter((m) => !m.old && !m.removed);
+    if (machines.some((m) => moreComing(m.key) && reachable(m.key) && !cutOff(m.key))) return "loading";
+    if (machines.some((m) => cutOff(m.key) || !reachable(m.key))) return "offline";
+}
 view("archived", () => {
     createEffect(requestAllRows);
     return () => {
-        const partial = machineRows().filter((m) => m.partial);
-        const loading = !app.sessionsLoaded || early() || partial.some((m) => m.up) ? "Loading…" : partial.length ? "Waiting for connection" : undefined;
+        const progress = listProgress();
+        const loading = progress === "loading" ? "Loading…" : progress === "offline" ? "Waiting for connection" : undefined;
         return { loading, rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) };
     };
 });

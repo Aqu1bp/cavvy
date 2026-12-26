@@ -217,6 +217,34 @@ test("a notification whose session isn't listed gets an error after the complete
     expect(phone.requests).not.toContain("session.open");
 }, 15_000);
 
+for (const retry of ["on its own", "on Try again"]) {
+    test(`a rejected list connection stops showing Loading and opens the notification ${retry}`, async () => {
+        // The phone reached its local port, but the machine never accepted the WebSocket.
+        const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null, { status: 503 }) });
+        try {
+            const via = { ...machine, port: closed.port! };
+            const id = machine.session;
+            phone = startPhone(via);
+            if (retry === "on Try again") holdRemainder();
+            phone.tell("open", "chat", "session", JSON.stringify({ id }));
+            phone.tell("open", "past", "archived", "{}");
+            await phone.run("activate", { id });
+            const chat = () => phone.views.get("chat");
+            await until(() => list()?.machines[0]?.note === "Offline" && chat()?.error);
+            expect(chat().loading).toBe(false);
+            expect(chat().error).toBe("Can't reach that machine.");
+            expect(phone.views.get("past").loading).toBe("Waiting for connection");
+            expect(phone.requests).not.toContain("session.open");
+            via.port = machine.port;
+            if (retry === "on Try again") await phone.run("activate", { id });
+            await until(() => chat()?.turns?.length && list()?.archived === 8);
+            expect(chat().id).toBe(id);
+            expect(chat().error).toBeUndefined();
+            expect(phone.requests.filter((r) => r === "session.open")).toHaveLength(1);
+        } finally { closed.stop(true); }
+    }, 15_000);
+}
+
 test("a row arriving after leaving a notification doesn't reopen the chat", async () => {
     phone = startPhone(machine, { away: true });
     const id = machine.older[6]!;

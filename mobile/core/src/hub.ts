@@ -74,6 +74,10 @@ export function onMachines(fn: () => void) {
 export const overviewOf = (key: string): MachineOverview["state"] | undefined => watches.get(key)?.connectionState;
 export const moreComing = (key: string) => watches.get(key)?.moreComing;
 export const finishList = (key: string) => watches.get(key)?.finishList();
+/** A notification without a row doesn't yet say which machine needs to be reached. */
+export function retryLists() {
+    for (const m of machines) if (!m.old && !m.removed && overviewOf(m.key) === "unreachable") watches.get(m.key)?.poke();
+}
 
 /** The machines (ids) whose connection isn't answered just now, and whether nothing at all answers this phone: iOS's word, and iroh's (Link.swift `pulse`). */
 let quiet: readonly string[] = [], none = false;
@@ -299,6 +303,7 @@ function watch(m: Machine) {
     let was: MachineOverview["state"] | undefined;
     const w = new MachineWatch(name, {
         reach: () => connect(name),
+        viaLocalPort: true,
         changed: () => {
             const o = w.overview();
             say(numbered({ type: "servers.overview", machine: o }));

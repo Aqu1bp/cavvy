@@ -229,6 +229,8 @@ export class MachineWatch {
             /** Runs a call of one of those, through this machine's own checks. */
             lend?: (call: LentCall, signal: AbortSignal) => Promise<LentResult>;
             retryMs?: number[];
+            /** Reaching a local forwarder doesn't establish that the remote machine is available. */
+            viaLocalPort?: boolean;
             /** Try again at once after losing a connection that had its list. */
             retryDropped?: () => boolean;
             /** Accept changes to the last list. On a first load, whether to ask for the first screen ahead. */
@@ -327,6 +329,7 @@ export class MachineWatch {
         // Connected, or a connection is being opened: that one stands.
         if (this.stopped || this.ws) return;
         this.tries = 0;
+        if (this.o.viaLocalPort && this.state === "unreachable") this.set("connecting");
         void this.attempt(false);
     }
 
@@ -1101,10 +1104,14 @@ export class MachineWatch {
                 this.settleWs?.(false);
                 this.settleWs = undefined;
                 if (this.stopped) return;
+                // On a phone, reaching the local port doesn't mean the machine
+                // answered. After the fresh sign-in also fails, stop showing
+                // Loading between attempts. Keep retrying in the background.
+                const failed = this.o.viaLocalPort && !listed && (renewed || this.state === "unreachable");
+                this.set(why === "too-much" || failed ? "unreachable" : "connecting");
                 // More than a list of sessions ever is: not read, and this server isn't listened to for a while.
-                this.set(why === "too-much" ? "unreachable" : "connecting");
-                // Closed before it answered once: the sign-in may be one the server has forgotten. A new one, once.
                 if (why === "too-much") this.later(this.o.idleRetryMs ?? IDLE_RETRY_MS);
+                // Closed before it answered once: the sign-in may be one the server has forgotten. A new one, once.
                 else if (!listed && !renewed) void this.attempt(true);
                 else if (listed && this.o.retryDropped?.()) this.later(0);
                 else this.later();
