@@ -339,8 +339,17 @@ actor Link {
     private var toCheck = Set<String>()
     func reopen() { toCheck = Set(doors.keys) }
 
-    /// Bytes on the list or the window, even in the middle of a WebSocket message.
-    func received(_ port: Int) -> [String: Int] { doors.values.first { $0.port == port }?.received ?? [:] }
+    /// The two streams' incoming bytes, and progress on the underlying link.
+    /// Sending to loopback can finish long before a large upload leaves the phone.
+    func received(_ port: Int) -> [String: Int] {
+        var counts = doors.values.first { $0.port == port }?.received ?? [:]
+        if let (id, _) = ways[port], let m = made[id], up[id] == m.by {
+            let s = m.on.stats()
+            counts["sent"] = Int(s.udpTxBytes)
+            counts["heard"] = Int(s.udpRxBytes)
+        }
+        return counts
+    }
 
     /// Beside `port`, which reaches a machine's Cavvy: another that does, for pictures. Its streams give way there to the
     /// rest, so what's said and asked doesn't wait behind a picture; what a finger does goes first from here.

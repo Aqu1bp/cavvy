@@ -472,6 +472,7 @@ const ONE_SILENT_MS = 2_000;
 const HANDSHAKE_MS = 12_000;
 const FIRST_BYTE_MS = 1_200;
 export const IDLE_MS = 15_000;
+type Traffic = { list: number; window: number; sent: number; heard: number };
 
 export class Socket extends Target {
     static readonly CONNECTING = 0;
@@ -494,6 +495,7 @@ export class Socket extends Target {
     private last = 0;
     private checking?: ReturnType<typeof setTimeout>;
     private quiet?: ReturnType<typeof setTimeout>;
+    private uploads = 0;
     constructor(
         readonly url: string,
         protocols: string | string[] = [],
@@ -527,6 +529,10 @@ export class Socket extends Target {
             }
         }
     }
+    uploading<T>(answer: Promise<T>) {
+        this.uploads++;
+        return answer.finally(() => { this.uploads--; });
+    }
     checkAfterIdle() {
         if (Date.now() - this.last > IDLE_MS) this.check(true);
     }
@@ -539,7 +545,7 @@ export class Socket extends Target {
         const peer = this.readyState === 1 && [...sockets.values()].find((s) => s.readyState === 1 &&
             s.url.includes("?first=") !== list && !s.url.includes("?answers") && Number(new URL(s.url).port) === port);
         const lastPeerAnswer = peer && peer.last;
-        const received = () => ask<{ list: number; window: number }>("received", { port }).catch(() => ({ list: 0, window: 0 }));
+        const received = () => ask<Traffic>("received", { port }).catch(() => ({ list: 0, window: 0, sent: 0, heard: 0 }));
         let before = received();
         const wait = (ms: number, early = false) => {
             const timer = this.checking = setTimeout(async () => {
@@ -548,9 +554,15 @@ export class Socket extends Target {
                 if (this.checking !== timer) return;
                 const mine = list ? b.list - a.list : b.window - a.window;
                 const other = list ? b.window - a.window : b.list - a.list;
+                // The end of an upload can be in flight for several seconds after
+                // the last packet left the phone. Count a stream of acknowledgements
+                // too, not a lone keepalive or retransmissions on a dead link.
+                const heard = b.heard - a.heard;
+                const uploading = (this.uploads || (peer && peer.uploads))
+                    && heard > 0 && (b.sent - a.sent >= 1024 || (other === 0 && heard >= 128));
                 // Both pongs can be queued behind one large transfer. Once the other
                 // socket has answered, traffic on it can't hide a stalled socket here.
-                if (mine > 0 || (other > 0 && [...sockets.values()].some((s) => s !== this && s.checking && Number(new URL(s.url).port) === port))) {
+                if (mine > 0 || uploading || (other > 0 && [...sockets.values()].some((s) => s !== this && s.checking && Number(new URL(s.url).port) === port))) {
                     before = after;
                     return wait(SILENT_MS);
                 }
