@@ -282,6 +282,10 @@ for (const retry of ["on its own", "on Try again"]) {
             if (retry === "on Try again") await phone.run("activate", { id });
             await until(() => chat()?.turns?.length && list()?.archived === 8);
             expect(chat().id).toBe(id);
+            const row = list().rows.find((r: any) => r.id === id);
+            expect(chat().title).toBe(row.title);
+            expect(chat().title.length).toBeGreaterThan(0);
+            expect(chat().project).toBe("project");
             expect(chat().error).toBeUndefined();
             expect(phone.requests.filter((r) => r === "session.open")).toHaveLength(1);
         } finally { closed.stop(true); }
