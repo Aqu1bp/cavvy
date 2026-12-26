@@ -78,13 +78,28 @@ jobs:
         run: bash scripts/native-search/iphone.sh after
       - name: Boot the iPhone Simulator
         if: matrix.client == 'iPhone'
-        timeout-minutes: 5
+        timeout-minutes: 12
         run: bash scripts/native-search/iphone.sh boot
-      - name: Compare search in both iPhone apps
+      # Keep both pairs on the same runner. Reverse the order for the second pair.
+      - name: Search on iPhone (1 of 4, base)
         if: matrix.client == 'iPhone'
-        # Four fresh installs. A single launch and UI pass has taken eight minutes.
-        timeout-minutes: 36
-        run: bash scripts/native-search/iphone.sh compare
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh before-1
+      - name: Search on iPhone (2 of 4, proposed)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh after-1
+      - name: Search on iPhone (3 of 4, proposed)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh after-2
+      - name: Search on iPhone (4 of 4, base)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh before-2
+      - name: Compare all four iPhone runs
+        if: matrix.client == 'iPhone'
+        run: bash scripts/native-search/iphone.sh report
       - name: Remove the test iPhone and stop the server
         if: always() && matrix.client == 'iPhone' && env.CAVVY_SEARCH_DIR != ''
         timeout-minutes: 2
