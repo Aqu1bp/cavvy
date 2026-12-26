@@ -12,6 +12,7 @@ final class PhoneInput: XCTestCase {
         for _ in 0..<18000 {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
+            request.timeoutInterval = 180
             request.httpBody = try JSONSerialization.data(withJSONObject: result)
             let (data, _) = try await URLSession.shared.data(for: request)
             let task = try JSONSerialization.jsonObject(with: data) as! [String: Any]

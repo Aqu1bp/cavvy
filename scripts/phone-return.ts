@@ -15,10 +15,13 @@ const copy = () => copyFileSync(output, join(results, "demo-" + (++index) + ".pn
 const token = crypto.randomUUID().replaceAll("-", "");
 let stage = "demo startup";
 const say = (s: string) => console.log(stage = s);
-const tool = (cmd: string[]) => {
-    const p = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
-    if (p.exitCode) throw new Error("operation");
-    return p.stdout.toString();
+// Simulator launches and Vision can take longer than the input driver's HTTP
+// timeout on a busy runner. Keep servicing the driver throughout.
+const tool = async (cmd: string[]) => {
+    const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
+    const [text, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+    if (code) throw new Error("operation");
+    return text;
 };
 const device = (op: string, ...args: string[]) => tool(["xcrun", "simctl", op, sim, ...args]);
 let simDriver:ReturnType<typeof driver>, display={width:420,height:912};
@@ -54,23 +57,23 @@ const handleSheet = async (text:string) => {
     return false;
 };
 const open = async (url: string) => {
-    device("openurl", url);
+    await device("openurl", url);
     await delay(1200);
-    await handleSheet(screen());
+    await handleSheet(await screen());
 };
 const action = (name: string, p: object) => open("cavvy://act/" + name + "?p=" + encodeURIComponent(JSON.stringify(p)));
-const launch = () => device("launch", bundle).trim();
+const launch = async () => (await device("launch", bundle)).trim();
 const hide = () => device("launch", "com.apple.Preferences");
-const screen = () => {
-    device("io", "screenshot", output);
-    return tool([join(process.env.RUNNER_TEMP!, "phone-read"), output]).toLowerCase().replace(/[^a-z0-9]/g, "");
+const screen = async () => {
+    await device("io", "screenshot", output);
+    return (await tool([join(process.env.RUNNER_TEMP!, "phone-read"), output])).toLowerCase().replace(/[^a-z0-9]/g, "");
 };
 async function see(...words: string[]) {
     const until = Date.now() + 65000;
     let text = "";
     while (Date.now() < until) {
         await delay(600);
-        text = screen();
+        text = await screen();
         if (await handleSheet(text)) continue;
         if (words.every((w) => text.includes(w))) {
             console.log("Screen contains", ...words);
@@ -132,7 +135,7 @@ try {
     await call("session.rename", { id, title: "Airport demo" });
     say("Check the fresh install");
     const appPath=resolve("mobile/app/build/Build/Products/Debug-iphonesimulator/Cavvy.app");
-    const installed=device("get_app_container",bundle,"app").trim();
+    const installed=(await device("get_app_container",bundle,"app")).trim();
     const core=await Bun.file(join(installed,"Script/core.js")).text();
     if (!core || core!==await Bun.file("mobile/app/Script/core.js").text()) throw new Error("operation");
     console.log("Verified the installed core");
@@ -140,7 +143,8 @@ try {
     for(let i=0;i<4;i++) {
         say("Check unpaired startup "+(i+1));
         const before=performance.now();
-        pid = launch();
+        pid = await launch();
+        console.log("Simulator launch command, ms",Math.round(performance.now()-before));
         try {
             await see("scanthecode");
         } catch(e) {
@@ -157,7 +161,7 @@ try {
             throw e;
         }
         console.log("Pairing on screen including OCR, ms",Math.round(performance.now()-before));
-        if(i<3) { device("terminate",bundle); await delay(900); }
+        if(i<3) { await device("terminate",bundle); await delay(900); }
     }
     say("Pair the simulator with the throwaway demo");
     const url = (await call("phones.showCode")).code.url;
@@ -167,13 +171,13 @@ try {
     for (let i = 0; i < 80; i++) {
         await delay(500);
         if ((await call("phones.state")).phones.length) { console.log("Phone paired"); break; }
-        if(i===4 || i===24) await handleSheet(screen());
+        if(i===4 || i===24) await handleSheet(await screen());
     }
     say("The first list cannot get through");
     const deniedFirst=await see("tryagain");
     if(deniedFirst.includes("nosessionsyet") || (await line("count")).rejected<=stoppedAtPair.rejected) throw new Error("drop");
     const again = (await controls()).find(n=>n.label==="Try again" && n.role==="AXButton");
-    if(!again)throw new Error("input");
+    if(!again)throw new Error("missing button");
     await line("resume");
     await tap(again.frame,"first list retry");
     await see("airport","boardingchecklist");
@@ -190,9 +194,9 @@ try {
     await see("keepmydraft");
     console.log("Initial connections", await line("count"));
     say("Return from a short app switch");
-    hide();
+    await hide();
     await delay(3500);
-    if (launch() !== pid) throw new Error("relaunch");
+    if (await launch() !== pid) throw new Error("relaunch");
     await see("overview", "keepmydraft");
     console.log("After a short app switch", await line("count"));
     say("Leave the phone idle with a silent chat while the list still works");
@@ -231,34 +235,34 @@ try {
     console.log("After passive read",caughtUp);
     if (caughtUp.accepted !== reading.accepted + 1) throw new Error("drop");
     say("Background the app and silently stop both phone streams");
-    hide();
+    await hide();
     await delay(3500);
     const gone = await line("silent");
     console.log("Stalled streams",gone);
     if (gone.blocked < 2) throw new Error("drop");
     await send("Greetings from the crew");
-    if (launch() !== pid) throw new Error("relaunch");
+    if (await launch() !== pid) throw new Error("relaunch");
     const seen = await see("fromthecrew", "overview", "keepmydraft");
     if (seen.split("fromthecrew").length !== 2) throw new Error("duplicate");
     const back = await line("count");
     console.log("After two silent streams",back);
     if (back.accepted < gone.accepted+2) throw new Error("drop");
     say("Background the app for 35 seconds, disconnect both streams and send a new turn");
-    hide();
+    await hide();
     await delay(35000);
     const dropped = await line("drop");
     console.log("Phone sockets dropped",dropped.sockets);
     await send("Back from airplane mode");
-    if (launch() !== pid) throw new Error("relaunch");
+    if (await launch() !== pid) throw new Error("relaunch");
     const text = await see("airplanemode", "keepmydraft", "overview");
     if (text.split("airplanemode").length !== 2) throw new Error("duplicate");
     say("Stop the app, block the connection and launch again offline");
-    hide();
+    await hide();
     await delay(3000);
-    device("terminate",bundle);
+    await device("terminate",bundle);
     await line("halt");
     await send("Open after landing");
-    const restarted=launch();
+    const restarted=await launch();
     await see("airport");
     await chat();
     const offline = await see("airplanemode","overview","keepmydraft");
@@ -276,16 +280,16 @@ try {
     {
         const demoPid=Number(await Bun.file(join(scratch,"demo.pid")).text());
         if(!Number.isSafeInteger(demoPid) || demoPid<=1) throw new Error("operation");
-        hide();
+        await hide();
         await delay(3500);
         const before=await line("count");
         let turn:Promise<void>;
         process.kill(demoPid,"SIGSTOP");
         try {
             turn=send("Ready for boarding");
-            if (launch()!==restarted) throw new Error("relaunch");
+            if (await launch()!==restarted) throw new Error("relaunch");
             await delay(8500);
-            const during=screen();
+            const during=await screen();
             copy();
             if (!during.includes("keepmydraft") || !during.includes("afterlanding") || during.includes("readyforboarding")) throw new Error("drop");
         } finally { process.kill(demoPid,"SIGCONT"); }
@@ -355,7 +359,7 @@ try {
         await tap(earlier.frame,"show earlier");
         await delay(4000);
     }
-    for(let i=0; i<4 && !screen().includes("boardingpass");i++){
+    for(let i=0; i<4 && !(await screen()).includes("boardingpass");i++){
         await simDriver.call({op:"swipe"});
         await delay(1400);
     }
@@ -396,9 +400,9 @@ try {
     if (newTurns[0].prompt.text!=="Find the departure time") throw new Error("input");
     say("A single reply appeared in the chosen project");
     say("Open a chat created while the phone was off, before its row arrives");
-    hide();
+    await hide();
     await delay(3200);
-    device("terminate",bundle);
+    await device("terminate",bundle);
     await line("halt");
     const later = (await call("session.create", {cwd})).state.id;
     await call("session.send",{id:later,text:"The new gate is ready"});
@@ -417,9 +421,9 @@ try {
     if (afterLink.includes("tryagain") || afterLink.split("newgateisready").length!==2) throw new Error("duplicate");
     say("The new row opened the right conversation on its own");
     say("Open another unseen chat and use Try again");
-    hide();
+    await hide();
     await delay(3200);
-    device("terminate",bundle);
+    await device("terminate",bundle);
     const stopped = await line("halt");
     const retry = (await call("session.create", {cwd})).state.id;
     await call("session.send",{id:retry,text:"The flight landed"});
@@ -429,16 +433,17 @@ try {
     await open("cavvy://session/"+retry);
     await see("tryagain");
     const button = (await controls()).find(n=>n.label.toLowerCase()==="try again" && n.role==="AXButton");
-    if(!button || (await line("count")).rejected<=stopped.rejected) throw new Error("input");
+    if (!button) throw new Error("missing button");
+    if ((await line("count")).rejected<=stopped.rejected) throw new Error("drop");
     await line("resume");
     await tap(button.frame,"Try again");
     const retried = await see("theflightlanded","overview");
     if (retried.includes("tryagain") || retried.split("theflightlanded").length!==2) throw new Error("duplicate");
     say("Try again opened the right conversation");
     say("Open a saved chat from a cold start while offline");
-    hide();
+    await hide();
     await delay(3200);
-    device("terminate",bundle);
+    await device("terminate",bundle);
     await line("halt");
     await open("cavvy://session/"+id);
     const cold = await see("keepmydraftforlater","overview");
@@ -462,9 +467,9 @@ try {
     if(result.split("routeisconfirmed").length!==2) throw new Error("duplicate");
     say("The iPhone filled in the interrupted chat on its own");
     say("Check a genuinely empty machine after a fresh install");
-    device("terminate",bundle);
-    device("uninstall",bundle);
-    device("install",appPath);
+    await device("terminate",bundle);
+    await device("uninstall",bundle);
+    await device("install",appPath);
     const bare=mkdtempSync(join(process.env.RUNNER_TEMP!,"empty-demo-"));
     const extra=await startDemoServer({dir:bare, token, dist:resolve("gui/dist"), timeoutMs:120000});
     try {
@@ -483,7 +488,7 @@ try {
         });
         const empty=await askEmpty("sessions.lists");
         if(empty.sessions.length||empty.archived.length)throw new Error("fixture");
-        launch();
+        await launch();
         await see("scanthecode");
         const pair=(await askEmpty("phones.showCode")).code.url;
         await action("pair",{url:pair});
@@ -495,9 +500,9 @@ try {
     say("Passed the iPhone connection checks on the shaped link");
     ws.close();
 } catch (e) {
-    const message = e instanceof Error && ["rpc","socket","screen","timeout","operation","mock","relaunch","drop","duplicate","input","early"].includes(e.message) ? e.message : "failure";
+    const message = e instanceof Error && ["missing button","rpc","socket","screen","timeout","operation","mock","relaunch","drop","duplicate","input","early"].includes(e.message) ? e.message : "failure";
     console.error("Failed at",stage,message);
-    try { device("io", "screenshot", output); copy(); } catch {}
+    try { await device("io", "screenshot", output); copy(); } catch {}
     process.exitCode = 1;
 } finally { stop?.(); wire.terminate(); await simDriver?.stop(); }
 // All history is synthetic and lives under this run's temporary demo home.
