@@ -281,7 +281,9 @@ function beforeFullList(name: string, rows: number) {
     if (!link || link.state === "open" || (link.state !== "connecting" && !link.resume?.())) return;
     return new Promise<void>((resolve) => {
         const stop = link.onState((state) => { if (state === "open" || state === "unavailable") done(); });
-        const timer = setTimeout(done, 700);
+        // At 650 ms RTT and 64 kbps the upgrade alone took over 700 ms. A
+        // stalled window still mustn't hold the whole list past this point.
+        const timer = setTimeout(done, 1500);
         function done() {
             clearTimeout(timer);
             stop();
