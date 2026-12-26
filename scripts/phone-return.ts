@@ -248,6 +248,17 @@ try {
     const caughtUp = await line("count");
     console.log("After passive read",caughtUp);
     if (caughtUp.accepted !== reading.accepted + 1) throw new Error("drop");
+    say("Read a reply just after a healthy change");
+    await send("Your seat is ready");
+    await delay(1600);
+    const recent=await line("window");
+    console.log("Last chat activity before the stall in ms",recent.sinceChat);
+    if (recent.blocked!==1 || recent.chatChunks<=caughtUp.chatChunks || recent.sinceChat>7000) throw new Error("drop");
+    await send("Boarding is open");
+    const boardingNow = await see("boardingisopen","overview","keepmydraft");
+    const recentBack = await line("count");
+    if (recentBack.chatUp!==recent.chatUp+1 || recentBack.listUp!==recent.listUp || boardingNow.split("boardingisopen").length!==2) throw new Error("drop");
+    say("The phone recovered the recently active chat and kept the list");
     say("Background the app and silently stop both phone streams");
     await hide();
     await delay(3500);

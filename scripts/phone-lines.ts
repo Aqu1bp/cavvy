@@ -10,6 +10,7 @@ const cutAfter = new Map<Socket,number>();
 const onePong = new Set<Socket>();
 let pongs = 0, held = 0;
 let interrupted=0, chatUp=0, listUp=0;
+let lastChat=0, chatChunks=0;
 function pipe() {
     let free = 0;
     const pending: { at:number; part:Buffer; local:Socket; dest:Socket }[] = [];
@@ -17,6 +18,10 @@ function pipe() {
         while (pending.length && pending[0].at <= performance.now()) {
             const {local,dest,part} = pending.shift()!;
             if (!online || local.destroyed || dest.destroyed || blocked.has(local)) continue;
+            if (local === dest && windows.has(local)) {
+                lastChat = performance.now();
+                chatChunks++;
+            }
             if (local === dest && onePong.has(local)) {
                 if (part[0]===0x8a && part[1]===part.length-2 && part.length<=127) {
                     dest.write(part);
@@ -90,7 +95,8 @@ onmessage = ({data}) => {
     }
     if(data==='cut') for(const s of windows) cutAfter.set(s,1400);
     if(data==='one-pong') for(const s of windows) onePong.add(s);
-    const status = { interrupted, sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied,chatUp,listUp,pongs,held };
+    const status = { interrupted, sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied,chatUp,listUp,pongs,held,
+        sinceChat: Math.round(performance.now()-lastChat), chatChunks };
     if (data === "drop" || !online) for (const s of sockets) s.destroy();
     postMessage(status);
 };
