@@ -470,7 +470,7 @@ type SocketEvent = "open" | "message" | "pong" | "close";
 const SILENT_MS = 4_000;
 const ONE_SILENT_MS = 2_000;
 const HANDSHAKE_MS = 12_000;
-const IDLE_MS = 15_000;
+export const IDLE_MS = 15_000;
 
 export class Socket extends Target {
     static readonly CONNECTING = 0;
