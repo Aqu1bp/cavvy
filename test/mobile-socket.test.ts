@@ -11,7 +11,7 @@ let script: string;
 beforeAll(async () => { script = readFileSync((await buildCore({ outdir: dir })).path, "utf8"); }, 30_000);
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-function start() {
+function start(waitForConnection?: (finish: () => void) => void) {
     const timers = new Map<number, number>();
     const sent: string[] = [], pings: number[] = [], closed: number[] = [];
     const bytes = { list: 0, window: 0, sent: 0, heard: 0 };
@@ -24,8 +24,11 @@ function start() {
         wsSend: (_: number, text: string) => sent.push(text),
         wsPing: (n: number) => pings.push(n),
         wsClose: (n: number) => closed.push(n),
-        ask(n: number, op: string) {
-            if (op === "received") ctx.phone.answer(n, true, JSON.stringify(bytes));
+        ask(n: number, op: string, params: string) {
+            if (op !== "received") return;
+            const answer = () => ctx.phone.answer(n, true, JSON.stringify(bytes));
+            if (waitForConnection && JSON.parse(params).ifQuiet === bytes.heard) waitForConnection(answer);
+            else answer();
         },
     };
     const ctx = createContext({ native, boot: { storage: {}, name: "Phone" } });
@@ -129,6 +132,33 @@ test("an answer on the list just before the check cannot shorten the wait", asyn
     p.phone.socket(list.id, "pong", "");
     await p.fire();
     expect(p.closed).toContain(chat.id);
+});
+
+test("two silent sockets wait for the connection verdict before retrying, unless traffic resumes", async () => {
+    for (const back of [false, true]) {
+        const pending: (() => void)[] = [];
+        const p = start((finish) => pending.push(finish)), chat = p.socket(), list = p.socket("?first=ask");
+        p.bytes.heard = 501;
+        p.phone.online();
+        expect(p.pings).toEqual([chat.id, list.id]);
+        await p.fire();
+        expect(pending).toHaveLength(0);
+        if (back) p.bytes.heard++;
+        await p.fire();
+        if (back) {
+            // The native connection answered. The individual sockets still didn't.
+            expect(pending).toHaveLength(0);
+            expect(p.closed).toEqual([chat.id, list.id]);
+        } else {
+            expect(pending).toHaveLength(2);
+            expect(p.closed).toEqual([]);
+            // Even a late reply beats the timeout while the check finishes.
+            p.phone.socket(chat.id, "message", "reply");
+            for (const finish of pending) finish();
+            await Bun.sleep(0);
+            expect(p.closed).toEqual([list.id]);
+        }
+    }
 });
 
 test("even with a quick answer on the list, a large chat in flight finishes on its original socket", async () => {

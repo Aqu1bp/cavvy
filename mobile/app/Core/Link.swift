@@ -38,7 +38,7 @@ actor Link {
         // A connection made while the paths were changing has just answered.
         let before = up.filter { !making($0.value) }
         if let e = try? await binding?.value { await e.networkChange() }
-        for (id, t) in before where up[id] == t && !asking.contains(id) { asking.insert(id); Task { await check(id, t) } }
+        for (id, t) in before where up[id] == t { silent(id) }
     }
 
     // MARK: Whether there's a line at all
@@ -166,16 +166,16 @@ actor Link {
     }
 
     /// What was opened to it isn't answered: is it there at all?
-    private func silent(_ id: String) async {
-        guard let t = up[id], !asking.contains(id) else { return }
-        asking.insert(id); await check(id, t)
+    private func silent(_ id: String) {
+        guard let t = up[id], asking[id]?.on != t else { return }
+        asking[id] = (t, Task { await check(id, t) })
     }
-    private var asking: Set<String> = []
+    private var asking: [String: (on: Task<Connection, Error>, done: Task<Void, Never>)] = [:]
     /// Asleep, a phone's clock stands still: a connection its machine gave up long ago looks as if it were there, for
     /// as long again as it takes to give one up. It's asked, and one that doesn't answer is made anew. (A machine says no to
     /// this one, which is an answer.)
     private func check(_ id: String, _ t: Task<Connection, Error>) async {
-        defer { asking.remove(id) }
+        defer { if asking[id]?.on == t { asking[id] = nil } }
         guard let c = try? await t.value, c.closeReason() == nil, up[id] == t else { return }
         let heard = c.stats().udpRxBytes
         if (try? await within(4) { try await Self.ask(c, ["open": "there"]) }) != nil { return }
@@ -341,7 +341,15 @@ actor Link {
 
     /// The two streams' incoming bytes, and progress on the underlying link.
     /// Sending to loopback can finish long before a large upload leaves the phone.
-    func received(_ port: Int) -> [String: Int] {
+    func received(_ port: Int, ifQuiet: Int64? = nil) async -> [String: Int] {
+        // Both the WebSocket and its connection can time out on the same beat.
+        // Only at that deadline, with no reply on the entire connection, let
+        // its check finish first. A retry signed in just before the connection
+        // is retired would arrive on its replacement with the wrong sign-in.
+        if let ifQuiet, let (id, _) = ways[port], let check = asking[id],
+           up[id] == check.on, let m = made[id], m.by == check.on, m.on.stats().udpRxBytes == ifQuiet {
+            await check.done.value
+        }
         var counts = doors.values.first { $0.port == port }?.received ?? [:]
         if let (id, _) = ways[port], let m = made[id], up[id] == m.by {
             let s = m.on.stats()
