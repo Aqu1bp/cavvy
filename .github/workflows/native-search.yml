@@ -52,13 +52,22 @@ jobs:
             (cd "$repo" && bun install --frozen-lockfile)
             (cd "$repo/gui" && bun install --frozen-lockfile)
           done
-      - name: Open a result in each packaged Mac app
+      - name: Build both Mac apps
         if: matrix.client == 'Mac'
         run: |
           for repo in "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"; do
-            echo "Testing $(basename "$repo")"
             (cd "$repo/desktop-electron" && bun install --frozen-lockfile)
             (cd "$repo" && bun desktop-electron/pack.ts)
+          done
+      - name: Search and open a result on four fresh launches per Mac app
+        if: matrix.client == 'Mac'
+        run: |
+          # Each launch measures the first burst once. Balance launch order
+          # separately from the 25 repeated searches in each window.
+          for side in base proposed proposed base proposed base base proposed; do
+            echo "Testing $side"
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$side" == base ]]; then repo="$RUNNER_TEMP/base"; fi
             bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop"
           done
       - name: Prepare the iPhone and local search server
