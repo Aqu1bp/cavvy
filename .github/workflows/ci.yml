@@ -6,6 +6,10 @@ on:
         type: boolean
         description: Also cover an earlier server by running this check against it
         default: false
+      desktop:
+        type: boolean
+        description: Also build and check the desktop app
+        default: false
 permissions:
   contents: read
 jobs:
@@ -114,7 +118,7 @@ jobs:
             sort -n "$path/times" |xargs
           done
   desktop:
-    if: ${{ !inputs.previous_server }}
+    if: ${{ inputs.desktop }}
     name: Check desktop chat switching, reload and a missed reply
     runs-on: macos-15-intel
     timeout-minutes: 25

@@ -92,6 +92,20 @@ const line = (x?:string|number) => new Promise<any>((ok,no) => {
     wire.onmessage = e => {clearTimeout(timeout); ok(e.data)};
     if (x !== undefined) wire.postMessage(x);
 });
+// Chat and list return independently. Check each upgrade once both have
+// had time to answer, including on a server sending two full lists.
+async function bothBack(before:any) {
+    const from=performance.now();
+    let after=await line("count");
+    console.log("When chat is visible, new upgrades",after.chatUp-before.chatUp,after.listUp-before.listUp);
+    while ((after.chatUp===before.chatUp || after.listUp===before.listUp) && performance.now()-from<12000) {
+        await delay(100);
+        after=await line("count");
+    }
+    console.log("New chat, list, refused, ms after screen",after.chatUp-before.chatUp,after.listUp-before.listUp,after.denied-before.denied,Math.round(performance.now()-from));
+    if (after.denied!==before.denied || after.chatUp!==before.chatUp+1 || after.listUp!==before.listUp+1) throw new Error("drop");
+    return after;
+}
 let stop: (() => void) | undefined;
 try {
     process.env.CAVVY_SIMULATOR_PROXY = String(await line());
@@ -274,6 +288,7 @@ try {
     await line("resume");
     const restored = await see("afterlanding", "overview", "keepmydraft");
     if (restored.split("afterlanding").length !== 2) throw new Error("duplicate");
+    await bothBack(blocked);
     await waitSent();
     console.log("Phone send was accepted exactly once");
     say("Suspend the demo server including its transport while the iPhone is away");
@@ -296,7 +311,7 @@ try {
         say("Recover without a second sign-in attempt");
         await turn;
         const resumed=await see("readyforboarding","overview","keepmydraft");
-        const after=await line("count");
+        const after=await bothBack(before);
         console.log("Replacements on return",after.accepted-before.accepted,"upgrades",after.upgraded-before.upgraded,"refused",after.denied-before.denied);
         if (after.denied!==before.denied || after.upgraded<before.upgraded+2) throw new Error("drop");
         if(resumed.split("readyforboarding").length!==2) throw new Error("duplicate");
@@ -417,9 +432,14 @@ try {
     if ((await line("count")).rejected<=coldBefore.rejected) throw new Error("drop");
     say("Restore connectivity without tapping Try again");
     await line("resume");
-    const afterLink = await see("newgateisready","overview");
+    const afterLink = await see("newgateisready","overview","acmeplatform");
     if (afterLink.includes("tryagain") || afterLink.split("newgateisready").length!==2) throw new Error("duplicate");
     say("The new row opened the right conversation on its own");
+    say("Open the recovered conversation menu");
+    await touch(.5,.099,"New gate");
+    await see("rename","archive");
+    await touch(.09,.82,"outside the menu");
+    await see("newgateisready","overview","acmeplatform");
     say("Open another unseen chat and use Try again");
     await hide();
     await delay(3200);
@@ -437,7 +457,7 @@ try {
     if ((await line("count")).rejected<=stopped.rejected) throw new Error("drop");
     await line("resume");
     await tap(button.frame,"Try again");
-    const retried = await see("theflightlanded","overview");
+    const retried = await see("theflightlanded","overview","arrival","acmeplatform");
     if (retried.includes("tryagain") || retried.split("theflightlanded").length!==2) throw new Error("duplicate");
     say("Try again opened the right conversation");
     say("Open a saved chat from a cold start while offline");

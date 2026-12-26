@@ -5,7 +5,7 @@ let dest = 0, online = true, accepted = 0, rejected = 0, upgraded = 0, denied = 
 const sockets = new Set<Socket>(), blocked = new Set<Socket>(), windows = new Set<Socket>();
 // Deliver only the start of the next long answer on the current window.
 const cutAfter = new Map<Socket,number>();
-let interrupted=0;
+let interrupted=0, chatUp=0, listUp=0;
 function pipe() {
     let free = 0;
     const pending: { at:number; part:Buffer; local:Socket; dest:Socket }[] = [];
@@ -52,7 +52,11 @@ const server = createServer((local) => {
     accepted++;
     remote.once("data", b => {
         const code=b.toString("ascii",9,12);
-        if(code==="101") upgraded++;
+        if(code==="101") {
+            upgraded++;
+            if (windows.has(local)) chatUp++;
+            else listUp++;
+        }
         if(code==="401" || code==="403") denied++;
     });
     local.once("data", (b) => { if (b.toString("ascii", 0, 8) === "GET /ws ") windows.add(local); });
@@ -71,7 +75,7 @@ onmessage = ({data}) => {
         for (const s of (data === "silent" ? sockets : windows)) blocked.add(s);
     }
     if(data==='cut') for(const s of windows) cutAfter.set(s,1400);
-    const status = { interrupted, sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied };
+    const status = { interrupted, sockets:sockets.size, windows:windows.size, blocked:blocked.size, accepted,rejected,upgraded,denied,chatUp,listUp };
     if (data === "drop" || !online) for (const s of sockets) s.destroy();
     postMessage(status);
 };
