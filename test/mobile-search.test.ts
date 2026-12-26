@@ -44,6 +44,29 @@ test("Search shows more than 30 messages with the match on the same words after 
     }
 });
 
+test("a tapped match survives overlapping conversation views until the last one closes", async () => {
+    await search("saffron");
+    await phone.run("find:more", {});
+    const v = await until(() => find().hits.length === 40 && find());
+    const { id, seg, index, role, machine, cwd } = v.hits[0];
+    phone.tell("close", "find");
+    await phone.run("find.open", { id, seg, index, role, machine, cwd, query: v.hitQuery });
+    const open = (key: string) => phone.tell("open", key, "inside", JSON.stringify({ id }));
+    open("chat");
+    expect(phone.views.get("chat").on).toBe(true);
+    open("temporary");
+    phone.tell("close", "temporary");
+    expect(phone.views.get("chat").on).toBe(true);
+    const match = await until(() => phone.views.get("chat").label === "1 of 1" && phone.views.get("chat"));
+    expect(match.at?.row).toBeTruthy();
+    open("replacement");
+    phone.tell("close", "chat");
+    expect(phone.views.get("replacement")).toEqual(match);
+    phone.tell("close", "replacement");
+    open("reopened");
+    expect(phone.views.get("reopened")).toEqual({ on: false });
+});
+
 test("tapping a still-visible hit while typing opens the message with its own search", async () => {
     await search("saffron");
     await phone.run("find", { text: "violet" });
