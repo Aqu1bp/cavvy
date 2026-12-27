@@ -1,0 +1,125 @@
+name: Native search
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/native-search.yml
+      - scripts/native-search/**
+      - gui/src/components/CommandPalette.tsx
+      - gui/src/lib/palette-order.ts
+      - gui/src/lib/plain-snippet.ts
+      - gui/src/lib/search.ts
+      - gui/src/state/search.ts
+      - gui/src/state/app.ts
+      - mobile/core/src/views/find.ts
+      - mobile/core/src/views/inside.ts
+      - mobile/app/App/SessionView.swift
+      - mobile/app/App/Sheets.swift
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-search-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  search:
+    if: '!github.event.pull_request.draft'
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [Mac, iPhone]
+    name: ${{ matrix.client }} search
+    runs-on: xcode-27
+    timeout-minutes: ${{ matrix.client == 'iPhone' && 90 || 35 }}
+    env:
+      CAVVY_NO_KEYCHAIN: "1"
+      CAVVY_NO_KEEP_AWAKE: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Prepare the base and the proposed merge on the same runner
+        run: |
+          mkdir "$RUNNER_TEMP/base"
+          git archive HEAD^1 | tar -x -C "$RUNNER_TEMP/base"
+          for repo in "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"; do
+            (cd "$repo" && bun install --frozen-lockfile)
+            (cd "$repo/gui" && bun install --frozen-lockfile)
+          done
+      - name: Build both Mac apps
+        if: matrix.client == 'Mac'
+        run: |
+          for repo in "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"; do
+            (cd "$repo/desktop-electron" && bun install --frozen-lockfile)
+            (cd "$repo" && bun desktop-electron/pack.ts)
+          done
+      - name: Search and open a result on four fresh launches per Mac app
+        if: matrix.client == 'Mac'
+        run: |
+          # Each launch measures the first burst once. Balance launch order
+          # separately from the 25 repeated searches in each window.
+          for side in base proposed proposed base proposed base base proposed; do
+            echo "Testing $side"
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$side" == base ]]; then repo="$RUNNER_TEMP/base"; fi
+            bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop"
+          done
+      - name: Prepare the iPhone and local search server
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 5
+        run: |
+          command -v xcodegen || brew install xcodegen
+          # On the 27.1 image only the Duo has a 27.1 runtime. Use the
+          # installed 27.2 SDK and simulator together for both phone builds.
+          if [[ "$(xcrun --sdk iphonesimulator --show-sdk-version)" == 27.1 && -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          bash scripts/native-search/iphone.sh prepare
+      - name: Build the base iPhone app in Release
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 20
+        run: bash scripts/native-search/iphone.sh before
+      - name: Build the proposed iPhone app in Release
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 20
+        run: bash scripts/native-search/iphone.sh after
+      - name: Boot the iPhone Simulator
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 20
+        run: bash scripts/native-search/iphone.sh boot
+      # Keep both pairs on the same runner. Reverse the order for the second pair.
+      - name: Search on iPhone (1 of 4, base)
+        if: matrix.client == 'iPhone'
+        # The first launch also starts the UI testing service. XCTest
+        # enforces the same execution allowance on all four runs.
+        timeout-minutes: 18
+        run: bash scripts/native-search/iphone.sh before-1
+      - name: Search on iPhone (2 of 4, proposed)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh after-1
+      - name: Search on iPhone (3 of 4, proposed)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh after-2
+      - name: Search on iPhone (4 of 4, base)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh before-2
+      - name: Compare all four iPhone runs
+        if: matrix.client == 'iPhone'
+        run: bash scripts/native-search/iphone.sh report
+      - name: Remove the test iPhone and stop the server
+        if: always() && matrix.client == 'iPhone' && env.CAVVY_SEARCH_DIR != ''
+        timeout-minutes: 5
+        run: bash scripts/native-search/iphone.sh clean

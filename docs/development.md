@@ -35,6 +35,8 @@ bun run test ./test/foo.test.ts    # the test files for what you changed; CI run
 | `src/commands` | Slash commands |
 | `src/server` | GUI server: protocol, multi-session engine, WebSocket server (`cavvy gui` / `serve`) |
 | `gui` | The GUI (SolidJS, Vite). `bun run gui:dev` (add `--demo` for the mock model) runs it with hot reload at http://localhost:5173 |
+| `mobile/core` | Phone views and connections, bundled with the same state and libraries as the desktop GUI |
+| `mobile/app` | SwiftUI screens, JavaScriptCore bridge and native transport |
 | `desktop-electron` | The desktop app (Electron): its window, the Browser pane's pages, packaging and benchmarks |
 | `desktop` | The app's icons, and the Tauri shell it replaces |
 | `scripts` | Mock model and demo project (`gui:demo`), benchmarks, release signing, CLI probes (`scripts/probes`), test sharding, sidecar build |
@@ -43,6 +45,32 @@ bun run test ./test/foo.test.ts    # the test files for what you changed; CI run
 ## Adding features
 
 Anything in the core (`src/agent`, `src/tools`, `src/providers`, `src/permissions`, `src/mcp`, and `src/backends`, `src/browser`, `src/simulator` and `src/computer`, which they use) reaches both apps by itself. Something you see or click needs a part in each: the terminal's in `src/ui` and `src/commands`, the GUI's in `src/server/runtime.ts` (which plays the role of `src/ui/app.ts`) and `gui/`. Keeping the logic in the core and the two front ends thin keeps them from drifting apart.
+
+## Sharing desktop and phone performance work
+
+Both clients run `gui/src/lib` and `gui/src/state`. Keep reusable algorithms, request scheduling and decisions about when to redo work there. Keep rendering and transport details in each client. For example, both Search views use `state/search.ts` to index titles while open, discard stale replies and prepare snippets. The phone supplies its delay and smaller first request. The palette supplies its keyboard selection behavior. The phone bundle test in `test/mobile-parity.test.ts` tracks the remaining imports from desktop views.
+
+Measure the affected interaction on both clients before and after each step. Keep the old builds and run them against the same server code, fixtures and network settings. For Search, run these commands on the base revision and keep the copies outside the checkout.
+
+```bash
+baseline=$(mktemp -d)
+bun run gui:build
+bun mobile/core/build.ts
+cp -R gui/dist "$baseline/dist"
+cp mobile/app/Script/core.js "$baseline/core.js"
+```
+
+After the change, rebuild the GUI. The benchmark builds the current phone core when no file is supplied.
+
+```bash
+bun run gui:build
+bun --no-env-file scripts/search-bench.ts --dist "$baseline/dist" --core "$baseline/core.js"
+bun --no-env-file scripts/search-bench.ts
+```
+
+The benchmark searches 300 active and 300 archived sessions on a local test server. The palette ranks active titles and the phone also ranks archived titles. It measures the first four keystrokes separately, then medians for repeated searches. It counts the visibility updates for one result opened at the end. Timing stops at the Chromium DOM or the view sent to Swift. Check [phone startup and recovery on a slow link](../mobile/app/README.md#checking-a-slow-connection) as well. Report native measurements separately when testing on Apple hardware.
+
+The Native search workflow runs the base and proposed merge on the same runner for each client. The Mac job drives the packaged window and checks its DOM. The iPhone job runs XCUITest against release builds in an isolated Simulator with Reduce Motion enabled. It supplies a local test connection in a temporary bundle and checks the SwiftUI results and the jump into a conversation. Phone timings include two callbacks on the main thread after the core emits a result. Neither timing includes the final paint. Use a physical device to evaluate real network handoffs and battery use.
 
 ## Servers over a slow link
 

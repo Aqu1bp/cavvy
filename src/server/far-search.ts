@@ -41,20 +41,20 @@ function isHit(h: unknown): h is SessionSearchHit {
  * What each server found, by its name. One that doesn't answer in time, or answers in another shape, found nothing;
  * the search is partial only when a server's own search ran out of time (asked again, it goes on from there).
  */
-export function searchServers(servers: Map<string, SearchAsk>, params: { query: string; limit: number; archived?: boolean; alone?: boolean }, ms = FAR_SEARCH_MS): Promise<{ hits: SessionSearchHit[]; partial: boolean }[]> {
+export function searchServers(servers: Map<string, SearchAsk>, params: { query: string; limit: number; archived?: boolean; alone?: boolean }, ms = FAR_SEARCH_MS): Promise<SessionSearchResult[]> {
     return Promise.all(
         [...servers].map(async ([name, w]) => {
             const r = (await w.ask("sessions.search", { query: params.query, limit: params.limit, ...(params.archived === undefined ? {} : { archived: params.archived }), ...(params.alone ? { alone: true } : {}) }, ms).catch(() => undefined)) as Partial<SessionSearchResult> | undefined;
-            if (!r || typeof r !== "object" || r.stale === true || !Array.isArray(r.hits)) return { hits: [], partial: false };
-            return { hits: r.hits.filter(isHit).map((h) => ({ ...h, machine: name })), partial: r.partial === true };
+            if (!r || typeof r !== "object" || r.stale === true || !Array.isArray(r.hits)) return { hits: [], partial: false, unavailable: true };
+            return { hits: r.hits.filter(isHit).map((h) => ({ ...h, machine: name })), partial: r.partial === true, ...(r.unavailable ? { unavailable: true } : {}) };
         }),
     );
 }
 
 /** This machine's hits and the servers', newest first, at most `limit`. */
-export function withServers(here: SessionSearchResult, there: { hits: SessionSearchHit[]; partial: boolean }[], limit: number): SessionSearchResult {
+export function withServers(here: SessionSearchResult, there: SessionSearchResult[], limit: number): SessionSearchResult {
     if (!there.length) return here;
-    return { partial: here.partial || there.some((t) => t.partial), hits: [...here.hits, ...there.flatMap((t) => t.hits)].sort((a, b) => b.at - a.at).slice(0, limit) };
+    return { ...(here.unavailable || there.some((t) => t.unavailable) ? { unavailable: true } : {}), partial: here.partial || there.some((t) => t.partial), hits: [...here.hits, ...there.flatMap((t) => t.hits)].sort((a, b) => b.at - a.at).slice(0, limit) };
 }
 
 /**

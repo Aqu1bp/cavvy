@@ -48,7 +48,7 @@ export function score(q: string, text: string): number {
     const t = text.toLowerCase();
     const qq = q.toLowerCase();
     const i = t.indexOf(qq);
-    if (i >= 0) return 100 - i + (i === 0 || t[i - 1] === " " ? 20 : 0);
+    if (i >= 0) return Math.max(1, 100 - i + (i === 0 || t[i - 1] === " " ? 20 : 0));
     let j = 0;
     let gaps = 0;
     for (let k = 0; k < t.length && j < qq.length; k++) {
@@ -64,4 +64,45 @@ export function score(q: string, text: string): number {
  */
 export function entryScore(q: string, e: { label: string; keywords?: string; desc?: string; end?: string; kbd?: string }): number {
     return Math.max(score(q, e.label), score(q, e.keywords ?? "") * 0.6, score(q, [e.desc, e.end, e.kbd].filter(Boolean).join(" ")) * 0.4);
+}
+
+type NamedSession = { title: string; projectName: string; machine?: string };
+
+/** Normalize once per list, then look up each keystroke without reading the
+ * store again. Only keep as many rows per tier as could make the cutoff. */
+export function sessionIndex<T extends NamedSession>(sessions: readonly T[], nameOn?: (key: string | undefined) => string | undefined) {
+    const rows = sessions.map((session) => {
+        const { title, projectName, machine } = session;
+        const name = nameOn?.(machine);
+        const keys = [projectName, machine, name !== machine && name].filter(Boolean).join(" ").toLowerCase();
+        return { session, title: title.toLowerCase(), keys };
+    });
+    return (query: string, limit: number) => {
+        const q = query.toLowerCase();
+        // Scores place sessions among actions before the palette's combined cutoff.
+        const tiers = [130, 120, 100, 80, 72, 50, 30].map((score) => ({ score, matches: [] as T[] }));
+        const word = " " + q;
+        function tier(title: string, keys: string) {
+            if (title === q) return 0;
+            if (title.startsWith(q)) return 1;
+            if (title.includes(word)) return 2;
+            if (title.includes(q)) return 3;
+            if (keys.includes(q)) return 4;
+            if (score(q, title)) return 5;
+            return score(q, title + " " + keys) ? 6 : -1;
+        }
+        for (const { session, title, keys } of rows) {
+            const bucket = tiers[tier(title, keys)];
+            if (bucket && bucket.matches.length < limit) bucket.matches.push(session);
+            if (tiers[0]!.matches.length === limit) break;
+        }
+        const found: { session: T; score: number }[] = [];
+        for (const { matches, score } of tiers) {
+            for (const session of matches) {
+                found.push({ session, score });
+                if (found.length === limit) return found;
+            }
+        }
+        return found;
+    };
 }

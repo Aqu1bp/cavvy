@@ -1,0 +1,92 @@
+// After bun run gui:build, run bun --no-env-file scripts/search-bench.ts
+// Pass --dist <old gui/dist> --core <old core.js> to compare with a previous build.
+// Timings end at DOM updates and views emitted to Swift, before native drawing.
+import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { desktop, history, median } from "./native-search/fixture";
+import { chromeFixture } from "../test/helpers/chrome";
+import { startMachine, startPhone, until } from "../test/helpers/phone-core";
+
+const { values } = parseArgs({ options: { dist: { type: "string" }, core: { type: "string" }, runs: { type: "string", default: "9" } } });
+const runs = Number(values.runs);
+if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("Check --runs");
+const chrome = [process.env.CAVVY_TEST_CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome"].find((p) => p && existsSync(p));
+if (!chrome) throw new Error("Set CAVVY_TEST_CHROME to Chrome's executable");
+
+async function mobile(machine: Awaited<ReturnType<typeof startMachine>>) {
+    const phone = startPhone(machine);
+    try {
+        await until(() => phone.views.get("list")?.rows.length === 300 && phone.views.get("list")?.archived === 300);
+        phone.tell("open", "find", "find", "{}");
+        const rows = [];
+        let firstBurstMs = 0;
+        let emits = 0, bytes = 0;
+        for (const { ws } of phone.sockets.values()) ws.addEventListener("message", (m) => { bytes += Buffer.byteLength(String(m.data)); });
+        const set = phone.views.set.bind(phone.views);
+        let answer: () => void;
+        phone.views.set = (key, view) => {
+            if (key === "find") {
+                emits++;
+                if (view.query === "saffron" && !view.busy && view.hits.length) answer();
+            }
+            return set(key, view);
+        };
+        for (let i = 0; i <= runs; i++) {
+            emits = bytes = 0;
+            const start = performance.now();
+            for (const text of ["a", "au", "aut", "auth"]) await phone.run("find", { text });
+            const titleBurstMs = performance.now() - start;
+            const exactFirst = Number(phone.views.get("find").sessions[0]?.title === "Auth");
+            const ready = Promise.withResolvers<void>();
+            answer = ready.resolve;
+            const t = performance.now();
+            await phone.run("find", { text: "saffron" });
+            const timer = setTimeout(() => ready.reject(new Error("No message results")), 5000);
+            try { await ready.promise; } finally { clearTimeout(timer); }
+            const messageMs = performance.now() - t;
+            if (!i) firstBurstMs = titleBurstMs;
+            else rows.push({ titleBurstMs, exactFirst, messageMs, hits: phone.views.get("find").hits.length, emits, decodedBytes: bytes });
+            if (i < runs) await phone.run("find", { text: "" });
+        }
+        const shown = () => [...phone.sockets.values()].flatMap((s) => [...s.asked.values()]).filter((m) => m === "session.shown").length;
+        const before = shown();
+        const { id, seg, index, role, machine: on, cwd } = phone.views.get("find").hits[0];
+        await phone.run("find.open", { id, seg, index, role, machine: on, cwd, query: "saffron" });
+        phone.tell("open", "inside", "inside", JSON.stringify({ id }));
+        await until(() => phone.views.get("inside")?.label === "1 of 1");
+        return { ...median(rows), firstBurstMs, openShown: shown() - before };
+    } finally {
+        phone.end();
+    }
+}
+
+const root = mkdtempSync(join(tmpdir(), "search-bench-"));
+try {
+    const staticDir = join(root, "dist");
+    cpSync(resolve(values.dist ?? "gui/dist"), staticDir, { recursive: true });
+    const index = join(staticDir, "index.html");
+    await Bun.write(index, (await Bun.file(index).text()).replace("</body>", '<script src="./bench.js"></script></body>'));
+    await Bun.write(join(staticDir, "bench.js"), `(${desktop})(${runs})`);
+    const machine = await startMachine(history, { staticDir });
+    try {
+        if (values.core) machine.script = await Bun.file(values.core).text();
+        console.log("Phone", await mobile(machine));
+        const profile = join(root, "chrome");
+        const browser = Bun.spawn([chrome, "--headless", "--no-first-run", "--disable-background-networking", "--window-size=1200,800", `--user-data-dir=${profile}`, "--remote-debugging-port=0"], { stdout: "ignore", stderr: "ignore" });
+        try {
+            const r = await chromeFixture(browser, profile, machine.loginUrl(), { startupMs: 30000, fixtureMs: 30000 });
+            if (r.status !== "ok") throw new Error(r.message);
+            const { rows, firstBurstMs, openShown, distinct, calls } = JSON.parse(r.message);
+            console.log("Desktop", { ...median(rows), firstBurstMs, openShown, distinct, calls });
+        } finally {
+            browser.kill();
+            await browser.exited;
+        }
+    } finally {
+        await machine.stop();
+    }
+} finally {
+    rmSync(root, { recursive: true, force: true });
+}
