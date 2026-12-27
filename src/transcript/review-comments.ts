@@ -4,8 +4,8 @@
 // that text returns to the box (an edited queued message, a rewind) or is
 // drawn in the transcript.
 
-import type { DiffLine } from "@shared/protocol";
-import { slashName } from "./commands";
+import type { DiffLine } from "../server/protocol";
+import { slashName } from "../agent/command-text";
 
 /** Deleted lines are numbered in the old file; context and added lines in the new one. */
 export type Side = "old" | "new";

@@ -35,8 +35,9 @@ import {
     X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
 import type { AgentRun, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, plural, sleepSeconds, stripAnsi } from "../../lib/format";
-import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "../../lib/tool-words";
-import { commandCut, commandLabel, commandMeta, exitCode, firstLine, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../../lib/command-row";
+import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "../../../../src/transcript/tool-words";
+import { commandCut, commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../../src/transcript/command-row";
+import { firstLine, highlightShell, type ShellToken } from "../../lib/shell-highlight";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
 import { summarize } from "../../lib/run-summary";
 import { backgroundOf } from "../../lib/background";
@@ -55,14 +56,14 @@ import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
 import { agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
-import { answersOf, type Card } from "../../lib/cards";
+import { answersOf, type Card } from "../../../../src/transcript/cards";
 import { Answers } from "./Answers";
 
 /** A task the agent suggested, as a card: loaded with the first one (its styles too). */
 const SuggestCard = lazy(() => import("./SuggestCard"));
 
 // ---------------------------------------------------------------------------
-// Icons and summaries (the words are lib/tool-words.ts's)
+// Icons and summaries (the words are src/transcript/tool-words.ts's)
 
 export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
     const s = () => p.size ?? 15;

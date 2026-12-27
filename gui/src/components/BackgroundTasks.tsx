@@ -7,7 +7,7 @@ import type { SessionHandle } from "../state/app";
 import { app, loadAgentList } from "../state/app";
 import { clearBackground, openAgents, stopAgent, stopBackground } from "../state/actions";
 import { agentRows, backgroundOf, clearKey, commandRows, endedAllCleared, kindName, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopAllOf, stopTarget, workSection, type Placed, type WorkRow, type WorkTab } from "../lib/background";
-import { shortModelRef } from "../lib/tool-words";
+import { shortModelRef } from "../../../src/transcript/tool-words";
 import { duration, plural } from "../lib/format";
 import { now } from "../lib/clock";
 import { ConfirmDialog } from "./ui/ConfirmDialog";

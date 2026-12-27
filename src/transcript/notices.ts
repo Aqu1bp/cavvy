@@ -1,8 +1,8 @@
 // How a notice reads (#426): what it is decides how it's drawn (TurnView's Notice), and what it says is the least
 // that only words can say. Plain functions of the block and the time (no DOM, so they're tested from test/).
 
-import { stoppedText, switchWord, type Block, type NoticeBlock, type NoticeLimit, type ScheduleInfo } from "@shared/protocol";
-import { resetLabel, resetsBrief } from "../../../src/backends/limit-time";
+import { stoppedText, switchWord, type Block, type NoticeBlock, type NoticeLimit, type ScheduleInfo } from "../server/protocol";
+import { resetLabel, resetsBrief } from "../backends/limit-time";
 import { answerReads, staysInTurn } from "./cards";
 
 const CLI_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };

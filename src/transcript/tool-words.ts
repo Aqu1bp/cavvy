@@ -2,8 +2,8 @@
 // and on what. Shared by the work log's rows (blocks/Activity.tsx), the running
 // turn's live line (live-line.ts) and find (find.ts).
 
-import type { Block, ToolBlock } from "@shared/protocol";
-import { sleepSeconds, splitTitle } from "./format";
+import type { Block, ToolBlock } from "../server/protocol";
+import { sleepSeconds, splitTitle } from "./tool-title";
 
 export const VERBS: Record<string, string> = {
     Read: "Read",

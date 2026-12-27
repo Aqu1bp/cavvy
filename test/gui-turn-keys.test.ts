@@ -6,7 +6,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, realpathSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
-import { keyed, keyedTurn, placedAgain, placeBefore, turnKey } from "../gui/src/lib/transcript-scroll";
+import { keyed, keyedTurn, placedAgain, turnKey } from "../gui/src/lib/transcript-scroll";
+import { placeBefore } from "../src/transcript/position";
 
 const iso = isolate();
 const { startMockLlm } = await import("../scripts/mock-llm");

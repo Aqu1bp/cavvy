@@ -18,7 +18,7 @@ import { clock, duration, plural } from "../lib/format";
 import { now } from "../lib/clock";
 import { groupBlocks, type Item } from "../lib/activity";
 import { ActivityGroup, CardFoldsProvider, Thinking, WorkRun } from "./blocks/Activity";
-import { shortModelRef } from "../lib/tool-words";
+import { shortModelRef } from "../../../src/transcript/tool-words";
 import { Markdown } from "./blocks/Markdown";
 import { ClosePane, Crumb, CrumbSep, TitleBar } from "./Header";
 import { sessionTitle } from "../state/session-row";

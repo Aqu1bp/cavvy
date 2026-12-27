@@ -3,7 +3,7 @@
 import type { DiffLine, FileDiff, GhAction, GhCheck, GhCheckCounts, GhDraftComment, GhEvent, GhFile, GhIssue, GhIssueRow, GhMergeMethod, GhPull, GhPullRow, GhPullState, GhReviewState, GhThread } from "@shared/protocol";
 import { stackOf } from "../../../src/server/github/stack";
 import { plural } from "./format";
-import { AROUND, buildComment, lineRef, locate, type ReviewComment } from "./review-comments";
+import { AROUND, buildComment, lineRef, locate, type ReviewComment } from "../../../src/transcript/review-comments";
 
 // ---- Lists ----
 

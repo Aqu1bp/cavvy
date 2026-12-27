@@ -164,7 +164,8 @@ import { endLeftRunning, leftNotice, SESSION_VAR } from "../util/session-process
 import { MAX_RESTART_RESUMES } from "./working";
 import { findBefore, type FindCache } from "./find";
 import { nextSlice } from "../util/slices";
-import { cardOf } from "../../gui/src/lib/cards";
+import { cardOf } from "../transcript/cards";
+import { turnIndexAt } from "../transcript/position";
 import { agentHeadOf, headOf, TurnStore, type StoredAgent, type StoredTurn } from "./turn-store";
 
 /** What a session is told when it carries on after Cavvy restarted under it, and what its turn is called. */
@@ -505,7 +506,7 @@ export function conversationGist(messages: readonly Message[], max = 4000): stri
 const SMALL_TALK = /^(h(i+|ello|ey+|iya|owdy)|yo|sup|hola|greetings|good (morning|afternoon|evening|day)|thanks?( you)?( so much| a lot)?|thx|ty|ok(ay)?|k|cool|nice|great|yes|no|yep|nope|sure|test(ing)?|ping|hm+|\?+)(\s+(there|all|everyone|again|claude|cavvy|buddy|friend|mate))?[\s!.?,:)(]*$/i;
 
 /**
- * A prompt with the GUI's review comments (<review_comment> blocks, see gui/src/lib/review-comments.ts)
+ * A prompt with the GUI's review comments (<review_comment> blocks, see src/transcript/review-comments.ts)
  * said in words: each comment's text, without its markup and the lines it quotes. For titles.
  */
 export function reviewGist(prompt: string): string {
@@ -2159,13 +2160,7 @@ export class Runtime {
         let from = Math.max(0, at - Math.max(1, Math.min(count, 1000)));
         if (o.all) from = 0;
         else if (o.through) {
-            // Back to the turn holding that message: the last one placed at or before it, as the window finds it (turnAt).
-            const { seg, index } = o.through;
-            let holder = -1;
-            for (let i = 0; i < at; i++) {
-                const p = all[i]!.pos;
-                if (p && (p.seg < seg || (p.seg === seg && p.index <= index))) holder = i;
-            }
+            const holder = turnIndexAt(all, o.through, at);
             if (holder >= 0) from = Math.min(from, holder);
         }
         // Back to a turn far before those the window has: a page from it, not every turn down to them (a find at the

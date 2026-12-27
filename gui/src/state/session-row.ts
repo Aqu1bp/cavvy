@@ -2,7 +2,7 @@
 import type { SessionSummary } from "@shared/protocol";
 import { machine } from "../lib/platform";
 import { awayOf } from "../lib/session-status";
-import { promptPreview } from "../lib/review-comments";
+import { promptPreview } from "../../../src/transcript/review-comments";
 import { app, handleFor, rowOf, type SessionHandle } from "./app";
 
 export function sessionTitle(h?: SessionHandle, listed?: SessionSummary): string {

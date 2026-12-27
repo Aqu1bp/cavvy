@@ -2,7 +2,7 @@
 // desktop's conversation (FloatingScreens.tsx) and in the phone's (mobile/core/src/views/live.ts).
 
 import type { Block, Turn } from "@shared/protocol";
-import { toolKind } from "./tool-words";
+import { toolKind } from "../../../src/transcript/tool-words";
 
 /**
  * The turns of the work under way, or the last there was: a message steered in ends a turn, and the next carries on with it.

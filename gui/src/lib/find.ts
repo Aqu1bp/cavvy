@@ -3,7 +3,7 @@
 // is then looked up in the page, once the rows around it are open.
 
 import type { Turn } from "@shared/protocol";
-import { placeBefore } from "./transcript-scroll";
+import { placeBefore } from "../../../src/transcript/position";
 import { findMatches, MAX_MATCHES, type FindMatch } from "./find-text";
 
 export { MAX_MATCHES, findMatches, findParts, plain, type FindMatch } from "./find-text";
@@ -55,15 +55,4 @@ export function mergeMatches(turns: readonly Turn[], here: FindMatch[], there: r
         if (before.length >= MAX_MATCHES) break;
     }
     return before.slice(0, MAX_MATCHES);
-}
-
-/**
- * The turn a message belongs to: the last one starting at or before it, in
- * file order. A reply that carried on past a compaction (a turn of the
- * segment before) is in that turn until the next prompt.
- */
-export function turnAt(turns: readonly Turn[], seg: number, index: number): Turn | undefined {
-    let best: Turn | undefined;
-    for (const t of turns) if (t.pos && (t.pos.seg < seg || (t.pos.seg === seg && t.pos.index <= index))) best = t;
-    return best;
 }

@@ -2,7 +2,7 @@
 import type { NoticeBlock, SessionState, Turn } from "@shared/protocol";
 import { groupBlocks, type Item } from "./activity";
 import type { Seg } from "./live-line";
-import { leadingNotices, quietBlocks, quietWake, shownBlocks } from "./notices";
+import { leadingNotices, quietBlocks, quietWake, shownBlocks } from "../../../src/transcript/notices";
 
 /** A wake has no prompt row. What woke the turn is the first line of its work, or a line above the reply. */
 export function wakeNotice(prompt: Turn["prompt"], id = "prompt"): NoticeBlock | null {

@@ -3144,7 +3144,7 @@ export interface Methods {
     "session.agentList": { params: { id: string }; result: AgentRun[] };
     /**
      * Find, in the turns before `before` (the first the window has): where `query` appears, counted as the window
-     * counts it (gui/src/lib/find-text.ts), at most MAX_MATCHES. All the turns without `before`. And in `turns` (those
+     * counts it (src/transcript/find-text.ts), at most MAX_MATCHES. All the turns without `before`. And in `turns` (those
      * it was sent folded: it can't count them itself), in order with the rest.
      */
     "session.find": { params: { id: string; query: string; before?: string; turns?: string[]; gap?: { after: string; before: string } }; result: { matches: SessionFindMatch[] } };

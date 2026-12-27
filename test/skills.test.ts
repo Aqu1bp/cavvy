@@ -215,7 +215,7 @@ describe("$name mentions", () => {
 
     test("a $name in a review comment's quoted diff isn't a mention; one the user wrote is", async () => {
         const s = skills();
-        const { buildComment, withComments } = await import("../gui/src/lib/review-comments");
+        const { buildComment, withComments } = await import("../src/transcript/review-comments");
         const quoted = (text: string, code: string) => buildComment({ id: "c", path: "deploy.sh", lines: [{ t: "add", text: code, b: 2 }], text, now: 1 });
         expect(skillMentions(withComments("Look at this", [quoted("Why here?", "run $pdf now")]), s)).toEqual([]);
         expect(mentionNames(withComments("Look at this", [quoted("Why here?", "run $pdf now")]))).toEqual([]); // what the CLIs are handed too

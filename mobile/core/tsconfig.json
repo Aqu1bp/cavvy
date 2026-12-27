@@ -5,8 +5,7 @@
         "paths": {
             "@shared/*": ["../../src/server/*"],
             "solid-js": ["../../gui/node_modules/solid-js"],
-            "solid-js/*": ["../../gui/node_modules/solid-js/*"],
-            "marked": ["../../gui/node_modules/marked"]
+            "solid-js/*": ["../../gui/node_modules/solid-js/*"]
         },
         "types": ["../../gui/node_modules/vite/client.d.ts", "../../node_modules/bun-types"],
         "noEmit": true

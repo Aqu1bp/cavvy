@@ -7,9 +7,9 @@ import { all, component, node, renderer, text, type Node } from "../helpers/gui-
 import * as format from "../../gui/src/lib/format";
 import * as live from "../../gui/src/lib/live-line";
 import * as layout from "../../gui/src/lib/turn-layout";
-import * as notices from "../../gui/src/lib/notices";
-import { splitComments } from "../../gui/src/lib/review-comments";
-import * as cards from "../../gui/src/lib/cards";
+import * as notices from "../../src/transcript/notices";
+import { splitComments } from "../../src/transcript/review-comments";
+import * as cards from "../../src/transcript/cards";
 
 // Compile the actual turn, its live line and activity grouping; replace only leaf widgets and
 // the DOM boundary. The real Solid renderer maintains child order and removal.

@@ -15,7 +15,7 @@ import { comparison } from "../../../gui/src/state/comparison";
 import { comparisonAttachmentProblem } from "../../../gui/src/lib/comparison";
 import { defaultRef, listedModel } from "../../../gui/src/lib/model-catalog";
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
-import { splitComments, takesComments, withComments } from "../../../gui/src/lib/review-comments";
+import { splitComments, takesComments, withComments } from "../../../src/transcript/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
 import { app, connFor, connOn, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, openSession, reportError, rpc, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
 import { RpcError } from "../../../gui/src/lib/rpc";

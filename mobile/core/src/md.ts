@@ -1,8 +1,9 @@
 // Markdown as blocks and runs for Swift to draw: the window's lexer (marked) and its rules for text still arriving
-// (settle), safe links, and paths that are files (gui/src/lib/markdown.ts). A finished block is worked out once.
+// (settle), safe links, and paths that are files (src/transcript/markdown.ts). A finished block is worked out once.
 
+import { plain } from "../../../src/transcript/escapes";
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
-import { hrefPath, numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../gui/src/lib/markdown";
+import { hrefPath, numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../src/transcript/markdown";
 
 /** Text with its marks: bold, italic, struck, code; a link's address, or a file's path and line. `p`: a picture in a table's cell, by its path. */
 export type Run = { t: string; b?: 1; i?: 1; s?: 1; c?: 1; a?: string; f?: string; l?: number; p?: string };
@@ -17,9 +18,6 @@ export type Md =
 
 const md = new Marked({ gfm: true, breaks: false, async: false });
 
-const ENTITY: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
-/** The references the renderer writes, as characters. */
-export const plain = (s: string) => s.replace(/&(?:amp|lt|gt|quot|#39);/g, (e) => ENTITY[e]!);
 const LEAD = /^[(\[{"'<`]+/;
 const TRAIL = /[)\]}"'>.,;:!?`]+$/;
 

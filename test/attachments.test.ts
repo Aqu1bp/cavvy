@@ -479,7 +479,7 @@ describe("edge cases", () => {
 
 describe("review comments and @mentions", () => {
     test("an @path in quoted diff code isn't attached; one the user typed, in the message or the comment, is", async () => {
-        const { buildComment, withComments } = await import("../gui/src/lib/review-comments");
+        const { buildComment, withComments } = await import("../src/transcript/review-comments");
         const cwd = tempDir();
         writeFileSync(join(cwd, "private.txt"), "PRIVATE CONTENTS");
         writeFileSync(join(cwd, "wanted.txt"), "WANTED CONTENTS");

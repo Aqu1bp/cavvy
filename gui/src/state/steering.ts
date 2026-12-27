@@ -1,7 +1,7 @@
 import { createMemo } from "solid-js";
 import type { Turn } from "@shared/protocol";
 import { heldTurns } from "../lib/live-line";
-import { isLive } from "../lib/tool-words";
+import { isLive } from "../../../src/transcript/tool-words";
 
 /** One per displayed conversation. Neither the chain nor the tool status
  * depends on the text arriving in the running turn. */

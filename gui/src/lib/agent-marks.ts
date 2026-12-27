@@ -4,8 +4,8 @@
 
 import type { AgentRun, ToolBlock } from "@shared/protocol";
 import { splitTitle } from "./format";
-import { firstStep } from "./command-row";
-import { RUNNING, commandDescription, isLive, runningVerb, toolLabel } from "./tool-words";
+import { firstStep } from "../../../src/transcript/command-row";
+import { RUNNING, commandDescription, isLive, runningVerb, toolLabel } from "../../../src/transcript/tool-words";
 
 /**
  * The provider that runs a sub-agent: its model's, when it isn't the session's own (`own`). A model with no

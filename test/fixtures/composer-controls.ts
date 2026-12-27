@@ -14,7 +14,7 @@ import { argsHint, textPieces } from "../../gui/src/lib/commands";
 import { createRunSheet, type RunRequest } from "../../gui/src/lib/run-sheet";
 import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../gui/src/lib/queue";
 import { canStop } from "../../gui/src/lib/session-status";
-import { splitComments, takesComments, withComments } from "../../gui/src/lib/review-comments";
+import { splitComments, takesComments, withComments } from "../../src/transcript/review-comments";
 import { plural } from "../../gui/src/lib/format";
 import { aroundOf, createReviewCommentStore } from "../../gui/src/state/review-comments";
 import type { RunResult } from "../../src/server/protocol";

@@ -1,4 +1,4 @@
-// The text Find counts (gui/src/lib/find-text.ts) is the text the page shows: what the transcript renders, its tags
+// The text Find counts (src/transcript/find-text.ts) is the text the page shows: what the transcript renders, its tags
 // taken out and its characters decoded, here and on the server, must be what a browser makes of the same HTML
 // (textContent). Checked in a real browser, over every kind of block a reply has and the characters HTML escapes.
 import { expect, test } from "bun:test";
@@ -6,11 +6,11 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderMarkdown } from "../gui/src/lib/markdown";
-import { htmlText, setEntityDecoder } from "../gui/src/lib/find-text";
-import { decodeHTML } from "../gui/src/lib/entity-decoder";
+import { createFindText } from "../src/transcript/find-text";
+import { decodeHTML } from "entities";
 
 // As the server reads them (src/server/find.ts): the window reads them with its own parser, the page itself.
-setEntityDecoder(decodeHTML);
+const { htmlText } = createFindText(decodeHTML);
 import { STREAM_DEMO, longMarkdown } from "../scripts/mock-llm";
 
 const chrome = [process.env.CAVVY_TEST_CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome", "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome"].find((p) => p && existsSync(p));
@@ -70,3 +70,18 @@ test.skipIf(!chrome)("the text Find counts is the text a browser shows for the s
         rmSync(log, { force: true });
     }
 }, 60_000);
+
+test("two readers can search the same Markdown with independent decoders and caches", () => {
+    let calls = 0;
+    const a = createFindText((s) => {
+        calls++;
+        return decodeHTML(s);
+    });
+    const b = createFindText((s) => s);
+    expect(a.plain("Both &amp;")).toBe("Both &\n");
+    expect(b.plain("Both &amp;")).toBe("Both &amp;\n");
+    expect(a.plain("Both &amp;")).toBe("Both &\n");
+    expect(calls).toBe(1);
+    expect(a.plain("Plain")).toBe("Plain\n");
+    expect(calls).toBe(1);
+});

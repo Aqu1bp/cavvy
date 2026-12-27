@@ -34,7 +34,7 @@ export function nextText(s: ScheduleInfo, at: number): string {
 
 /**
  * The resume after a usage limit, in a few words: when it picks up again (its prompt is for the agent, not the user).
- * Listed only where no limit card shows it (lib/notices.ts listedSchedules).
+ * Listed only where no limit card shows it (src/transcript/notices.ts listedSchedules).
  */
 export function resumeText(s: ScheduleInfo, at: number): string {
     if (s.due || s.nextAt === undefined) return "Continues when this turn ends";

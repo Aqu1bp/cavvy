@@ -8,9 +8,9 @@
 import { createMemo } from "solid-js";
 import type { Block, Interaction, ThinkingBlock, ToolBlock, Turn } from "@shared/protocol";
 import { sleepSeconds, tildify, turnDuration } from "./format";
-import { firstStep, liveCommand } from "./command-row";
-import { commandDescription, isLive, runningVerb, toolLabel } from "./tool-words";
-import { staysInTurn } from "./cards";
+import { firstStep, liveCommand } from "../../../src/transcript/command-row";
+import { commandDescription, isLive, runningVerb, toolLabel } from "../../../src/transcript/tool-words";
+import { staysInTurn } from "../../../src/transcript/cards";
 
 export type LiveKind = "think" | "tool" | "wait" | "bg" | "special" | "work";
 

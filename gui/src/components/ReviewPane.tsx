@@ -29,7 +29,7 @@ import { dirOf, nameOf } from "../lib/inspector";
 import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { CommentBox, CommentCard } from "./blocks/DiffComments";
 import { expand, gaps, shapeOf } from "../lib/diff-expand";
-import { buildComment } from "../lib/review-comments";
+import { buildComment } from "../../../src/transcript/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
 import { holdOf, type DiffHold, type Spot } from "../lib/diff-hold";
 import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
