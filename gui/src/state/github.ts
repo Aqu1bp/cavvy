@@ -1,15 +1,16 @@
 // What the Pull requests and Issues screens read and do. Each list, pull request, its files and so on is an entry kept
 // while the app runs: shown at once when come back to, read again behind it. What the person does shows at once too, and
 // is put right by what GitHub says next.
-import { batch, createMemo, createRoot, createSignal, onCleanup, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
+import { isPhone } from "../lib/platform";
 import { RpcError } from "../lib/rpc";
 import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
 import { github, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
-import { draftOf, issuePrompt, jobPrompt, landed, OPEN, reviewParts, reviewsByPath, type Job } from "../lib/github";
+import { draftOf, isPull, issuePrompt, jobPrompt, landed, OPEN, readIn, reviewParts, reviewsByPath, type Job } from "../lib/github";
 import { buildComment, type ReviewComment } from "../../../src/transcript/review-comments";
 
 // ---- Whose repository ----
@@ -179,6 +180,80 @@ export const pullEntry = (p: Place, number: number) => entry<GhPull>(at(p, `pull
 export const issueEntry = (p: Place, number: number) => entry<GhIssue>(at(p, `issue:${number}`), "id", () => linkOf(p).call("github.issue", { cwd: p.cwd, number }));
 const readFiles = (p: Place, number: number) => linkOf(p).call("github.files", { cwd: p.cwd, number, count: (pullEntry(p, number).data ?? rowOf(p, "pr", number))?.files });
 export const filesEntry = (p: Place, number: number) => entry<GhFiles>(at(p, `files:${number}`), undefined, () => readFiles(p, number));
+
+/** Refresh the item when it comes back into view. The phone sends visibility and focus together. */
+function onReturn(back: () => void, marksOnly = false) {
+    onMount(() => {
+        if (!isPhone) window.addEventListener("focus", back);
+        if (isPhone || !marksOnly) document.addEventListener("visibilitychange", back);
+        onCleanup(() => {
+            if (!isPhone) window.removeEventListener("focus", back);
+            if (isPhone || !marksOnly) document.removeEventListener("visibilitychange", back);
+        });
+    });
+}
+
+/** Keep a visible issue or pull request current. The retry allowance belongs to that entry,
+ * even when switching to the same number in another repository. */
+export function watchItem(entry: () => Entry<GhPull> | Entry<GhIssue> | undefined) {
+    createEffect(on(entry, (e) => {
+        if (!e) return;
+        // Hovering over a row may already have brought it up to date.
+        if (Date.now() - e.at > 5000) void e.load();
+        let tries = 0, due = false;
+        createEffect(() => {
+            void e.at;
+            due = false;
+            const d = e.data;
+            if (e.loading || !isPull(d)) return;
+            let wait: number | undefined;
+            if (d.merge.status === "checking") {
+                if (tries === 6) return;
+                wait = 1500 * 2 ** tries++;
+            } else {
+                tries = 0;
+                wait = readIn(d, Date.now());
+            }
+            if (wait === undefined) return;
+            const timer = setTimeout(() => {
+                if (document.hidden) due = true;
+                else void e.load();
+            }, wait);
+            onCleanup(() => clearTimeout(timer));
+        });
+        onReturn(() => { if (!document.hidden && (due || Date.now() - e.at > 15_000)) void e.load(); });
+    }));
+}
+
+/** A pull request's files are slow to arrive. Ask once, as soon as its row or details are visible. */
+export function warmFiles(place: () => Place | undefined, number: () => number) {
+    const files = createMemo(() => { const p = place(); return p && filesEntry(p, number()); });
+    createEffect(on(files, (f) => { if (f && !f.data && !f.error) void f.load(); }));
+}
+
+/** Read the diff when entering Files or Guide. A push while reading shows a notice instead of
+ * replacing the diff under the reader. Coming back only refreshes the viewed marks. */
+export function useFiles(place: () => Place, pull: () => GhPull): () => Entry<GhFiles>;
+export function useFiles(place: () => Place | undefined, pull: () => GhPull | undefined, number: number): () => Entry<GhFiles> | undefined;
+export function useFiles(place: () => Place | undefined, pull: () => GhPull | undefined, number?: number) {
+    const files = createMemo(() => {
+        const p = place(), n = number ?? pull()?.number;
+        return p && n !== undefined ? filesEntry(p, n) : undefined;
+    });
+    const marks = () => {
+        const p = place(), n = number ?? pull()?.number;
+        if (p && n !== undefined) void freshMarks(p, n);
+    };
+    createEffect(on(files, (f) => {
+        if (!f) return;
+        const v = pull();
+        if (!f.data || (v && moved(f.data, v))) void f.load();
+        else marks();
+    }));
+    onReturn(() => { if (!document.hidden) marks(); }, true);
+    return files;
+}
+
 /** Marks being sent, and sent: what was read across one can be from before it. */
 let marks = 0;
 let marking = 0;
@@ -204,7 +279,7 @@ export const choicesEntry = (p: Place) => entry<GhChoices>(at(p, "choices"), "na
 export const choicesOf = (p: Place, repo: string) => { const d = choicesEntry(p).data; return d?.repo === repo ? d : undefined; };
 export const needChoices = (p: Place, repo: string) => untrack(() => { if (!choicesOf(p, repo)) void choicesEntry(p).load(); });
 export const viewsEntry = (p: Place) => entry<{ all: GhView[] }>(at(p, "views"), "id", async () => ({ all: await linkOf(p).call("github.views", { cwd: p.cwd }) }));
-export const guideEntry = (p: Place, { number, about: { repo } }: Of) => entry<{ guide?: GhGuide; writing?: boolean }>(at(p, `guide:${repo}#${number}`), "title", () => linkOf(p).call("github.guide", { cwd: p.cwd, repo, number }));
+
 
 /** One as a list has it: enough to show at once what was clicked, while the rest is read. */
 export function rowOf<K extends "pr" | "issue">(p: Place, kind: K, number: number): (K extends "pr" ? GhPullRow : GhIssueRow) | undefined {
@@ -238,16 +313,60 @@ export async function saveView(p: Place, view: Partial<GhView> & { id: string })
 }
 export const checkLog = (p: Place, job: string) => linkOf(p).call("github.checkLog", { cwd: p.cwd, job }).then((r) => r.text);
 export const newIssue = (p: Place, issue: { repo: string; title: string; body: string; labels: string[]; assignees: string[] }) => linkOf(p).call("github.createIssue", { cwd: p.cwd, ...issue });
-export async function writeGuide(p: Place, of: Of): Promise<void> {
-    const e = guideEntry(p, of);
-    const { number, about: { repo } } = of;
-    e.set((d) => { d.writing = true; });
-    try {
-        e.put(await linkOf(p).call("github.guide", { cwd: p.cwd, repo, number, write: true }));
-    } catch (error) {
-        e.set((d) => { d.writing = false; });
-        throw error;
-    }
+
+type Guide = { guide?: GhGuide; writing?: boolean; failed?: string };
+const writingHere = new WeakSet<Entry<Guide>>();
+
+/** A guide is kept by repository and number. A refresh or a reconnect is always a read, even
+ * when the person left while the model was writing. Only the button asks for a new one. */
+export function useGuide(place: () => Place | undefined, pull: () => Of | undefined) {
+    const current = createMemo(() => {
+        const p = place(), v = pull();
+        if (!p || !v) return;
+        const { number, about: { repo } } = v;
+        const params = { cwd: p.cwd, repo, number };
+        const e: Entry<Guide> = entry<Guide>(at(p, `guide:${repo}#${number}`), "title", () =>
+            linkOf(p).call("github.guide", e.data?.writing ? { ...params, wait: true } : params));
+        return { e, p, params };
+    });
+    const item = createMemo(() => current()?.e);
+    createEffect(on(item, (e) => {
+        if (!e) return;
+        if (!e.at) void e.load();
+        let waited = false;
+        createEffect(() => {
+            if (e.loading || !e.data?.writing || writingHere.has(e)) return;
+            if (e.error) {
+                const message = e.error.text;
+                e.set((d) => { d.writing = false; d.failed = message; });
+                return;
+            }
+            // Older servers ignore wait and return the status again. Space out those reads.
+            let due = false;
+            const check = () => {
+                due = document.hidden;
+                if (!due) { waited = true; void e.load(); }
+            };
+            const timer = setTimeout(check, waited ? 2000 : 0);
+            onReturn(() => { if (due) check(); });
+            onCleanup(() => clearTimeout(timer));
+        });
+    }));
+    const write = async () => {
+        const t = current();
+        if (!t || !t.e.data || t.e.data.writing || writingHere.has(t.e)) return;
+        const { e, p, params } = t;
+        writingHere.add(e);
+        e.set((d) => { d.writing = true; delete d.failed; });
+        try {
+            e.put(await linkOf(p).call("github.guide", { ...params, write: true }));
+        } catch (err) {
+            e.set((d) => { d.writing = false; d.failed = failureOf(err).text; });
+        } finally {
+            writingHere.delete(e);
+        }
+    };
+    return { item, write, failed: () => item()?.data?.failed };
 }
 
 // ---- Doing things ----

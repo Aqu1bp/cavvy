@@ -12,7 +12,7 @@ const { parsePatch } = await import("../src/server/github/patch");
 const { stackOf } = await import("../src/server/github/stack");
 const { checksOf, counts, events, fileOf, issueRow, listGithub, logTail, mergeOf, pullRow, readCheckLog, readFiles, readPull, reviewersOf, searchQuery } = await import("../src/server/github/read");
 const { actOnGithub, createIssue } = await import("../src/server/github/act");
-const { guidePrompt, parseGuide } = await import("../src/server/github/guide");
+const { guidePrompt, parseGuide, ReviewGuides } = await import("../src/server/github/guide");
 const { RpcError } = await import("../src/server/rpc-error");
 const { dropKept, githubViews, keepGuide, keepList, keptList, readGuide, saveGithubView } = await import("../src/server/github/store");
 import type { GhAction, GhFile, GhGuide, GhRepo } from "../src/server/github/types";
@@ -464,6 +464,41 @@ describe("acting", () => {
 });
 
 describe("review guides", () => {
+    test("waiting joins one request and cannot start a second one if the guide is already done", async () => {
+        const guides = new ReviewGuides();
+        const repo = "o/wait", n = 9;
+        const saved: GhGuide = { headOid: HEAD, base: "main", model: "m", at: 42, summary: "Review", steps: [] };
+        let starts = 0;
+        let finish!: () => void;
+        const pending = new Promise<void>((done) => { finish = done; });
+        const start = async () => { starts++; await pending; keepGuide(repo, n, saved); return saved; };
+        expect(await guides.get(repo, n, "wait", start)).toEqual({ guide: undefined });
+        const first = guides.get(repo, n, "write", start);
+        expect(await guides.get(repo, n, "read", start)).toEqual({ guide: undefined, writing: true });
+        const second = guides.get("O/WAIT", n, "wait", start);
+        const third = guides.get(repo, n, "write", start);
+        expect(await guides.get("o/other", n, "wait", start)).toEqual({ guide: undefined });
+        finish();
+        for (const result of [first, second, third]) expect(await result).toEqual({ guide: saved });
+        expect(await guides.get(repo, n, "wait", start)).toEqual({ guide: saved });
+        expect(starts).toBe(1);
+    });
+
+    test("a failed rewrite tells each waiting reader and leaves the saved guide for the next visit", async () => {
+        const guides = new ReviewGuides();
+        const saved: GhGuide = { headOid: HEAD, base: "main", model: "m", at: 1, summary: "First", steps: [] };
+        keepGuide("o/retry", 3, saved);
+        let starts = 0;
+        const start = async () => { starts++; throw new Error("Provider unavailable"); };
+        const failed = await Promise.allSettled([
+            guides.get("o/retry", 3, "write", start), guides.get("o/retry", 3, "wait", start),
+        ]);
+        expect(failed.map((r) => r.status === "rejected" && r.reason.message)).toEqual(["Provider unavailable", "Provider unavailable"]);
+        expect(await guides.get("o/retry", 3, "wait", start)).toEqual({ guide: saved });
+        expect(starts).toBe(1);
+    });
+
+
     const file = (path: string, hunks: number, lines = 1): GhFile => ({ path, status: "modified", added: lines, removed: 0, hunks: Array.from({ length: hunks }, (_, i) => ({ oldStart: i * 10 + 1, oldLines: 0, newStart: i * 10 + 1, newLines: lines, lines: Array.from({ length: lines }, (_, n) => ({ t: "add" as const, text: `line ${n}`, b: i * 10 + 1 + n })) })) });
     const files = [file("a.ts", 2), file("b.ts", 1), file("logo.png", 0)];
     test("every change is in one step, and what the model left out comes last", () => {

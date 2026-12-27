@@ -1,7 +1,7 @@
 // What the Pull requests and Issues screens work out (gui/src/lib/github.ts): grouping, checks, where comments sit.
 
 import { describe, expect, test } from "bun:test";
-import { reviewsByPath, checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, readIn, refOf, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
+import { reviewsByPath, checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, otherPull, readIn, refOf, repoAt, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
 import { buildComment } from "../src/transcript/review-comments";
 import { parsePatch } from "../src/server/github/patch";
 import type { GhCheck, GhEvent, GhFile, GhPull, GhPullRow, GhThread } from "../src/server/github/types";
@@ -106,6 +106,17 @@ describe("words", () => {
         expect(githubWords("See #12, (#3)", "o/r")).toBe("See [#12](https://github.com/o/r/issues/12), ([#3](https://github.com/o/r/issues/3))");
         for (const same of ["`#12`", "```\n#12\n```", "[a #12](https://x.dev)", "https://x.dev/#12", "color#12", "`<!-- kept -->`"]) expect(githubWords(same, "o/r")).toBe(same);
         expect(githubWords("a<!-- fill\nthis in -->b", "o/r")).toBe("ab");
+    });
+    test("a link to another repository never opens the same number here", () => {
+        const url = "https://github.com/owner/one/pull/5";
+        const d = { url } as GhPull;
+        expect(repoAt(url)).toBe("owner/one");
+        expect(repoAt(undefined)).toBe("");
+        expect(otherPull(url.toLowerCase().replace("one", "ONE"), d)).toBe(false);
+        expect(otherPull("https://github.com/owner/two/pull/5", d)).toBe(true);
+        expect(otherPull(url, undefined, "not_found")).toBe(true);
+        expect(otherPull(url, undefined, "offline")).toBe(false);
+        expect(otherPull(url, undefined)).toBe(false);
     });
     test("an address of this repository opens here, another's doesn't", () => {
         expect(refOf("https://github.com/O/R/pull/5#discussion_r1", "o/r")).toEqual({ number: 5, pull: true });

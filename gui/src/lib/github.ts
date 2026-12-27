@@ -62,6 +62,11 @@ export function pullGroups(pulls: readonly GhPullRow[], me: string, grouped: boo
     return (["asked", "mine", "rest"] as const).map((id, i) => ({ id, title: TITLES[id], items: out[i]! })).filter((g) => g.items.length);
 }
 
+export const isPull = (d: GhPull | GhIssue | undefined): d is GhPull => d !== undefined && "headOid" in d;
+export const repoAt = (url: string | undefined) => /^https:\/\/github\.com\/([^/]+\/[^/]+)\//.exec(url ?? "")?.[1] ?? "";
+/** An explicit link can name a different repository's pull request with the same number. */
+export const otherPull = (url: string, data: GhPull | GhIssue | undefined, code?: string) => data ? data.url.toLowerCase() !== url.toLowerCase() : code === "not_found";
+
 // ---- Checks ----
 
 export const checksTotal = (c: GhCheckCounts) => c.passed + c.failed + c.pending;

@@ -9,7 +9,7 @@ import { fileTree, reviewParts, reviewWords, threadComment } from "../../lib/git
 import { plural } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
-import { comment, fileReviews, filesEntry, freshMarks, isGoing, moved, reviewBody, sendReview, setReviewBody, setReviewDrafts, setViewed, waitingFor, type Place, type Verdict } from "../../state/github";
+import { comment, fileReviews, filesEntry, isGoing, moved, reviewBody, sendReview, setReviewBody, setReviewDrafts, setViewed, useFiles, waitingFor, type Place, type Verdict } from "../../state/github";
 import { Thread } from "./Talk";
 import { Drop, Trouble, Waiting, Words, Writer } from "./bits";
 import "../../styles/review.css";
@@ -117,17 +117,6 @@ export function LayoutPick() {
             <button class="segmented-item" role="radio" aria-checked={reviewSplit()} aria-label="Side by side" title="Side by side" onClick={() => setReviewSplit(true)}><Columns2 size={14} /></button>
         </div>
     );
-}
-
-/** The files as this pull request has them now, read when first needed and again when it has new commits or another base; their marks, whenever they're come back to. */
-export function useFiles(place: () => Place, pull: () => GhPull) {
-    const files = createMemo(() => filesEntry(place(), pull().number));
-    const marks = () => void freshMarks(place(), pull().number);
-    createEffect(on(files, (f) => { if (!f.data || moved(f.data, untrack(pull))) void f.load(); else untrack(marks); }));
-    const back = () => { if (!document.hidden) marks(); };
-    onMount(() => window.addEventListener("focus", back));
-    onCleanup(() => window.removeEventListener("focus", back));
-    return files;
 }
 
 export function Files(p: { place: Place; pull: GhPull; /** A file (and thread) to open on. */ at?: string }) {
