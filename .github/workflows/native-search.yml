@@ -77,6 +77,12 @@ jobs:
         timeout-minutes: 5
         run: |
           command -v xcodegen || brew install xcodegen
+          # On the 27.1 image only the Duo has a 27.1 runtime. Use the
+          # installed 27.2 SDK and simulator together for both phone builds.
+          if [[ "$(xcrun --sdk iphonesimulator --show-sdk-version)" == 27.1 && -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           xcodebuild -version
           bash scripts/native-search/iphone.sh prepare
       - name: Build the base iPhone app in Release
