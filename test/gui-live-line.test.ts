@@ -20,6 +20,15 @@ test("a request waiting on the user comes first, in its own words", () => {
     expect(line({ interactions: [{ kind: "question", id: "q", since: 1234 } as any] })).toMatchObject({ since: 1234 });
 });
 
+test("a run prioritizes the first approval, then the latest running call, then the latest pending call", () => {
+    const blocks = ["queued", "running", "awaiting", "running", "awaiting", "streaming"].map((status, i) => tool({ id: String(i), status }));
+    for (const i of [2, 4, 3, 1, 5, 0]) {
+        expect(line({ blocks })?.toolId).toBe(String(i));
+        blocks[i].status = "ok";
+    }
+    expect(line({ blocks })?.toolId).toBeUndefined();
+});
+
 test("a file is named from the session's folder, else from ~/, else whole; the hover keeps all of it", () => {
     const where = { cwd: "/Users/me/repo", home: "/Users/me" };
     const edit = (path: string, title = `Edit(${path})`) => tool({ name: "Edit", title, input: { file_path: path } });

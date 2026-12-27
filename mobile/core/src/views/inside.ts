@@ -4,12 +4,13 @@
 
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import { foldCase, type Turn } from "@shared/protocol";
-import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
+import { toolsInRun } from "../../../../gui/src/lib/activity";
+import { turnItems } from "../../../../gui/src/lib/turn-layout";
 import { answerReads, answersOf, cardOf } from "../../../../gui/src/lib/cards";
 import { findParts, setEntityDecoder } from "../../../../gui/src/lib/find-text";
 import type { FindMatch } from "../../../../gui/src/lib/find";
+import { quietWake } from "../../../../gui/src/lib/notices";
 import { workSegments } from "../../../../gui/src/lib/live-line";
-import { quietBlocks, quietWake, shownBlocks } from "../../../../gui/src/lib/notices";
 import { handleFor } from "../../../../gui/src/state/app";
 import { sessionFind } from "../../../../gui/src/state/find-session";
 import { createConversationFind, type FindAnchor } from "../../../../gui/src/state/conversation-find";
@@ -29,13 +30,13 @@ const [step, setStep] = createSignal({ by: 0, n: 0 });
 
 /** The folds a row is under, opened: the turn's work, and its run of steps. */
 function open(session: string, t: Turn, part: string) {
-    const segs = workSegments(groupBlocks(quietBlocks(shownBlocks(t.blocks), quietWake(t.prompt), true)));
+    const segs = workSegments(turnItems(t, true));
     for (const s of segs) {
         const items = s.kind === "work" ? s.items : [s.item];
         const has = items.some((it) => (it.kind === "activity" ? it.steps.some((b) => b.id === part) || it.tools.some((x) => x.id === part) : it.block.id === part));
         if (!has) continue;
         if (s.kind === "work" || s.interim) setOpen(session, workKey(t.id), true);
-        const first = s.kind === "work" ? items.flatMap((it) => (it.kind === "activity" && it.card !== "plan" ? it.tools : []))[0] : undefined;
+        const first = s.kind === "work" ? toolsInRun(items)[0] : undefined;
         if (first) setOpen(session, `run:${first.id}`, true);
         return;
     }
@@ -112,7 +113,7 @@ function conversationSearch(id: string) {
         shown = m;
         if (!m) return void setAt(undefined);
         find.bring(m, (t) => {
-            if (m.part !== "prompt") open(id, t, m.part);
+            if (m.part !== "prompt" || quietWake(t.prompt)) open(id, t, m.part);
             const { row, down } = rowOf(id, t, m, text());
             setAt((was) => ({ turn: m.turnId, row: m.part === "prompt" ? `${m.turnId}:prompt` : row, down, n: (was?.n ?? 0) + 1 }));
         }, () => shown === m);

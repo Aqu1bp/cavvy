@@ -7,7 +7,7 @@
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
 import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
-import { codeRuns, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
+import { cliName, codeRuns, GOAL_MARK, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
 import { limitAlternatives, until } from "../../lib/limits";
 import { now } from "../../lib/clock";
 import { copyText, openExternal } from "../../lib/platform";
@@ -15,9 +15,6 @@ import { app, handleFor, reportError, rpc, toast } from "../../state/app";
 import { findReveal } from "../../state/ui";
 import { ProviderIcon } from "../ui/ProviderIcon";
 import { Answers } from "./Answers";
-
-const CLI_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
-export const cliName = (id: string) => CLI_NAMES[id] ?? app.providers.find((p) => p.id === id)?.name ?? id;
 
 /** Text with `code` in it, as code. */
 function Runs(p: { text: string }) {
@@ -44,9 +41,6 @@ function useCut(el: () => HTMLElement | undefined) {
 function onFound(id: () => string, open: () => void) {
     createEffect(on(findReveal, (r) => r?.part === id() && open()));
 }
-
-/** A /goal verdict starts with its own mark (src/agent/goal.ts): shown as an icon instead. */
-export const GOAL_MARK = /^([◎✓✗]) /;
 
 /** Info: one quiet line, the CLI's logo its icon. Cut short, it opens on click (or when find lands in it). */
 function InfoLine(p: { block: NoticeBlock; leaving?: boolean; row?: boolean }) {
@@ -77,7 +71,7 @@ function InfoLine(p: { block: NoticeBlock; leaving?: boolean; row?: boolean }) {
                 <Show
                     when={!p.block.source && !p.block.wake && mark()}
                     fallback={
-                        <span class={`ic ${p.block.source ? "logo" : ""}`} title={p.block.source ? cliName(p.block.source) : undefined}>
+                        <span class={`ic ${p.block.source ? "logo" : ""}`} title={p.block.source ? cliName(p.block.source, app.providers) : undefined}>
                             <Show when={p.block.source} fallback={p.block.wake ? <BellRing size={13} aria-hidden="true" /> : <Info size={13} />}>
                                 {(s) => <ProviderIcon id={s()} size={13} />}
                             </Show>
@@ -143,9 +137,9 @@ function WarnPill(p: { block: NoticeBlock }) {
             </span>
             <Show when={p.block.source}>
                 {(s) => (
-                    <span class="nw-src" title={cliName(s())} data-find-skip>
+                    <span class="nw-src" title={cliName(s(), app.providers)} data-find-skip>
                         <ProviderIcon id={s()} size={13} />
-                        <span class="sr-only">{` · ${cliName(s())}`}</span>
+                        <span class="sr-only">{` · ${cliName(s(), app.providers)}`}</span>
                     </span>
                 )}
             </Show>

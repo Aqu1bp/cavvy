@@ -1,0 +1,47 @@
+import { expect, test } from "bun:test";
+import type { Block, ToolBlock, Turn } from "../src/server/protocol";
+import { runImages, runStats } from "../gui/src/lib/activity";
+import { workSegments } from "../gui/src/lib/live-line";
+import { sameLog, turnItems, wakeNotice, workLog } from "../gui/src/lib/turn-layout";
+
+const tool = (id: string): ToolBlock => ({ t: "tool", name: "Read", title: "Read", id, status: "ok" });
+const text = (id: string): Block => ({ t: "text", id, text: id });
+const notice = (id: string): Block => ({ t: "notice", level: "info", id, text: id });
+const log = (...blocks: Block[]) => workLog(workSegments(turnItems({ id: "t", blocks, status: "done" }, true)));
+
+test("the leading line stays above the log, and the answer and later notices remain outside", () => {
+    const layout = log(notice("first"), tool("a"), text("interim"), tool("b"), notice("later"), text("answer"));
+    expect(layout).toEqual({ lead: 1, inside: [1, 2, 3], outside: [4, 5], all: [1, 2, 3, 4, 5] });
+    expect(sameLog(layout, log(notice("first"), tool("a"), text("interim"), tool("b"), notice("later"), text("longer")))).toBe(true);
+    expect(sameLog(layout, log(notice("first"), tool("a"), notice("middle"), tool("b"), notice("later"), text("answer")))).toBe(false);
+    expect(log(notice("first"), text("answer"))).toEqual({ lead: 0, inside: [], outside: [0, 1], all: [0, 1] });
+    // A turn ending on a step still has its last reply outside the log.
+    expect(log(tool("a"), text("reply"), tool("b")).outside).toEqual([1]);
+});
+
+test("the same wake row folds into work and stays with a reply alone", () => {
+    const turn: Turn = { id: "t", status: "running", prompt: { text: "New review", wake: true }, blocks: [] };
+    const wake = wakeNotice(turn.prompt);
+    expect(turnItems(turn, true, wake)).toEqual([]);
+    turn.blocks.push(tool("a"));
+    const first = turnItems(turn, true, wake);
+    expect(first[0]?.kind === "block" && first[0].block).toBe(wake);
+    expect(workLog(workSegments(first)).inside).toEqual([0, 1]);
+    turn.blocks.push(text("updated"));
+    const next = turnItems(turn, true, wake);
+    expect(next[0]?.kind === "block" && next[0].block).toBe(wake);
+    expect(workLog(workSegments(next)).outside).toEqual([2]);
+    turn.blocks.shift();
+    expect(workLog(workSegments(turnItems(turn, true))).outside).toEqual([0, 1]);
+});
+
+test("a failed or declined tool contributes no edits, and thumbnails keep their source and order", () => {
+    const diff = { path: "f", status: "modified" as const, added: 5, removed: 2, hunks: [] };
+    const done: ToolBlock[] = [
+        { ...tool("first"), diff, imageKeys: ["a", "b"] },
+        { ...tool("second"), diff, status: "error", imageKeys: ["c", "d"] },
+        { ...tool("third"), diff, status: "denied", get imageKeys(): string[] { throw Error("Unneeded thumbnail"); } },
+    ];
+    expect(runStats(done)).toEqual({ added: 5, removed: 2, failed: 1, denied: 1 });
+    expect(runImages(done).map(({ tool, index }) => tool.imageKeys![index])).toEqual(["a", "b", "c"]);
+});

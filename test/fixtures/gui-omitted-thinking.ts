@@ -11,6 +11,7 @@ import { boundary } from "../helpers/render-boundary";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
 import * as format from "../../gui/src/lib/format";
 import * as live from "../../gui/src/lib/live-line";
+import * as layout from "../../gui/src/lib/turn-layout";
 import * as notices from "../../gui/src/lib/notices";
 import * as cards from "../../gui/src/lib/cards";
 import { splitComments } from "../../gui/src/lib/review-comments";
@@ -54,16 +55,14 @@ const { start, rpc, openSession, loadBlock, loadTurn, handleFor } = await import
 
 // The turn as the transcript draws it (TurnView.tsx), with the real loadTurn; its rows say each call and its output.
 const read = (file: string) => readFileSync(new URL(`../../gui/src/${file}`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
-const activitySource = read("components/blocks/Activity.tsx");
-const grouping = activitySource.slice(activitySource.indexOf("export function groupBlocks"), activitySource.indexOf("// ---------------------------------------------------------------------------"));
 const stub = () => node("widget");
 const rows = (p: any) => {
     const n = node("rows");
     solid.createRenderEffect(() => (n.text = p.tools.map((t: any) => `${t.title}: ${t.output ?? ""}`).join("; ")));
     return n;
 };
-const TurnView = component(grouping + read("components/TurnView.tsx"), "TurnView", {
-    RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments, ...format, ...live, ...notices, ...cards,
+const TurnView = component(read("components/TurnView.tsx"), "TurnView", {
+    RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments, ...format, ...live, ...notices, ...cards, ...layout,
     now: () => 10_000, prefs: { showThinking: true, expandActivity: false, motion: "instant" }, findReveal: () => undefined, dwellLeft: () => 0,
     ActivityGroup: rows, Markdown: stub, CopyButton: stub, Spinner: stub, Thinking: stub, Notice: stub, LiveLine: stub, motionMs: () => 0,
     // The drawn tooltips (lib/tip.ts), and the app with no server hello (no home folder to name files from).

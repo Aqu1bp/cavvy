@@ -2,17 +2,16 @@
 // says, by its own functions. A row that's closed carries nothing of what it opens to; a step opens in a panel of its
 // own (views/step.ts), so what's read around it never moves.
 
-import type { AgentRun, AnsweredQuestion, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock, Turn } from "@shared/protocol";
+import type { AgentRun, AnsweredQuestion, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { switchMeaning, switchWord } from "@shared/protocol";
-import { AGENT_STATUS, agentLine, agentLive, groupBlocks, type Item, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, targetKind, toolFile } from "../../../gui/src/components/blocks/Activity";
-import { cliName, GOAL_MARK } from "../../../gui/src/components/blocks/Notices";
+import { AGENT_STATUS, agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, runImages, runStats, targetKind, toolFile, toolsInRun, type Item } from "../../../gui/src/lib/activity";
 import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
 import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../gui/src/lib/cards";
 import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../gui/src/lib/command-row";
 import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
 import { linePath, lineTone, type LiveLineState } from "../../../gui/src/lib/live-line";
-import { COMPACTED_LABEL, errorParts, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, quietBlocks, quietWake, shownBlocks, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
+import { cliName, COMPACTED_LABEL, errorParts, GOAL_MARK, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, untilLabel, waitingResume, warnParts } from "../../../gui/src/lib/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
 import { askedOf, commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../../gui/src/lib/tool-words";
@@ -217,14 +216,6 @@ export function liveStep(l: LiveLineState, blocks: readonly Block[], thought: st
     return b?.t === "tool" && b.status === "running" && !b.agent && !b.name.startsWith("Task") ? b.id : undefined;
 }
 
-/** A turn's blocks as they're laid out, with what woke it. */
-export function turnItems(t: Turn, last: boolean): Item[] {
-    const quiet = quietWake(t.prompt);
-    const rows = groupBlocks(quietBlocks(shownBlocks(t.blocks), quiet, last));
-    const woken: NoticeBlock | undefined = quiet ? { t: "notice", id: "prompt", level: "info", text: t.prompt!.text, wake: true } : undefined;
-    return woken && rows.length ? [{ kind: "block", block: woken }, ...rows] : rows;
-}
-
 /** What a step opens to: its row, as it stands now, and its parts. `also`: the same made again right after it, and what was thought around it. */
 export function opened(w: Where, b: Block, also: Block[]): Row | undefined {
     if (b.t === "thinking") {
@@ -291,13 +282,13 @@ export const workRows = (w: Where, items: Item[], d = 0): Row[] => items.flatMap
 
 /** Everything between two things the model said: one line of what it came to, opening into its steps. */
 export function runRows(w: Where, items: Item[], d = 0): Row[] {
-    const tools = items.flatMap((it) => (it.kind === "activity" && it.card !== "plan" ? it.tools : []));
+    const tools = toolsInRun(items);
     // Sub-agents under way keep their rows, with those started beside them, until the last is done.
     const going = items.map((it) => (it.kind === "activity" ? agentsOf(w, it) : [])).filter((runs) => runs.some(agentLive));
     const beside = new Set(going.flat().map((a) => a.id));
     const done = tools.filter((t) => !isLive(t) && !beside.has(t.id));
     const unshown = w.hideLive ? 0 : tools.filter(isLive).length;
-    const onlyAgents = tools.length > 0 && tools.every((t) => t.agent) && items.every((it) => it.kind === "activity");
+    const onlyAgents = agentsOnly(items, tools);
     const inner = (depth: number) => workRows(w, items, depth);
     if (!done.length || onlyAgents) return inner(d);
     const key = `run:${tools[0]!.id}`;
@@ -305,15 +296,15 @@ export function runRows(w: Where, items: Item[], d = 0): Row[] {
     const on = open(w, key, unshown > 0 || prefs.expandActivity);
     // One step alone is its own row: a line over it would say the same twice.
     if (on && one && !one.agent && !unshown) return inner(d);
-    const stats = done.reduce((a, t) => (t.diff && t.status === "ok" ? { add: a.add + t.diff.added, del: a.del + t.diff.removed } : a), { add: 0, del: 0 });
+    const stats = runStats(done);
     const diag = groupDiagnostics(done);
-    const looked = done.flatMap((t) => (t.imageKeys ?? []).map((k) => ({ k, name: imageName(t) }))).slice(0, 3);
+    const looked = runImages(done);
     // Opened alone, it brings what was thought around it.
     const thoughts = one && prefs.showThinking ? items.flatMap((it) => (it.kind === "activity" ? it.steps : [it.block])).filter((b) => b.t === "thinking" && b.id !== w.thought) : [];
     const row: Row = {
-        k: "run", id: key, d, title: one ? named(w, one) : summarize(done), step: one && !one.agent && !unshown ? [one.id, ...thoughts.map((b) => b.id)] : undefined, here: here(w.session, key), add: stats.add || undefined, del: stats.del || undefined,
-        failed: done.filter((t) => t.status === "error").length || undefined, denied: done.filter((t) => t.status === "denied").length || undefined,
-        diag: diag && diagnostics(diag), images: looked.length ? { keys: looked.map((x) => x.k), name: looked[0]!.name } : undefined, live: (unshown > 0 && !on) || undefined, open: on || undefined,
+        k: "run", id: key, d, title: one ? named(w, one) : summarize(done), step: one && !one.agent && !unshown ? [one.id, ...thoughts.map((b) => b.id)] : undefined, here: here(w.session, key), add: stats.added || undefined, del: stats.removed || undefined,
+        failed: stats.failed || undefined, denied: stats.denied || undefined,
+        diag: diag && diagnostics(diag), images: looked.length ? { keys: looked.map(({ tool, index }) => tool.imageKeys![index]!), name: imageName(looked[0]!.tool) } : undefined, live: (unshown > 0 && !on) || undefined, open: on || undefined,
     };
     return on ? [row, ...inner(d + 1)] : [row, ...going.flatMap((runs) => agentRows(w, runs, d))];
 }
@@ -432,7 +423,7 @@ function noticeRow(w: Where, b: NoticeBlock, d: number): Row[] {
         default: {
             const mark = GOAL_MARK.exec(b.text)?.[1];
             const text = plainOf((mark ? b.text.slice(2) : b.text).replace(/ \(\/tasks [^)]*\)\.$/, "."));
-            return [{ k: "info", id: b.id, d, text, mark, provider: b.source, who: b.source && cliName(b.source), wake: b.wake || undefined, opens: Boolean(b.details?.length) || undefined, open: on || undefined, details: on ? b.details : undefined }];
+            return [{ k: "info", id: b.id, d, text, mark, provider: b.source, who: b.source && cliName(b.source, app.providers), wake: b.wake || undefined, opens: Boolean(b.details?.length) || undefined, open: on || undefined, details: on ? b.details : undefined }];
         }
     }
 }

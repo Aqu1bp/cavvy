@@ -6,6 +6,7 @@ import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import * as format from "../../gui/src/lib/format";
 import * as live from "../../gui/src/lib/live-line";
+import * as layout from "../../gui/src/lib/turn-layout";
 import * as notices from "../../gui/src/lib/notices";
 import { splitComments } from "../../gui/src/lib/review-comments";
 import * as cards from "../../gui/src/lib/cards";
@@ -14,8 +15,6 @@ import * as cards from "../../gui/src/lib/cards";
 // the DOM boundary. The real Solid renderer maintains child order and removal.
 const read = (file: string) => readFileSync(new URL(`../../gui/src/${file}`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
 const source = read("components/TurnView.tsx");
-const activity = read("components/blocks/Activity.tsx");
-const grouping = activity.slice(activity.indexOf("export function groupBlocks"), activity.indexOf("// ---------------------------------------------------------------------------"));
 const [clock, setClock] = solid.createSignal(61_000);
 const [opened, setOpened] = solid.createSignal<Record<string, boolean>>({});
 const folds = { get: (id: string) => opened()[id], set: (id: string, open: boolean) => setOpened({ ...opened(), [id]: open }) };
@@ -23,7 +22,7 @@ const stub = () => node("widget");
 const prefs = { showThinking: true, expandActivity: false, motion: "instant" };
 const scope = {
     RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments,
-    ...format, ...live, ...notices, ...cards, now: clock, prefs, findReveal: () => undefined,
+    ...format, ...live, ...notices, ...cards, ...layout, now: clock, prefs, findReveal: () => undefined,
     // Each state here is a moment of its own, long after the last: the line moves on at once (its dwell is gui-fast-pacing's).
     dwellLeft: () => 0,
     ActivityGroup: stub, Markdown: stub, CopyButton: stub, Spinner: stub, Thinking: stub, Notice: stub,
@@ -37,7 +36,7 @@ const scope = {
     ...Object.fromEntries(["Brain", "ChevronRight", "SquareTerminal", "Info", "AlertCircle", "AlertTriangle", "Square", "GitFork", "Hand", "Clock", "CornerDownRight", "RotateCcw", "BellRing", "MessageSquareText", "FileText"].map((n) => [n, stub])),
 };
 const { LiveLine, motionMs } = component(`${read("components/LiveLine.tsx")}\nconst both = { LiveLine, motionMs };`, "both", scope);
-const TurnView = component(grouping + source, "TurnView", { ...scope, LiveLine, motionMs });
+const TurnView = component(source, "TurnView", { ...scope, LiveLine, motionMs });
 // Archived: no changes card (it asks the server for the turn's diff).
 const [turn, setTurn] = solid.createSignal<any>({ id: "turn", status: "running", archived: true, startedAt: 1000, prompt: { text: "go" }, blocks: [] });
 const [state, setState] = solid.createSignal<any>({ id: "session", busy: true, interactions: [], activity: { label: "Thinking", since: 50_000 } });
@@ -233,5 +232,5 @@ try {
     disposeKept();
     // Those are the words Codex's row ends with: if they change there, they change here.
     assert.ok(readFileSync(new URL("../../src/backends/codex-live.ts", import.meta.url), "utf8").includes("`Still running in the background (process "));
-    assert.ok(source.includes('const LEFT_RUNNING = "Still running in the background";'));
+    assert.ok(read("lib/turn-layout.ts").includes('const LEFT_RUNNING = "Still running in the background";'));
 } finally { dispose(); }
