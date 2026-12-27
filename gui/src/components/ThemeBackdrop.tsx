@@ -295,7 +295,10 @@ interface SceneEntry {
 
 const sceneOf = (s: Shown | undefined): SceneEntry | undefined => (s?.look.layers?.length ? { key: sceneKey(s), shown: s } : undefined);
 
-export function ThemeBackdrop(): JSX.Element {
+// Keep the window's theme event handlers in the same lazy load as the scene.
+export { onThemeEvent, refreshThemes, themeRpc } from "../state/theme-events";
+
+export default function ThemeBackdrop(): JSX.Element {
     let root!: HTMLDivElement;
     // Kept as the same objects while they're on screen: <For> would build a scene again for a new one.
     const [scenes, setScenes] = createSignal<SceneEntry[]>([]);

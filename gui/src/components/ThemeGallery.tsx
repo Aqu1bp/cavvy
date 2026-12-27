@@ -8,7 +8,8 @@ import { BUILTINS } from "../../../src/themes/builtin";
 import { lookFor, onlyScheme, STAGE, type Look, type Scheme, type Theme } from "../../../src/themes/format";
 import { alignOnStart, gridOf, layerAnimation, restPose, sceneFrames, transformOf } from "../lib/theme-motion";
 import { app, homeCwdAfter, homeOn, reportError, setApp, toast } from "../state/app";
-import { refreshThemes, themeRpc } from "../state/theme-events";
+// Bring the scene in with the gallery so a built-in still works if the connection drops.
+import { refreshThemes, themeRpc } from "./ThemeBackdrop";
 import { newSession } from "../state/actions";
 import { chosenScheme, prefs } from "../state/prefs";
 import { applyTheme, builtinTheme, keptTheme, loadAllBuiltins, themeName, userThemes } from "../state/theme";

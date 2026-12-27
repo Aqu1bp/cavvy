@@ -13,6 +13,21 @@ beforeAll(async () => {
 afterEach(() => phone?.end());
 afterAll(() => machine?.stop());
 const list = () => phone.views.get("list");
+
+test("connecting the phone never tries to mount a desktop sidebar", async () => {
+    // The desktop retries this lookup every 250 ms when its window isn't drawn yet.
+    const probe = `
+        const query = document.querySelector;
+        document.querySelector = (selector) => {
+            if (selector === ".win-rail") native.store("sidebar", "looked");
+            return query.call(document, selector);
+        };
+    `;
+    phone = startPhone({ ...machine, script: machine.script + "\n;" + probe });
+    await until(() => list()?.rows.length);
+    expect(phone.storage.sidebar).toBeUndefined();
+});
+
 // Allow frames, but never fire the timer for the rest of the list.
 function holdRemainder() {
     phone.allowTimer = (ms) => ms < 100;
