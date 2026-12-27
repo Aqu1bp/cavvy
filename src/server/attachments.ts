@@ -12,9 +12,10 @@ import { ATTACH_LIMITS, type FileChip, type WireFile } from "./protocol";
 import { RpcError } from "./rpc-error";
 import { MEDIA_BUDGET, base64Size } from "../util/media";
 import type { AttachedPart, FilePart, ImagePart } from "../providers/types";
-import { formatBytes, isInside, looksBinary } from "../util/files";
+import { fileText, isPdf, lineCount } from "../util/file-content";
+import { formatBytes, isInside } from "../util/files";
 import { redact } from "../util/redact";
-import { imageSize } from "../ui/images";
+import { imageSize } from "../util/image-header";
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -37,11 +38,6 @@ export function sanitizeName(raw: string, fallback = "file"): string {
         s = s.slice(0, ATTACH_LIMITS.nameChars - ext.length - 1) + "…" + ext;
     }
     return s || fallback;
-}
-
-function lineCount(text: string): number {
-    if (!text) return 0;
-    return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
 /** Saves a file that can't go to the model inline, and says where it is. */
@@ -120,7 +116,7 @@ export function prepareFiles(raw: unknown, save?: SaveFile): { files: FilePart[]
             return part;
         };
         // Pasted text is text, whatever it starts with.
-        if (!pasted && bytes.subarray(0, 5).toString("latin1") === "%PDF-") {
+        if (isPdf(bytes, pasted)) {
             if (bytes.length > ATTACH_LIMITS.pdfBytes) {
                 out.push(saved(`${name} is ${formatBytes(bytes.length)}; PDFs can be ${formatBytes(ATTACH_LIMITS.pdfBytes)} at most.`));
                 continue;
@@ -129,13 +125,8 @@ export function prepareFiles(raw: unknown, save?: SaveFile): { files: FilePart[]
             out.push({ type: "file", kind: "pdf", name, size: bytes.length, mediaType: "application/pdf", data: f.data });
             continue;
         }
-        let text: string | undefined;
-        try {
-            text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
-        } catch {
-            text = undefined;
-        }
-        if (text === undefined || looksBinary(bytes)) {
+        let text = fileText(bytes);
+        if (text === undefined) {
             out.push(saved(`${name} isn't a text file or a PDF, so it can't be attached.`, bytes, "not_text"));
             continue;
         }

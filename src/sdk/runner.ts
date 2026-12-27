@@ -13,7 +13,7 @@ import { PERMISSION_MODES, startMode, type PermissionMode } from "../permissions
 import { BUILTIN_TOOLS } from "../tools/index";
 import type { Tool } from "../tools/types";
 import { isAgentBackend } from "../backends/types";
-import { expandMentions } from "../ui/mentions";
+import { expandMentions } from "../agent/mentions";
 import { expandMcpMentions } from "../mcp/mentions";
 import { createRunAgent, endRun, setupRun, startRun, SetupError, type RunSetup } from "../run-setup";
 import { messageOf, TurnTally, type MapOptions, type SDKMessage } from "./messages";
