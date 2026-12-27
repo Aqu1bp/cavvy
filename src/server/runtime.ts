@@ -1087,19 +1087,36 @@ export class Runtime {
     private copiedAt?: string;
 
     /**
-     * What goes beside a question to a side chat whose CLI session is a copy of its parent's: what the parent is doing,
-     * which the copy can't see. Nothing to a model of another provider: that one has the conversation as it was.
+     * What goes beside a question to a side chat whose CLI session is a copy of its parent's (made with this question, or
+     * before): what the parent is doing, which the copy can't see. Nothing to a model of another provider: that one has the conversation as it was.
      */
-    private parentNote(): string | undefined {
+    private parentNote(copying: boolean): string | undefined {
         const fork = this.side?.fork;
         const parent = fork && this.engine.runtimes.get(this.side!.of);
         if (!parent) return undefined;
-        const first = !this.session.messageCount;
+        const first = copying || !this.session.messageCount;
         if (!this.onCopy) return first ? sideChatReminder(this.side!.context) : undefined;
-        const last = parent.view.turns.at(-1);
-        const at = `${last?.id}:${last?.blocks.length}:${last?.status}`;
+        const at = parent.reached;
         if (first) this.copiedAt = at;
-        return first ? forkReminder(parent.doingNow) : sinceReminder(parent.doingNow, this.copiedAt !== at);
+        return first ? forkReminder(parent.doingNow, baseCli(fork.provider)) : sinceReminder(parent.doingNow, this.copiedAt !== at);
+    }
+
+    /** The copy is gone with its CLI's process: the parent's conversation as it is now, for a new one. False: it can't be copied now. */
+    private copyAgain(): boolean {
+        const parent = this.side && this.engine.runtimes.get(this.side.of);
+        if (!parent) return false;
+        const { context, fork } = this.engine.sideChatOrigin(parent);
+        const same = fork !== undefined && fork.provider === this.side!.fork?.provider;
+        this.side = { ...this.side!, context, ...(same ? { fork } : {}) };
+        // Written out otherwise, as far as it is now.
+        this.copiedAt = parent.reached;
+        return same;
+    }
+
+    /** How far the session is: the same as long as nothing was added to it. */
+    private get reached(): string {
+        const last = this.view.turns.at(-1);
+        return `${last?.id}:${last?.blocks.length}:${last?.status}`;
     }
 
     /** A side chat on the CLI its parent's session is copied for (SideChatOrigin.fork). */
@@ -2940,7 +2957,7 @@ export class Runtime {
             ...(this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             // Its CLI's session is a copy of its parent's: with the parent's system prompt too, which the prompt cache needs.
-            ...(this.side?.fork ? { forkFrom: this.side.fork, beside: () => this.parentNote(), appendSystemPrompt: this.side.fork.appendSystemPrompt } : {}),
+            ...(this.side?.fork ? { forkFrom: () => this.side?.fork, copyAgain: () => this.copyAgain(), beside: (copying: boolean) => this.parentNote(copying), appendSystemPrompt: this.side.fork.appendSystemPrompt } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
             model: this.model,

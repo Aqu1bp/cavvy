@@ -567,6 +567,10 @@ export class CodexBackend implements AgentBackendClient {
         this.live?.setMode();
     }
 
+    running(sessionKey: string): boolean {
+        return this.live?.running(sessionKey) ?? false;
+    }
+
     /** Stop background terminals or sub-agents of a session's live app-server: these, or all. */
     async stopBackground(sessionKey: string, ids?: string[]): Promise<Record<string, BackgroundStop>> {
         return (await this.liveSessions()).stopBackground(sessionKey, ids);
