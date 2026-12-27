@@ -20,7 +20,7 @@ import { ProviderError } from "../providers/types";
 import type { ProviderDef } from "../providers/registry";
 import type { AnsweredQuestion, PlanLimits } from "../server/protocol";
 import { effortFor } from "../config/settings";
-import { turnDuration } from "../server/duration";
+import { turnDuration } from "../util/duration";
 import { cliNotice } from "./notice-data";
 import { codexReachedType, creditsNote, limitAccountLabel, limitNotice, limitStopOf, limitStopReport, mergeLimits, parseCodexRateLimits, resetSentence } from "./limits";
 import { MODE_INFO, STRICTNESS, type PermissionMode } from "../permissions/modes";
