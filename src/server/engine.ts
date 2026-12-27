@@ -2136,7 +2136,7 @@ export class Engine {
             session.setTitle("Side chat");
             try {
                 // Never looser than the session: its mode (Bypass only where it's allowed, which the Runtime checks as anywhere).
-                rt = new Runtime(this, parent.ws, session, { mode: parent.mode, resumed: false, side: { of: parent.id, context, ...(fork ? { fork, now: parent.doingNow } : {}) } });
+                rt = new Runtime(this, parent.ws, session, { mode: parent.mode, resumed: false, side: { of: parent.id, context, ...(fork ? { fork } : {}) } });
             } catch (e) {
                 session.release();
                 rmSync(dir, { recursive: true, force: true });

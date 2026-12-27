@@ -34,7 +34,7 @@ import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/hist
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
 import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
 import { beforeFork, forkCut, isForkTarget } from "../agent/fork";
-import { sideChatReminder, type ParentNow, type SideChatOrigin } from "../agent/side-chat";
+import { forkReminder, sideChatReminder, sinceReminder, type ParentNow, type SideChatOrigin } from "../agent/side-chat";
 import { fireHooks, type HookEvent } from "../agent/hooks";
 import { backgroundWork, canAnswerOneOff, GoalController, goalClearedNotice, limitedCodexGoal, loopGoalDropped, nativeGoalBack, nativeGoalEnd, nativeGoalLeft, nativeGoals, nativeGoalStatus, nativeGoalView, parseGoalCommand, queuedGoalSet, sessionTokens, type NativeGoal } from "../agent/goal";
 import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
@@ -1063,7 +1063,22 @@ export class Runtime {
         return this.view.state.interactions;
     }
 
-    /** What it's doing, for a side chat opened now: its state, its open calls and its background work, as its window shows them. */
+    /** How far the parent was when a side chat's copy of it was last told (tellParentNow). */
+    private parentAt?: string;
+
+    /** A side chat's copy of its parent's CLI session hears what the parent is doing with each question: the copy can't see it. */
+    private tellParentNow(agent: Agent) {
+        const parent = this.side?.fork && this.engine.runtimes.get(this.side.of);
+        if (!parent) return;
+        // Moved to another CLI or model before its first question: that one is sent the conversation, not a copy.
+        if (!this.session.messageCount && agent.model.provider !== this.side!.fork!.provider) return agent.addReminder(sideChatReminder(this.side!.context));
+        const last = parent.view.turns.at(-1);
+        const at = `${last?.id}:${last?.blocks.length}:${last?.status}`;
+        agent.addReminder(this.session.messageCount ? sinceReminder(parent.doingNow, this.parentAt !== at) : forkReminder(parent.doingNow));
+        this.parentAt = at;
+    }
+
+    /** What it's doing, for its side chat: its state, its open calls and its background work, as its window shows them. */
     get doingNow(): ParentNow {
         const { interactions, backgroundTasks } = this.view.state;
         const blocks = this.busy ? (this.view.turns.at(-1)?.blocks ?? []) : [];
@@ -2971,7 +2986,7 @@ export class Runtime {
         else if (this.opened && this.mode === "bypassPermissions") this.agent.noteModeNow();
         this.opened = false;
         // A side chat's model hears what it is with the first question (an agent made again before then too).
-        if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side));
+        if (this.side && !this.side.fork && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));
         this.leftIn = undefined;
     }
 
@@ -5348,6 +5363,7 @@ export class Runtime {
                 const before = this.session.messageCount;
                 // The user's own prompt, sent now (not an event's, nor a turn its CLI began by itself).
                 if (opts.kind !== "wake" && !opts.adopt) this.tellSuggested();
+                if (!opts.adopt) this.tellParentNow(agent);
                 reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, cliCommand, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
                 this.notStopped(agent);
                 withdraw = opts.ran?.(reason, this.session.messageCount > before) === true;

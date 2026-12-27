@@ -14,7 +14,7 @@ const { createDemoProject } = await import("../scripts/demo-project");
 const { saveAgentConfig, removeAgentConfig } = await import("../src/providers/registry");
 const { Engine } = await import("../src/server/engine");
 const { startMockLlm } = await import("../scripts/mock-llm");
-const { sideChatReminder } = await import("../src/agent/side-chat");
+const { forkReminder, sinceReminder } = await import("../src/agent/side-chat");
 import type { SessionSnapshot } from "../src/server/protocol";
 
 const mock = startMockLlm({ delayMs: 0 });
@@ -107,7 +107,13 @@ describe("a side chat on Claude Code", () => {
         await until(() => promptWith("carry on") && s.rt.idle);
         await ask(s, "and since?");
         expect(spawns().length).toBe(2);
-        expect(promptWith("and since?")).not.toContain("The session never ended");
+        // Told again how the session is by then, and that it has gone on; not what a copy is told once.
+        const since = promptWith("and since?")!;
+        expect(since).not.toContain("The session never ended");
+        expect(since).toContain("as Cavvy sees it now: its last turn is over, and nothing is running.\nIt has gone on since the conversation you have");
+        await ask(s, "sure?");
+        expect(promptWith("sure?")).toContain("as Cavvy sees it now");
+        expect(promptWith("sure?")).not.toContain("It has gone on since");
         expect(s.rt.session.backends.get("claude-code")!.id).toBe(before.id);
         expect(side.session.backends.get("claude-code")!.id).toBe(own.id);
     });
@@ -197,6 +203,8 @@ describe("a side chat on Claude Code", () => {
         const side = await ask(s, "what was my first message?");
         expect(spawns().length).toBe(1);
         expect(JSON.stringify(mock.bodies.at(-1)!.messages)).toContain("start the work");
+        expect(JSON.stringify(mock.bodies.at(-1)!.messages)).toContain("the user is asking about the conversation above");
+        expect(JSON.stringify(mock.bodies.at(-1)!.messages)).not.toContain("The session never ended");
         // Answered there already: a move to Claude Code then doesn't copy the session as it has become since.
         await s.engine.handle(s.c, "session.setModel", { id, ref: "claude-code:default", persist: false });
         await ask(s, "and now?");
@@ -222,7 +230,7 @@ describe("a side chat on Claude Code", () => {
 });
 
 describe("what a copy is told of its session", () => {
-    const told = (now: Parameters<typeof sideChatReminder>[0]["now"]) => sideChatReminder({ context: [], fork: { provider: "claude-code", id: "x" }, now });
+    const told = forkReminder;
     test("its open calls and background work, a line each, long lists cut", () => {
         const text = told({ state: "working", calls: ["Bash(a\nb)"], background: Array.from({ length: 23 }, (_, i) => `shell: job ${i}`) });
         expect(text).toContain("it's working on a turn.\nRunning there now:\n- Bash(a b)\nRunning there in the background:\n- shell: job 0\n");
@@ -233,5 +241,6 @@ describe("what a copy is told of its session", () => {
         expect(told({ state: "waiting", calls: [], background: [] })).toContain("waiting for the user to answer it there");
         expect(told({ state: "idle", calls: [], background: [] })).toContain("its last turn is over, and nothing is running.");
         expect(told({ state: "idle", calls: [], background: ["shell: dev"] })).toContain("what it left running in the background goes on.\nRunning there in the background:\n- shell: dev");
+        expect(sinceReminder({ state: "waiting", calls: ["Bash(x) (waiting for the user's answer)"], background: [] }, false)).toEndWith("waiting for the user to answer it there.\nRunning there now:\n- Bash(x) (waiting for the user's answer)");
     });
 });

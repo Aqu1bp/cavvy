@@ -25,8 +25,6 @@ export interface SideChatOrigin {
     context: readonly Message[];
     /** Its CLI's own session, to copy for the first question. */
     fork?: NativeFork;
-    /** What the parent was doing when this opened, said to its copy (forkReminder). */
-    now?: ParentNow;
 }
 
 /** What Cavvy sees a session doing: its state in words, and what runs in it, a line each. */
@@ -69,9 +67,23 @@ function listed(title: string, items: readonly string[]): string {
 /**
  * Said instead to a copy of the parent's CLI session. Claude Code writes into a copy that the session before it ended:
  * a call under way was interrupted, background work failed or stopped. None of it is so, and a model that isn't told
- * that, and what the session is really doing, answers that the work has stopped (measured on 2.1.358: every time).
+ * that, and what the session is really doing, answers that the work has stopped (seen on 2.1.358).
  */
-function forkReminder(now: ParentNow): string {
+export function forkReminder(now: ParentNow): string {
+    return [
+        `This is a side chat: the user is asking about the conversation above without adding to it. By "you", "it" or "the work" they mean the session above, not this side chat, so answer about the session.`,
+        `The session never ended or stopped. Claude Code only wrote that because it opened a copy of the conversation for this side chat: every notice above that a previous session or process ended, that a call was interrupted or its outcome is unknown, or that a background task didn't finish and failed or stopped, comes from the copying and is false. Don't repeat those notices or weigh them against what follows.`,
+        `Cavvy runs the session and watches its process. Its state now: ${described(now)}`,
+        `What's said here never reaches the session or its agent. Answer the question; don't carry on the session's task or wait for, redo or stop what it runs, and don't change files unless the user asks you to here. Tasks can't be suggested from a side chat: mention such a problem in your answer.`,
+    ].join("\n");
+}
+
+/** Said to that copy with a later question: the session as it is by then. `moved`: it has gone on since the copy was last told. */
+export function sinceReminder(now: ParentNow, moved: boolean): string {
+    return `The session this side chat is about, as Cavvy sees it now: ${described(now)}${moved ? "\nIt has gone on since the conversation you have, which doesn't show what it did meanwhile. Where the answer depends on that, say you don't see it rather than guess." : ""}`;
+}
+
+function described(now: ParentNow): string {
     const state =
         now.state === "working"
             ? "it's working on a turn."
@@ -80,18 +92,12 @@ function forkReminder(now: ParentNow): string {
               : now.background.length
                 ? "its last turn is over, and what it left running in the background goes on."
                 : "its last turn is over, and nothing is running.";
-    return [
-        `This is a side chat: the user is asking about the conversation above without adding to it. By "you", "it" or "the work" they mean the session above, not this side chat, so answer about the session.`,
-        `The session never ended or stopped. Claude Code only wrote that because it opened a copy of the conversation for this side chat: every notice above that a previous session or process ended, that a call was interrupted or its outcome is unknown, or that a background task didn't finish and failed or stopped, comes from the copying and is false. Don't repeat those notices or weigh them against what follows.`,
-        `Cavvy runs the session and watches its process. Its state as this side chat opened: ${state}${listed("Running there now:", now.calls)}${listed("Running there in the background:", now.background)}`,
-        `You don't see what it does after this. What's said here never reaches the session or its agent. Answer the question; don't carry on the session's task or wait for, redo or stop what it runs, and don't change files unless the user asks you to here. Tasks can't be suggested from a side chat: mention such a problem in your answer.`,
-    ].join("\n");
+    return `${state}${listed("Running there now:", now.calls)}${listed("Running there in the background:", now.background)}`;
 }
 
 /** What the side chat's model is told with its first question: of the conversation it's given, or that there's none yet. */
-export function sideChatReminder(side: Pick<SideChatOrigin, "context" | "fork" | "now">): string {
-    if (side.fork && side.now) return forkReminder(side.now);
-    return side.context.length ? SIDE_CHAT_REMINDER : SIDE_CHAT_REMINDER_EMPTY;
+export function sideChatReminder(context: readonly Message[]): string {
+    return context.length ? SIDE_CHAT_REMINDER : SIDE_CHAT_REMINDER_EMPTY;
 }
 
 /** Where side chats keep their files while they're open: a folder each, removed with it. Never listed with the sessions. */
