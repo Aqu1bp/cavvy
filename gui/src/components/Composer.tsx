@@ -604,7 +604,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 pickStart(ran.path, undefined);
             }
             collapseSent();
-            draft.clearSent(submitted, ok === "command");
+            if (ran) draft.clearHome(submitted);
+            else draft.clearSent(submitted, ok === "command");
             if (ok === "command" && t.trim() && !atts.length) {
                 if (!wasDeleted(submitted.key)) composerStorage.remember(submitted.key, t);
             }

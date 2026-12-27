@@ -38,7 +38,15 @@ final class SearchTest: XCTestCase {
         XCTAssert(chip.waitForExistence(timeout: 5), "Missing comparison chip")
         let send = app.buttons["Send"].firstMatch
         XCTAssert(send.waitForExistence(timeout: 5))
-        XCTAssertTrue(send.isEnabled)
+        let remove = app.buttons["Remove brief.pdf"].firstMatch
+        XCTAssert(remove.waitForExistence(timeout: 10), "No PDF attached")
+        if "@BUILD@" == "after" {
+            let problem = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Mock Opus can't read PDFs")).firstMatch
+            XCTAssert(problem.waitForExistence(timeout: 5), "Missing incompatible model and file type")
+            XCTAssertFalse(send.isEnabled, "An incompatible PDF lets a comparison start")
+        }
+        remove.tap()
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         if "@BUILD@" == "after" {
             chip.tap()
             XCTAssert(second.waitForExistence(timeout: 5))

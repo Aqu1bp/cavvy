@@ -389,12 +389,9 @@ export function moveOn(b: Box, at: ReturnType<Box["draft"]["capture"]>, to: stri
 }
 
 export type Sent = "sent" | "kept" | "command";
-/** Home can have switched machines and back while the run was starting. The
- * same text was then restored into a new draft. Leave any later edits alone. */
 export function clearSubmitted(b: Box, at: ReturnType<Box["draft"]["capture"]>, keep = false) {
-    b.draft.clearSent(at, keep);
-    const { text, attachments } = at.draft;
-    if (!b.session) b.draft.edit(at.key, (d) => d.text === text ? { text: "", attachments: keep ? d.attachments : d.attachments.filter((a) => !attachments.includes(a)) } : d);
+    if (b.session) b.draft.clearSent(at, keep);
+    else b.draft.clearHome(at, keep);
     b.setRev((n) => n + 1);
 }
 

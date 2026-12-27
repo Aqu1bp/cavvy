@@ -31,6 +31,9 @@ function probe() {
             const result = call(id, name, json);
             picker.push(Date.now() - at);
             native.store("picker", JSON.stringify(picker));
+            // After the last timed tap, supply the same small PDF used in
+            // the Mac test through the normal file picker action.
+            if (picker.length === 7) call(0, "attach", JSON.stringify({ name: "brief.pdf", type: "application/pdf", data: "JVBERi0xLjQKJSVFT0Y=" }));
             return result;
         }
         if (name === "find") now = { text: JSON.parse(json).text.trim(), at: Date.now() };

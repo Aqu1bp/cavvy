@@ -77,9 +77,11 @@ test("incompatible attachments block all models until corrected, then successful
     expect(run().title).toBe("Sent to 2 of 2 models");
     expect(sent().every((m) => m === "runs.start")).toBe(true);
     await phone.run("typed", { text: "Next prompt" });
+    const added = await phone.run("attach", { ...picture, name: "next.png" });
     await phone.run("run.close", {});
     expect(await pending).toEqual({ how: "sent" });
     expect(box().text).toBe("Next prompt");
+    expect(box().attachments.map((a: { id: string }) => a.id)).toEqual([added.id]);
     expect(models().picks).toBeUndefined();
     expect(await phone.run("history", {})).toContain("Read the picture");
 }, 30_000);

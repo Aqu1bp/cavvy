@@ -11,6 +11,7 @@ on:
       - gui/src/components/Composer.tsx
       - gui/src/lib/model-catalog.ts
       - gui/src/lib/comparison.ts
+      - gui/src/lib/composer-draft.ts
       - gui/src/state/comparison.ts
       - mobile/core/src/compare.ts
       - mobile/core/src/composer.ts
