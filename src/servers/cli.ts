@@ -17,6 +17,7 @@ import { LOGIN, LOGIN_EXIT, NOT_SET_UP, probeServer, REMOTE_CURRENT, REMOTE_DIR,
 import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, PhonesKept, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
 import { hostOf, offeredHostKey, printable, remoteSh, shQuote, ssh, sshCommandArgv, SshError, trustHostKey } from "./ssh";
 import { draftServer, listServers, removeServer, requireServer, saveServer, ServerError, setServerSync, thisDesktop, type ServerEntry } from "./store";
+import { bootHelp, cliAction, serverNeeds } from "./readiness";
 import { ServerLinks } from "./manager";
 import { MODE_LABELS } from "../permissions/mode-list";
 
@@ -139,14 +140,15 @@ function setupOptions(e: ServerEntry, o: { force?: boolean; update?: boolean } =
 
 /** Said when server `name` can't keep Cavvy as a service: with what fixes that, run on it, or (a Mac) here. */
 function serviceLines(name: string, service: ServiceReport | undefined): string[] {
-    if (!service || service.service) return [];
+    const fix = bootHelp(service);
+    if (!fix) return [];
     const wont = "It won't start Cavvy again after a reboot.";
-    if (service.bootFix) return [`${wont} To fix that, run on it: ${service.bootFix}`];
-    return [service.bootHere ? `${wont} To fix that, run here: ${APP_NAME} servers boot ${name}` : wont];
+    if (fix.there) return [`${wont} To fix that, run on it: ${fix.there}`];
+    return [fix.here ? `${wont} To fix that, run here: ${APP_NAME} servers boot ${name}` : wont];
 }
 
 /** Said of a Mac whose Xcode can't build or run an iOS app yet. */
-function xcodeLines(c: HostCheck): string[] {
+function xcodeLines(c: Pick<HostCheck, "xcode">): string[] {
     if (c.xcode === "missing") return ["Xcode isn't installed there: iOS and Mac apps need it."];
     if (c.xcode === "unopened") return ["Xcode there hasn't been opened yet. Open it once at the Mac's screen."];
     if (c.xcode === "no-simulator") return ["No iOS simulator there. On it: xcodebuild -downloadPlatform iOS"];
@@ -155,30 +157,26 @@ function xcodeLines(c: HostCheck): string[] {
 
 type CheckedCli = HostCheck["clis"][number];
 
-/** Installed on a server and not usable there yet: not signed in, or signed in and not turned on in its Cavvy. */
-const needsSignIn = (cli: CheckedCli) => cli.installed && cli.signedIn === false;
-const needsTurningOn = (cli: CheckedCli) => cli.installed && cli.signedIn === true && cli.on === false;
-
 /** Said of a server with no agent CLI on it, with how to install the two most used. */
-function noCliLines(c: HostCheck): string[] {
-    if (c.clis.some((x) => x.installed)) return [];
-    return ["No agent CLI is installed there (Claude Code, Codex). Models with an API key work without one.", ...c.clis.filter((x) => x.id === "claude-code" || x.id === "codex").map((cli) => `  ${cli.install}`)];
+function noCliLines(needs: ReturnType<typeof serverNeeds>): string[] {
+    if (!needs.noAgent) return [];
+    return ["No agent CLI is installed there (Claude Code, Codex). Models with an API key work without one.", ...needs.install.map((cli) => `  ${cli.install}`)];
 }
 
 /** What server `name` lacks, as lines: only what the user would act on. */
 export function checkLines(name: string, c: HostCheck, service?: ServiceReport): string[] {
     const lines = serviceLines(name, service);
-    const have = c.clis.filter((x) => x.installed);
-    for (const cli of have) {
-        if (needsSignIn(cli)) lines.push(`${cli.product} isn't signed in there: ${APP_NAME} servers login ${name}`);
-        else if (needsTurningOn(cli)) lines.push(`${cli.product} isn't turned on there: ${APP_NAME} servers login ${name}`);
+    const needs = serverNeeds(c);
+    for (const { product, action } of needs.agents) {
+        const missing = action === "login" ? "signed in" : "turned on";
+        lines.push(`${product} isn't ${missing} there: ${APP_NAME} servers login ${name}`);
     }
-    lines.push(...noCliLines(c));
-    if (!c.git) lines.push("git isn't installed there.");
-    if (!c.gh.installed) lines.push("The GitHub CLI isn't installed there: pull requests need it.");
-    else if (c.gh.signedIn === false) lines.push("The GitHub CLI isn't signed in there. On it: gh auth login");
-    if (!c.browser) lines.push("No Chrome there: the Browser tool needs one.");
-    lines.push(...xcodeLines(c));
+    lines.push(...noCliLines(needs));
+    if (needs.git) lines.push("git isn't installed there.");
+    if (needs.github === "install") lines.push("The GitHub CLI isn't installed there: pull requests need it.");
+    else if (needs.github === "login") lines.push("The GitHub CLI isn't signed in there. On it: gh auth login");
+    if (needs.browser) lines.push("No Chrome there: the Browser tool needs one.");
+    lines.push(...xcodeLines(needs));
     return lines;
 }
 
@@ -243,7 +241,7 @@ function parseAdd(args: string[]): { name?: string; destination?: string; flags:
  */
 async function signInThere(e: ServerEntry, cli: CheckedCli, accountId?: string): Promise<boolean> {
     // The CLI talks of a browser that didn't open: it's on the server, and the browser is here.
-    if (needsSignIn(cli) || accountId) err(`Open the link ${cli.product} shows in a browser on this machine.`);
+    if (cliAction(cli) === "login" || accountId) err(`Open the link ${cli.product} shows in a browser on this machine.`);
     const tty = interactive();
     const proc = Bun.spawn(sshCommandArgv(e, remoteSh(LOGIN, [cli.id, accountId ?? ""]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
     // With a terminal, Ctrl+C is typed to the other end. Without one it reaches this and ssh both, and ssh ends.
@@ -284,9 +282,10 @@ async function offerSignIns(e: ServerEntry, c: HostCheck): Promise<boolean> {
     if (!interactive()) return false;
     let tried = false;
     for (const cli of c.clis) {
-        const wanted = needsSignIn(cli)
+        const action = cliAction(cli);
+        const wanted = action === "login"
             ? await ask(`Sign in to ${cli.product} on ${e.name}?`, [], "Sign in", "Not now")
-            : needsTurningOn(cli) && (await ask(`Use ${cli.product} on ${e.name}?`, ["It's signed in there."], "Use", "Not now"));
+            : action === "enable" && (await ask(`Use ${cli.product} on ${e.name}?`, ["It's signed in there."], "Use", "Not now"));
         if (!wanted) continue;
         tried = true;
         await signInThere(e, cli);
@@ -328,9 +327,9 @@ async function login(args: string[]): Promise<number> {
         return 1;
     }
     // Named: that one, whatever its state (the server's Cavvy looks again). Otherwise every one that isn't usable yet.
-    const todo = named ? [named] : c.clis.filter((x) => needsSignIn(x) || needsTurningOn(x));
+    const todo = named ? [named] : c.clis.filter(cliAction);
     if (!todo.length) {
-        const none = noCliLines(c);
+        const none = noCliLines(serverNeeds(c));
         for (const line of none.length ? none : [`Nothing to sign in on ${e.name}.`]) out(line);
         return 0;
     }
