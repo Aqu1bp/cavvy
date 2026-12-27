@@ -3,14 +3,14 @@ import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, t
 import { ArrowRight, ExternalLink, GitPullRequestDraft, Link, MoreHorizontal, Pencil, Play } from "lucide-solid";
 import type { GhIssue, GhIssueRow, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { copyText, openExternal } from "../../lib/platform";
-import { readIn, type Job } from "../../lib/github";
+import { ISSUE_WORDS, PULL_WORDS, readIn, type Job } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { github, openGithub, setSettingsTab } from "../../state/ui";
 import { act, doing, filesEntry, issueEntry, pullEntry, rowOf, startIssue, workOn, type Entry, type Place } from "../../state/github";
 import { Counts } from "../blocks/DiffView";
 import { Dialog } from "../ui/Dialog";
 import { Segmented, Spinner } from "../ui/bits";
-import { Avatar, Caret, CheckRing, Drop, Item, IssueIcon, ISSUE_WORDS, PullIcon, PULL_WORDS, Repo, Trouble, Waiting, When } from "./bits";
+import { Avatar, Caret, CheckRing, Drop, Item, IssueIcon, PullIcon, Repo, Trouble, Waiting, When } from "./bits";
 import { Composer, Said, Timeline } from "./Talk";
 import { Assignees, Closes, Labels, Reviewers, Stack } from "./Side";
 import { MergeCard } from "./Merge";

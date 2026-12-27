@@ -3,6 +3,7 @@ import { For, Show, type JSX } from "solid-js";
 import { Plus, RotateCcw, X } from "lucide-solid";
 import type { GhActor, GhIssue, GhLabel, GhPull } from "@shared/protocol";
 import { openGithub } from "../../state/ui";
+import { canTriage } from "../../lib/github";
 import { askReview, choicesEntry, choicesOf, needChoices, same, setAssignee, setLabel, type Place } from "../../state/github";
 import { Avatar, CheckRing, Drop, IssueIcon, Label, Picker, PullIcon, ReviewIcon } from "./bits";
 
@@ -10,7 +11,6 @@ export function Part(p: { title: string; add?: JSX.Element; children: JSX.Elemen
     return <section class="gh-part"><header><h3>{p.title}</h3>{p.add}</header>{p.children}</section>;
 }
 const add = (label: string) => ({ label, class: "icon-btn icon-btn-sm", trigger: <Plus size={14} />, dialog: true, width: 260 });
-export const canTriage = (of: GhPull | GhIssue) => of.about.canWrite;
 
 export function Reviewers(p: { place: Place; pull: GhPull }) {
     const c = () => choicesEntry(p.place);

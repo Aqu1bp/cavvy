@@ -4,11 +4,9 @@
 
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { GhAction, GhActor, GhCheck, GhComment, GhIssue, GhIssueRow, GhLabel, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
-import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS } from "../../../../gui/src/components/github/bits";
-import { canTriage } from "../../../../gui/src/components/github/Side";
 import { plain } from "../../../../gui/src/lib/find-text";
 import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
-import { checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, readIn, refOf, reviewed, reviewParts, reviewWords, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
+import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, readIn, refOf, reviewed, reviewParts, reviewWords, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../gui/src/lib/review-comments";
 import { app, connOn, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
@@ -630,17 +628,17 @@ function filesOf(o: One, more?: () => Shown) {
 }
 view<One>("gh-files", (o) => {
     const { place, away, pull, files } = filesOf(o);
+    const reviews = gh.fileReviews(place, pull);
     return () => {
         const f = files();
         const v = pull();
         const d = f?.data;
         const error = away() ?? f?.error;
-        const drafts = v && place() ? gh.reviewDrafts(place()!, v) : [];
         return {
             loading: (!d && !error) || undefined, trouble: d ? undefined : trouble(error, o), old: d && error ? error.text : undefined,
             stale: d && v && !f!.loading && gh.moved(d, v) ? (d.headOid !== v.headOid ? "New commits were pushed" : `It merges into ${v.base} now`) : undefined,
             viewed: d?.files.filter((x) => x.viewed).length, more: d?.more ? plural(d.more, "more file") : undefined, url: v && `${v.url}/files`,
-            files: d?.files.map((x) => ({ path: x.path, dir: x.path.slice(0, x.path.lastIndexOf("/") + 1) || undefined, name: nameOf(x.path), add: x.added, del: x.removed, tag: fileTag(x), viewed: x.viewed, changed: x.changed, comments: (v?.threads.filter((t) => t.path === x.path && !t.resolved).length ?? 0) + drafts.filter((c) => c.path === x.path).length || undefined })),
+            files: d?.files.map((x) => ({ path: x.path, dir: x.path.slice(0, x.path.lastIndexOf("/") + 1) || undefined, name: nameOf(x.path), add: x.added, del: x.removed, tag: fileTag(x), viewed: x.viewed, changed: x.changed, comments: reviews(x.path)?.count || undefined })),
         };
     };
 });
@@ -649,6 +647,7 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
     const { place } = placed(() => o);
     const pull = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
     const all = () => (place() ? gh.filesEntry(place()!, o.number).data : undefined);
+    const reviews = gh.fileReviews(place, pull);
     const diff = createMemo(() => { const f = all()?.files.find((x) => x.path === o.path); return f && (o.hunks ? { ...f, hunks: o.hunks.map((i) => f.hunks[i]).filter((h) => h !== undefined) } : f); });
     const flat = createMemo(() => (diff()?.hunks ?? []).flatMap((h, hunk) => h.lines.map((l) => ({ l, hunk }))));
     /** Which lines are drawn: the commit's, by where each is in it, and the base's by what they say: it can move without a new name or commit. */
@@ -672,8 +671,9 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
         const lines = flat().map((x) => x.l);
         const repo = repoAt(v.url);
         const on_ = (c: ReviewComment) => { const i = lines.findIndex((l) => { const r = lineRef(l); return r?.side === c.end.side && r.line === c.end.line; }); return i < 0 ? undefined : i; };
-        const threads = v.threads.filter((t) => t.path === d.path).flatMap((t) => { const c = threadComment(t, d); const i = c && on_(c); return i === undefined ? [] : [{ i, thread: threadOf(t, repo) }]; });
-        const drafts = gh.reviewDrafts(p, v).filter((c) => c.path === d.path).map((c) => ({ i: locate(c, lines), draft: { id: c.id, at: linesLabel(c), md: words(c.text, repo), going: gh.isGoing(c.id) || undefined } }));
+        const review = reviews(d.path);
+        const threads = (review?.threads ?? []).flatMap((t) => { const c = threadComment(t, d); const i = c && on_(c); return i === undefined ? [] : [{ i, thread: threadOf(t, repo) }]; });
+        const drafts = (review?.drafts ?? []).map((c) => ({ i: locate(c, lines), draft: { id: c.id, at: linesLabel(c), md: words(c.text, repo), going: gh.isGoing(c.id) || undefined } }));
         return {
             of: of(), note: d.note ?? (d.hunks.length ? undefined : "No lines to show"), cut: d.truncated || undefined, hunks: d.hunks.map((h) => ({ lines: diffRows({ ...d, hunks: [h] }).lines })), waiting: gh.waitingFor(p, v).length || undefined,
             on: [...threads, ...drafts.filter((x) => x.i !== undefined)], lost: o.hunks ? undefined : drafts.filter((x) => x.i === undefined).map((x) => x.draft),

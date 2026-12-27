@@ -1,6 +1,7 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
 import { medianUpdate, updateTitles } from "./rows";
+import { reviewReply } from "./review";
 import { branchReply } from "./branches";
 import { publishReply } from "./publish";
 import { approvalEvent } from "./approval";
@@ -25,7 +26,7 @@ function pair(fixture: Fixture) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -54,8 +55,10 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     // After the stream check, opening the work log delivers a request to
     // the session underneath. XCTest checks it after dismissing the sheet.
     let shown: { socket: number; id: string } | undefined, approvalAt: number | undefined;
+    let files: { view: string; at: number } | undefined;
     const openView = phone.open;
     phone.open = (view: string, name: string, params: string) => {
+        if (name === "gh-files") files = { view, at: Date.now() };
         openView(view, name, params);
         const target = shown;
         if (name !== "worked" || !target || JSON.parse(params).session !== target.id) return;
@@ -73,7 +76,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     native.wsSend = (socket: number, json: string) => {
         const list = branches(json);
         if (list) branchReads++;
-        const answer = list ?? preview(json);
+        const answer = list ?? preview(json) ?? review(json);
         if (answer) return void setTimeout(() => phone.socket(socket, "message", answer), 0);
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
             const call = JSON.parse(json);
@@ -150,6 +153,13 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     native.emit = (view: string, json: string) => {
         if (view === listView) changed?.((t) => json.includes(t));
         emit(view, json);
+        if (files && view === files.view) {
+            const group = JSON.parse(json).files;
+            if (group?.length === 100 && group.every((f: any) => f.comments === 1)) {
+                native.store("review", JSON.stringify({ reviewMs: Date.now() - files.at }));
+                files = undefined;
+            }
+        }
         if (project && (json.includes('"query":"team guide"') || json.includes('"action":"search.ask:'))) {
             const v = JSON.parse(json);
             // Older cores may echo the new query with the previous matches just before switching to busy.
@@ -230,7 +240,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply});${inPhone}`);
     return path;
 }
 
@@ -257,6 +267,9 @@ async function status(path: string) {
 async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
+        const reviews = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-review.json`)).json()));
+        if (reviews.some((s) => !Number.isFinite(s.reviewMs))) throw new Error("Missing review files or wrong comment counts");
+        console.log("iPhone", side, "review files", reviews);
         const searches = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-project.json`)).json()));
         if (searches.some((s) => !Number.isFinite(s.projectMs))) throw new Error("Missing project search");
         console.log("iPhone", side, "project search", searches);

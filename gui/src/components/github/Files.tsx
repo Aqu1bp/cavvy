@@ -9,7 +9,7 @@ import { fileTree, reviewParts, reviewWords, threadComment } from "../../lib/git
 import { plural } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
-import { comment, filesEntry, freshMarks, isGoing, moved, reviewBody, reviewDrafts, sendReview, setReviewBody, setReviewDrafts, setViewed, waitingFor, type Place, type Verdict } from "../../state/github";
+import { comment, fileReviews, filesEntry, freshMarks, isGoing, moved, reviewBody, sendReview, setReviewBody, setReviewDrafts, setViewed, waitingFor, type Place, type Verdict } from "../../state/github";
 import { Thread } from "./Talk";
 import { Drop, Trouble, Waiting, Words, Writer } from "./bits";
 import "../../styles/review.css";
@@ -35,12 +35,13 @@ function DraftCard(p: Parameters<NonNullable<DiffComments["card"]>>[0]) {
 }
 
 /** What a file's diff needs to show threads and take comments. */
-function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff; head: () => string }): DiffComments {
+function commentsFor(o: { reviews: ReturnType<typeof fileReviews>; place: Place; pull: () => GhPull; diff: () => FileDiff; head: () => string }): DiffComments {
     const n = () => o.pull().number;
     const list = createMemo(() => {
         const d = o.diff();
-        const threads = o.pull().threads.filter((t) => t.path === d.path).flatMap((t) => threadComment(t, d) ?? []);
-        return [...threads, ...reviewDrafts(o.place, o.pull()).filter((c) => c.path === d.path)];
+        const review = o.reviews(d.path);
+        if (!review) return [];
+        return [...review.threads.flatMap((t) => threadComment(t, d) ?? []), ...review.drafts];
     });
     /** Set by "Comment now" for the comment being added. */
     let direct = false;
@@ -55,7 +56,7 @@ function commentsFor(o: { place: Place; pull: () => GhPull; diff: () => FileDiff
         edit: (id, text) => change(id, text),
         remove: (id) => change(id),
         card: (c) => {
-            const t = () => o.pull().threads.find((x) => `t:${x.id}` === c.id);
+            const t = () => o.reviews(o.diff().path)?.threads.find((x) => `t:${x.id}` === c.id);
             return <Show when={c.id.startsWith("t:")} fallback={<DraftCard {...c} />}><Show when={t()}>{(x) => <Thread place={o.place} number={n()} thread={x()} inDiff />}</Show></Show>;
         },
         box: (b) => {
@@ -84,8 +85,9 @@ export function FileCard(p: { place: Place; pull: GhPull; file: GhFile; head: st
         io.observe(el!);
         onCleanup(() => io.disconnect());
     });
-    const threads = () => p.pull.threads.filter((t) => t.path === p.file.path && !t.resolved).length + reviewDrafts(p.place, p.pull).filter((c) => c.path === p.file.path).length;
-    const comments = commentsFor({ place: p.place, pull: () => p.pull, diff, head: () => p.head });
+    const reviews = fileReviews(() => p.place, () => p.pull);
+    const threads = createMemo(() => reviews(p.file.path)?.count ?? 0);
+    const comments = commentsFor({ reviews, place: p.place, pull: () => p.pull, diff, head: () => p.head });
     return (
         <section ref={(e) => ((el = e), p.ref?.(e))} class="cfile rv-file" classList={{ closed: p.closed, instant: true }} data-path={p.file.path} style={{ "--rows": rows() }} aria-label={p.file.path}>
             <div class="cfile-head">
