@@ -30,8 +30,10 @@ import { sessionAgent, sessionAsker } from "../agent/session-agent";
 import { completeSession, type CompletionOptions } from "../agent/helper-requests";
 import { type Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
-import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
-import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
+import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets } from "../agent/checkpoints";
+import { canUndoRestore, changedBy, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan, type FileRestoreResult } from "../agent/rewind-files";
+import { finishRewind, finishUndo, rewindAttachments } from "../agent/rewind";
+import { losesEdits } from "../agent/rewind-options";
 import { beforeFork, forkCut, isForkTarget } from "../agent/fork";
 import { sideChatReminder, type SideChatOrigin } from "../agent/side-chat";
 import { fireHooks, type HookEvent } from "../agent/hooks";
@@ -652,6 +654,7 @@ export class Runtime {
     /** A window has an unsent message in this session's input box, or no longer has one. */
     setDrafting(window: object, present: boolean) {
         if (present) return void this.drafting.add(window);
+        this.rewindShown.delete(window);
         if (!this.drafting.delete(window) || this.drafting.size) return;
         // Cleared (or the window went away) without sending: compact as planned, if it's still in time.
         if (this.idle && !this.closed) this.idleCompact.arm();
@@ -735,9 +738,8 @@ export class Runtime {
     private scheduledLabel?: string;
     /** The scheduled prompt starting is the resume after a usage limit (it picks a paused goal up again). */
     private scheduledResume = false;
-    /** The rewind last shown: restoring does what it showed, or nothing if the conversation moved on. */
-    private rewindShown?: { id: string; index: number; message: Message; count: number; plan: FileRestorePlan };
-    /** What can put the files a rewind restored back as they were, by its id (rewindUndo). */
+    /** Each dialog can restore only its own latest preview. Closing it releases the file list. */
+    private rewindShown = new Map<object, { id: string; index: number; message: Message; count: number; plan?: FileRestorePlan }>();
 
     // What the current turn is building
     private turnId?: string;
@@ -967,7 +969,7 @@ export class Runtime {
             // Its messages, where its checkpoint had them (no digest there): not kept while nothing runs (storeOlderSoon).
             // Not under a rewind already shown: that's checked against the message it showed.
             setTimeout(() => {
-                if (!this.abort && !this.closed && !this.rewindShown) this.session.letGoOfMessages();
+                if (!this.abort && !this.closed && !this.rewindShown.size) this.session.letGoOfMessages();
             }, 0);
         } else {
             const segs = opts.resumed ? (segments ?? readSegments(session.path)) : [];
@@ -1215,7 +1217,7 @@ export class Runtime {
             this.ui.lighten();
             // As are its messages, read whole to build them: not kept while nothing runs (read again when they're
             // asked for, 9 ms for 30,000 items). Kept, they were 2.9 MB of a 30,000-item Claude Code session's heap.
-            if (!this.abort && !this.rewindShown) this.session.letGoOfMessages();
+            if (!this.abort && !this.rewindShown.size) this.session.letGoOfMessages();
         }, 0);
     }
 
@@ -5514,16 +5516,24 @@ export class Runtime {
         return t;
     }
 
-    async rewindPlan(index: number, alongside: string[] = []): Promise<RewindPlanInfo> {
+    async rewindPlan(index: number, alongside: string[] = [], dialog: object = this): Promise<RewindPlanInfo> {
         const t = this.target(index);
         const message = this.session.messages[index]!, count = this.session.messageCount;
-        const plan = await planFileRestore({ snapshots: this.rewindSnapshots(), history: FileHistory.for(this.session), checkpoint: t.checkpoint, alongside });
+        // File capture may finish after the next choice. Reserve the slot before the read.
+        const planId = this.newId();
+        const pending = { id: planId, index, message, count };
+        this.rewindShown.set(dialog, pending);
+        let plan: FileRestorePlan;
+        try {
+            plan = await planFileRestore({ snapshots: this.rewindSnapshots(), history: FileHistory.for(this.session), checkpoint: t.checkpoint, alongside });
+            if (this.rewindShown.get(dialog) !== pending) throw new Error("That preview is no longer open.");
+            if (this.session.messages[index] !== message || this.session.messageCount !== count) throw new Error("The conversation changed meanwhile. Open Rewind again.");
+            this.rewindShown.set(dialog, { ...pending, plan });
+        } finally {
+            if (this.rewindShown.get(dialog) === pending) this.rewindShown.delete(dialog);
+        }
         const root = canonical(this.ws.cwd);
         const rel = (p: string) => displayPath(p, root);
-        const planId = this.newId();
-        // The conversation moved on while the files were read: what was planned is for another conversation.
-        if (this.session.messages[index] !== message || this.session.messageCount !== count) throw new Error("The conversation changed meanwhile. Open Rewind again.");
-        this.rewindShown = { id: planId, index, message, count, plan };
         const backends = backendsIn(this.session.messages, index);
         return {
             index,
@@ -5534,7 +5544,7 @@ export class Runtime {
             ...(plan.whole ? { whole: true } : {}),
             ...(plan.refused ? { refused: plan.refused } : {}),
             // A long list cut, outside changes first: they're the ones to look at.
-            restore: [...plan.items].sort((a, b) => Number(Boolean(b.outside && !b.undoable)) - Number(Boolean(a.outside && !a.undoable))).slice(0, REWIND_LISTED).map((i) => ({ path: rel(i.path), action: i.action, outside: Boolean(i.outside && !i.undoable) })),
+            restore: [...plan.items].sort((a, b) => Number(losesEdits(b)) - Number(losesEdits(a))).slice(0, REWIND_LISTED).map((i) => ({ path: rel(i.path), action: i.action, outside: losesEdits(i) })),
             ...(plan.items.length > REWIND_LISTED ? { more: plan.items.length - REWIND_LISTED } : {}),
             skipped: plan.skipped.map((i) => ({ path: rel(i.path), reason: i.reason })),
         };
@@ -5545,64 +5555,33 @@ export class Runtime {
      * a file changed since then is left alone (it fails, with the reason), and
      * nothing happens if the conversation moved on.
      */
-    async rewind(index: number, planId: string, code: boolean, conversation: boolean, alongside: string[] = []): Promise<RewindResult> {
+    async rewind(index: number, planId: string, code: boolean, conversation: boolean, alongside: string[] = [], dialog: object = this): Promise<RewindResult> {
         this.checkCommitting();
         if (this.busy) throw new Error("Wait for the current response to finish, or interrupt it first.");
         const t = this.target(index);
-        const shown = this.rewindShown;
+        const shown = this.rewindShown.get(dialog);
         // A turn since (one running when it was shown, say) may have changed files the plan doesn't know about.
-        if (!shown || shown.id !== planId || shown.index !== index || this.session.messages[index] !== shown.message || this.session.messageCount !== shown.count) {
+        if (!shown?.plan || shown.id !== planId || shown.index !== index || this.session.messages[index] !== shown.message || this.session.messageCount !== shown.count) {
             throw new Error("The conversation changed since this was shown; nothing was rewound. Open Rewind again.");
         }
-        this.rewindShown = undefined;
-        // What the prompt carried goes back to the box with its text: a pasted text exists nowhere else.
-        const attached = shown.message.role === "user" ? shown.message.content.filter((p): p is AttachedPart => p.type === "image" || p.type === "file") : [];
+        this.rewindShown.clear();
+        const attached = rewindAttachments(shown.message);
         const plan = shown.plan;
-        const backends = backendsIn(this.session.messages, index);
-        const root = canonical(this.ws.cwd);
-        const rel = (p: string) => displayPath(p, root);
-        let restored: string[] = [];
-        let failed: { path: string; error: string }[] = [];
-        let undo: string | undefined;
-        let rewindConversation = conversation;
+        let files: FileRestoreResult | undefined = code ? { done: [], failed: [] } : undefined;
         if (code && plan.items.length) {
             this.restoring = true;
-            let r: Awaited<ReturnType<typeof restoreFiles>>;
             try {
-                r = await restoreFiles(plan, { alongside });
+                files = await restoreFiles(plan, { alongside });
             } finally {
                 this.restoring = false;
             }
-            restored = r.done.map(rel);
-            failed = r.failed.map((f) => ({ path: rel(f.path), error: f.error }));
-            undo = r.undo;
-            if (!undo && r.done.length) dropUndo(FileHistory.for(this.session)?.dir);
-            this.forgetReads(r.done);
-            if (conversation && failed.length) rewindConversation = false;
-            if (!rewindConversation && r.done.length) this.agent?.addReminder(`The user restored these files to how they were before an earlier prompt (/rewind), undoing the changes made to them since. Read them again before editing them:\n${restored.map((p) => `- ${p}`).join("\n")}`);
         }
-        if (rewindConversation) {
-            // The turns from this prompt on leave the review pane's list with the conversation (checkpoints are increasing times).
-            const from = this.session.messages.slice(index).flatMap((m) => (m.role === "user" && m.meta?.checkpoint !== undefined ? [m.meta.checkpoint] : []))[0];
-            if (from !== undefined) {
-                this.rewindSnapshots()?.rewound(from);
-                // Where the session's latest work is may be a turn that's gone now.
-                this.showWorkingIn(this.workingIn);
-            }
-            if (this.agent) this.agent.rewind(index);
-            else {
-                this.session.rewind(index);
-                resetToolState(this.toolState, this.session.messages);
-                this.classifier.clearCache();
-            }
-            const kept = [...(code ? [] : plan.items), ...plan.skipped];
-            if (kept.length) this.agent?.addReminder(`The user rewound the conversation to an earlier point (/rewind), but these files weren't restored and still have changes made after that point:\n${kept.map((it) => `- ${rel(it.path)}`).join("\n")}`);
-            // What a backend changed wasn't tracked: what wasn't restored is still there.
-            if (backends.length && !(code && plan.whole)) this.agent?.addReminder(untrackedChangesNote(backends, restored));
-            this.rebuild();
-        }
+        const { restored, failed, undo, rewound, from } = finishRewind(this, { cwd: this.ws.cwd, index, plan, snapshots: this.rewindSnapshots(), conversation, files });
+        // Where the session's latest work is may be a turn that's gone now.
+        if (from !== undefined) this.showWorkingIn(this.workingIn);
+        if (rewound) this.rebuild();
         // Only a conversation rewound has less in it: files restored alone leave the context as it was.
-        this.setState({ filesChanged: this.filesChanged(), todos: this.toolState.todos.map((x) => ({ ...x })), ...(rewindConversation ? { contextTokens: this.contextRewound() } : {}), suggestions: shownSuggestions(this.session.suggestions.values()) });
+        this.setState({ filesChanged: this.filesChanged(), todos: this.toolState.todos.map((x) => ({ ...x })), ...(rewound ? { contextTokens: this.contextRewound() } : {}), suggestions: shownSuggestions(this.session.suggestions.values()) });
         this.recordState();
         this.flush();
         // What the rewind took away isn't suggested any more, for the other sessions in its repository either.
@@ -5610,12 +5589,6 @@ export class Runtime {
         // It had a row (there was a prompt to rewind to): the row hears of it even when nothing is left in it.
         this.engine.sessionChanged(this, true);
         return { restored, failed, text: t.text, ...toWire(attached), ...(undo ? { undo } : {}) };
-    }
-
-    /** Read state forgotten for files changed under the model: it must read them again before editing them. */
-    private forgetReads(paths: string[]) {
-        const changed = new Set(paths);
-        for (const p of [...this.toolState.fileState.keys()]) if (changed.has(canonical(p))) this.toolState.fileState.delete(p);
     }
 
     /** Put the files a rewind restored (`undo`, its result's; without one, the session's last) back as they were before it. */
@@ -5632,13 +5605,10 @@ export class Runtime {
         } finally {
             this.restoring = false;
         }
-        const root = canonical(this.ws.cwd);
-        const restored = r.done.map((p) => displayPath(p, root));
-        this.forgetReads(r.done);
-        if (restored.length) this.agent?.addReminder(`The user undid a file restore (/rewind): these files are back as they were before it. Read them again before editing them:\n${restored.map((p) => `- ${p}`).join("\n")}`);
+        const result = finishUndo(this, this.ws.cwd, r);
         this.setState({ filesChanged: this.filesChanged() });
         this.engine.sessionChanged(this);
-        return { restored, failed: r.failed.map((f) => ({ path: displayPath(f.path, root), error: f.error })) };
+        return result;
     }
 
     /** The timeline again from the transcript (after a rewind). */

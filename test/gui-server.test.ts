@@ -495,6 +495,68 @@ describe("connecting", () => {
         } finally { await engine.stop(); }
     });
 
+    test("Rewind keeps the latest preview when an earlier file capture finishes last", async () => {
+        const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+        const { engine, c, cwd, id, rt } = await engineWithSession();
+        const release = Promise.withResolvers<void>();
+        try {
+            await snapshotRepo(cwd);
+            await engine.handle(c, "projects.trust", { path: cwd, trust: true });
+            rt.session.setTitle("Preview race");
+            rt.agent!.setModel(rt.model!, { stream: async () => ({
+                role: "assistant", provider: "mock", model: "mock-opus", stopReason: "end_turn", content: [{ type: "text", text: "Done" }],
+            }) } as any);
+            await rt.startTurn("first");
+            await rt.startTurn("second");
+            await rt.rewindSettled();
+            const snapshots = TurnSnapshots.for(rt.session, cwd)!;
+            const capture = snapshots.current.bind(snapshots);
+            const started = Promise.withResolvers<void>();
+            snapshots.current = async () => {
+                snapshots.current = capture;
+                started.resolve();
+                await release.promise;
+                return capture();
+            };
+            const targets = rt.rewindTargets();
+            const first = targets.find((t) => t.text === "first")!.index;
+            const index = targets.find((t) => t.text === "second")!.index;
+            const older = engine.handle(c, "session.rewindPlan", { id, index: first }).catch(() => undefined);
+            await started.promise;
+            const { planId } = await engine.handle(c, "session.rewindPlan", { id, index }) as { planId: string };
+            release.resolve();
+            await older;
+            const reply = await engine.handle(c, "session.rewind", { id, index, planId, code: false, conversation: true });
+            expect(reply).toMatchObject({ text: "second", failed: [] });
+            expect(rt.rewindTargets().map((t) => t.text)).toEqual(["first"]);
+        } finally {
+            release.resolve();
+            await engine.stop();
+        }
+    });
+
+    test("Rewind keeps previews separate across connections and forgets them on close", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        const phone = { subs: new Set<string>(), send() {} };
+        engine.clients.add(phone);
+        try {
+            await rt.startTurn("hello");
+            const index = rt.rewindTargets()[0]!.index;
+            const plan = (client: typeof c) => engine.handle(client, "session.rewindPlan", { id, index }) as Promise<{ planId: string }>;
+            const apply = (client: typeof c, planId: string) => engine.handle(client, "session.rewind", { id, index, planId, code: false, conversation: true });
+            const mac = await plan(c);
+            const other = await plan(phone);
+            await expect(apply(c, other.planId)).rejects.toThrow(/changed since/);
+            await engine.handle(phone, "session.draft", { id, dialog: true, present: false });
+            await expect(apply(phone, other.planId)).rejects.toThrow(/changed since/);
+            const next = await plan(phone);
+            engine.dropClient(phone);
+            await expect(apply(phone, next.planId)).rejects.toThrow(/changed since/);
+            expect(await apply(c, mac.planId)).toMatchObject({ text: "hello", failed: [] });
+            await expect(apply(c, mac.planId)).rejects.toThrow();
+        } finally { await engine.stop(); }
+    });
+
     test("Rewind's list, opened as a turn ends, waits for the turn's closing snapshot to count what it changed", async () => {
         const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
         const { engine, c, cwd, id, rt } = await engineWithSession();
