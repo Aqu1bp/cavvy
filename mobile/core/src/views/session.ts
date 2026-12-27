@@ -4,7 +4,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
 import { sessionTitle } from "../../../../gui/src/components/Header";
-import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
+import { listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { MODES } from "../../../../gui/src/components/ModePicker";
 import { stepsTrayShown } from "../../../../gui/src/components/StepsTray";
 import { goalStatus } from "../../../../gui/src/components/GoalTab";
@@ -86,7 +86,7 @@ export function cardOf(session: string, it: Interaction, count: number): Record<
 export function modelView(session: string | undefined, state: SessionState | undefined, saved?: string, savedEffort = app.settings.effort) {
     const listed = modelsFor(session);
     const ref = state?.model?.ref ?? saved;
-    const m = state?.model ?? listed.flatMap((g) => g.models).find((x) => x.ref === ref);
+    const m = state?.model ?? listedModel(ref, listed);
     const effort = effortOn(m, state?.effort ?? savedEffort);
     const gone = state?.model?.unavailable || (!m && ref && listed.length > 0 && refLabel(ref, listed).unavailable);
     return {

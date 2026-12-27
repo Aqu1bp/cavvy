@@ -4,7 +4,7 @@
 
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup } from "solid-js";
 import type { SuggestionNote, SuggestionRow } from "@shared/protocol";
-import { modelName } from "../../../../gui/src/components/ModelPicker";
+import { modelName } from "../../../../gui/src/lib/model-catalog";
 import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/effort";
 import { plural } from "../../../../gui/src/lib/format";
 import { app, reportError } from "../../../../gui/src/state/app";

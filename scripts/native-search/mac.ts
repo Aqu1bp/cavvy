@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { inWindow, thoughtMs } from "./steering";
 import { CdpClient, CdpError } from "../../src/browser/cdp";
 import { isolate } from "../../test/helpers/isolate";
-import { desktop, history, median } from "./fixture";
+import { initProject } from "./project";
+import { compareModels, desktop, history, median } from "./fixture";
 
 // Electron can advertise the target before it has replaced the startup document.
 // Keep the wait outside the page. Once search begins, a lost context fails the run.
@@ -34,6 +35,7 @@ const { startMockLlm } = await import("../mock-llm");
 const mock = startMockLlm({ delayMs: 0 });
 const cwd = join(home, "project");
 mkdirSync(cwd);
+initProject(cwd);
 writeFileSync(join(home, "providers.json"), JSON.stringify({ custom: [{ id: "mock", name: "Mock", baseUrl: mock.url, requiresKey: false }] }));
 writeFileSync(join(home, "settings.json"), JSON.stringify({ model: "mock:mock-opus", smallModel: "mock:mock-haiku" }));
 const archived = [];
@@ -72,6 +74,9 @@ try {
     const { rows, firstBurstMs, openShown, distinct, calls, times } = JSON.parse(result.message);
     console.log("Mac", { ...median(rows), firstBurstMs, openShown, distinct, calls, thoughtMs: thoughtMs(times) });
     if (rows.length !== 25 || rows.some((r: any) => r.exactFirst !== 1 || r.hits !== 40)) throw new Error("Unexpected Mac search results");
+    const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
+    if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
+    console.log("Mac model selection", median(picks.result.value));
 } finally {
     client?.close();
     app.kill();

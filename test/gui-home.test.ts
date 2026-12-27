@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { CliSessionInfo, CliSourceInfo, PlanLimits } from "../src/server/protocol";
 import { componentCode, elements, type Element } from "./gui-component-harness";
+import { compareOption } from "../gui/src/lib/comparison";
 import { ago } from "../gui/src/lib/format";
 import { branchName, projectFolder } from "../gui/src/lib/home-project";
 import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../gui/src/lib/limits";
@@ -180,7 +181,7 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], projectsLoaded: o.projectsLoaded ?? true, sessionsLoaded: o.sessionsLoaded ?? true, models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
         Dynamic: tagged("Dynamic"), setupOpen: () => o.setupOpen ?? false,
         setupUi: () => ({ then: (f: (m: { default: string }) => void) => f({ default: "Setup" }) }),
-        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
+        compareOption, refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
         createEffect: (fn: () => void) => (effects.push(fn), fn()), isElectron: false, motionMs: () => 0, machine: o.machine,

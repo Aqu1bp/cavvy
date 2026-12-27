@@ -33,7 +33,7 @@ import { createUpdateAction } from "./UpdateAction";
 import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
 import { ModeIcon, MODES } from "./ModePicker";
-import { modelName, refLabel } from "./ModelPicker";
+import { modelName, refLabel } from "../lib/model-catalog";
 import { EFFORTS } from "../lib/effort";
 import { savedEffort } from "../lib/saved-effort";
 import { SidebarFrame } from "./Sidebar";

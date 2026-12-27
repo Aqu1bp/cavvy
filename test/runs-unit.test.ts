@@ -1,6 +1,6 @@
 // Pure validation and orchestration: temporary repositories and fake sessions, no sockets.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 import type { RunResult } from "../src/server/protocol";
@@ -207,11 +207,12 @@ describe("the cost guard", () => {
         const engine = new Engine({ listModels: async () => listings() });
         const main = repo();
         try {
-            const err = await engine.handle({ subs: new Set<string>(), send: () => {} }, "runs.start", { path: main, models: ["paida:big", "paidb:big", "paidc:big"], text: "compare" }).catch((e) => e);
+            const err = await engine.handle({ subs: new Set<string>(), send: () => {} }, "runs.start", { path: main, models: ["paida:big", "paidb:big", "paidc:big"], text: "compare", files: [{ name: "archive.zip", data: "AAECAw==" }] }).catch((e) => e);
             expect(err).toMatchObject({ code: "confirm_paid" });
             expect(err.message).toContain("paida Big ($3/$15 per million tokens)");
             expect(err.message).toContain("paidb Big (price unknown)");
             expect(existsSync(join(main, ".claude"))).toBe(false);
+            expect(existsSync(join(main, ".cavvy", "attachments"))).toBe(false);
             expect(branchesOf(main)).toEqual(["main"]);
         } finally {
             await engine.stop();
@@ -254,7 +255,7 @@ describe("request validation without sockets", () => {
         const data = Buffer.from("same attachment for both models").toString("base64");
         const parsed = parse({ ...request("/test"), files: [{ name: "notes.txt", data }, { name: "paste", data, pasted: true }] });
         expect(parsed.files).toMatchObject([{ type: "file", kind: "text", name: "notes.txt", text: "same attachment for both models" }, { type: "file", kind: "text", name: "Pasted text", pasted: true }]);
-        for (const files of ["bad", [null], [{ name: "bad", data: "%%%" }], [{ name: "binary", data: "AAECAw==" }]]) expect(() => parse({ ...request("/test"), files })).toThrow();
+        for (const files of ["bad", [null], [{ name: "bad", data: "%%%" }], [{ name: "binary", data: "AAECAw=" }]]) expect(() => parse({ ...request("/test"), files })).toThrow();
     });
 
     test("the shared aggregate media budget applies before creating worktrees", () => {
@@ -302,23 +303,51 @@ describe("run orchestration without sockets", () => {
         expect(worktreesOf(main)).toEqual(["fix-the-login-redirect-mock-sonnet"]);
     });
 
-    test("an unsupported PDF fails only that model, before creating its worktree", async () => {
+    test("an unsupported PDF stops the comparison before creating a worktree", async () => {
         const main = repo();
         const listings: ProviderListing[] = [{ provider: getProvider("mock")!, status: "ok", models: [{ provider: "mock", id: "mock-opus", supportsPdf: false }, { provider: "mock", id: "mock-sonnet", supportsPdf: true }] }];
         const h = host({ setModel: () => true, listings });
-        const result = await startRun(h.h, parse({ ...request(main), files: [{ name: "paper.pdf", data: Buffer.from("%PDF-1.4\n%%EOF").toString("base64") }] }));
-        expect(result.results.map((row) => row.ok)).toEqual([false, true]);
-        expect(result.results[0]).toMatchObject({ error: expect.stringContaining("can't read PDFs") });
-        expect(worktreesOf(main)).toEqual(["fix-the-login-redirect-mock-sonnet"]);
+        const req = parse({ ...request(main), files: [{ name: "paper.pdf", data: Buffer.from("%PDF-1.4\n%%EOF").toString("base64") }] });
+        await expect(startRun(h.h, req)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("mock-opus can't read PDFs") });
+        expect(h.opened).toEqual([]);
+        expect(worktreesOf(main)).toEqual([]);
     });
 
-    test("unsupported images fail only that model", async () => {
+    test("an image incompatible with the last selection stops every model", async () => {
         const main = repo();
         const listings: ProviderListing[] = [{ provider: getProvider("mock")!, status: "ok", models: [{ provider: "mock", id: "mock-opus", supportsImages: false }, { provider: "mock", id: "mock-sonnet", supportsImages: true }] }];
         const h = host({ setModel: () => true, listings });
-        const result = await startRun(h.h, parse({ ...request(main), images: [{ mediaType: "image/png", data: PNG }] }));
-        expect(result.results.map((row) => row.ok)).toEqual([false, true]);
-        expect(worktreesOf(main)).toEqual(["fix-the-login-redirect-mock-sonnet"]);
+        const req = parse({ ...request(main), images: [{ mediaType: "image/png", data: PNG }], files: [{ name: "archive.zip", data: "AAECAw==" }] });
+        req.models.reverse();
+        await expect(startRun(h.h, req)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("mock-opus can't read images") });
+        expect(h.opened).toEqual([]);
+        expect(worktreesOf(main)).toEqual([]);
+        expect(existsSync(join(main, ".cavvy", "attachments"))).toBe(false);
+    });
+
+    test("a binary file is saved once for all models, after the comparison is accepted", async () => {
+        const main = repo();
+        const h = host({ setModel: () => true });
+        const req = parse({ ...request(main), files: [{ name: "archive.zip", data: "AAECAw==" }] });
+        const folder = join(main, ".cavvy", "attachments", "compare");
+        expect(existsSync(folder)).toBe(false);
+        await startRun(h.h, req);
+        expect(readdirSync(folder)).toHaveLength(1);
+        const file = h.delivered[0]!.attachments![0]!;
+        if (file.type !== "file" || file.kind !== "saved") throw Error("Missing saved file");
+        expect(readFileSync(file.path).toString("base64")).toBe("AAECAw==");
+        expect(h.delivered[1]!.attachments).toEqual([file]);
+    });
+
+    test("a file that cannot be saved starts no comparison", async () => {
+        const main = repo();
+        const h = host({ setModel: () => true });
+        const req = parse({ ...request(main), files: [{ name: "archive.zip", data: "AAECAw==" }] });
+        mkdirSync(join(main, ".cavvy"), { recursive: true });
+        writeFileSync(join(main, ".cavvy", "attachments"), "occupied");
+        await expect(startRun(h.h, req)).rejects.toThrow();
+        expect(h.opened).toEqual([]);
+        expect(worktreesOf(main)).toEqual([]);
     });
 
     test("one branch lock fails only that model and exposes no Git stderr", async () => {
@@ -343,8 +372,10 @@ describe("run orchestration without sockets", () => {
     test("committed configuration needs one decision, and a decline propagates to every worktree", async () => {
         const main = repo({ ".mcp.json": '{"mcpServers":{}}' });
         const h = host({ setModel: () => true });
-        await expect(startRun(h.h, request(main))).rejects.toMatchObject({ code: "needs_project_trust", folder: main });
+        const req = parse({ ...request(main), files: [{ name: "archive.zip", data: "AAECAw==" }] });
+        await expect(startRun(h.h, req)).rejects.toMatchObject({ code: "needs_project_trust", folder: main });
         expect(worktreesOf(main)).toEqual([]);
+        expect(existsSync(join(main, ".cavvy", "attachments"))).toBe(false);
         h.h.declined = (path) => path === main;
         const result = await startRun(h.h, request(main));
         expect(result.results.map((row) => row.ok)).toEqual([true, true]);

@@ -24,6 +24,22 @@ assert.equal(paste.kind, "text");
 assert.ok(paste.kind === "text" && paste.pasted);
 const files = [image, textFile, pdf, paste];
 
+// A comparison can finish after a new message has been typed. The original
+// attachment leaves the box, even if the same file was attached again.
+const comparison = mount("after-comparison");
+comparison.setText("compare");
+comparison.setAttachments([image]);
+const compared = comparison.capture();
+const again = { ...image };
+comparison.setText("next prompt");
+comparison.setAttachments([image, again, pdf]);
+comparison.clearHome(compared);
+assert.equal(comparison.text(), "next prompt");
+assert.equal(comparison.attachments().length, 2);
+assert.equal(comparison.attachments()[0], again);
+assert.equal(comparison.attachments()[1], pdf);
+comparison.dispose();
+
 // Home unmounts when a successful send opens the session, before its completion callback runs.
 const home = mount("home");
 home.setText("send this");

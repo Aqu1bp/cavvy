@@ -347,14 +347,28 @@ describe("a run's checks, with made-up listings", () => {
     const client = { subs: new Set<string>(), send: () => {} };
     const mockDef = () => getProvider("mock")!;
 
-    test("a model that doesn't take images fails when images are attached; the other starts", async () => {
-        const engine = new Engine({ listModels: async () => [{ provider: mockDef(), status: "ok", models: [{ provider: "mock", id: "mock-opus", name: "Mock Opus" }, { provider: "mock", id: "mock-sonnet", name: "Text Only", supportsImages: false }] }] });
+    test("capability-only changes reach clients and an older list cannot start a partial comparison", async () => {
+        let images = true, pdf = true;
+        const engine = new Engine({ listModels: async () => [{ provider: mockDef(), status: "ok", models: [
+            { provider: "mock", id: "mock-opus", name: "Mock Opus" },
+            { provider: "mock", id: "mock-sonnet", name: "Second", supportsImages: images, supportsPdf: pdf },
+        ] }] });
         const main = repo();
         try {
-            const r = (await engine.handle(client, "runs.start", { path: main, models: ["mock:mock-opus", "mock:mock-sonnet"], text: "describe this", images: [{ mediaType: "image/png", data: PNG }] })) as { results: RunResult[] };
-            expect(r.results[0]).toMatchObject({ ok: true });
-            expect(r.results[1]).toMatchObject({ ok: false, error: "Text Only doesn't take images. Remove the images, or pick another model." });
-            expect(worktreesOf(main)).toEqual(["describe-this-mock-opus"]);
+            await engine.refreshListings(true);
+            let changes = 0;
+            engine.clients.add({ subs: new Set(), send: (e) => { if (e.type === "models.changed") changes++; } });
+            images = false;
+            await engine.refreshListings(true);
+            expect(changes).toBe(1);
+            pdf = false;
+            await engine.refreshListings(true);
+            expect(changes).toBe(2);
+            await engine.refreshListings(true);
+            expect(changes).toBe(2);
+            const request = { path: main, models: ["mock:mock-opus", "mock:mock-sonnet"], text: "describe this", images: [{ mediaType: "image/png", data: PNG }] };
+            await expect(engine.handle(client, "runs.start", request)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("Second can't read images") });
+            expect(worktreesOf(main)).toEqual([]);
         } finally {
             await engine.stop();
         }

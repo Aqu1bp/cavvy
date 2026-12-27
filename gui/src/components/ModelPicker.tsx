@@ -1,10 +1,13 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Infinity as InfinityIcon, Layers, Plus, RefreshCw, Search, Settings2, Star, Zap } from "lucide-solid";
 import { planLimitKey, type AccountInfo, type EffortLevel, type ModelSummary, type PlanLimits, type ProviderInfo, type ProviderModels } from "@shared/protocol";
-import { app, awayMachine, handleFor, limitsFor, modelsFor, noModel, providersFor, refreshModels, refreshModelsFor, servedFor, toast } from "../state/app";
+import { app, awayMachine, handleFor, limitsFor, modelsFor, noModel, providersFor, refreshModels, refreshModelsFor, servedFor } from "../state/app";
 import { setEffort, setModel, setFastMode, setAccount } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
-import { comparePicks, setAddAccountFor, setComparePicks, setSettingsTab } from "../state/ui";
+import { fuzzy, listedModel, modelName, pickerGroups, refLabel, UNAVAILABLE_MODEL } from "../lib/model-catalog";
+import { compareLabel, PICK_MODELS, type CompareOption } from "../lib/comparison";
+import { comparison } from "../state/comparison";
+import { setAddAccountFor, setSettingsTab } from "../state/ui";
 import { isMod, mod } from "../lib/platform";
 import { menuIndex, menuTypeahead } from "../lib/menu";
 import { Menu } from "./ui/Menu";
@@ -17,56 +20,6 @@ import { covers } from "@shared/plan-meter";
 import { now } from "../lib/clock";
 import { pickerSlot } from "../lib/picker-slot";
 import "../styles/model-picker.css";
-
-export function fuzzy(q: string, s: string): boolean {
-    q = q.toLowerCase();
-    s = s.toLowerCase();
-    if (s.includes(q)) return true;
-    let i = 0;
-    for (const ch of s) if (ch === q[i]) i++;
-    return i === q.length;
-}
-
-export function shortModel(m?: ModelSummary | { name?: string; id: string }): string {
-    if (!m) return "No model";
-    return (m.name ?? m.id).replace(/^claude-/i, "Claude ");
-}
-
-/** What a parenthesis holds when it's an id ("claude-opus-5-5", "openai/gpt-6"), not words ("recommended"). */
-const ID_LIKE = /^[\w.:/@-]*[\d/-][\w.:/@-]*$/;
-
-/**
- * A model's name as the picker shows it, without ids. Claude Code names an alias with what it resolves
- * to, "Opus 5.5 (claude-opus-5-5)": that's "Opus 5.5". A model with no name goes by its id. Search
- * still matches the full name and the id.
- */
-export function modelName(m: { name?: string; id: string }): string {
-    const full = m.name || m.id;
-    const paren = full.match(/^(.*\S)\s+\(([^()\s]+)\)$/);
-    return paren && ID_LIKE.test(paren[2]!) ? paren[1]! : full;
-}
-
-/** What a saved model that can't be found is called: its provider was removed or turned off. Never its id. */
-const UNAVAILABLE_MODEL = "Unavailable model";
-
-/**
- * A saved model's ref ("provider:model") as the user knows it, from the listed models: its name and its provider's, the
- * model id alone for one its provider doesn't list (typed by hand), or `unavailable` when its provider isn't there.
- */
-export function refLabel(ref: string, models: readonly ProviderModels[]): { name: string; provider?: string; unavailable?: true } {
-    const at = ref.indexOf(":");
-    const provider = at > 0 ? ref.slice(0, at) : "";
-    const g = models.find((x) => x.provider === provider);
-    const m = g?.models.find((x) => x.ref === ref);
-    if (m) return { name: modelName(m), provider: g!.providerName };
-    if (g) return { name: ref.slice(at + 1), provider: g.providerName };
-    return { name: UNAVAILABLE_MODEL, unavailable: true };
-}
-
-/** The model a session (or the next one) uses: what the server says, else the listed model with that ref. */
-function resolve(current: ModelSummary | undefined, ref: string | undefined, models: ProviderModels[]): ModelSummary | undefined {
-    return current ?? models.flatMap((g) => g.models).find((m) => m.ref === ref);
-}
 
 const FAVORITES = "favorites";
 
@@ -92,12 +45,6 @@ export interface ComposerMenu {
     placement?: "top" | "bottom";
 }
 
-/** Home only: picking several models for one prompt, or why that isn't possible here. */
-export interface CompareOption {
-    available: boolean;
-    why?: string;
-}
-
 /**
  * A model picked for something that isn't a session or Home (a suggested task's card): from machine `machine`'s lists
  * (awayMachine's names; undefined: the window's own), which the target gives (`refresh` asks for them, as when the
@@ -115,7 +62,6 @@ export interface PickTarget {
     refresh: (again?: boolean) => Promise<void>;
 }
 
-const MAX_COMPARE = 4;
 const COMPARE_ON = "Each model gets a new worktree. Uncommitted changes aren't carried over.";
 const COMPARE_OFF = "Send one prompt to 2–4 models, each in its own worktree";
 
@@ -160,7 +106,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     // The machine's that the session is on (one of another machine's, opened in this window, has its own).
     const models = () => (p.pickTarget ? p.pickTarget.models() : modelsFor(p.sessionId));
     const providers = () => (p.pickTarget ? p.pickTarget.providers() : providersFor(p.sessionId));
-    const currentModel = createMemo(() => resolve(p.current, currentRef(), models()));
+    const currentModel = createMemo(() => p.current ?? listedModel(currentRef(), models()));
     const currentProvider = () => currentModel()?.provider ?? currentRef()?.split(":")[0];
 
     // The accounts of the machine the session is on: another machine's session opened here has that machine's.
@@ -224,11 +170,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const effortWord = () => (reasoning() ? effortOf(effort())?.id : undefined);
 
     // Providers with something to pick, or an error worth seeing.
-    const groups = createMemo(() =>
-        models()
-            .map((g) => ({ ...g, models: g.models.filter((m) => !m.deprecated || m.ref === currentRef()) }))
-            .filter((g) => g.models.length || g.status === "error"),
-    );
+    const groups = createMemo(() => pickerGroups(models(), currentRef()));
     // A provider that's gone (an instance removed) by the name the session has for it, never its id.
     const providerName = (id: string) => models().find((g) => g.provider === id)?.providerName ?? (p.current?.provider === id ? p.current.providerName : undefined) ?? UNAVAILABLE_MODEL;
     /** The model can't run (its provider was removed or turned off): the chip says so rather than naming it. */
@@ -270,21 +212,10 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const isFav = (ref: string) => prefs.favoriteModels.includes(ref);
     const toggleFav = (ref: string) => setPrefs("favoriteModels", (list) => (list.includes(ref) ? list.filter((r) => r !== ref) : [...list, ref]));
     // Several models: rows toggle, and the default model stays as it is.
-    const multi = () => Boolean(p.compare?.available && comparePicks());
-    const picks = () => comparePicks() ?? [];
+    const multi = () => Boolean(p.compare && comparison.picks());
+    const picks = () => comparison.picks() ?? [];
     const picked = (ref: string) => multi() && picks().includes(ref);
-    const togglePick = (ref: string) => {
-        if (picks().includes(ref)) return setComparePicks(picks().filter((r) => r !== ref));
-        if (picks().length >= MAX_COMPARE) return toast(`Up to ${MAX_COMPARE} models at once`, "warn");
-        setComparePicks([...picks(), ref]);
-    };
-    const toggleCompare = () => setComparePicks(multi() ? undefined : currentRef() && !unavailable() ? [currentRef()!] : []);
-    // A provider removed or turned off: its models leave the picks too, rather than staying as names that can't run.
-    createEffect(on(models, (ms) => {
-        const c = comparePicks();
-        const kept = c && ms.length ? c.filter((r) => !refLabel(r, ms).unavailable) : c;
-        if (kept && kept.length !== c!.length) setComparePicks(kept);
-    }, { defer: true }));
+    const toggleCompare = () => comparison.enable(!multi(), currentRef());
 
     // The provider whose heading has its accounts: a CLI provider, in its own list.
     const acctProvider = () => (!p.pickTarget && !q() && filter() !== FAVORITES && accountInfo(filter()) && accountInfo(filter())!.multiAccount !== false ? filter() : undefined);
@@ -369,7 +300,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     createEffect(on(acctProvider, () => setAcctOpen(false), { defer: true }));
 
     const choose = (m: ModelSummary) => {
-        if (multi()) return togglePick(m.ref);
+        if (multi()) return comparison.toggle(m.ref);
         p.setOpen(false);
         if (p.pickTarget) p.pickTarget.model(m.ref);
         else void setModel(m.ref, target(), !p.ownOnly);
@@ -609,7 +540,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     return (
         <>
             {/* Keep the trigger mounted when Compare changes so Menu can restore focus. */}
-            <button ref={anchor} class={`bar-btn model ${multi() ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.setOpen(!p.open)} title={multi() ? picks().map((r) => refLabel(r, models()).name).join(", ") || "Pick 2 to 4 models" : keyed([chipName(), showAccounts() ? accountName() : undefined, reasoning() && effortOf(effort()) ? `${effortOf(effort())!.label} effort` : undefined, fastOn() ? "fast mode" : undefined].filter(Boolean).join(" · "))}>
+            <button ref={anchor} class={`bar-btn model ${multi() ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.setOpen(!p.open)} title={multi() ? picks().map((r) => refLabel(r, models()).name).join(", ") || PICK_MODELS : keyed([chipName(), showAccounts() ? accountName() : undefined, reasoning() && effortOf(effort()) ? `${effortOf(effort())!.label} effort` : undefined, fastOn() ? "fast mode" : undefined].filter(Boolean).join(" · "))}>
                 <Show when={multi()} fallback={
                     <>
                         {/* Fast mode: its bolt first, ahead of the provider's mark and the name. */}
@@ -630,7 +561,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                     </>
                 }>
                     <Layers size={14} />
-                    <span class="bar-main">{picks().length >= 2 ? `${picks().length} models` : "Pick 2–4 models"}</span>
+                    <span class="bar-main">{compareLabel(picks())}</span>
                 </Show>
                 <ChevronDown size={13} class="bar-chev" />
             </button>
@@ -811,11 +742,14 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                                             <span class="bar-dim">{picks().length} picked</span>
                                         </Show>
                                     </span>
-                                    <button class="switch" role="switch" aria-checked={multi()} aria-label="Compare models" disabled={!c().available} onClick={toggleCompare}>
+                                    <button class="switch" role="switch" aria-checked={multi()} aria-label="Compare models" disabled={!c().available && !multi()} onClick={toggleCompare}>
                                         <span class="switch-knob" />
                                     </button>
                                 </div>
                                 <Show when={multi()}>
+                                    <For each={comparison.missing()}>
+                                        {(m) => <button class="mp-note mp-note-warn" onClick={() => comparison.toggle(m.ref)}>Remove {m.name} (unavailable)</button>}
+                                    </For>
                                     <p class="mp-note">{COMPARE_ON}</p>
                                 </Show>
                                 <Show when={!c().available && c().why}>

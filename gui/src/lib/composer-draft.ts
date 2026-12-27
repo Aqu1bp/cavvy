@@ -168,5 +168,16 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         if (disposed || wasDeleted(k)) return;
         putDraft(k, change(shows(k) ? draft() : { text: composerStorage.draft(k), attachments: composerDrafts.get(k)?.attachments ?? [] }));
     };
-    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, moveTyped, clearSent, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
+    /** Home may have switched machines and restored a copy while a run was
+     * starting. Remove only the files actually sent, even if the text changed. */
+    const clearHome = (submitted: ReturnType<typeof capture>, keepAttachments = false) => {
+        if (disposed || holds(submitted) || composerDrafts.get(submitted.key) === submitted.draft) return clearSent(submitted, keepAttachments);
+        const { text, attachments } = submitted.draft;
+        edit(submitted.key, (d) => ({
+            text: d.text === text ? "" : d.text,
+            attachments: keepAttachments ? d.attachments : d.attachments.filter((a) => !attachments.includes(a)),
+        }));
+        composerStorage.flush();
+    };
+    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, moveTyped, clearSent, clearHome, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
 }
