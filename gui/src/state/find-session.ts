@@ -67,5 +67,6 @@ export function sessionFind(handle: () => SessionHandle | undefined) {
             if (t && handle() === h && selected()) show(t);
         })();
     }
-    return { turns, generation, earlier, gap, elsewhere, target, bring };
+    const ready = () => !!handle()?.ready();
+    return { turns, generation, ready, earlier, gap, elsewhere, target, bring };
 }

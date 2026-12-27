@@ -13,6 +13,7 @@ const turns = [
     { id: "f", status: "done", folded: true, startedAt: 1, prompt: { text: "first" }, blocks: [] },
     { id: "t", status: "done", startedAt: 2, prompt: { text: "second" }, blocks: [{ t: "text", id: "x", text: "foo here, and there" }] },
 ];
+const [ready, setReady] = createSignal(true);
 const [findQuery, setFindQuery] = createSignal("");
 const [anchor, setAnchor] = createSignal<{ turnId: string; role: "user" | "assistant" } | undefined>();
 const reveals: (string | undefined)[] = [];
@@ -26,7 +27,7 @@ const FindBar = componentCode("FindBar", {
     requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
 });
 createRoot(() => FindBar({
-    turns: () => turns, earlier: () => 0, gap: () => undefined,
+    ready, turns: () => turns, earlier: () => 0, gap: () => undefined,
     elsewhere: (q: string) => new Promise((answer) => asked.push({ q, answer })),
     bring: (_m: SessionFindMatch, show: () => void) => show(), scroller: () => undefined, col: () => undefined, dock: () => 0, show() {},
     anchor, clearAnchor: () => (cleared++, setAnchor(undefined)),
@@ -51,10 +52,40 @@ try {
     setFindQuery("there");
     await settle();
     assert.equal(cleared, 0, "the jump waits for the server's answer");
+    setReady(false);
+    await settle();
+    assert.equal(cleared, 0, "a dropped link cannot move the jump to a different turn");
+    setReady(true);
+    await settle();
     asked.at(-1)!.answer([{ turnId: "f", part: "work:0", n: 0 }]);
     await settle();
     assert.equal(cleared, 1);
     assert.equal(reveals.at(-1), "f", "the jump lands in its turn");
+
+    // The same session can resume with no changes to turns or folds.
+    setFindQuery("waiting");
+    await settle();
+    const old = asked.at(-1)!;
+    const previous = asked.length;
+    setReady(false);
+    setFindQuery("offline");
+    await settle();
+    assert.equal(asked.length, previous, "wait until subscribed");
+    setReady(true);
+    await settle();
+    assert.equal(asked.length, previous + 1);
+    assert.equal(asked.at(-1)!.q, "offline");
+    reveals.length = 0;
+    old.answer([{ turnId: "f", part: "work:0", n: 0 }]);
+    await settle();
+    assert(!reveals.includes("f"), "a pre-disconnect reply cannot select a match");
+    asked.at(-1)!.answer([{ turnId: "f", part: "work:0", n: 0 }]);
+    await settle();
+    assert.equal(reveals.at(-1), "f");
+    setReady(false);
+    setReady(true);
+    await settle();
+    assert.equal(asked.length, previous + 1, "the completed count survives resume");
 
     const turn = (id: string, folded = false): Turn => ({ id, blocks: [], status: "done", prompt: { text: "green" }, ...(folded ? { folded: true } : {}) });
     const match = (turnId: string) => ({ turnId, part: "prompt", n: 0 });

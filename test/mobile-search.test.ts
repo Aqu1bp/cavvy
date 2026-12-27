@@ -5,7 +5,7 @@ let machine: Awaited<ReturnType<typeof startMachine>>;
 let phone: ReturnType<typeof startPhone>;
 beforeAll(async () => {
     const titles = [...Array.from({ length: 39 }, (_, i) => `Audit the homepage ${i}`), "Auth"];
-    machine = await startMachine({ older: 39, archived: 1, titles, conversations: titles.map((_, i) => [`Found **saffron** on page ${i}.`]) });
+    machine = await startMachine({ older: 39, archived: 1, titles, conversations: titles.map((_, i) => [...(i ? [] : ["Older answer"]), `Found **saffron** on page ${i}.`]) });
 }, 60_000);
 afterEach(() => phone?.end());
 afterAll(() => machine?.stop());
@@ -404,3 +404,41 @@ test("Find opens a wake folded under work and highlights just the selected turn'
         expect([...rows("a"), ...rows("b")].filter((r) => r.id === at.row)).toHaveLength(1);
     }
 });
+
+test("Find finishes an interrupted count when the same session resumes", async () => {
+    const id = machine.older[0]!;
+    const handle = machine.engine.handle;
+    const first = Promise.withResolvers<void>();
+    let asks = 0;
+    machine.engine.handle = async (c, name, raw) => {
+        if (name === "session.open") return handle.call(machine.engine, c, name, { ...(raw as object), last: 1 });
+        if (name === "session.find" && ++asks === 1) await first.promise;
+        return handle.call(machine.engine, c, name, raw);
+    };
+    try {
+        phone = startPhone(machine);
+        await until(() => phone.views.get("list")?.rows.length);
+        for (const name of ["session", "inside"]) phone.tell("open", name, name, JSON.stringify({ id }));
+        await phone.run("activate", { id });
+        await until(() => phone.views.get("session")?.turns?.length === 1);
+        const inside = () => phone.views.get("inside");
+        await phone.run("inside", { id, text: "section" });
+        await until(() => asks === 1);
+        expect(inside()).toMatchObject({ label: "1 of 1+", busy: true });
+        const at = inside().at;
+        phone.drop();
+        await until(() => inside()?.label === "2 of 2", 6000);
+        expect(inside().at).toEqual(at);
+        expect(asks).toBe(2);
+        first.resolve();
+        const before = phone.connects;
+        phone.drop();
+        await until(() => phone.connects > before);
+        await Bun.sleep(400);
+        expect(inside()).toMatchObject({ label: "2 of 2", at });
+        expect(asks).toBe(2);
+    } finally {
+        first.resolve();
+        machine.engine.handle = handle;
+    }
+}, 15_000);
