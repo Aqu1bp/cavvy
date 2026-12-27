@@ -66,10 +66,11 @@ import type { Tool, ToolDisplay, ToolResult, ToolState, TodoItem } from "../tool
 import { isShellTool } from "../tools/types";
 import { killAllShells, childEnv } from "../tools/bash";
 import { userShell } from "../tools/user-shell";
-import { clientFor, listAllModels, cachedListings, resolveModelInfo, type ProviderListing } from "../providers/models";
-import { bindModel, initialModel, startupNotice } from "../providers/model-choice";
+import { listAllModels, cachedListings, resolveModelInfo, type ProviderListing } from "../providers/models";
+import { initialModel, startupNotice } from "../providers/model-choice";
 import { getProvider } from "../providers/registry";
-import { accountNeeded, modelIdentity, SessionAccounts } from "../agent/session-account";
+import { SessionModels } from "../agent/session-model";
+import { accountNeeded, heldAfterChoice, modelIdentity, SessionAccounts } from "../agent/session-account";
 import { catalogNote, removedAccountNote } from "../providers/accounts";
 import { assistantText, modelRef, parseModelRef, textOf, type Message, type ModelInfo, type ProviderClient, type TextPart, type ToolCallPart, type UserContent } from "../providers/types";
 import { formatCost, formatTokens } from "../providers/pricing";
@@ -638,14 +639,7 @@ export class App {
 
     async refreshListings(force = false): Promise<ProviderListing[]> {
         this.listings = await listAllModels({ refresh: force }).catch(() => this.listings);
-        // fill in details for the current model if it was guessed
-        if (this.model) {
-            const m = this.listings.find((l) => l.provider.id === this.model!.provider)?.models.find((x) => x.id === this.model!.id);
-            if (m) {
-                this.model = m;
-                if (this.agent) this.agent.model = m;
-            }
-        }
+        this.models.refreshInfo(this.listings);
         return this.listings;
     }
 
@@ -673,10 +667,6 @@ export class App {
     private heldForAccount?: { provider: string; drafts: QueuedDraft[] };
 
     /** The session's model is a CLI, and the account this session selected for it was removed: the CLI and the account's id. */
-    private removedAccount(): { provider: string; id: string } | undefined {
-        return accountNeeded(this.session, this.model?.provider);
-    }
-
     private needsAccount() {
         const provider = this.model?.provider;
         return accountNeeded(this.session, provider, baseCli(this.heldForAccount?.provider) === baseCli(provider));
@@ -697,7 +687,7 @@ export class App {
     /** An account was picked for `provider`'s CLI (setAccount): the messages held for one go now, in order, each once. */
     private releaseForAccount(provider: string) {
         const held = this.heldForAccount;
-        if (baseCli(this.model?.provider) !== baseCli(provider) || this.removedAccount()) return;
+        if (baseCli(this.model?.provider) !== baseCli(provider) || accountNeeded(this.session, this.model?.provider)) return;
         if (baseCli(held?.provider) !== baseCli(provider)) {
             // What waited for it meanwhile (a watch's events, a schedule) can go now.
             this.toolState.wakes?.poke();
@@ -764,11 +754,15 @@ export class App {
         this.notice(`${held.drafts.length === 1 ? "The message held for an account is" : "The messages held for an account are"} back in the prompt.`);
     }
 
+    private readonly models = new SessionModels(this, {
+        closed: () => this.exiting,
+        makeAgent: () => this.makeAgent(),
+    });
+
     /** Switch the active model. Returns false if the provider isn't usable. */
     async setModel(ref: string, opts: { quiet?: boolean; persist?: boolean } = {}): Promise<boolean> {
-        const session = this.session;
-        const result = await bindModel(ref, this.listings);
-        if (this.session !== session || this.exiting) return false;
+        const result = await this.models.select(ref, this.listings);
+        if (!result) return false;
         if (result.error) {
             if (!opts.quiet) {
                 if (result.error === "format") this.notice(`Model must be "provider:model", e.g. anthropic:claude-opus-5-5`, "error");
@@ -777,23 +771,7 @@ export class App {
             }
             return false;
         }
-        const { model: info, client, provider: def } = result;
-        const prev = this.model;
-        this.model = info;
-        this.client = client;
-        this.schedules.cancelLimitResume("model");
-        // A CLI's own goal stays with that CLI: another provider doesn't carry it on, and it pauses there (#412). The
-        // pause goes on while the agent takes the new model, never with the agent still on the CLI's (waited on below).
-        const leaving = this.cliGoals.switched();
-        this.updateHelpers();
-        if (!this.agent) this.makeAgent();
-        else {
-            this.agent.setModel(info, client);
-            if (prev) this.agent.noteModelChange(modelRef(prev), info);
-        }
-        await leaving;
-        // A pause can outlast /clear, /resume or another model choice.
-        if (this.session !== session || this.model !== info || this.exiting) return false;
+        const { model: info, provider: def } = result;
         if (opts.persist) {
             const { updateSettings } = await import("../config/settings");
             try {
@@ -804,17 +782,13 @@ export class App {
             }
         }
         if (!opts.quiet) this.screen.print(["", `${theme.success("✔")} Model set to ${bold(info.name ?? info.id)} ${theme.muted(`(${ref})`)}`]);
-        // A CLI whose account this session used was removed (#410): asked for now; what's held waits for it.
-        const gone = this.removedAccount();
         const held = this.heldForAccount;
-        if (gone) {
-            if (held) held.provider = gone.provider;
-            if (!opts.quiet) this.notice(`${removedAccountNote(def.name, gone.id, false)} Use /account.`, "warn");
-        } else if (held && !opts.quiet) {
-            // The user picked a model that runs without that account: where they chose to run, so what was held for
-            // an account goes there now, once each, in order (as on the desktop). Not on a model set without being
-            // picked (quiet): they stay held.
-            this.notice(`Sending ${held.drafts.length === 1 ? "the message" : `the ${held.drafts.length} messages`} held for an account to ${info.name ?? info.id}.`);
+        const next = heldAfterChoice(this.session, info, def.name, held?.drafts.length ?? 0, opts.quiet);
+        if (next?.hold) {
+            if (held) held.provider = next.hold;
+            if (next.note) this.notice(`${next.note} Use /account.`, "warn");
+        } else if (next?.send) {
+            this.notice(next.send);
             this.releaseHeld();
         }
         this.renderLive();
@@ -828,22 +802,7 @@ export class App {
     async keyChanged(providerId: string) {
         // A key can change who reviews (Sonnet 5.5 once there's an Anthropic key).
         this.classifier.clearCache();
-        if (!this.model || this.model.provider !== providerId) return;
-        try {
-            this.client = await clientFor(providerId);
-            this.agent?.setModel(this.model, this.client);
-        } catch {
-            this.model = undefined;
-            this.client = undefined;
-            void this.agent?.dispose();
-            this.agent = undefined;
-        }
-        this.updateHelpers();
-        this.renderLive();
-    }
-
-    private updateHelpers() {
-        this.classifier.setComplete(this.client ? (system, prompt, signal, opts) => this.complete(system, prompt, signal, opts) : undefined);
+        if (await this.models.keyChanged(providerId)) this.renderLive();
     }
 
     complete(system: string, prompt: string, signal?: AbortSignal, opts?: CompletionOptions) {

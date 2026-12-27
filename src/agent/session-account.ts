@@ -2,7 +2,7 @@
 // take over its spontaneous turns with the account switch, on both front ends.
 import { baseCli } from "../backends/cli-id";
 import type { BackendWake } from "../backends/types";
-import { account, accountSwitch, removedAccount, switchHow } from "../providers/accounts";
+import { account, accountSwitch, removedAccount, removedAccountNote, switchHow } from "../providers/accounts";
 import { getProvider } from "../providers/registry";
 import { modelRef, type ModelInfo } from "../providers/types";
 import { RpcError } from "../server/rpc-error";
@@ -23,6 +23,14 @@ export function accountNeeded(session: Session, provider?: string, held = false)
     if (!provider || !session) return;
     const id = session.accountId(provider);
     if (held || removedAccount(provider, id)) return { provider, id };
+}
+
+/** A quiet fallback on reopen is not permission to send held drafts to
+ * another provider. An explicit model choice is. */
+export function heldAfterChoice(session: Session, model: ModelInfo, name: string, held: number, quiet = false) {
+    const gone = accountNeeded(session, model.provider);
+    if (gone) return { hold: gone.provider, note: quiet ? undefined : removedAccountNote(name, gone.id, false) };
+    if (held && !quiet) return { send: `Sending ${held === 1 ? "the message" : `the ${held} messages`} held for an account to ${model.name ?? model.id}.` };
 }
 
 type Change = ReturnType<Session["recordSwitch"]>;
