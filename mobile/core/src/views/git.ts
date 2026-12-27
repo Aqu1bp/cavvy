@@ -1,23 +1,20 @@
 // Committing, pushing, branches and pull requests: the window's dialogs (CommitDialog, PublishDialog, GitBranches) as pages.
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
-import type { GitPrListInfo } from "@shared/protocol";
 import { pullRequestRows, syncWords } from "../../../../gui/src/lib/branches";
-import { afterGit, branchSearch, folderAt, newSessionIn, openPrSession, projectAt } from "../../../../gui/src/state/git-branches";
+import { branchSearch, createBranchActions } from "../../../../gui/src/state/git-branches";
 import { createPublishForm, remoteAt, syncWords as counts } from "../../../../gui/src/lib/publish-form";
 import { commitKey, createCommitForm } from "../../../../gui/src/lib/commit-form";
 import { ago, plural } from "../../../../gui/src/lib/format";
-import { RpcError } from "../../../../gui/src/lib/rpc";
 import { commitActions } from "../../../../gui/src/state/git-commit";
-import { activate, app, handleFor, rpc, toast } from "../../../../gui/src/state/app";
+import { app, handleFor, wasDeleted } from "../../../../gui/src/state/app";
 import { publishActions } from "../../../../gui/src/state/git-publish";
-import { commitRequest, setCommitRequest, setGitDialog } from "../../../../gui/src/state/ui";
+import { commitRequest, setCommitRequest } from "../../../../gui/src/state/ui";
 import { act } from "../act";
-import { asked, page, tried, type PageRow } from "../page";
+import { asked, page, type Page, type PageRow } from "../page";
 import { short } from "../paths";
 import { homeAgain } from "./home";
 
-const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 let nextCommit = 0;
 page<{ id: string; paths?: string[] }>("commit", ({ id, paths }) => {
     const form = createCommitForm(commitActions);
@@ -126,75 +123,54 @@ page<{ id: string }>("publish", ({ id }) => {
 });
 
 /** The branches of a session's folder (or Home's), or its open pull requests. */
-page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git", (o) => {
-    const p = { ...o, cwd: o.cwd ?? handleFor(o.id)?.view.state.cwd ?? app.homeCwd! };
+type GitPage = { kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string };
+let nextGit = 0;
+page<GitPage>("git", (p) => {
+    // A session can take longer to open than its toolbar. Never fall back to Home's checkout.
+    // Adopting another session bumps handleFor too. Keep the picker and any ongoing
+    // checkout alive as long as this session's folder is unchanged.
+    const home = p.cwd ?? app.homeCwd;
+    const folder = createMemo(() => p.id ? handleFor(p.id)?.view.state.cwd : home);
+    const ready = createMemo(on(folder, (cwd) => cwd && gitPage({ ...p, cwd })));
+    return () => {
+        const render = ready();
+        if (render) return render();
+        const error = !p.id ? "Choose a project folder first" : wasDeleted(p.id) ? "That session was deleted." : app.opening?.id === p.id ? app.opening.error : undefined;
+        return { title: "Git", error, loading: !error, sections: [] };
+    };
+});
+
+function gitPage(p: GitPage & { cwd: string }): () => Page {
+    const seq = ++nextGit;
+    const action = (name: string) => `git.${name}:${seq}`;
     const [kind, setKind] = createSignal(p.kind ?? "branch");
     const [q, setQ] = createSignal(p.query ?? "");
-    const [busy, setBusy] = createSignal<string>();
-    const [note, setNote] = createSignal<{ text: string; tone?: "danger" | "warning"; trust?: string; signIn?: boolean }>();
     const where = { cwd: p.cwd, ...(p.id ? { sessionId: p.id } : {}) };
-    const at = folderAt(p.id);
-    const link = at.link;
-    const sync = asked(() => link.call("git.sync", where).catch(() => undefined));
-    const list = asked(() => link.call("git.branches", where));
-    const mine = asked(() => (p.id ? rpc.call("session.gitPrState", { id: p.id }).then((r) => r.pr, () => undefined) : undefined));
-    const prs = asked<GitPrListInfo | undefined>(() => (kind() === "pr" ? link.call("git.pullRequests", where) : undefined));
-    createEffect(on(kind, () => void prs.again(), { defer: true }));
-    const done = () => (setGitDialog(undefined), { close: 1 });
-    /** What was tried, to try again once the folder it needs is trusted. */
-    let retry: (() => unknown) | undefined;
-    const run = async <T>(what: string, say: string, f: () => Promise<T>, then: (r: T) => unknown): Promise<unknown> => {
-        if (busy()) return;
-        retry = () => run(what, say, f, then);
-        setBusy(what);
-        setNote(undefined);
-        try {
-            const out = then(await f());
-            afterGit();
-            if (!p.id) homeAgain();
-            return out;
-        } catch (e) {
-            const why = text(e);
-            const code = e instanceof RpcError ? e.code : undefined;
-            setNote({ text: /^(Can't|Couldn't|Cannot) /.test(why) || !say ? why : `${say}: ${/^[A-Z]([a-z]|\s)/.test(why) ? why[0]!.toLowerCase() + why.slice(1) : why}`, tone: "danger", trust: code === "needs_trust" ? (e as RpcError).folder : undefined, signIn: code === "sign_in" });
-            if (what === "pull") void list.again();
-            void sync.again();
-        } finally {
-            setBusy(undefined);
-        }
-    };
-    const start = (ref: string) =>
-        run(ref, "", () => link.call("git.prWorktree", { ...where, pr: ref }), async (made) => {
-            toast(made.reused ? `Opened #${made.pr.number} in ${made.branch}` : `Checked out #${made.pr.number} on ${made.branch}`, "success");
-            await openPrSession(made, at, projectAt(p.id, p.cwd));
-            return { ...done(), open: app.activeId };
-        });
-    act({
-        "git.kind": (x) => void setKind(x.value),
-        "git.q": (x) => (setQ(x.text), void (note()?.tone === "danger" && setNote(undefined))),
-        "git.fetch": () => run("fetch", "Can't fetch", () => link.call("git.fetch", where), (r) => (sync.set(r), void list.again(), setNote({ text: `Fetched ${r.remote}.` }), undefined)),
-        "git.pull": () => run("pull", "Can't pull", () => link.call("git.pull", where), (r) => {
-            void list.again(), void sync.again();
-            setNote(r.result === "pulled" ? { text: `Pulled ${plural(r.pulled ?? r.behind, "commit")} from ${r.upstream}.` } : r.result === "current" ? (r.ahead ? { text: "Nothing to pull." } : undefined) : { text: `Diverged from ${r.upstream}: merge or rebase in a terminal.`, tone: "warning" });
-        }),
-        "git.switch": (x) => run("switch", `Can't switch to ${x.branch}`, () => link.call("git.switch", { ...where, branch: x.branch, ...(x.remote ? { remote: true } : {}) }), (r) => (toast(r.created ? `Switched to new branch ${r.branch}` : `Switched to ${r.branch}`, "success"), done())),
-        "git.create": (x) => run("switch", `Can't create ${x.name.slice(0, 60)}`, () => link.call("git.createBranch", { ...where, name: x.name }), (r) => (toast(`Created ${r.branch}`, "success"), done())),
-        async "git.worktree"(x) {
-            if (x.session) return setGitDialog(undefined), activate(x.session), { close: 1, open: x.session };
-            await newSessionIn(x.path, p.id);
-            return { close: 1, home: true };
-        },
-        "git.pr": (x) => start(x.ref),
-        async "git.trust"(x) {
-            const again = retry;
-            if (await tried(() => link.call("projects.trust", { path: x.folder, trust: true }))) return again?.();
-        },
-        async "git.signIn"() {
-            const id = p.id ?? app.activeId;
-            if (id && (await rpc.call("session.askSignIn", { id, target: "gh" })) === "signed-in") void prs.again();
-        },
+    const form = createBranchActions(where, {
+        list: () => void list.again(),
+        sync: (value) => value ? sync.set(value) : void sync.again(),
+        home: homeAgain,
     });
-    const searchBranches = branchSearch(list.get, p.id, at);
+    const { busy, note } = form;
+    const sync = asked(form.readSync);
+    const list = asked(form.readBranches);
+    const mine = asked(form.readMine);
+    const prs = asked(() => kind() === "pr" ? form.readPrs() : undefined);
+    createEffect(on(kind, () => void prs.again(), { defer: true }));
+    const failure = () => note() ?? (kind() === "pr" && !prs.busy() ? prs.get()?.error : undefined);
+    act({
+        [action("kind")]: (x) => { form.edit(); setKind(x.value); },
+        [action("q")]: (x) => { form.edit(); setQ(x.text); },
+        [action("fetch")]: form.fetchNow,
+        [action("pull")]: form.pull,
+        [action("switch")]: (x) => form.switchTo(x.branch, x.remote),
+        [action("create")]: (x) => form.create(x.name),
+        [action("worktree")]: (x) => form.worktree(x.path, x.session),
+        [action("pr")]: (x) => form.start(x.ref),
+        [action("trust")]: (x) => form.trust({ folder: x.folder, attempt: x.attempt }),
+        [action("signIn")]: () => form.signIn(failure(), prs.again),
+    });
+    const searchBranches = branchSearch(list.get, p.id, form.at);
     const branches = createMemo((): PageRow[] => {
         const matches = searchBranches(q());
         if (!matches) return [];
@@ -202,35 +178,40 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
         const out: PageRow[] = [];
         const open = !query ? mine.get() : undefined;
         if (open) out.push({ k: "row", id: "openpr", icon: "git.request", label: `Pull request #${open.number}`, detail: open.title, do: ["open", { url: open.url }] });
-        if (suggested) out.push({ k: "row", id: "suggest", icon: "plus", label: `Create branch ${suggested}`, detail: from, do: ["git.create", { name: suggested }] });
-        if (pr !== undefined) out.push({ k: "row", id: "pr", icon: "git.request", label: `Work on pull request #${pr}`, detail: "In a new worktree", do: ["git.pr", { ref: query }] });
+        if (suggested) out.push({ k: "row", id: "suggest", icon: "plus", label: `Create branch ${suggested}`, detail: from, do: [action("create"), { name: suggested }] });
+        if (pr !== undefined) out.push({ k: "row", id: "pr", busy: busy() === query, icon: "git.request", label: `Work on pull request #${pr}`, detail: "In a new worktree", do: [action("pr"), { ref: query }] });
         for (const row of matches.rows) {
             const b = row.branch;
             if (row.kind === "worktree") {
-                out.push({ k: "row", id: `w:${b.name}`, icon: "folder", mono: true, label: b.name, detail: short(row.path), value: row.session ? "Open" : "New session", do: ["git.worktree", { path: row.path, session: row.session?.id }] });
+                out.push({ k: "row", id: `w:${b.name}`, icon: "folder", mono: true, label: b.name, detail: short(row.path), value: row.session ? "Open" : "New session", do: [action("worktree"), { path: row.path, session: row.session?.id }] });
             } else if (row.kind === "remote") {
-                out.push({ k: "row", id: `r:${b.name}`, icon: "cloud", mono: true, label: b.name, value: b.at ? ago(b.at) : undefined, do: ["git.switch", { branch: b.name, remote: true }] });
+                out.push({ k: "row", id: `r:${b.name}`, icon: "cloud", mono: true, label: b.name, value: b.at ? ago(b.at) : undefined, do: [action("switch"), { branch: b.name, remote: true }] });
             } else {
                 const current = row.kind === "current";
-                out.push({ k: "row", id: `l:${b.name}`, icon: "git.branch", mono: true, label: b.name, on: current, detail: current ? undefined : b.worktree ? `Folder missing · ${short(b.worktree)}` : b.upstream, value: b.at ? ago(b.at) : undefined, do: current ? undefined : ["git.switch", { branch: b.name }] });
+                out.push({ k: "row", id: `l:${b.name}`, icon: "git.branch", mono: true, label: b.name, on: current, detail: current ? undefined : b.worktree ? `Folder missing · ${short(b.worktree)}` : b.upstream, value: b.at ? ago(b.at) : undefined, do: current ? undefined : [action("switch"), { branch: b.name }] });
             }
         }
-        if (create) out.push({ k: "row", id: "create", icon: "plus", label: `Create branch ${create}`, detail: from, do: ["git.create", { name: create }] });
+        if (create) out.push({ k: "row", id: "create", icon: "plus", label: `Create branch ${create}`, detail: from, do: [action("create"), { name: create }] });
         return out;
     });
     return () => {
         const pr = kind() === "pr";
-        const s = note();
-        const tabs: PageRow = { k: "pick", id: "kind", value: kind(), options: [{ id: "branch", label: "Branches" }, { id: "pr", label: "Pull requests" }], do: ["git.kind"] };
-        const said: PageRow[] = s ? [{ k: "note", id: "note", label: s.text, tone: s.tone }, ...(s.trust ? [{ k: "button" as const, id: "trust", label: "Trust and continue", do: ["git.trust", { folder: s.trust }] as [string, object] as never }] : []), ...(s.signIn && (p.id ?? app.activeId) ? [{ k: "button" as const, id: "signin", label: "Sign in to GitHub", do: ["git.signIn"] as [string] }] : [])] : [];
-        const search = { text: q(), placeholder: pr ? "Number, URL or title" : "Find or create a branch", do: ["git.q"] as [string] };
+        const s = failure();
+        const tabs: PageRow = { k: "pick", id: "kind", off: !!busy(), value: kind(), options: [{ id: "branch", label: "Branches" }, { id: "pr", label: "Pull requests" }], do: [action("kind")] };
+        const said: PageRow[] = [];
+        if (s) {
+            said.push({ k: "note", id: "note", label: s.text, tone: s.level === "error" ? "danger" : s.level === "warn" ? "warning" : undefined });
+            if (s.trust) said.push({ k: "button", id: "trust", label: "Trust and continue", do: [action("trust"), s.trust] });
+            if (s.signIn && form.signInSession) said.push({ k: "button", id: "signin", label: "Sign in to GitHub", off: !!busy(), do: [action("signIn")] });
+        }
+        const search = { text: q(), placeholder: pr ? "Number, URL or title" : "Find or create a branch", do: [action("q")] as [string] };
         if (pr) {
             const query = q().trim();
-            const found = pullRequestRows(prs.get(), query);
+            const found = pullRequestRows(prs.get()?.data, query);
             return {
                 title: "Pull requests", search, loading: !prs.get() && prs.busy(), error: prs.error(), empty: query ? "No match. Enter a number or URL." : "No open pull requests.",
-                sections: [{ rows: [tabs, ...said] }, { title: found[0]?.unlisted ? undefined : prs.get()?.repo, rows: [
-                    ...found.map((r): PageRow => ({ k: "row", id: r.key, label: r.label, detail: r.desc, value: r.end, busy: busy() === r.ref, do: ["git.pr", { ref: r.ref }] })),
+                sections: [{ rows: [tabs, ...said] }, { title: found[0]?.unlisted ? undefined : prs.get()?.data?.repo, rows: [
+                    ...found.map((r): PageRow => ({ k: "row", id: r.key, label: r.label, detail: r.desc, value: r.end, busy: busy() === r.ref, do: [action("pr"), { ref: r.ref }] })),
                 ] }],
             };
         }
@@ -239,10 +220,10 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
             title: "Branches", sub: y?.branch, search, loading: !list.get() && !list.error(), error: list.error(),
             sections: [
                 { rows: [tabs, y?.upstream ? { k: "note", id: "sync", label: y.gone ? `${y.upstream} was deleted` : syncWords(y) } : undefined, ...said, ...(y?.upstream ? [] : branches())] },
-                Boolean(y?.upstream) && { rows: [{ k: "button", id: "fetch", label: busy() === "fetch" ? "Fetching…" : "Fetch", busy: busy() === "fetch", do: ["git.fetch"] }, !y!.gone && { k: "button", id: "pull", label: busy() === "pull" ? "Pulling…" : "Pull", busy: busy() === "pull", do: ["git.pull"] }] },
+                Boolean(y?.upstream) && { rows: [{ k: "button", id: "fetch", label: busy() === "fetch" ? "Fetching…" : "Fetch", busy: busy() === "fetch", do: [action("fetch")] }, !y!.gone && { k: "button", id: "pull", label: busy() === "pull" ? "Pulling…" : "Pull", busy: busy() === "pull", do: [action("pull")] }] },
                 Boolean(y?.upstream) && { rows: branches() },
             ],
         };
     };
-});
+}
 export { untrack };
