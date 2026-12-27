@@ -112,7 +112,7 @@ export async function desktop(runs: number, stream?: (ws: WebSocket, id: string)
 
 // After opening a search hit, return Home and check the visible Send button
 // with one, zero and two models. The measured pair adds and removes a model.
-export async function compareModels(runs: number, proposed: boolean) {
+export async function compareModels(runs: number, proposed: boolean, worktree?: () => Promise<number>) {
     const wait = async (selector: string, ready: (b: HTMLButtonElement) => boolean = () => true) => {
         for (let i = 0; i < 500; i++) {
             const b = document.querySelector<HTMLButtonElement>(selector);
@@ -123,6 +123,7 @@ export async function compareModels(runs: number, proposed: boolean) {
     };
     (await wait('.nav-row[title^="New session"]')).click();
     const trigger = await wait(".home .bar-btn.model", (b) => !!b.textContent?.includes("Opus"));
+    const worktreeMs = await worktree?.();
     const text = document.querySelector<HTMLTextAreaElement>(".home textarea")!;
     text.focus();
     const started = performance.now();
@@ -152,7 +153,7 @@ export async function compareModels(runs: number, proposed: boolean) {
         if (send.disabled || !trigger.textContent?.includes("2 models")) throw new Error("Two picks did not enable comparison");
         sonnet.click();
         if (!send.disabled || text.value !== prompt) throw new Error("Lost the comparison or its draft");
-        if (i) rows.push({ pairMs: performance.now() - t, fileMs });
+        if (i) rows.push({ pairMs: performance.now() - t, fileMs, ...(worktreeMs === undefined ? {} : { worktreeMs }) });
     }
     sonnet.click();
     trigger.click();

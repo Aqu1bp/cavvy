@@ -6,6 +6,13 @@ on:
     paths:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
+      - mobile/core/src/views/home.ts
+      - gui/src/components/WorktreeDialogs.tsx
+      - gui/src/components/WorktreePicker.tsx
+      - gui/src/components/ArchiveDialog.tsx
+      - gui/src/lib/worktree-form.ts
+      - gui/src/state/worktree-home.ts
+      - gui/src/state/actions.ts
       - gui/src/components/InteractionDock.tsx
       - gui/src/components/ModePicker.tsx
       - gui/src/components/Settings.tsx

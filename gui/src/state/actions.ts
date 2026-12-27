@@ -110,10 +110,11 @@ export async function continueCliSession(cwd: string, s: CliSessionInfo): Promis
 }
 
 /** `home`: from Home, on the machine it's on (another machine's, while it's there). */
-export async function openProject(path: string, home?: boolean) {
+export async function openProject(path: string, home?: boolean, current?: () => boolean) {
     const on = home ? homeOn() : undefined;
     try {
         const info = await (on === undefined ? rpc : rpcFor(undefined)).call("projects.inspect", { path });
+        if (current && !current()) return;
         if (!info.exists) return toast(`${path} isn't a folder`, "error");
         newSession(info.path, { machine: on === undefined ? machine : on || undefined });
         if (on === undefined) void refreshProjects();
