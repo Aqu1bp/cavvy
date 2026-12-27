@@ -2,15 +2,13 @@
 import { machine as windowMachine } from "../lib/platform";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Info, KeyRound, RotateCw } from "lucide-solid";
-import { creditLabel } from "@shared/plan-credits";
 import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary } from "@shared/protocol";
 import { app, checkLimits, noModel, refreshLimits, rpc } from "../state/app";
 import { setSettingsTab } from "../state/ui";
 import { now } from "../lib/clock";
 import { plural, tokens } from "../lib/format";
-import { meterOf, planTitle, resetsBrief, windowTone } from "../lib/limits";
-import { costText, emptyText, liftsAt, rangeLabel, usd } from "../lib/usage-limits";
-import { scopedSummary, windowRow } from "../lib/rail-plans";
+import { meterOf, planTitle } from "../lib/limits";
+import { costText, emptyText, planDetails, rangeLabel, usd } from "../lib/usage-limits";
 import { amount, axisTicks, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, processed, share, SHORT, sourceOf, SOURCES, totalFigure, unpricedModels, usageByModel, usageSources, usageTypes, type Metric, type AccountTotal } from "../lib/usage";
 import { Segmented } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -19,8 +17,6 @@ const VIEWS = [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Toke
 const [days, setDays] = createSignal<UsageDays>(7);
 const lastSummary = new Map<UsageDays, UsageSummary>();
 
-/** How full a window's bar is: all of it at its limit, else its share. */
-const barShare = (w: { pct?: number; reached: boolean }) => (w.reached ? 100 : Math.max(0, Math.min(100, w.pct ?? 0)));
 /** A window's tint, as the design's bars take it. */
 const TONE = { normal: undefined, warn: "amber", danger: "red" } as const;
 
@@ -54,47 +50,45 @@ function Blank(p: { title: string; role?: "status"; children?: JSX.Element }) {
 
 /** Each plan as a card: its mark, plan and account, then a row per limit window. */
 function PlanLimitsGroup() {
-    const plans = () => Object.values(app.limits).map((l) => ({ l, m: meterOf(l, now()) })).filter((x) => x.m);
-    const name = (id: string) => app.providers.find((p) => p.id === id);
+    const plans = createMemo(() => Object.values(app.limits).flatMap((l) => {
+        const m = meterOf(l, now());
+        if (!m) return [];
+        const provider = app.providers.find((p) => p.id === l.provider);
+        return [{ plan: planDetails(l, m, provider), name: provider?.name, windows: m.windows }];
+    }));
     return (
         <Show when={plans().length} fallback={<Blank title="Plan limits show here after a turn on a plan." />}>
             <Section title="Plan limits">
                 <For each={plans()}>
-                    {({ l, m }) => (
+                    {({ plan, name, windows }) => (
                         <div class="card set-card limit-card">
                             <div class="card-head">
-                                <ProviderIcon id={l.provider} name={name(l.provider)?.name} size={15} />
-                                <span>{planTitle(name(l.provider), l.accountId, l.provider).title}</span>
-                                <Show when={m!.reached}>
-                                    <span class="tag plan-reached" data-tone={m!.usingCredits ? "amber" : "red"}>
-                                        Limit reached
-                                        <Show when={liftsAt(m!)}>{(at) => <> · resets {at()}</>}</Show>
-                                    </span>
+                                <ProviderIcon id={plan.provider} name={name} size={15} />
+                                <span>{plan.title}</span>
+                                <Show when={plan.reached}>
+                                    <span class="tag plan-reached" data-tone={plan.credits ? "amber" : "red"}>{plan.reached}</span>
                                 </Show>
-                                {/* Some models' limit reached (Fable's): amber, as the plan's other models go on, beside a stop of the plan's own. */}
-                                <Show when={m!.partly.length}>
-                                    <span class="tag plan-reached" data-tone="amber">{scopedSummary(m!.partly, () => undefined)}</span>
+                                <Show when={plan.partly}>
+                                    <span class="tag plan-reached" data-tone="amber">{plan.partly}</span>
                                 </Show>
                                 <span class="grow" />
-                                <Show when={m!.asOf}>
-                                    <span class="limit-asof">{m!.asOf}</span>
+                                <Show when={plan.asOf}>
+                                    <span class="limit-asof">{plan.asOf}</span>
                                 </Show>
                             </div>
-                            <Show when={creditLabel(l)}>{(b) => <div class="row limit-row num">{b()}</div>}</Show>
-                            <For each={m!.windows}>
+                            <Show when={plan.balance}>{(b) => <div class="row limit-row num">{b()}</div>}</Show>
+                            <For each={plan.windows}>
                                 {(w, i) => (<>
-                                    <Show when={windowRow(w).group && windowRow(w).group !== windowRow(m!.windows[i() - 1] ?? { label: "" }).group}>
-                                        <div class="limit-group">{windowRow(w).group}</div>
+                                    <Show when={w.group}>
+                                        <div class="limit-group">{w.group}</div>
                                     </Show>
-                                    <div class="row limit-row" data-tone={windowTone(w)}>
-                                        <span class="limit-label">{windowRow(w).label}</span>
-                                        {/* At its limit, full (as the rail's card draws it), whatever share the CLI last gave: the figure has that.
-                                            One that has reset since the report: empty, as usage started again then. */}
-                                        <span class="bar" data-tone={TONE[windowTone(w)]} role="meter" aria-label={`${w.label} limit used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={w.reset ? undefined : barShare(w)} aria-valuetext={w.reset ? `Reset ${w.reset}` : undefined}>
-                                            <i style={{ width: `${w.reset ? 0 : barShare(w)}%` }} />
+                                    <div class="row limit-row" data-tone={w.tone}>
+                                        <span class="limit-label">{w.label}</span>
+                                        <span class="bar" data-tone={TONE[w.tone]} role="meter" aria-label={`${windows[i()]!.label} limit used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={windows[i()]!.reset ? undefined : w.share} aria-valuetext={windows[i()]!.reset ? w.resets : undefined}>
+                                            <i style={{ width: `${w.share}%` }} />
                                         </span>
-                                        <span class="limit-pct num">{w.reset ? "" : w.pct !== undefined ? `${w.pct}%` : w.reached ? "Full" : "—"}</span>
-                                        <span class="limit-reset">{w.reset ? `Reset ${w.reset}` : w.resets ? `Resets ${resetsBrief(w.resets)}` : ""}</span>
+                                        <span class="limit-pct num">{w.pct}</span>
+                                        <span class="limit-reset">{w.resets}</span>
                                     </div>
                                 </>)}
                             </For>

@@ -121,3 +121,127 @@ test("forgetting a machine invalidates pending usage from a closed page", async 
         expect(p.storage["cavvy.usage"]).toBeFalsy();
     } finally { release.resolve(); p.end(); await m.stop(); }
 }, 30_000);
+
+test("phone plan limits show a stop below 100%, groups, credits and an expired window", async () => {
+    const m = await startMachine();
+    const handle = m.engine.handle;
+    const at = Date.now() - 2_000;
+    m.engine.handle = async (client, method, params) => {
+        if (method === "limits.get") return [{ provider: "antigravity", accountId: "default", at, creditBalance: { amount: "3.2", at }, windows: [
+            { id: "g1", label: "Gemini weekly", scope: "Gemini", models: ["g"], reached: true, usedPercent: 97 },
+            { id: "g2", label: "Gemini daily", scope: "Gemini", models: ["g"], usedPercent: 82, resetsAt: at + 1 },
+            { id: "c1", label: "Claude daily", scope: "Claude", models: ["c"], usedPercent: 45 },
+        ] }];
+        if (method === "limits.refresh") return {};
+        return handle.call(m.engine, client, method, params);
+    };
+    const p = startPhone(m);
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "plans", "limits", "{}");
+        const page = () => p.views.get("plans");
+        await until(() => page()?.plans?.length && !page()?.busy);
+        const plan = page().plans[0];
+        expect(plan.balance).toBe("3.2 credits remaining");
+        expect(plan.partly).toBe("Gemini limit reached");
+        expect(plan.reached).toBeUndefined();
+        expect(plan.windows[0]).toMatchObject({ group: "Gemini", label: "Weekly", share: 100, pct: "97%", tone: "warn" });
+        expect(plan.windows[1]).toMatchObject({ label: "Daily", share: 0, pct: "", tone: "normal" });
+        expect(plan.windows[1].group).toBeUndefined();
+        expect(plan.windows[1].resets).toMatch(/^Reset /);
+        expect(plan.windows[2]).toMatchObject({ group: "Claude", label: "Daily", share: 45, pct: "45%" });
+    } finally { p.end(); await m.stop(); }
+});
+
+test("a plan opened while connecting loads once ready and ignores missing figures and dates", async () => {
+    const m = await startMachine();
+    const handle = m.engine.handle;
+    let reads = 0, refreshes = 0, percent = 23;
+    m.engine.handle = async (client, method, params) => {
+        if (method === "limits.get") {
+            reads++;
+            return [{ provider: "codex", at: Date.now(), windows: [
+                { id: "primary", label: "5-hour", usedPercent: undefined, reached: true },
+                { id: "other", label: "Weekly", usedPercent: percent, resetsAt: undefined },
+            ] }];
+        }
+        if (method === "limits.refresh") { refreshes++; return {}; }
+        return handle.call(m.engine, client, method, params);
+    };
+    const p = startPhone(m);
+    try {
+        p.tell("open", "plans", "limits", "{}");
+        const page = () => p.views.get("plans");
+        await until(() => p.views.get("list")?.rows.length && page()?.loaded && !page()?.busy);
+        expect([reads, refreshes]).toEqual([2, 1]);
+        expect(page().plans[0].windows[0]).toMatchObject({ share: 100, pct: "Full" });
+        expect(page().plans[0].windows[1]).toMatchObject({ share: 23, pct: "23%", resets: "" });
+
+        p.away = true;
+        p.tell("line", [m.id], true);
+        p.drop();
+        await until(() => !p.views.get("list").machines[0].up);
+        expect(page().plans[0].windows[1].share).toBe(23);
+        percent = 68;
+        p.away = false;
+        p.tell("line", [], false);
+        await until(() => page().plans[0].windows[1].share === 68 && !page().busy);
+        expect([reads, refreshes]).toEqual([4, 2]);
+    } finally { p.end(); await m.stop(); }
+}, 15_000);
+
+test("a saved plan with a null reset time still shows its reported figure offline", async () => {
+    const m = await startMachine();
+    const p = startPhone(m, { away: true, storage: {
+        "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: m.id, platform: "darwin" }]),
+        "cavvy.limits": JSON.stringify({ Mac: { providers: [], limits: [
+            { provider: "codex", at: 1, windows: [{ id: "weekly", label: "Weekly", usedPercent: 53, resetsAt: null }] },
+        ] } }),
+    } });
+    try {
+        p.tell("open", "plans", "limits", "{}");
+        await until(() => p.views.get("plans")?.plans.length);
+        expect(p.views.get("plans").plans[0].windows[0]).toMatchObject({ pct: "53%", share: 53, resets: "" });
+    } finally { p.end(); await m.stop(); }
+});
+
+for (const later of ["refreshed", "forgotten"]) test(`a late plan read is discarded after that machine was ${later}`, async () => {
+    const m = await startMachine();
+    const handle = m.engine.handle;
+    let pct = 11;
+    const gate = Promise.withResolvers<void>();
+    let held = false, holdLast = false;
+    m.engine.handle = async (client, method, params) => {
+        if (method === "limits.get") {
+            const usedPercent = pct;
+            if (holdLast) { holdLast = false; held = true; await gate.promise; }
+            return [{ provider: "codex", at: Date.now(), windows: [{ id: "primary", label: "5-hour", usedPercent }] }];
+        }
+        if (method === "limits.refresh") { holdLast = pct === 22; return {}; }
+        return handle.call(m.engine, client, method, params);
+    };
+    const p = startPhone(m);
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "plans", "limits", "{}");
+        await until(() => p.views.get("plans")?.plans.length && !p.views.get("plans").busy);
+        pct = 22;
+        const slow = p.run("limits.refresh", {});
+        await until(() => held);
+        p.tell("close", "plans");
+        if (later === "forgotten") await p.run("machine.remove", { key: "Mac" });
+        else {
+            pct = 33;
+            p.tell("open", "new", "limits", "{}");
+            await until(() => p.views.get("new")?.plans[0]?.windows[0].share === 33);
+        }
+        gate.resolve();
+        await slow;
+        const saved = JSON.parse(p.storage["cavvy.limits"] ?? "{}");
+        if (later === "forgotten") expect(saved).not.toHaveProperty("Mac");
+        else {
+            expect(saved.Mac.limits[0].windows[0].usedPercent).toBe(33);
+            expect(p.views.get("new").plans[0].windows[0].share).toBe(33);
+        }
+    } finally { gate.resolve(); p.end(); await m.stop(); }
+}, 15_000);

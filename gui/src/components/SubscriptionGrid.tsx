@@ -6,6 +6,7 @@
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
+import { readPlanLimits } from "../lib/limits";
 import { providerCredits } from "@shared/plan-credits";
 import { planLimitKey, type AccountInfo, type PlanLimits, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshProviders, reportError, rpc } from "../state/app";
@@ -68,7 +69,7 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
         if (!f?.link || !f.list) return;
         await Promise.all(f.list.filter((pr) => pr.agentCli?.installed && pr.configured).map((pr) => f.link!.call("accounts.list", { provider: pr.id, refresh: true }).catch(() => undefined)));
         if (f.list.some((pr) => pr.id === "codex" && pr.configured)) {
-            const limits = await f.link.call("limits.get", {}).catch(() => []);
+            const limits = await readPlanLimits(f.link).catch(() => []);
             setFar(key, "limits", limits);
         }
         await read(key);

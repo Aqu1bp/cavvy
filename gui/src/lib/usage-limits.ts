@@ -1,8 +1,10 @@
 // What Settings → Usage says of a plan's limits and of usage (its lazy view's own: kept out of what the window loads
 // first). Plain functions of the server's data, tested from test/.
 
-import type { UsageRow, UsageSummary } from "@shared/protocol";
-import type { Meter, MeterWindow } from "./limits";
+import { creditLabel } from "@shared/plan-credits";
+import type { PlanLimits, ProviderInfo, UsageRow, UsageSummary } from "@shared/protocol";
+import { planTitle, resetsBrief, windowTone, type Meter, type MeterWindow } from "./limits";
+import { scopedSummary, windowRow } from "./rail-plans";
 
 /**
  * "40%, resets 4:40 PM": a window's bar caption in Usage (its name is beside it). A reached one isn't called reached
@@ -20,6 +22,34 @@ export function liftsAt(m: Pick<Meter, "resets" | "windows">): string | undefine
     if (!m.resets) return undefined;
     const reached = m.windows.filter((w) => w.reached);
     return reached.length === 1 && reached[0]!.resets === m.resets ? undefined : m.resets;
+}
+
+/** The same card in both clients. A reached bar is full even if the provider reported a smaller number. */
+export function planDetails(l: PlanLimits, m: Meter, provider: ProviderInfo | undefined) {
+    const reset = liftsAt(m);
+    let previous: string | undefined;
+    return {
+        provider: l.provider,
+        title: planTitle(provider, l.accountId, l.provider).title,
+        reached: m.reached ? `Limit reached${reset ? ` · resets ${reset}` : ""}` : undefined,
+        credits: m.usingCredits || undefined,
+        partly: m.partly.length ? scopedSummary(m.partly, () => undefined) : undefined,
+        asOf: m.asOf,
+        balance: creditLabel(l),
+        windows: m.windows.map((w) => {
+            const { group, label } = windowRow(w);
+            const heading = group !== previous ? group : undefined;
+            previous = group;
+            return {
+                group: heading,
+                label,
+                share: w.reset ? 0 : w.reached ? 100 : Math.max(0, Math.min(100, w.pct ?? 0)),
+                pct: w.reset ? "" : w.pct !== undefined ? `${w.pct}%` : w.reached ? "Full" : "—",
+                tone: windowTone(w),
+                resets: w.reset ? `Reset ${w.reset}` : w.resets ? `Resets ${resetsBrief(w.resets)}` : "",
+            };
+        }),
+    };
 }
 
 export function usd(n: number): string {

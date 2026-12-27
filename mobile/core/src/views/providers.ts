@@ -4,6 +4,7 @@
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { AccountInfo, AgentInstanceInfo, ProviderInfo } from "@shared/protocol";
 import { planLimitKey } from "@shared/protocol";
+import { readPlanLimits } from "../../../../gui/src/lib/limits";
 import { providerCredits } from "@shared/plan-credits";
 import { accountProblem, accountStatus, instanceMeta, isDefaultAccount, mainAccount, nameError, planLabel } from "../../../../gui/src/lib/accounts";
 import { createEnvEditor, instanceFields, valueHint, type EnvEditorState } from "../../../../gui/src/lib/cli-env";
@@ -81,7 +82,7 @@ page<{ key: string }>("providers", ({ key }) => {
 
 page<{ key: string; id: string }>("provider", ({ key, id }) => {
     const list = asked<ProviderInfo[]>(() => call(key, "providers.list", {}));
-    const limits = asked(() => call(key, "limits.get", {}));
+    const limits = asked(() => linkFor(key).then(readPlanLimits));
     createEffect(on([touched, serverTouched], () => void list.again(), { defer: true }));
     const it = () => list.get()?.find((p) => p.id === id);
     const [busy, setBusy] = createSignal<string>();
@@ -154,7 +155,7 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
     });
     const account = (p: ProviderInfo, a: AccountInfo): PageRow => {
         const status = accountStatus(a);
-        const plan = limits.get()?.find((l: { provider: string; accountId: string }) => planLimitKey(l.provider, l.accountId) === planLimitKey(id, a.id));
+        const plan = limits.get()?.find((l) => planLimitKey(l.provider, l.accountId) === planLimitKey(id, a.id));
         const main = isDefaultAccount(p, a);
         return {
             k: "row", id: a.id, label: a.name, detail: [a.email, planLabel(a.plan), plan?.creditBalance && providerCredits(a, plan, now())].filter(Boolean).join(" · ") || (a.free ? "Free models" : undefined), value: status ?? (main && (p.agentCli?.accounts?.length ?? 0) > 1 ? "Default" : undefined), tone: a.invalid || a.signedIn === false ? "danger" : undefined,
