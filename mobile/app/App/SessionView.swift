@@ -156,7 +156,7 @@ private struct FindBar: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(p.fg3)
                 TextField("Find in conversation", text: $text.said { store.tell("inside", ["id": id, "text": $0]) }).font(.ui(16.5)).foregroundStyle(p.fg).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
                     .onSubmit { step(-1) }
-                if v.busy.bool { Late { Waiting(text: "Finding", size: 14) } } else { Text(v.label.str).font(.ui(14)).foregroundStyle(p.fg3).monospacedDigit().fixedSize() }
+                if v.busy.bool && v.label.str.isEmpty { Late { Waiting(text: "Finding", size: 14) } } else { Text(v.label.str).font(.ui(14)).foregroundStyle(p.fg3).monospacedDigit().fixedSize() }
             }.padding(.leading, 16)
             HStack(spacing: 0) {
                 button("chevron.up", "Previous match") { step(-1) }.disabled((v.n.int ?? 0) < 2)

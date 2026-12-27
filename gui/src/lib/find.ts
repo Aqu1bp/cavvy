@@ -15,16 +15,35 @@ export { MAX_MATCHES, findMatches, findParts, plain, type FindMatch } from "./fi
  */
 export function allMatches(turns: readonly Turn[], query: string, there: readonly (FindMatch & { gap?: true })[], gapAfter?: string): FindMatch[] {
     const here = findMatches(turns.filter((t) => !t.folded), query);
+    return mergeMatches(turns, here, there, gapAfter);
+}
+
+/** A new answer needn't re-read the text already counted on the client. */
+export function mergeMatches(turns: readonly Turn[], here: FindMatch[], there: readonly (FindMatch & { gap?: true })[], gapAfter?: string): FindMatch[] {
     if (!there.length) return here;
-    const whole = new Set(turns.filter((t) => !t.folded).map((t) => t.id));
-    const has = new Set(turns.map((t) => t.id));
+    const loaded = new Map(turns.map((t) => [t.id, !t.folded]));
     const byTurn = new Map<string, FindMatch[]>();
-    for (const m of [...there.filter((x) => has.has(x.turnId) && !whole.has(x.turnId)), ...here]) byTurn.set(m.turnId, [...(byTurn.get(m.turnId) ?? []), m]);
-    // Those of turns that came in since it was asked (the gap filled) are counted with them; for a gap the window no
-    // longer holds, it's asked again.
-    const inGap = gapAfter && has.has(gapAfter) ? there.filter((m) => m.gap && !has.has(m.turnId)) : [];
-    const before = there.filter((m) => !has.has(m.turnId) && !m.gap);
-    return [...before, ...turns.flatMap((t) => (t.id === gapAfter ? [...(byTurn.get(t.id) ?? []), ...inGap] : byTurn.get(t.id) ?? []))].slice(0, MAX_MATCHES);
+    const before: FindMatch[] = [], gap: FindMatch[] = [];
+    function add(m: FindMatch) {
+        const list = byTurn.get(m.turnId);
+        if (list) list.push(m);
+        else byTurn.set(m.turnId, [m]);
+    }
+    for (const m of there) {
+        // A turn brought in whole since the request is counted locally.
+        if (loaded.has(m.turnId)) {
+            if (!loaded.get(m.turnId)) add(m);
+        } else if (m.gap) gap.push(m);
+        else before.push(m);
+    }
+    for (const m of here) add(m);
+    for (const t of turns) {
+        const list = byTurn.get(t.id);
+        if (list) before.push(...list);
+        if (t.id === gapAfter) before.push(...gap);
+        if (before.length >= MAX_MATCHES) break;
+    }
+    return before.slice(0, MAX_MATCHES);
 }
 
 /**

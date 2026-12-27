@@ -177,3 +177,67 @@ test("another machine being offline does not hide extra hits from the one that a
     expect(find().hits).toHaveLength(40);
     expect(find().older).toBe("incomplete");
 });
+
+test("Find shows local results while waiting, preserves selection and recounts live text without another lookup", async () => {
+    const id = machine.older[0]!;
+    phone = startPhone(machine);
+    await until(() => phone.views.get("list")?.rows.length);
+    for (const name of ["session", "inside"]) phone.tell("open", name, name, JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => phone.views.get("session")?.turns?.length);
+    const socket = [...phone.sockets].find(([, w]) => !w.watch && !w.lane)![0];
+    let seq = 10_000;
+    const update = (...ops: import("../src/server/protocol").SessionOp[]) =>
+        phone.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id, ops, seq: ++seq } }));
+    const turns = ["first", "last"].map((id) => ({
+        id, prompt: { text: "question" }, startedAt: 1, status: "done" as const,
+        blocks: [{ id: "answer", t: "text" as const, text: "green" }],
+    }));
+    update({ op: "reset", turns, earlier: 1 });
+    await until(() => phone.views.get("session")?.turns?.[0] === "first");
+    const inside = () => phone.views.get("inside");
+    const requests: string[] = [];
+    const pending = Promise.withResolvers<void>();
+    const handle = machine.engine.handle;
+    machine.engine.handle = async (c, name, raw) => {
+        if (name !== "session.find") return handle.call(machine.engine, c, name, raw);
+        const { query } = raw as { query: string };
+        requests.push(query);
+        if (query === "missing") throw Error("offline");
+        await pending.promise;
+        return { matches: [{ turnId: "earlier", part: "prompt", n: 0 }] } as never;
+    };
+    try {
+        await phone.run("inside", { id, text: "green" });
+        expect(inside()).toMatchObject({ n: 2, busy: true, label: "2 of 2+", at: { turn: "last" } });
+        await phone.run("inside.step", { by: -1 });
+        expect(inside().at.turn).toBe("first");
+        const selected = inside().at;
+        await until(() => requests.length);
+        pending.resolve();
+        await until(() => !inside().busy);
+        expect(inside().label).toBe("2 of 3");
+        expect(inside().at).toEqual(selected);
+        update({ op: "turn", turn: { id: "live", status: "running", startedAt: 1, blocks: [{ t: "text", id: "b", text: "start" }] } });
+        await until(() => phone.views.get("session")?.turns?.includes("live"));
+        update({ op: "block.patch", turnId: "live", blockId: "b", patch: { text: "green" } });
+        await until(() => inside().label === "2 of 4");
+        update({ op: "block.patch", turnId: "live", blockId: "b", patch: { text: "white" } });
+        await until(() => inside().label === "2 of 3");
+        update({ op: "append", turnId: "live", blockId: "b", field: "text", text: " green green" });
+        await until(() => inside().label === "2 of 5");
+        expect(inside().at).toEqual(selected);
+        expect(requests).toEqual(["green"]);
+        await phone.run("inside", { id, text: "missing" });
+        expect(inside().n).toBe(0);
+        await until(() => !inside().busy);
+        expect(inside().label).toBe("Search incomplete");
+        await phone.run("inside", { id, text: "blue" });
+        phone.tell("close", "inside");
+        await Bun.sleep(250);
+        expect(requests).toEqual(["green", "missing"]);
+    } finally {
+        machine.engine.handle = handle;
+        pending.resolve();
+    }
+}, 20_000);

@@ -21,7 +21,8 @@ import { TurnView } from "./TurnView";
 import { LiveLine, motionMs } from "./LiveLine";
 import { CardFoldsProvider } from "./blocks/Activity";
 import { Spinner } from "./ui/bits";
-import { BAR_ROOM, FindBar, type FindAnchor } from "./FindBar";
+import { BAR_ROOM, FindBar } from "./FindBar";
+import type { FindAnchor } from "../state/conversation-find";
 import { keysHere, usePane } from "../state/split";
 
 /** How long new content takes to glide into place at the end, before Settings → Motion scales it. */

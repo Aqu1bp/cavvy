@@ -7,10 +7,11 @@ import { foldCase, type SessionFindMatch, type Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { answerReads, answersOf, cardOf } from "../../../../gui/src/lib/cards";
 import { findParts, setEntityDecoder } from "../../../../gui/src/lib/find-text";
-import { allMatches, MAX_MATCHES, turnAt, type FindMatch } from "../../../../gui/src/lib/find";
+import { turnAt, type FindMatch } from "../../../../gui/src/lib/find";
 import { workSegments } from "../../../../gui/src/lib/live-line";
 import { quietBlocks, quietWake, shownBlocks } from "../../../../gui/src/lib/notices";
 import { fillGap, handleFor, loadEarlier, loadTurn, rpc } from "../../../../gui/src/state/app";
+import { createConversationFind, type FindAnchor } from "../../../../gui/src/state/conversation-find";
 import { jumpTarget, setJumpTarget } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { plain } from "../md";
@@ -22,7 +23,7 @@ import { workKey } from "./turn";
 setEntityDecoder(plain);
 
 /** The conversation being searched and for what; `near`: the message a result of Search was. */
-const [finding, setFinding] = createSignal<{ id: string; text: string; near?: { turn: string; mine: boolean } }>();
+const [finding, setFinding] = createSignal<{ id: string; text: string; near?: FindAnchor }>();
 const [step, setStep] = createSignal({ by: 0, n: 0 });
 const PAGE = 12;
 
@@ -101,7 +102,7 @@ function conversationSearch(id: string) {
             const land = () => {
                 if (closed) return;
                 const t = turnAt(turns(), j.seg, j.index);
-                setFinding({ id, text: j.query, near: t && { turn: t.id, mine: j.role === "user" } });
+                setFinding({ id, text: j.query, near: t && { turnId: t.id, role: j.role } });
             };
             const found = turnAt(turns(), j.seg, j.index);
             if (h()!.view.gap ? found && found.id !== h()!.view.gap!.after : found || !h()!.view.earlier) return land();
@@ -109,49 +110,16 @@ function conversationSearch(id: string) {
         });
     });
 
-    // What the phone hasn't, or has folded: counted by the server.
-    const about = createMemo(() => {
-        if (!text() || !h()) return "";
-        const folded = turns().filter((t) => t.folded).map((t) => t.id);
-        return JSON.stringify([text(), h()!.view.earlier ?? 0, turns()[0]?.id, folded, gap() ?? null, turns().length, turns().at(-1)?.status]);
-    });
-    const [there, setThere] = createSignal<{ about: string; list: SessionFindMatch[] }>({ about: "", list: [] });
-    let wait: ReturnType<typeof setTimeout> | undefined;
-    createEffect(
-        on(about, (a) => {
-            clearTimeout(wait);
-            if (!a) return void setThere({ about: "", list: [] });
-            const [query, earlier, before, folded] = JSON.parse(a) as [string, number, string, string[]];
-            const g = untrack(gap);
-            const got = (list: SessionFindMatch[]) => a === about() && setThere({ about: a, list });
-            wait = setTimeout(() => {
-                if (!before || (!earlier && !folded.length && !g)) return void got([]);
-                rpc.call("session.find", { id, query, before, ...(folded.length ? { turns: folded } : {}), ...(g ? { gap: g } : {}) }).then((r) => got(r.matches), () => got([]));
-            }, 200);
-        }),
-    );
     onCleanup(() => {
         closed = true;
-        clearTimeout(wait);
+        shown = undefined;
         if (finding()?.id === id) setFinding(undefined);
     });
 
-    const counted = createMemo(() => Boolean(text()) && there().about === about());
-    const matches = createMemo<FindMatch[]>((had) => {
-        const t = there();
-        if (!t.about) return [];
-        // While it's being asked again, what was found stands.
-        return t.about === about() ? untrack(() => allMatches(turns(), text(), t.list, gap()?.after)) : had;
-    }, []);
-
-    const [cur, setCur] = createSignal(-1);
     const [at, setAt] = createSignal<{ turn: string; row: string; down: number; n: number }>();
     let shown: FindMatch | undefined;
-    const go = (k: number) => {
-        const list = matches();
-        const m = list[(k + list.length) % list.length];
+    const reveal = (m: FindMatch | undefined) => {
         shown = m;
-        setCur(m ? list.indexOf(m) : -1);
         if (!m) return void setAt(undefined);
         const has = () => turns().find((t) => t.id === m.turnId);
         void (async () => {
@@ -165,31 +133,20 @@ function conversationSearch(id: string) {
             setAt((was) => ({ turn: m.turnId, row: m.part === "prompt" ? `${m.turnId}:prompt` : row, down, n: (was?.n ?? 0) + 1 }));
         })().catch(() => undefined);
     };
-    createEffect(
-        on([matches, counted], ([list, sure]) => {
-            if (!sure) return;
-            const near = untrack(here)?.near;
-            if (near) {
-                setFinding((f) => f && { id: f.id, text: f.text });
-                const inTurn = list.filter((m) => m.turnId === near.turn);
-                const m = inTurn.find((x) => (x.part === "prompt") === near.mine) ?? inTurn[0];
-                if (m) return go(list.indexOf(m));
-            }
-            const same = shown && list.findIndex((m) => m.turnId === shown!.turnId && m.part === shown!.part && m.n === shown!.n);
-            if (asked === untrack(text) && same !== undefined && same >= 0) return void setCur(same);
-            asked = untrack(text);
-            go(list.length - 1);
-        }),
-    );
-    let asked = "";
+    const { matches, pending, cur, go, label } = createConversationFind({
+        query: text, turns, earlier: () => h()?.view.earlier ?? 0, gap, delay: 200,
+        elsewhere: (query, before, folded, gap) => rpc.call("session.find", { id, query, before, ...(folded.length ? { turns: folded } : {}), ...(gap ? { gap } : {}) }).then((r) => r.matches),
+        anchor: () => here()?.near,
+        clearAnchor: () => setFinding((f) => f && { id: f.id, text: f.text }),
+        reveal,
+    });
     createEffect(on(step, (s) => here() && matches().length && go(cur() + s.by), { defer: true }));
 
     return () => {
         if (!here()) return { on: false };
         const n = matches().length;
         return {
-            on: true, text: here()!.text, at: at(), n, busy: (text() && !counted()) || undefined,
-            label: !text() ? "" : n ? `${cur() + 1} of ${n >= MAX_MATCHES ? `${MAX_MATCHES}+` : n}` : counted() ? "No matches" : "",
+            on: true, text: here()!.text, at: at(), n, busy: pending() || undefined, label: label(),
         };
     };
 }

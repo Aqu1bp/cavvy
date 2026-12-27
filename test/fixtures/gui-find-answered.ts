@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 const { createEffect, createMemo, createRoot, createSignal, on, onCleanup, onMount, untrack } = solid;
 import { componentCode, node } from "../gui-component-harness";
-import { allMatches } from "../../gui/src/lib/find";
+import { createConversationFind } from "../../gui/src/state/conversation-find";
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setTimeout(r, 0)); };
 const turns = [
@@ -20,7 +20,7 @@ let cleared = 0;
 const FindBar = componentCode("FindBar", {
     createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, node, Show: "Show",
     ChevronUp: "i", ChevronDown: "i", X: "i",
-    allMatches, clearPaint() {}, MAX_MATCHES: 999, paintMatches() {}, revealInBoxes() {}, textRanges: () => [],
+    createConversationFind, clearPaint() {}, paintMatches() {}, revealInBoxes() {}, textRanges: () => [],
     FAR: "data-far", findFocus: () => 0, findQuery, setFindOpen() {}, setFindQuery, setFindReveal: (r?: { turnId: string }) => reveals.push(r?.turnId),
     requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
 });

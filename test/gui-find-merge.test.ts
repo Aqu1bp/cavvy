@@ -45,3 +45,12 @@ test("a gap's matches (turns between a page fetched far up and the later ones) c
     const filled = [turns[0]!, turns[1]!, turn("t7", "apple"), turn("t8", "apple"), turns[2]!];
     expect(allMatches(filled, "apple", there, undefined).map((m) => m.turnId)).toEqual(["t1", "t5", "t7", "t8", "t9"]);
 });
+
+test("a long single part stays in order and earlier results count toward the shared ceiling", () => {
+    const turns = [turn("one", "a".repeat(5001)), turn("two", "a")];
+    const before = { turnId: "earlier", part: "prompt", n: 0 };
+    const list = allMatches(turns, "a", [before]);
+    expect(list).toHaveLength(5000);
+    expect(list[0]).toEqual(before);
+    expect(list.at(-1)).toEqual({ turnId: "one", part: "prompt", n: 4998 });
+});
