@@ -217,7 +217,7 @@ function samePlace(a: AccountPlace | undefined, b: AccountPlace | undefined): bo
  * Whether a CLI in `place` finds a native thread that lives in `bound`: the same home, or another whose history is
  * the same folder. A place saved before histories were recorded has only its home: that home's history now stands for it.
  */
-function findsIn(provider: string, bound: AccountPlace, place: AccountPlace | undefined): boolean {
+export function findsIn(provider: string, bound: AccountPlace, place: AccountPlace | undefined): boolean {
     if (!place) return false;
     if (bound.folder === place.folder) return true;
     const history = bound.history ?? historyFolder(provider, bound.folder);
@@ -909,6 +909,12 @@ export class Session {
         if (this.backends.has(provider) && !this.continuesIn(provider, place, this.accountId(provider))) this.parkBackend(provider);
         this.unpark(provider, place);
         return this.backends.get(provider);
+    }
+
+    /** Its native thread, if a CLI in `place` finds it and can fork it: only looked at (nothing parked, nor taken up). */
+    forkableBackend(provider: string, place: AccountPlace | undefined): BackendSession | undefined {
+        const cur = this.backends.get(provider);
+        return cur && canShare(provider, cur) && this.continuesIn(provider, place, this.accountId(provider)) ? cur : undefined;
     }
 
     /** The native threads parked for their places (all providers' when none is given), oldest first. */

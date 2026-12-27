@@ -2121,6 +2121,8 @@ export class Engine {
             const held = !parent.session.historyDigest;
             const all = parent.session.messages;
             const context = all.slice(0, sideChatCut(all));
+            // Its CLI's own session, for the side chat's to be a copy of: before the messages are let go of.
+            const fork = context.length ? parent.agent?.nativeFork(context.length) : undefined;
             // Once what reading them left for this task is gone (Session.readMessages), and not while it works (as Runtime).
             if (!held) queueMicrotask(() => !parent.busy && parent.session.letGoOfMessages());
             const id = newSessionId();
@@ -2134,7 +2136,7 @@ export class Engine {
             session.setTitle("Side chat");
             try {
                 // Never looser than the session: its mode (Bypass only where it's allowed, which the Runtime checks as anywhere).
-                rt = new Runtime(this, parent.ws, session, { mode: parent.mode, resumed: false, side: { of: parent.id, context } });
+                rt = new Runtime(this, parent.ws, session, { mode: parent.mode, resumed: false, side: { of: parent.id, context, ...(fork ? { fork, now: parent.doingNow } : {}) } });
             } catch (e) {
                 session.release();
                 rmSync(dir, { recursive: true, force: true });

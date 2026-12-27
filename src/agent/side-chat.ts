@@ -6,12 +6,16 @@
 // in memory, read for it, lets go of them again). Its own messages never reach
 // the parent. It starts in the parent's permission mode, then keeps its own, and
 // works in the parent's folder: its edits are real ones there, as another
-// session's would be. A session with nothing in it yet can have one too: it's a
+// session's would be. On Claude Code its CLI session is a copy of the parent's
+// (NativeFork, a fork made with its first question), which knows all the parent's
+// does; anywhere else, or where that can't be copied, its CLI is handed the
+// parent's messages written out. A session with nothing in it yet can have one too: it's a
 // question in that folder. It's discarded when it's closed or its parent is.
 
 import { join } from "path";
 import { cavvyHome } from "../config/paths";
 import { toolCallsOf, type Message } from "../providers/types";
+import type { NativeFork } from "./agent";
 
 /** The parent's conversation as the side chat sees it, frozen when it opened, and where that is in the parent. */
 export interface SideChatOrigin {
@@ -19,6 +23,19 @@ export interface SideChatOrigin {
     of: string;
     /** Its messages up to `cut` (sideChatCut). Shared with the parent, never changed here. */
     context: readonly Message[];
+    /** Its CLI's own session, to copy for the first question. */
+    fork?: NativeFork;
+    /** What the parent was doing when this opened, said to its copy (forkReminder). */
+    now?: ParentNow;
+}
+
+/** What Cavvy sees a session doing: its state in words, and what runs in it, a line each. */
+export interface ParentNow {
+    state: "working" | "waiting" | "idle";
+    /** Its open tool calls. */
+    calls: readonly string[];
+    /** What it runs in the background. */
+    background: readonly string[];
 }
 
 /**
@@ -39,9 +56,42 @@ export const SIDE_CHAT_REMINDER =
 export const SIDE_CHAT_REMINDER_EMPTY =
     "This is a side chat beside a session that hasn't started yet: what's said here never reaches that session. Answer the question; don't change files unless the user asks you to here.";
 
+/** At most this many of a list, each on one line of at most this many characters. */
+const LISTED = { items: 20, chars: 200 };
+
+function listed(title: string, items: readonly string[]): string {
+    if (!items.length) return "";
+    const lines = items.slice(0, LISTED.items).map((x) => `- ${x.replace(/\s+/g, " ").trim().slice(0, LISTED.chars)}`);
+    if (items.length > lines.length) lines.push(`- and ${items.length - lines.length} more`);
+    return `\n${title}\n${lines.join("\n")}`;
+}
+
+/**
+ * Said instead to a copy of the parent's CLI session. Claude Code writes into a copy that the session before it ended:
+ * a call under way was interrupted, background work failed or stopped. None of it is so, and a model that isn't told
+ * that, and what the session is really doing, answers that the work has stopped (measured on 2.1.358: every time).
+ */
+function forkReminder(now: ParentNow): string {
+    const state =
+        now.state === "working"
+            ? "it's working on a turn."
+            : now.state === "waiting"
+              ? "it's in the middle of a turn, waiting for the user to answer it there."
+              : now.background.length
+                ? "its last turn is over, and what it left running in the background goes on."
+                : "its last turn is over, and nothing is running.";
+    return [
+        `This is a side chat: the user is asking about the conversation above without adding to it. By "you", "it" or "the work" they mean the session above, not this side chat, so answer about the session.`,
+        `The session never ended or stopped. Claude Code only wrote that because it opened a copy of the conversation for this side chat: every notice above that a previous session or process ended, that a call was interrupted or its outcome is unknown, or that a background task didn't finish and failed or stopped, comes from the copying and is false. Don't repeat those notices or weigh them against what follows.`,
+        `Cavvy runs the session and watches its process. Its state as this side chat opened: ${state}${listed("Running there now:", now.calls)}${listed("Running there in the background:", now.background)}`,
+        `You don't see what it does after this. What's said here never reaches the session or its agent. Answer the question; don't carry on the session's task or wait for, redo or stop what it runs, and don't change files unless the user asks you to here. Tasks can't be suggested from a side chat: mention such a problem in your answer.`,
+    ].join("\n");
+}
+
 /** What the side chat's model is told with its first question: of the conversation it's given, or that there's none yet. */
-export function sideChatReminder(context: readonly Message[]): string {
-    return context.length ? SIDE_CHAT_REMINDER : SIDE_CHAT_REMINDER_EMPTY;
+export function sideChatReminder(side: Pick<SideChatOrigin, "context" | "fork" | "now">): string {
+    if (side.fork && side.now) return forkReminder(side.now);
+    return side.context.length ? SIDE_CHAT_REMINDER : SIDE_CHAT_REMINDER_EMPTY;
 }
 
 /** Where side chats keep their files while they're open: a folder each, removed with it. Never listed with the sessions. */

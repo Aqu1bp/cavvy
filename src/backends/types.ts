@@ -356,6 +356,11 @@ export interface BackendTurn {
     /** It's shared with a forked session: continue a copy of it (a new id), never the session itself. */
     forkSession?: boolean;
     /**
+     * With forkSession: the session it copies goes on by itself (a side chat's), so what the CLI says that session
+     * left behind (background work stopped with it) isn't so, and isn't shown.
+     */
+    forkAside?: boolean;
+    /**
      * Cavvy's MCP server, with its tools for delegating to other
      * providers' models (src/agent/delegation.ts). The backend attaches it
      * for the turn without putting the token in its arguments or environment.

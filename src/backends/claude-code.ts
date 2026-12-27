@@ -1825,7 +1825,7 @@ class ClaudeTurn {
                     // One an earlier run left behind (stopped with it): Claude Code says so as it resumes the session,
                     // before the run's first turn. Not a command of this run's that ended (a foreground one stopped by Esc,
                     // a sub-agent's that failed): its own row says so (#311).
-                    const leftBehind = Boolean(this.t.resumeId) && this.turnCount === 0 && m.owned_by_subagent !== true;
+                    const leftBehind = Boolean(this.t.resumeId) && !this.t.forkAside && this.turnCount === 0 && m.owned_by_subagent !== true;
                     if (leftBehind && summary && (m.status === "stopped" || m.status === "failed")) this.sink.emit({ type: "notice", level: "info", message: `Claude Code: ${summary}.` });
                     break;
                 }

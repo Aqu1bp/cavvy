@@ -34,7 +34,7 @@ import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/hist
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
 import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
 import { beforeFork, forkCut, isForkTarget } from "../agent/fork";
-import { sideChatReminder, type SideChatOrigin } from "../agent/side-chat";
+import { sideChatReminder, type ParentNow, type SideChatOrigin } from "../agent/side-chat";
 import { fireHooks, type HookEvent } from "../agent/hooks";
 import { backgroundWork, canAnswerOneOff, GoalController, goalClearedNotice, limitedCodexGoal, loopGoalDropped, nativeGoalBack, nativeGoalEnd, nativeGoalLeft, nativeGoals, nativeGoalStatus, nativeGoalView, parseGoalCommand, queuedGoalSet, sessionTokens, type NativeGoal } from "../agent/goal";
 import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
@@ -913,7 +913,10 @@ export class Runtime {
         // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
         // its session, closed with its tab, and has no row to count them on.
         if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
-        this.toolState.notes = engine.notesHost(this);
+        // One whose CLI session is a copy of its parent's has the parent's tools, or none of the copied conversation is
+        // read from the prompt cache: this one is there, and says no.
+        else if (this.side.fork) this.toolState.suggest = { suggest: () => ({ error: "Tasks can't be suggested from a side chat. Mention the problem in your answer instead." }) };
+        this.toolState.notes = engine.notesHost((this.side?.fork && engine.runtimes.get(this.side.of)) || this);
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
         this.reviewer = ws.settings.reviewModel;
@@ -1058,6 +1061,17 @@ export class Runtime {
     /** What it waits for the user to answer. */
     get asks(): Interaction[] {
         return this.view.state.interactions;
+    }
+
+    /** What it's doing, for a side chat opened now: its state, its open calls and its background work, as its window shows them. */
+    get doingNow(): ParentNow {
+        const { interactions, backgroundTasks } = this.view.state;
+        const blocks = this.busy ? (this.view.turns.at(-1)?.blocks ?? []) : [];
+        return {
+            state: interactions.length ? "waiting" : this.busy ? "working" : "idle",
+            calls: blocks.flatMap((b) => (b.t === "tool" && (b.status === "running" || b.status === "awaiting") ? [b.status === "awaiting" ? `${b.title} (waiting for the user's answer)` : b.title] : [])),
+            background: (backgroundTasks ?? []).filter((t) => t.status === "running").map((t) => `${t.kind === "agent" ? "sub-agent" : t.kind === "other" ? "task" : t.kind}: ${t.label}`),
+        };
     }
 
     get waitingKind(): Interaction["kind"] | undefined {
@@ -2872,6 +2886,8 @@ export class Runtime {
             // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
             ...(this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
+            // Its CLI's session is a copy of its parent's: with the parent's system prompt too, which the prompt cache needs.
+            ...(this.side?.fork ? { forkFrom: this.side.fork, appendSystemPrompt: this.side.fork.appendSystemPrompt } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
             model: this.model,
@@ -2955,7 +2971,7 @@ export class Runtime {
         else if (this.opened && this.mode === "bypassPermissions") this.agent.noteModeNow();
         this.opened = false;
         // A side chat's model hears what it is with the first question (an agent made again before then too).
-        if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));
+        if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side));
         this.leftIn = undefined;
     }
 
