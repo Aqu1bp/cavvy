@@ -5,6 +5,7 @@ struct FilesScreen: View {
     let id: String?
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
+    @Environment(\.nav) private var nav
     @State private var q = ""
     var body: some View {
         Watch(name: "files", params: id.map { ["id": $0] } ?? [:]) { v in
