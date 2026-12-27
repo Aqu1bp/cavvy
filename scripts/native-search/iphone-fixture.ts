@@ -32,11 +32,37 @@ function probe(update: typeof updateTitles) {
     const rows: Row[] = [], waiting = new Map<number, () => void>();
     let ready = false, last = 0, now: { text: string; at: number; busy?: boolean; done?: boolean } | undefined;
     const picker: number[] = [];
+    let commitAt: number | undefined;
     // Load just the latest turn. Even after the five-second delay, keep
     // the older match back until XCTest has seen the local count.
     let findAt: number | undefined, localMs: number | undefined, seenMs: number | undefined;
     let sawLocal!: () => void;
     const observed = new Promise<void>((done) => { sawLocal = done; });
+    // The partial count can mean either a request in flight or a failed
+    // one. Record only stages and elapsed time for the tapped search hit.
+    const trace: string[] = [];
+    let tapped: number | undefined, pending: { socket: number; id: number } | undefined;
+    const mark = (stage: string) => {
+        if (tapped === undefined || trace.length >= 24) return;
+        trace.push(stage + "=" + (Date.now() - tapped));
+        native.store("jump", trace.join(" "));
+    };
+    const receive = phone.socket;
+    phone.socket = (socket: number, event: string, data: string) => {
+        if (pending && socket === pending.socket) {
+            if (event === "close") {
+                pending = undefined;
+                mark("closed");
+            } else if (event === "message" && data.includes('"id"')) {
+                const message = JSON.parse(data);
+                if (message.id === pending.id) {
+                    pending = undefined;
+                    mark(message.error ? "error" : "reply");
+                }
+            }
+        }
+        return receive(socket, event, data);
+    };
     const send = native.wsSend;
     native.wsSend = (socket: number, json: string) => {
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
@@ -44,6 +70,10 @@ function probe(update: typeof updateTitles) {
             if (call.method === "session.open") {
                 call.params.last = 1;
                 return send(socket, JSON.stringify(call));
+            }
+            if (tapped !== undefined && call.method === "session.find" && call.params.query === "saffron") {
+                pending = { socket, id: call.id };
+                mark("sent");
             }
             if (call.method === "session.find" && call.params.query === "on") return void setTimeout(() => void observed.then(() => send(socket, json)), 5000);
         }
@@ -78,6 +108,7 @@ function probe(update: typeof updateTitles) {
             if (picker.length === 7) call(0, "attach", JSON.stringify({ name: "brief.pdf", type: "application/pdf", data: "JVBERi0xLjQKJSVFT0Y=" }));
             return result;
         }
+        if (name === "changes.ask") commitAt = Date.now();
         if (name === "inside") {
             const text = JSON.parse(json || "{}").text;
             if (text === "on") findAt = Date.now();
@@ -85,6 +116,10 @@ function probe(update: typeof updateTitles) {
                 seenMs = Date.now() - findAt;
                 sawLocal();
             }
+        }
+        if (name === "find.open") {
+            tapped = Date.now();
+            mark("tapped");
         }
         if (name === "find") now = { text: JSON.parse(json).text.trim(), at: Date.now() };
         return call(id, name, json);
@@ -100,6 +135,20 @@ function probe(update: typeof updateTitles) {
     native.emit = (view: string, json: string) => {
         if (view === listView) changed?.((t) => json.includes(t));
         emit(view, json);
+        if (tapped !== undefined && json.includes('"label"') && json.includes('"saffron"')) {
+            const v = JSON.parse(json);
+            if (v.on && v.text === "saffron") {
+                mark(v.busy ? "looking" : v.label === "1 of 1" ? "complete" : "incomplete");
+                if (v.label === "1 of 1") tapped = undefined;
+            }
+        }
+        if (commitAt !== undefined && json.includes('"What changed"')) {
+            const page = JSON.parse(json);
+            if (page.title === "Commit" && !page.loading && page.sections?.some((s: any) => s.rows?.some((r: any) => r.k === "row" && r.on))) {
+                native.store("commit", JSON.stringify({ commitOpenMs: Date.now() - commitAt }));
+                commitAt = undefined;
+            }
+        }
         if (findAt !== undefined && json.includes('"label"')) {
             const v = JSON.parse(json);
             if (v.text === "on" || v.text === "on ") {
@@ -192,6 +241,9 @@ async function report(dir: string) {
         const times = picks.flatMap((r) => r.slice(1, 7));
         console.log("iPhone", side, "model selection", { ...median(times.map((pickMs) => ({ pickMs }))), runs: times.length });
         const rounds: Row[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}.json`)).json()));
+        const drafts = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-commit.json`)).json()));
+        if (drafts.some((r) => !Number.isFinite(r.commitOpenMs))) throw new Error("Missing Commit measurement");
+        console.log("iPhone", side, "Commit", drafts);
         const updates = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-rows.json`)).json()));
         console.log("iPhone", side, "session title update ms", updates.map(medianUpdate));
         const find = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-conversation.json`)).json()));

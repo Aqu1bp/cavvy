@@ -432,3 +432,31 @@ test("a reconnect changes only the rows that differ from the last list, includin
         expect(row(local).pinned).toBe(true);
     } finally { other.end(); }
 }, 20_000);
+
+test("the phone fixture cancels cleared and replaced timers and releases the rest on exit", async () => {
+    // Exercise the native half of the bridge. The real core ignores a stale
+    // fire, hiding a host timer that still keeps the entire VM alive.
+    phone = startPhone({ ...machine, script: `
+        const fired = [];
+        globalThis.phone = {
+            start() {
+                native.timer(1, 0);
+                native.clearTimer(1);
+                native.timer(2, 0);
+                native.timer(2, 60_000);
+                native.timer(3, 5);
+            },
+            open() {},
+            fire(id) {
+                fired.push(id);
+                if (id === 3 && fired.length === 1) native.timer(3, 5);
+                native.emit("ticks", JSON.stringify(fired));
+            },
+        };
+    ` });
+    await until(() => phone.views.get("ticks")?.length >= 2);
+    expect(phone.views.get("ticks")).toEqual([3, 3]);
+    expect([...phone.timers.keys()]).toEqual([2]);
+    phone.end();
+    expect(phone.timers.size).toBe(0);
+});

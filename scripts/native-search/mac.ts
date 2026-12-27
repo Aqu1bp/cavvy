@@ -3,6 +3,7 @@
 // selected message actually opens. Only counts and durations go to the log.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { checkCommit } from "./commit";
 import { inSidebar, medianUpdate } from "./rows";
 import { inWindow, thoughtMs } from "./steering";
 import { CdpClient, CdpError } from "../../src/browser/cdp";
@@ -75,6 +76,9 @@ try {
     const { rows, firstBurstMs, openShown, distinct, calls, conversationMs, times, updates } = JSON.parse(result.message);
     console.log("Mac", { ...median(rows), firstBurstMs, openShown, distinct, calls, conversationMs, rowMs: medianUpdate(updates), thoughtMs: thoughtMs(times) });
     if (rows.length !== 25 || rows.some((r: any) => r.exactFirst !== 1 || r.hits !== 40)) throw new Error("Unexpected Mac search results");
+    const git = await client.send("Runtime.evaluate", { expression: `(${checkCommit})()`, awaitPromise: true, returnByValue: true });
+    if (git.exceptionDetails || !Number.isFinite(git.result?.value?.commitOpenMs)) throw new Error(git.exceptionDetails?.exception?.description ?? "No Commit measurement");
+    console.log("Mac", git.result.value);
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
     if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
     console.log("Mac model selection", median(picks.result.value));

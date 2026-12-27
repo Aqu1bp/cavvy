@@ -176,7 +176,17 @@ private struct PageField: View {
     /// What it told the core: its own words coming back while it's typed in aren't news.
     @State private var told: [String] = []
     @FocusState private var on: Bool
-    private var typed: Binding<String> { $text.said { t in if r.draft.bool { told.append(t); Store.shared.tell(r["do"][0].str, (r["do"][1].v as? [String: Any] ?? [:]).merging(["text": t]) { _, n in n }) } } }
+    @State private var edits = FieldEdits()
+    private var typed: Binding<String> {
+        $text.said { t in
+            guard r.draft.bool else { return }
+            var params = r["do"][1].v as? [String: Any] ?? [:]
+            params["text"] = t
+            if let ack = r.ack.int { params["edit"] = edits.next(after: ack) }
+            else { told.append(t) }
+            Store.shared.tell(r["do"][0].str, params)
+        }
+    }
     private func say() { Store.shared.perform(r["do"], ["text": text], in: nav, closes: r.closes.bool) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -194,6 +204,13 @@ private struct PageField: View {
         }.padding(.vertical, 6)
             .onAppear { text = r.value.str }
             // Written by the core meanwhile (a suggested message): taken, unless it's what was just typed.
-            .onChange(of: r.value.str) { _, v in if let i = told.firstIndex(of: v) { told.removeSubrange(...i) } else if v != text { text = v } }
+            .onChange(of: r) { old, row in
+                let v = row.value.str
+                guard old.value.str != v || old.ack.int != row.ack.int else { return }
+                if let ack = row.ack.int {
+                    if edits.accepts(ack), v != text { text = v }
+                } else if let i = told.firstIndex(of: v) { told.removeSubrange(...i) }
+                else if v != text { text = v }
+            }
     }
 }

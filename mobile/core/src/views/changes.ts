@@ -4,6 +4,8 @@
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { DiffLine, GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
 import { BLURB, fileTag, kindOf } from "../../../../gui/src/components/ReviewPane";
+import { canCommit } from "../../../../gui/src/lib/commit-form";
+import { askToCommit } from "../../../../gui/src/state/git-commit";
 import { expand, gaps, shapeOf } from "../../../../gui/src/lib/diff-expand";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { buildComment, linesLabel } from "../../../../gui/src/lib/review-comments";
@@ -16,7 +18,7 @@ import { changedOutside, commitUnavailable, fetchGitChanges, refreshGitChanges, 
 import { inView } from "../../../../gui/src/state/github";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
 import { newCommentId, reviewComments } from "../../../../gui/src/state/review-comments";
-import { review, setReview, setCommitRequest } from "../../../../gui/src/state/ui";
+import { review, setReview } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
@@ -25,8 +27,6 @@ import { view } from "../view";
 
 type File = GitFileDiff;
 const prLine = (p: GitPrInfo) => ({ num: `#${p.number}`, text: p.title, state: `${p.state} · ${p.checks} checks`, url: p.url, number: p.number });
-/** A collapsed folder or a nested repository can't be. */
-const canCommit = (f: File) => f.kind !== "folder" && f.kind !== "repo";
 const keyOf = (f: File) => f.pathToken ?? f.path;
 const readers = new Map<string, ReturnType<typeof makeReader> & { end: () => void }>();
 
@@ -89,6 +89,18 @@ createRoot(() =>
     ),
 );
 
+/** The previous scope's files stay visible during a refresh. Until the new
+ * read settles they must not become the selection in Commit. A tap can also
+ * arrive after the scope changed, so check again when handling it. */
+function actionsFor(x: NonNullable<ReturnType<typeof readerFor>>) {
+    const g = x.git(), scope = x.scope();
+    if (!g?.repo || !ownOnScreen(x.place().worktree, scope, g)) return;
+    const free = !commitUnavailable(x.h);
+    const commit = scope === "uncommitted" ? free && !x.loading() && !g.error && x.files().some(canCommit)
+        : scope === "session" ? free : undefined;
+    return { commit, push: free };
+}
+
 view<{ id: string }>("changes", ({ id }) => {
     const r = createMemo(() => readerFor(id));
     createEffect(() => {
@@ -102,9 +114,7 @@ view<{ id: string }>("changes", ({ id }) => {
         const g = x.git();
         const files = x.files();
         const scope = x.plain() ? "cavvy" : x.scope();
-        // Commit and Push at the foot, when the window has them: this folder's own work, in a view that has what's left to commit.
-        const free = !commitUnavailable(x.h);
-        const foot = g && g.repo !== false && ownOnScreen(x.place().worktree, scope, g) ? { commit: scope === "uncommitted" ? free && !g.error && files.some(canCommit) : scope === "session" ? free : undefined, push: free } : undefined;
+        const foot = actionsFor(x);
         const comments = reviewComments.list(id);
         // A file as it is now, where the session works: another worktree's isn't there to open.
         const here = ownOnScreen(x.place().worktree, scope, g);
@@ -282,14 +292,9 @@ act({
     "changes.worktree": (p) => at(p.id, (r) => void r.setPlace((c) => pickWorktree(c, p.path))),
     "changes.spaces": () => setPrefs("reviewIgnoreWhitespace", (v) => !v),
     "changes.refresh": () => (refreshGitChanges(), app.activeId ? undefined : folder.again()),
-    /** This session's list has what's committed too, so what's left is read first, as the window does. */
-    async "changes.ask"(p) {
+    "changes.ask": (p) => {
         const r = readerFor(p.id);
-        if (r?.scope() === "session") {
-            const left = await fetchGitChanges(p.id, "uncommitted");
-            if (left.repo && !left.error && !left.files.some(canCommit)) return void toast("Nothing to commit");
-        }
-        setCommitRequest({ id: p.id });
+        if (r && actionsFor(r)?.commit) return askToCommit(p.id, r.scope() === "session" ? undefined : r.files());
     },
     "comment.remove": (p) => reviewComments.remove(p.id, p.comment),
 });

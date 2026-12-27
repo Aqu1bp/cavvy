@@ -6,6 +6,15 @@ on:
     paths:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
+      - gui/src/components/CommitDialog.tsx
+      - gui/src/components/ReviewPane.tsx
+      - gui/src/lib/commit-form.ts
+      - gui/src/state/git-commit.ts
+      - mobile/core/src/views/changes.ts
+      - mobile/core/src/views/git.ts
+      - mobile/app/App/PageView.swift
+      - mobile/app/Core/FieldEdits.swift
+      - test/mobile-field-edits.swift
       - gui/src/components/FindBar.tsx
       - gui/src/state/conversation-find.ts
       - gui/src/state/find-session.ts
@@ -86,6 +95,11 @@ jobs:
             (cd "$repo" && bun install --frozen-lockfile)
             (cd "$repo/gui" && bun install --frozen-lockfile)
           done
+      - name: Check typing and Undo with coalesced updates
+        if: matrix.client == 'Mac'
+        run: |
+          xcrun swiftc mobile/app/Core/FieldEdits.swift test/mobile-field-edits.swift -o "$RUNNER_TEMP/field-edits"
+          "$RUNNER_TEMP/field-edits"
       - name: Build both Mac apps
         if: matrix.client == 'Mac'
         run: |
