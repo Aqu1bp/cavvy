@@ -64,7 +64,8 @@ import { McpManager } from "../mcp/manager";
 import { builtinsFor } from "../tools/index";
 import type { Tool, ToolDisplay, ToolResult, ToolState, TodoItem } from "../tools/types";
 import { isShellTool } from "../tools/types";
-import { killAllShells, runShell, childEnv } from "../tools/bash";
+import { killAllShells, childEnv } from "../tools/bash";
+import { userShell } from "../tools/user-shell";
 import { clientFor, listAllModels, cachedListings, resolveModelInfo, type ProviderListing } from "../providers/models";
 import { bindModel, initialModel, startupNotice } from "../providers/model-choice";
 import { getProvider } from "../providers/registry";
@@ -91,7 +92,6 @@ import { displayPath } from "../util/files";
 import { HIDDEN_CHANGE } from "../util/hidden-change";
 import { redact } from "../util/redact";
 import { retryWords } from "../agent/retry-words";
-import { SESSION_VAR } from "../util/session-processes";
 import { SecretStore, secretValueError } from "../agent/secrets";
 import { SessionSignIns, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
 import { signInRecipes } from "../agent/sign-in-recipes";
@@ -2884,25 +2884,23 @@ export class App {
             }
             return;
         }
-        this.screen.print(["", theme.bashMode("! ") + cmd]);
+        const shell = userShell(cmd);
+        this.screen.print(["", theme.bashMode("! ") + shell.display]);
         // The person's own command: work, as in the app (Session.worked).
         this.session.worked(Date.now(), true);
         // As a task: esc and ctrl+c stop it, and prompts typed meanwhile queue up.
-        const res = await this.runTask("Running", (signal) => runShell({ command: cmd, cwd: this.toolState.cwd, timeoutMs: 120_000, signal, env: { ...childEnv(this.settings.env), [SESSION_VAR]: this.session.meta.id } }));
+        const res = await this.runTask("Running", (signal) => shell.run({
+            state: this.toolState,
+            sessionId: this.session.meta.id,
+            env: this.settings.env,
+            signal,
+            agent: () => this.agent,
+        }));
         this.session.worked(Date.now(), true);
         if (!res) return;
-        const out = redact(res.output.replace(/\s+$/, ""));
         const note = res.aborted ? "\n(interrupted)" : res.timedOut ? "\n(stopped after 2 minutes)" : "";
         const maxLines = this.verbose ? 200 : 20;
-        this.screen.print((cols) => resultLines((out || "(no output)") + note, cols, maxLines, (s) => s));
-        if (res.newCwd && res.newCwd !== this.toolState.cwd) {
-            const from = this.toolState.cwd;
-            this.toolState.cwd = res.newCwd;
-            void this.agent?.cwdChanged(from);
-        }
-        // Let the model see it next turn.
-        const text = `<bash-input>${cmd}</bash-input>\n<bash-stdout>${out.slice(0, 20_000)}</bash-stdout>${res.exitCode ? `\n<bash-exit-code>${res.exitCode}</bash-exit-code>` : ""}`;
-        this.agent?.addReminder(`The user ran a shell command themselves (output shown to them):\n${text}`);
+        this.screen.print((cols) => resultLines((res.output || "(no output)") + note, cols, maxLines, (s) => s));
         // Still idle after it: the conversation's cache is where the last turn left it.
         if (!this.busy && !this.queued.length) this.idleCompact.arm();
     }
