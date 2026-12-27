@@ -1,6 +1,7 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
 import { medianUpdate, updateTitles } from "./rows";
+import { providerReply } from "./providers";
 import { usageReply } from "./usage";
 import { reviewReply } from "./review";
 import { branchReply } from "./branches";
@@ -27,7 +28,7 @@ function pair(fixture: Fixture) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -56,10 +57,14 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     // After the stream check, opening the work log delivers a request to
     // the session underneath. XCTest checks it after dismissing the sheet.
     let shown: { socket: number; id: string } | undefined, approvalAt: number | undefined;
+    let providers = false, editAt: number | undefined;
+    let variables: string | undefined;
     let dashboard: { view: string; cost?: boolean; unallocated?: boolean; at?: number } | undefined;
     let files: { view: string; at: number } | undefined;
     const openView = phone.open;
     phone.open = (view: string, name: string, params: string) => {
+        if (name === "page:cli-env") variables = view;
+        if (name === "page:providers" || name === "page:cli-env") providers = true;
         if (name === "usage") dashboard = { view };
         if (name === "gh-files") files = { view, at: Date.now() };
         openView(view, name, params);
@@ -79,7 +84,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     native.wsSend = (socket: number, json: string) => {
         const list = branches(json);
         if (list) branchReads++;
-        const answer = list ?? preview(json) ?? review(json) ?? usage(json);
+        const answer = list ?? preview(json) ?? review(json) ?? usage(json) ?? (providers ? provider(json) : undefined);
         if (answer) return void setTimeout(() => phone.socket(socket, "message", answer), 0);
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
             const call = JSON.parse(json);
@@ -116,6 +121,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
             if (p.query === "team guide" && !projectMeasured && !project) project = { at: Date.now(), rev: p.rev };
         }
         if (name === "usage.metric" && dashboard && JSON.parse(json).metric === "tokens") dashboard.at = Date.now();
+        if (name === "env.name" || name.startsWith("env.name:")) editAt = Date.now();
         if (name === "git.q") {
             const at = Date.now();
             const result = call(id, name, json);
@@ -157,6 +163,10 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     native.emit = (view: string, json: string) => {
         if (view === listView) changed?.((t) => json.includes(t));
         emit(view, json);
+        if (view === variables && editAt && json.includes("Letters, digits and _ only") && JSON.parse(json).buttons?.[0]?.off) {
+            native.store("provider", JSON.stringify({ editMs: Date.now() - editAt }));
+            editAt = undefined;
+        }
         if (dashboard && view === dashboard.view) {
             const d = JSON.parse(json);
             if (d.total === "$12.50") {
@@ -255,7 +265,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply});${inPhone}`);
     return path;
 }
 
@@ -282,6 +292,9 @@ async function status(path: string) {
 async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
+        const providers = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-provider.json`)).json()));
+        if (providers.some((s) => !Number.isFinite(s.editMs))) throw new Error("Missing variable edit");
+        console.log("iPhone", side, "variable edit", providers);
         const usage = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-usage.json`)).json()));
         if (usage.some((s) => !Number.isFinite(s.switchMs) || (side === "after" && !s.unallocated))) throw new Error("Wrong usage breakdown");
         console.log("iPhone", side, "usage", usage);

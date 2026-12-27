@@ -30,8 +30,6 @@ test("every method is asked by the phone or left out on purpose", () => {
 test("phone and shared state acquire no new desktop view dependencies", () => {
     const edges = bundle.components.map((edge) => edge.replaceAll("\\", "/")).sort().filter((edge) => !edge.includes("(from gui/src/components/"));
     expect(edges).toEqual([
-        "components/Accounts (from mobile/core/src/views/providers.ts)",
-        "components/CliEnv (from mobile/core/src/views/providers.ts)",
         "components/Plugins (from mobile/core/src/views/plugins.ts)",
     ]);
 });

@@ -112,6 +112,7 @@ search() {
     echo "Reading search timings ($side $n)"
     data=$(xcrun simctl get_app_container "$phone" dev.cavvy.prototype data)
     # Engine.swift names each stored key's file in base64: "picker" and "bench".
+    cp "$data/Library/Application Support/core/cHJvdmlkZXI=" "$tmp/$side-$n-provider.json"
     cp "$data/Library/Application Support/core/dXNhZ2U=" "$tmp/$side-$n-usage.json"
     cp "$data/Library/Application Support/core/cmV2aWV3" "$tmp/$side-$n-review.json"
     cp "$data/Library/Application Support/core/cHJvamVjdA==" "$tmp/$side-$n-project.json"

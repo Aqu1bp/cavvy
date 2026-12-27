@@ -18,6 +18,31 @@ final class SearchTest: XCTestCase {
         changes.tap()
     }
 
+    @MainActor func testProviderVariables() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let list = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
+        XCTAssert(list.waitForExistence(timeout: 60))
+        for text in ["Menu", "Settings", "Mac", "Providers", "Sample provider", "Environment variables"] {
+            let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+            XCTAssert(button.waitForExistence(timeout: 15), "Missing \(text)")
+            button.tap()
+        }
+        let field = app.textFields.matching(NSPredicate(format: "value == %@", "COLOR")).firstMatch
+        XCTAssert(field.waitForExistence(timeout: 15))
+        XCTAssert(app.secureTextFields.firstMatch.exists)
+        field.tap()
+        field.typeText("-")
+        let warning = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Letters, digits and _ only")).firstMatch
+        XCTAssert(warning.waitForExistence(timeout: 10))
+        let save = app.buttons["Save"].firstMatch
+        XCTAssert(save.exists)
+        XCTAssertFalse(save.isEnabled)
+        XCUIDevice.shared.press(.home)
+    }
+
     @MainActor func testUsage() {
         continueAfterFailure = false
         let app = XCUIApplication()

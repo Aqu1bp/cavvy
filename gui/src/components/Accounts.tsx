@@ -13,15 +13,10 @@ import { Dialog } from "./ui/Dialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { Spinner } from "./ui/bits";
 import { EnvDialog, InstanceDialog } from "./CliEnv";
+import { accountProblem, accountStatus, instanceMeta, isDefaultAccount, mainAccount, nameError, planLabel } from "../lib/accounts";
 import { removedToast } from "../lib/reset-toast";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
-export const nameError = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}$/.test(name) && name === name.trim() && !name.includes("..") ? undefined : "Use 1–64 plain characters, starting with a letter or number, without '..'.";
-/** The CLIs report plans in lower case ("max", "plus"). */
-export const planLabel = (plan?: string) => plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : undefined;
-/** What's wrong with an account, if anything: signed in says nothing. */
-export const accountStatus = (a: AccountInfo) => a.invalid ? "Unavailable" : a.signedIn === false ? "Not signed in" : a.signedIn === undefined ? "Status not checked" : undefined;
-
 /**
  * A CLI provider (Claude Code, Codex) in Settings → Providers: one row with
  * its plan and state, and its accounts as indented rows under it (a lone
@@ -62,15 +57,13 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
     const [instanceOpen, setInstanceOpen] = createSignal<AgentInstanceInfo | "new">();
     const [removingInstance, setRemovingInstance] = createSignal<AgentInstanceInfo>();
     const [removeInstanceError, setRemoveInstanceError] = createSignal<string>();
-    /** What an instance is set up with, beside its name. */
-    const instanceMeta = (i: AgentInstanceInfo) => [i.env.length ? (i.env.length === 1 ? "1 variable" : `${i.env.length} variables`) : "", i.models?.length ? (i.models.length === 1 ? "1 more model" : `${i.models.length} more models`) : ""].filter(Boolean).join(" · ");
     let providerMenu: HTMLButtonElement | undefined;
     const cli = () => p.provider.agentCli;
     const installed = () => cli()?.installed !== false;
     const accounts = () => cli()?.accounts ?? [];
-    const isDefault = (a: AccountInfo) => a.id === (cli()?.defaultAccount ?? "default");
+    const isDefault = (a: AccountInfo) => isDefaultAccount(p.provider, a);
     /** The account new sessions use: its plan is the provider's. */
-    const main = () => accounts().find(isDefault) ?? accounts()[0];
+    const main = () => mainAccount(p.provider);
     /** With one account there's no list: it folds into the provider's row. */
     const single = () => accounts().length === 1 ? accounts()[0] : undefined;
     const refresh = async () => {
@@ -165,10 +158,7 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
     };
     // Beside the name: a green dot once the account new sessions use is known to be signed in here, or what's wrong
     // with its one account (several say theirs on their own rows). Not checked yet says nothing.
-    const problem = () => {
-        const a = single();
-        return a?.invalid ? "Unavailable" : a?.signedIn === false ? "Not signed in" : undefined;
-    };
+    const problem = () => accountProblem(single());
     // On its free models without a sign-in (OpenCode): no dot, and a sign-in offered.
     const signedIn = () => { const a = main(); return !!a && !a.invalid && a.signedIn === true && !a.free; };
     // Under the name: what's missing, or the one account's email.
