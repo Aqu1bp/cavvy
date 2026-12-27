@@ -4,7 +4,7 @@ import { planLimitKey, type AccountInfo, type EffortLevel, type ModelSummary, ty
 import { app, awayMachine, handleFor, limitsFor, modelsFor, noModel, providersFor, refreshModels, refreshModelsFor, servedFor } from "../state/app";
 import { setEffort, setModel, setFastMode, setAccount } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
-import { fuzzy, listedModel, modelName, pickerGroups, refLabel, UNAVAILABLE_MODEL } from "../lib/model-catalog";
+import { favoriteModels, listedModel, modelName, modelSearch, pickerGroups, refLabel, UNAVAILABLE_MODEL } from "../lib/model-catalog";
 import { compareLabel, PICK_MODELS, type CompareOption } from "../lib/comparison";
 import { comparison } from "../state/comparison";
 import { setAddAccountFor, setSettingsTab } from "../state/ui";
@@ -186,20 +186,19 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
         if (m) return modelName(m).replace(/^claude[- ]/i, "");
         return currentRef() ? refLabel(currentRef()!, models()).name : "No model";
     };
-    const favorites = createMemo(() => {
-        const all = new Map(groups().flatMap((g) => g.models.map((m) => [m.ref, m] as const)));
-        return prefs.favoriteModels.map((ref) => all.get(ref)).filter((m): m is ModelSummary => Boolean(m));
-    });
+    const favorites = createMemo(() => favoriteModels(groups(), prefs.favoriteModels));
+    const searching = createMemo(() => Boolean(q()));
+    const search = createMemo(() => searching() ? modelSearch(groups()) : undefined);
     const group = () => groups().find((g) => g.provider === filter());
     /** One provider's models, or the favorites; searching looks through every provider's, under its name. */
     const sections = createMemo((): Section[] => {
         let i = 0;
         const row = (m: ModelSummary, mixed = false): Row => ({ m, i: i++, line: modelLine(m, { provider: mixed ? providerName(m.provider) : undefined }) });
-        if (q()) {
-            return groups()
-                .map((g) => ({ g, models: g.models.filter((m) => fuzzy(q(), `${g.providerName} ${m.name} ${m.id}`)) }))
-                .filter((x) => x.models.length)
-                .map(({ g, models }) => ({ key: g.provider, name: g.providerName, provider: g.provider, rows: models.map((m) => row(m)) }));
+        const match = search();
+        if (match) {
+            return match(q())
+                .filter(({ rows }) => rows.length)
+                .map(({ g, rows }) => ({ key: g.provider, name: g.providerName, provider: g.provider, rows: rows.map((i) => row(g.models[i]!)) }));
         }
         if (filter() === FAVORITES) return [{ key: FAVORITES, name: "Favorites", rows: favorites().map((m) => row(m, true)) }];
         return [{ key: filter(), name: group()?.providerName ?? providerName(filter()), provider: filter(), rows: (group()?.models ?? []).map((m) => row(m)) }];

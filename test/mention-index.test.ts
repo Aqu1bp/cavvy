@@ -4,7 +4,28 @@
 import { expect, test } from "bun:test";
 import { FileIndex } from "../src/agent/mentions";
 import { TerminalFiles } from "../src/ui/mentions";
-import { fuzzyScore } from "../src/ui/components";
+import { fuzzyScore as rank } from "../src/util/fuzzy";
+
+// The old selector, intentionally separate from the implementation under test.
+function fuzzyScore(query: string, text: string): number {
+    if (!query) return 1;
+    const q = query.toLowerCase();
+    const t = text.toLowerCase();
+    const idx = t.indexOf(q);
+    if (idx >= 0) return 1000 - idx - t.length * 0.01 + (idx === 0 || /[\s/:._-]/.test(t[idx - 1] ?? "") ? 200 : 0);
+    // subsequence match
+    let ti = 0;
+    let score = 0;
+    let last = -2;
+    for (const c of q) {
+        const found = t.indexOf(c, ti);
+        if (found < 0) return -1;
+        score += found === last + 1 ? 5 : 1;
+        last = found;
+        ti = found + 1;
+    }
+    return score;
+}
 
 /** What search did before: every path scored, all of them sorted (but a path the query isn't in at all, which it offered). */
 function reference(dirs: string[], files: string[], query: string, limit: number): string[] {
@@ -250,6 +271,14 @@ test("made from the listing's bytes, it's what it is made from its paths", async
         expect(all(fromBytes)).toEqual(all(made));
         for (const q of ["s", "src", "src/", "lib/c", "serv", "_4", "x-", "ün", "café/", "md", "e", "", "/", "/l", "copy", "zz"]) {
             for (const limit of [12, 3]) expect([q, limit, fromBytes.top(q, limit)]).toEqual([q, limit, made.top(q, limit)]);
+        }
+    }
+});
+
+test("the terminal and the index keep the original scores, including non-ASCII boundaries", () => {
+    for (const name of ["", "App.Archive", "simple/README", "src:foo", "a-b", "a_b", "a\tb", "a\u2003b", "école", "İzmir", "🦉 notes", "X👀Y👀"]) {
+        for (const q of ["", "a", "b", "ar", "sre", "aB", "i", "iz", "ÉC", "🦉 n", "X👀", "👀👀", "bad"]) {
+            expect([q, name, rank(q, name)]).toEqual([q, name, fuzzyScore(q, name)]);
         }
     }
 });

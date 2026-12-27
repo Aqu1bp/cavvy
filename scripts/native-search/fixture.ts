@@ -139,6 +139,16 @@ export async function compareModels(runs: number, proposed: boolean, worktree?: 
     trigger.click();
     const toggle = await wait('button[aria-label="Compare models"]', (b) => !b.disabled);
     const option = (name: string) => wait(`.mp-item-main[title^="Mock ${name}"]`);
+    await option("Opus");
+    const search = document.querySelector<HTMLInputElement>(".mp-search input")!;
+    const find = (query: string) => {
+        search.value = query;
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    find("snnt");
+    await option("Sonnet");
+    if (document.querySelector('.mp-item-main[title^="Mock Opus"]')) throw new Error("Model list did not filter");
+    find("");
     const opus = await option("Opus"), sonnet = await option("Sonnet");
     const send = await wait(".home .send-btn");
     toggle.click();
