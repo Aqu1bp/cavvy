@@ -1,6 +1,7 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
 import { medianUpdate, updateTitles } from "./rows";
+import { archiveReply } from "./worktree";
 import { pluginsReply } from "./plugins";
 import { providerReply } from "./providers";
 import { usageReply } from "./usage";
@@ -29,7 +30,7 @@ function pair(fixture: Fixture, draft: string) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply, archive: typeof archiveReply) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -118,7 +119,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
         if (list) branchReads++;
         const listing = catalog && plugins(json);
         if (listing && catalog) catalog.reads++;
-        const answer = listing ?? list ?? preview(json) ?? review(json) ?? usage(json) ?? (providers ? provider(json) : undefined);
+        const answer = listing ?? list ?? archive(json) ?? preview(json) ?? review(json) ?? usage(json) ?? (providers ? provider(json) : undefined);
         if (answer) return void setTimeout(() => phone.socket(socket, "message", answer), 0);
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
             const call = JSON.parse(json);
@@ -329,7 +330,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply}, ${archiveReply});${inPhone}`);
     return path;
 }
 

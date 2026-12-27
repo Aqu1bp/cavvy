@@ -19,7 +19,7 @@ const ASKS: Record<string, { up: () => Record<string, unknown> | undefined; away
     trust: { up: () => trustRequest() && {}, away: () => void setTrustRequest(undefined) },
     folder: { up: () => folderPickerOpen() && {}, away: () => { const r = folderPickerOpen(); setFolderPickerOpen(undefined); r?.then(undefined); } },
     run: { up: () => (runOpen() ? {} : undefined), away: closeRun },
-    archive: { up: () => archiveRequest() && {}, away: () => void setArchiveRequest(undefined) },
+    archive: { up: () => archiveRequest() && { seq: archiveRequest()!.seq }, away: () => void setArchiveRequest(undefined) },
     rewind: { up: () => (rewindOpen() && app.activeId ? { id: app.activeId } : undefined), away: () => void setRewindOpen(false) },
     plan: { up: () => { const p = planDialog(); return p && { id: p.sessionId, plan: p.planId, kind: p.kind }; }, away: () => void setPlanDialog(undefined) },
     commit: { up: () => { const c = commitRequest(); return c && { id: c.id, paths: c.paths }; }, away: () => void setCommitRequest(undefined) },
@@ -38,7 +38,13 @@ const ASKS: Record<string, { up: () => Record<string, unknown> | undefined; away
 view("sheets", () => () => ({
     up: Object.entries(ASKS).flatMap(([name, a]) => { const up = a.up(); if (!up) return []; const { page = name, ...params } = up; return [{ page, params }]; }),
 }));
-act({ "sheet.away": (p) => (ASKS[p.page] ?? ASKS.settings)!.away() });
+act({
+    "sheet.away": (p) => {
+        const ask = ASKS[p.page] ?? ASKS.settings!;
+        // A dismissal can reach the core after the same page has opened again.
+        if (ask.up()?.seq === p.seq) ask.away();
+    },
+});
 
 view("toasts", () => {
     // For want of a connection: that answers a tap, and goes. The screen's title says when it's back.

@@ -3,7 +3,7 @@
 // selected message actually opens. Only counts and durations go to the log.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkWorktree } from "./worktree";
+import { archiveReply, checkArchive, checkWorktree } from "./worktree";
 import { checkPlugins, pluginsReply } from "./plugins";
 import { checkProviders, providerReply } from "./providers";
 import { checkUsage, usageReply } from "./usage";
@@ -118,6 +118,8 @@ try {
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"}, ${checkWorktree})`, awaitPromise: true, returnByValue: true });
     if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
     console.log("Mac model selection", median(picks.result.value));
+    const archive = await client.send("Runtime.evaluate", { expression: `(${checkArchive})(${archiveReply})`, awaitPromise: true, returnByValue: true });
+    if (archive.exceptionDetails || archive.result?.value !== "offer,preview,keep") throw new Error(archive.exceptionDetails?.exception?.description ?? "Archive choices changed");
 } finally {
     client?.close();
     app.kill();

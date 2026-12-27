@@ -32,6 +32,7 @@ on:
       - gui/src/components/WorktreeDialogs.tsx
       - gui/src/components/WorktreePicker.tsx
       - gui/src/components/ArchiveDialog.tsx
+      - gui/src/state/archive.ts
       - gui/src/lib/worktree-form.ts
       - gui/src/state/worktree-home.ts
       - gui/src/state/actions.ts

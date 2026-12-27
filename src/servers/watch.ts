@@ -560,7 +560,7 @@ export class MachineWatch {
     }
 
     /** Asks the server's Cavvy about its sessions, for an agent on another of the user's machines (src/server/far-peers.ts), or for a search here. */
-    ask(method: "peers.list" | "peers.read" | "peers.send" | "peers.start" | "sessions.search" | "sessions.searchWarm" | "usage.summary" | "mcp.callback" | "sessions.trash" | "suggestions.list" | "phones.allow" | "phones.remove" | "phones.leave", params: Record<string, unknown>, ms?: number): Promise<unknown> {
+    ask(method: "session.archive" | "session.archiveOffer" | "peers.list" | "peers.read" | "peers.send" | "peers.start" | "sessions.search" | "sessions.searchWarm" | "usage.summary" | "mcp.callback" | "sessions.trash" | "suggestions.list" | "phones.allow" | "phones.remove" | "phones.leave", params: Record<string, unknown>, ms?: number): Promise<unknown> {
         return this.request(method, params, PEERS_ANSWER, ms);
     }
 
@@ -582,10 +582,20 @@ export class MachineWatch {
                 timer,
                 gone: () => reject(new Error(`${this.name} went away before it answered.`)),
                 done: (r) => {
-                    const error = r.error && typeof r.error === "object" ? (r.error as { message?: unknown; code?: unknown }) : undefined;
+                    const error = r.error && typeof r.error === "object" ? (r.error as { message?: unknown; code?: unknown; folder?: unknown }) : undefined;
                     // Why, in a few of its words on one line (marked as its words, so they're shown as that server's),
                     // and its kind when it names one (a window treats some apart).
-                    if (error) return reject(Object.assign(new Error(cut(error.message, 300).replace(/\s+/g, " ").trim() || "It didn't work."), { theirs: true }, typeof error.code === "string" && /^[a-z_]{1,40}$/.test(error.code) ? { code: error.code } : {}));
+                    if (error) {
+                        const message = cut(error.message, 300).replace(/\s+/g, " ").trim() || "It didn't work.";
+                        const code = typeof error.code === "string" && /^[a-z_]{1,40}$/.test(error.code) ? error.code : undefined;
+                        // The phone can archive a session before opening it. Trust needs the exact folder
+                        // the server asked for, which can differ from the worktree. Never shorten a path.
+                        const folder = method === "session.archive" && code === "needs_trust" ? error.folder ?? undefined : undefined;
+                        if (folder !== undefined && (typeof folder !== "string" || !folder || folder.includes("\0") || folder.length > MAX_ANSWER)) {
+                            return reject(Object.assign(new Error("The folder to trust couldn't be read."), { theirs: true }));
+                        }
+                        return reject(Object.assign(new Error(message), { theirs: true }, code && { code }, folder && { folder }));
+                    }
                     const result = r.result ?? null;
                     if (JSON.stringify(result).length > maxAnswer) return reject(new Error(`${this.name} answered with more than was asked for.`));
                     resolve(result);

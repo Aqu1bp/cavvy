@@ -8,11 +8,12 @@ import { errorOf, type FormError } from "../../../../gui/src/lib/worktree-form";
 import { basename } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
 import { customProblem, snoozeChoices } from "../../../../gui/src/lib/snooze";
-import { archivedWithWorktree, trustAndContinue } from "../../../../gui/src/state/actions";
+import { createArchiveForm } from "../../../../gui/src/state/archive";
+import { trustAndContinue } from "../../../../gui/src/state/actions";
 import { createRewind } from "../../../../gui/src/state/rewind";
 import { changedLabel, confirmRestore, restoreAction, rewindChoices, rewindPrompt } from "../../../../src/agent/rewind-options";
 import { activate, rpc, rpcFor, sameMachine, setTrustRequest, toast, trustRequest } from "../../../../gui/src/state/app";
-import { archiveRequest, folderPickerOpen, setArchiveRequest, setFolderPickerOpen, setPlanDialog, setRewindOpen } from "../../../../gui/src/state/ui";
+import { archiveRequest, folderPickerOpen, setFolderPickerOpen, setPlanDialog, setRewindOpen } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { words } from "../rows";
 import { asked, page, type PageRow } from "../page";
@@ -98,47 +99,25 @@ page("folder", () => {
 });
 
 // ---- ArchiveDialog
-page("archive", () => {
+page<{ seq: number }>("archive", ({ seq }) => {
     const r = archiveRequest();
-    const [busy, setBusy] = createSignal<"only" | "remove">();
-    const [error, setError] = createSignal<FormError>();
-    const [ignored, setIgnored] = createSignal<{ names: string[]; total: number; confirm: string }>();
-    const run = async (how: "only" | "remove", trust?: string) => {
-        if (!r || busy()) return;
-        setBusy(how);
-        setError(undefined);
-        try {
-            if (how === "only") {
-                await rpc.call("session.archive", { id: r.id, archived: true });
-                setArchiveRequest(undefined);
-                return archivedWithWorktree(r.id, { archived: true, removed: false, kept: r.offer.reason ?? "you chose Archive only." });
-            }
-            if (trust) await rpcFor(r.id).call("projects.trust", { path: trust, trust: true });
-            const out = await rpc.call("session.archive", { id: r.id, archived: true, removeWorktree: true, deleteIgnored: ignored()?.confirm });
-            if (!out) return;
-            if (!out.archived) return void setIgnored({ names: out.ignored, total: out.total, confirm: out.confirm });
-            setArchiveRequest(undefined);
-            archivedWithWorktree(r.id, out);
-        } catch (e) {
-            setError(errorOf(e));
-        } finally {
-            setBusy(undefined);
-        }
-    };
-    act({ "archive.only": () => run("only"), "archive.remove": (p) => run("remove", p.trust) });
+    if (!r || seq !== r.seq) return () => undefined;
+    const w = r.offer.worktree!;
+    const { only, remove, busy, error, ignored, removal, explanation } = createArchiveForm(r);
+    const keep = `archive.only:${seq}`, drop = `archive.remove:${seq}`;
+    act({ [keep]: only, [drop]: remove });
     return () => {
-        if (!r) return undefined;
-        const w = r.offer.worktree!;
+        const shown = removal();
         return {
             title: "Archive this session?", sub: `“${r.title}”`,
             sections: [
                 { rows: [{ k: "row", id: "at", label: "Worktree", value: short(w.path).replace(/^.*\/\.claude\/worktrees\//, ""), mono: "value" }, w.branch && { k: "row", id: "branch", label: "Branch, kept", value: w.branch, mono: "value" }] },
                 ignoredFiles(ignored()),
-                { rows: [note("why", r.offer.removable ? !ignored() && "Removing the worktree can't be undone; one with uncommitted changes is kept." : r.offer.reason), note("error", error()?.message, "danger")] },
+                { rows: [note("why", explanation()), note("error", error()?.message, "danger")] },
             ],
             buttons: [
-                { k: "button", id: "only", label: "Archive only", tone: "accent", busy: busy() === "only", do: ["archive.only"] },
-                r.offer.removable && (error()?.code === "needs_trust" ? { k: "button", id: "remove", label: "Trust and remove", tone: "danger", busy: busy() === "remove", do: ["archive.remove", { trust: error()!.folder ?? w.path }] } : { k: "button", id: "remove", label: ignored() ? "Delete them and remove" : "Archive and remove worktree", tone: "danger", busy: busy() === "remove", do: ["archive.remove"] }),
+                { k: "button", id: "only", label: "Archive only", tone: "accent", off: !!busy(), busy: busy() === "only", do: [keep] },
+                shown && { k: "button", id: "remove", label: shown.label, tone: "danger", off: !!busy(), busy: busy() === "remove", do: [drop, { confirm: shown.confirm, trust: shown.trust }] },
             ],
         };
     };

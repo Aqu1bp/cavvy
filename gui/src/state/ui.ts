@@ -108,7 +108,8 @@ export const [composerAdd, setComposerAdd] = createSignal<{ sessionId?: string; 
  */
 export const [planDialog, setPlanDialog] = createSignal<{ kind: "view" | "save" | "worktree"; sessionId: string; planId?: string } | undefined>();
 /** Archiving a session that works in a managed worktree: whether to remove the worktree too. */
-export const [archiveRequest, setArchiveRequest] = createSignal<{ id: string; title: string; offer: ArchiveOffer } | undefined>();
+export interface ArchiveRequest { id: string; title: string; offer: ArchiveOffer; on?: string; seq: number }
+export const [archiveRequest, setArchiveRequest] = createSignal<ArchiveRequest>();
 
 /** The sidebar holds its rows still under the pointer (components/Sidebar.tsx): not for a change that says so here. */
 export const [railFree, setRailFree] = createSignal(false);

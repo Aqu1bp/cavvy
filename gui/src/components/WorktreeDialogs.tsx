@@ -241,7 +241,7 @@ export function RemoveWorktreeDialog(p: { request: RemoveWorktreeRequest; onClos
     const { worktree: w, cwd, main } = p.request;
     const rpc = rpcFor(undefined);
     const home = worktreeHome(rpc, homeOn(), cwd);
-    const { busy, error, ignored, submit } = createWorktreeRemoval(rpc, cwd, w.path, home.current);
+    const { busy, error, ignored, choice, submit } = createWorktreeRemoval(rpc, cwd, w.path, home.current);
     const close = () => !busy() && p.onClose();
     const remove = async (deleteIgnored?: string, trust?: string) => {
         if (!await submit(deleteIgnored, trust)) return;
@@ -261,20 +261,13 @@ export function RemoveWorktreeDialog(p: { request: RemoveWorktreeRequest; onClos
                     <button type="button" class="btn" disabled={busy()} onClick={close}>
                         Cancel
                     </button>
-                    <Show
-                        when={error()?.code === "needs_trust"}
-                        fallback={
-                            <button type="button" class="btn btn-danger-solid" disabled={busy()} onClick={() => void remove(ignored()?.confirm)}>
-                                <Show when={busy()}>
-                                    <Spinner size={13} />
-                                </Show>
-                                {ignored() ? "Delete them and remove" : "Remove"}
+                    <Show when={choice()} keyed>
+                        {(shown) => (
+                            <button type="button" class="btn btn-danger-solid" disabled={busy()} onClick={() => void remove(shown.confirm, shown.trust)}>
+                                <Show when={busy()}><Spinner size={13} /></Show>
+                                {shown.label}
                             </button>
-                        }
-                    >
-                        <button type="button" class="btn btn-danger-solid" disabled={busy()} onClick={() => void remove(ignored()?.confirm, error()?.folder ?? cwd)}>
-                            Trust and remove
-                        </button>
+                        )}
                     </Show>
                 </>
             }

@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, isPhone, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, machineOf, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
 import type { ReviewScope } from "./changes";
 import type { OpenOptions } from "./file-panel";
 import { basename, plural } from "../lib/format";
@@ -739,14 +739,23 @@ export async function deleteSessions(ids: readonly string[]): Promise<string[]> 
     });
 }
 
+let archiveSequence = 0, lastOffered = 0;
+
 /**
  * Archive (or restore) a session. One working in a managed worktree asks first
  * whether to remove the worktree too (ArchiveDialog); any other archives at once.
  */
 export async function archive(id: string, archived: boolean) {
     if (archived) {
+        const on = machineOf(id), seq = ++archiveSequence;
+        const moved = () => {
+            if (on === machineOf(id)) return false;
+            toast("The session moved. Open it again.", "error");
+            return true;
+        };
         // Can't ask (an older server, say): archived as before, keeping everything.
-        const offer = await rpc.call("session.archiveOffer", { id }).catch(() => undefined);
+        let offer = await rpc.call("session.archiveOffer", { id }).catch(() => undefined);
+        if (moved()) return false;
         if (offer?.worktree) {
             const row = rowOf(id);
             // On another machine: removing a worktree asks about folders there, which a window on that machine does.
@@ -758,14 +767,17 @@ export async function archive(id: string, archived: boolean) {
             if (offer.unused && offer.removable) {
                 const r = await rpc.call("session.archive", { id, archived: true, removeWorktree: true, unused: true }).catch((e) => (e instanceof RpcError && e.code === "not_unused" ? undefined : (reportError(e), null)));
                 if (r === null) return false;
-                if (r?.archived) return archivedWithWorktree(id, r);
+                if (r?.archived) return archivedWithWorktree(id, r, on);
                 // Changed since: asked, with what's in it now.
-                const now = await rpc.call("session.archiveOffer", { id }).catch(() => offer);
-                if (!now.worktree) return setArchived(id, archived);
-                setArchiveRequest({ id, title, offer: now });
-                return;
+                if (moved()) return false;
+                offer = await rpc.call("session.archiveOffer", { id }).catch(() => offer);
+                if (moved()) return false;
+                if (!offer?.worktree) return setArchived(id, archived);
             }
-            setArchiveRequest({ id, title, offer });
+            // An older offer can't take over a later dialog. An unrelated plain archive has no dialog.
+            if (seq < lastOffered) return false;
+            lastOffered = seq;
+            setArchiveRequest({ id, title, offer, on, seq });
             return;
         }
     }
@@ -797,12 +809,16 @@ export async function setArchived(id: string, archived: boolean, said = "Session
 }
 
 /** Archived from ArchiveDialog: the worktree removed, or kept and why. */
-export function archivedWithWorktree(id: string, r: Extract<ArchiveResult, { archived: true }>) {
+export function archivedWithWorktree(id: string, r: Extract<ArchiveResult, { archived: true }>, on = machineOf(id)) {
     // The server closed it to remove the worktree: opening it again (after Undo) starts over.
     if (r.closed) dropHandle(id);
     const gone = r.removed && r.worktree;
     const inside = (p: string | undefined) => Boolean(gone && p && (p === r.worktree || p.startsWith(`${r.worktree}/`)));
-    if (inside(app.homeCwd) && r.main) setApp("homeCwd", r.main);
+    const home = homeOn();
+    if (inside(app.homeCwd) && r.main && (home === undefined ? machine : home || undefined) === on) {
+        if (home === undefined) setApp("homeCwd", r.main);
+        else homeOnMachine(home, r.main);
+    }
     if (!splitActions.leave?.(id) && app.activeId === id) toHome(id);
     toast(
         r.removed ? "Session archived; worktree removed" : `Session archived; worktree kept: ${r.kept ?? "it couldn't be removed."}`,

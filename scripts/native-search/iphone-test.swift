@@ -168,11 +168,7 @@ final class SearchTest: XCTestCase {
         XCTAssert(result.waitForExistence(timeout: 10))
     }
 
-    @MainActor func testRewindPreview() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launch()
-        defer { app.terminate() }
+    @MainActor private func sessionMenu(_ app: XCUIApplication) {
         let chat = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
         XCTAssert(chat.waitForExistence(timeout: 60))
         chat.tap()
@@ -181,6 +177,35 @@ final class SearchTest: XCTestCase {
         let menu = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "Audit the homepage 1", "List update 9")).firstMatch
         XCTAssert(menu.waitForExistence(timeout: 15))
         menu.tap()
+    }
+
+    @MainActor func testArchivePreview() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        sessionMenu(app)
+        let archive = app.buttons["Archive"].firstMatch
+        XCTAssert(archive.waitForExistence(timeout: 10))
+        archive.tap()
+        let preview = app.buttons["Archive and remove worktree"].firstMatch
+        XCTAssert(preview.waitForExistence(timeout: 15))
+        preview.tap()
+        let warning = app.buttons["Delete them and remove"].firstMatch
+        XCTAssert(warning.waitForExistence(timeout: 10))
+        XCTAssert(app.staticTexts["keep.tmp"].firstMatch.waitForExistence(timeout: 10))
+        let keep = app.buttons["Archive only"].firstMatch
+        XCTAssert(keep.waitForExistence(timeout: 10))
+        keep.tap()
+        XCTAssertTrue(warning.wait(for: \.exists, toEqual: false, timeout: 10))
+    }
+
+    @MainActor func testRewindPreview() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        sessionMenu(app)
         let rewind = app.buttons["Rewind…"].firstMatch
         XCTAssert(rewind.waitForExistence(timeout: 10))
         rewind.tap()

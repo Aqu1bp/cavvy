@@ -133,17 +133,27 @@ export function createWorktreeForm(rpc: Pick<Rpc, "call" | "onEvent">, r: { cwd:
     };
 }
 
+export interface IgnoredFiles { names: string[]; total: number; confirm: string }
+export type RemovalApproval = { confirm?: string; trust?: string };
+export type RemovalChoice = RemovalApproval & { label: string };
+export function removalChoice(path: string, error: FormError | undefined, ignored: IgnoredFiles | undefined, label = "Remove"): RemovalChoice {
+    const trust = error?.code === "needs_trust" ? error.folder ?? path : undefined;
+    return { label: trust ? "Trust and remove" : ignored ? "Delete them and remove" : label, trust, confirm: ignored?.confirm };
+}
+export function sameRemoval(now: RemovalChoice | undefined, shown: RemovalApproval | undefined) {
+    return !!now && !!shown && now.trust === shown.trust && now.confirm === shown.confirm;
+}
+
 /** A second tap on the original button cannot agree to files the user hasn't seen yet. */
-export function createWorktreeRemoval(rpc: Pick<Rpc, "call">, path: string, worktree: string, current: () => boolean) {
+export function createWorktreeRemoval(rpc: Pick<Rpc, "call">, path: string, worktree: string, current: () => boolean, label = "Remove") {
     const [busy, setBusy] = createSignal(false);
     const [error, setError] = createSignal<FormError>();
-    const [ignored, setIgnored] = createSignal<{ names: string[]; total: number; confirm: string }>();
+    const [ignored, setIgnored] = createSignal<IgnoredFiles>();
+    const choice = () => removalChoice(path, error(), ignored(), label);
     let open = true, done = false;
     onCleanup(() => (open = false));
     async function submit(deleteIgnored?: string, trust?: string) {
-        if (!open || done || busy() || !current() || deleteIgnored !== ignored()?.confirm) return false;
-        const e = error();
-        if (trust !== (e?.code === "needs_trust" ? e.folder ?? path : undefined)) return false;
+        if (!open || done || busy() || !current() || !sameRemoval(choice(), { confirm: deleteIgnored, trust })) return false;
         setBusy(true);
         setError(undefined);
         try {
@@ -163,5 +173,5 @@ export function createWorktreeRemoval(rpc: Pick<Rpc, "call">, path: string, work
             setBusy(false);
         }
     }
-    return { busy, error, ignored, submit };
+    return { busy, error, ignored, choice, submit };
 }
