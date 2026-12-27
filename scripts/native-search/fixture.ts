@@ -99,7 +99,16 @@ export async function compareModels(runs: number, proposed: boolean) {
     (await wait('.nav-row[title^="New session"]')).click();
     const trigger = await wait(".home .bar-btn.model", (b) => !!b.textContent?.includes("Opus"));
     const text = document.querySelector<HTMLTextAreaElement>(".home textarea")!;
-    text.value = "Compare";
+    text.focus();
+    const started = performance.now();
+    text.value = "@guide";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const item = await wait(".suggest-item", (b) => !!b.textContent?.includes("team guide.md"));
+    const fileMs = +(performance.now() - started).toFixed(1);
+    item.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    if (text.value !== '@"team guide.md" ') throw new Error("Missing quoted path");
+    const prompt = text.value + "Compare";
+    text.value = prompt;
     text.dispatchEvent(new Event("input", { bubbles: true }));
     trigger.click();
     const toggle = await wait('button[aria-label="Compare models"]', (b) => !b.disabled);
@@ -117,8 +126,8 @@ export async function compareModels(runs: number, proposed: boolean) {
         sonnet.click();
         if (send.disabled || !trigger.textContent?.includes("2 models")) throw new Error("Two picks did not enable comparison");
         sonnet.click();
-        if (!send.disabled || text.value !== "Compare") throw new Error("Lost the comparison or its draft");
-        if (i) rows.push({ pairMs: performance.now() - t });
+        if (!send.disabled || text.value !== prompt) throw new Error("Lost the comparison or its draft");
+        if (i) rows.push({ pairMs: performance.now() - t, fileMs });
     }
     sonnet.click();
     trigger.click();
@@ -132,6 +141,6 @@ export async function compareModels(runs: number, proposed: boolean) {
         throw new Error("Comparison failed to explain an unsupported attachment");
     }
     remove.click();
-    if (send.disabled || text.value !== "Compare" || !trigger.textContent?.includes("2 models")) throw new Error("Removing the file lost the comparison");
+    if (send.disabled || text.value !== prompt || !trigger.textContent?.includes("2 models")) throw new Error("Removing the file lost the comparison");
     return rows;
 }

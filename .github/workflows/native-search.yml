@@ -13,6 +13,10 @@ on:
       - mobile/core/src/views/session.ts
       - mobile/core/src/views/turn.ts
       - gui/src/components/CommandPalette.tsx
+      - gui/src/components/ComposerMenu.tsx
+      - gui/src/lib/completions.ts
+      - gui/src/state/completions.ts
+      - mobile/core/src/views/completions.ts
       - gui/src/components/ModelPicker.tsx
       - gui/src/components/Composer.tsx
       - gui/src/lib/model-catalog.ts

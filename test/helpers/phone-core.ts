@@ -86,7 +86,7 @@ export async function startMachine(history?: { older: number; archived: number; 
     const session = ((await handle("session.create", { cwd })) as { state: { id: string } }).state.id;
     await handle("session.send", { id: session, text: "Hello" });
     return {
-        dir, cwd, session, older, archived, handle, loginUrl: s.loginUrl, id: card.id, port: s.port, token, script: readFileSync((await buildCore({ outdir: dir })).path, "utf8"),
+        dir, cwd, session, older, archived, handle, engine: s.engine, loginUrl: s.loginUrl, id: card.id, port: s.port, token, script: readFileSync((await buildCore({ outdir: dir })).path, "utf8"),
         async stop() {
             if (keepOpen) s.engine.dropClient(window);
             // (Held until now: the sign-in is good for as long as its connection is there.)

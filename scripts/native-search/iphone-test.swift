@@ -16,7 +16,13 @@ final class SearchTest: XCTestCase {
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
         XCTAssert(field.waitForExistence(timeout: 5), "No prompt field")
         field.tap()
+        field.typeText("@guide")
+        let file = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "team guide.md")).firstMatch
+        XCTAssert(file.waitForExistence(timeout: 10), "Missing file suggestion")
+        file.tap()
         field.typeText("Compare")
+        let prompt = #"@"team guide.md" Compare"#
+        XCTAssertEqual(field.value as? String, prompt)
         model.tap()
         let many = app.buttons["Pick several models"].firstMatch
         XCTAssert(many.waitForExistence(timeout: 10), "No comparison in a Git project")
@@ -54,7 +60,7 @@ final class SearchTest: XCTestCase {
             back.tap()
             XCTAssert(app.buttons["Pick 2–4 models"].firstMatch.waitForExistence(timeout: 5))
             XCTAssertFalse(send.isEnabled, "One selection lets you start a comparison")
-            XCTAssertEqual(field.value as? String, "Compare")
+            XCTAssertEqual(field.value as? String, prompt)
         }
     }
 

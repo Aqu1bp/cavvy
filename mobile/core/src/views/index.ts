@@ -4,6 +4,7 @@ import "./turn";
 import "./step";
 import "./home";
 import "./models";
+import "./completions";
 import "./find";
 import "./inside";
 import "./dialogs";

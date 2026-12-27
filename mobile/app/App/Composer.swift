@@ -23,7 +23,9 @@ struct Composer: View {
     @State private var held: Range<Int>?
     /// The text as of the last change looked at.
     @State private var heard = ""
-    @State private var picks: [J] = []
+    private struct Query: Equatable { let draft: String; let text: String; let cursor: Int }
+    @State private var suggestions: Live?
+    @State private var query: Query?
     @State private var asked = 0
     @State private var photos: [PhotosPickerItem] = []
     @State private var choosing = false
@@ -44,6 +46,7 @@ struct Composer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !picks.isEmpty { menu }
+            if let problem = choices.error.string { Text(problem).font(.ui(13)).foregroundStyle(p.warn) }
             if !box.attachments.list.isEmpty || !box.comments.list.isEmpty || box.blocked.exists { attached }
             if let reason = v.compareBlocked.string, reason != v.several.string {
                 Text(reason).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18).padding(.top, 8)
@@ -82,7 +85,7 @@ struct Composer: View {
         .onChange(of: spot) { held = marked; look() }
         // Another machine's box: what's offered is the one before it's.
         .onChange(of: box.draft.str) { look() }
-        .onChange(of: typing) { _, on in if !on { picks = [] } }
+        .onChange(of: typing) { look() }
     }
 
     // MARK: Typing
@@ -125,22 +128,39 @@ struct Composer: View {
         if let s = spot, case .selection(let r) = s.indices, r.lowerBound <= text.endIndex { return text.utf16.distance(from: text.startIndex, to: min(r.upperBound, text.endIndex)) }
         return text.utf16.count
     }
-    /// What "/", "@" and "$" offer where the cursor is.
+    private var choices: J { query?.draft == box.draft.str ? (suggestions?.v ?? J()) : J() }
+    private var picks: [J] { choices.picks.list }
+    private func dismissSuggestions() { suggestions = nil; query = nil }
+
+    /// Keep ordinary typing local. The core decides which token is at the cursor.
     private func look() {
-        asked += 1; let mine = asked, at16 = cursor
-        let upto = String(decoding: Array(text.utf16.prefix(at16)), as: UTF16.self), word = upto.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
-        // After a space, only a suggested task's title goes on (complete, in the core).
-        let title = upto.range(of: #"(^|\s)@"?[^\s"@./]+ [^"@\n]{0,60}$"#, options: .regularExpression) != nil
-        guard typing, !carded, title || (word.first.map { "/@$".contains($0) } == true && upto.last?.isWhitespace != true) else { picks = []; return }
-        Task { let r = await store.run("complete", at.merging(["text": text, "cursor": at16]) { a, _ in a }).list; if mine == asked { picks = Array(r.prefix(40)) } }
+        guard typing, !carded else { dismissSuggestions(); return }
+        let position = cursor
+        let head = text[..<String.Index(utf16Offset: position, in: text)]
+        // A cheap prefilter only. An earlier email address or a completed
+        // quoted path shouldn't send the draft across again on every edit.
+        guard head.range(of: #"(^/\S*|(^|\s)([$@]\S*|@"[^"\n]*|@[^"\s./]+ [^"\n]{0,60}))$"#, options: .regularExpression) != nil else { dismissSuggestions(); return }
+        let next = Query(draft: box.draft.str, text: text, cursor: position)
+        guard next != query else { return }
+        if query?.draft != next.draft { suggestions = Live("completions", at.merging(["draft": next.draft]) { a, _ in a }) }
+        guard let suggestions else { return }
+        query = next
+        asked += 1
+        store.tell("complete:\(suggestions.id)", ["text": text, "cursor": next.cursor, "rev": asked])
     }
-    private func take(_ x: J) {
-        text = x.text.str; picks = []
+    private func take(_ x: J, from menu: J) {
+        // A tap can land while the next edit or project change is in flight.
+        guard menu.rev.int == asked, query == Query(draft: box.draft.str, text: text, cursor: cursor),
+              let start = menu.start.int, let end = menu.end.int, start <= end,
+              let range = Range(NSRange(location: start, length: end - start), in: text) else { return }
+        dismissSuggestions()
+        text = text.replacingCharacters(in: range, with: x.insert.str)
         let u = text.utf16, i = u.index(u.startIndex, offsetBy: min(x.at.int ?? u.count, u.count)); spot = .init(insertionPoint: i)
     }
     private var menu: some View {
-        ScrollView { LazyVStack(spacing: 0) { ForEach(Array(picks.enumerated()), id: \.offset) { _, x in
-            Button { take(x) } label: { HStack(spacing: 10) {
+        let snapshot = choices
+        return ScrollView { LazyVStack(spacing: 0) { ForEach(Array(snapshot.picks.list.enumerated()), id: \.offset) { _, x in
+            Button { take(x, from: snapshot) } label: { HStack(spacing: 10) {
                 Image(systemName: x.kind.str == "file" ? (x.name.str.hasSuffix("/") ? "folder" : "doc") : x.kind.str == "task" ? "lightbulb" : x.kind.str == "resource" ? "powerplug" : x.kind.str == "skill" ? "sparkles" : "command").font(.system(size: 13)).foregroundStyle(p.fg3).frame(width: 20)
                 Text(x.name.str).font(x.kind.str == "task" ? .ui(15) : .code(14)).foregroundStyle(p.fg).lineLimit(1).truncationMode(x.kind.str == "task" ? .tail : .head).layoutPriority(1)
                 if let d = x.detail.string { Text(d).font(.ui(14)).foregroundStyle(p.fg3).lineLimit(1) }

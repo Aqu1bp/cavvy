@@ -2,9 +2,8 @@
 // after a path. Loaded with them.
 
 import { os } from "./platform";
-
-/** "@path", quoted when it has a space, as the composer's @ menu writes it. */
-export const mentionOf = (rel: string) => `@${/\s/.test(rel) ? `"${rel}"` : rel}`;
+import { mentionOf } from "./completions";
+export { mentionOf };
 
 /**
  * The file as an @-mention at the end of what's in the input of the session on screen (the focused one in a split),
