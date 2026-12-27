@@ -1,6 +1,7 @@
 import { MarkdownRenderer } from "../../../src/transcript/markdown";
 
 export * from "../../../src/transcript/markdown";
+export { hrefPath, parsePathRef, type PathRef, type PathLookup } from "../../../src/transcript/paths";
 
 /** What replies hold, for warmMarkdown: each kind of block and inline mark, paths and links. */
 const WARM_SAMPLE = `Here's how a turn moves through it — the server owns the session; the window is a view of it.

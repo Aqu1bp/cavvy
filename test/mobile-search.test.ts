@@ -442,3 +442,26 @@ test("Find finishes an interrupted count when the same session resumes", async (
         machine.engine.handle = handle;
     }
 }, 15_000);
+
+test("the reply on the phone and Find agree on named characters and literal code", async () => {
+    const id = machine.older[0]!;
+    phone = startPhone(machine);
+    await until(() => phone.views.get("list")?.rows.length);
+    for (const name of ["session", "inside"]) phone.tell("open", name, name, JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => phone.views.get("session")?.turns?.length);
+    const socket = [...phone.sockets].find(([, w]) => !w.watch && !w.lane)![0];
+    const turn = {
+        id: "symbols", startedAt: 1, status: "done", prompt: { text: "question" },
+        blocks: [{ id: "answer", t: "text", text: "&copy; **&trade;** and `&amp;`" }],
+    };
+    phone.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id, ops: [{ op: "reset", turns: [turn] }], seq: 10_000 } }));
+    await until(() => phone.views.get("session")?.turns?.[0] === turn.id);
+    phone.tell("open", "reply", "turn", JSON.stringify({ session: id, turn: turn.id }));
+    const rows = await until(() => phone.views.get("reply")?.rows);
+    expect(rows.find((r: any) => r.k === "text").md[0].r.map((r: any) => r.t).join("")).toBe("© ™ and &amp;");
+    for (const text of ["©", "™", "&amp;"]) {
+        await phone.run("inside", { id, text });
+        expect(phone.views.get("inside")).toMatchObject({ n: 1, at: { turn: turn.id } });
+    }
+});

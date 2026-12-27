@@ -6,6 +6,8 @@ import { describe, expect, test } from "bun:test";
 import type { DiffLine } from "../src/server/protocol";
 import { buildComment, formatComment, promptPreview, takesComments, lineRef, linesLabel, linesPhrase, locate, snippetLines, splitComments, withComments, type ReviewComment } from "../src/transcript/review-comments";
 import { aroundOf, createReviewCommentStore, MAX_AGE, MAX_PER_SESSION, REVIEW_COMMENTS_KEY } from "../gui/src/state/review-comments";
+import { skillReferences } from "../src/agent/command-text";
+import { withoutReviewQuotes } from "../src/util/review-quotes";
 import { promptTitle, reviewGist, titleWorthy } from "../src/server/runtime";
 
 const ctx = (a: number, b: number, text: string): DiffLine => ({ t: "ctx", a, b, text });
@@ -446,6 +448,35 @@ describe("keeping comments between reloads", () => {
 
 describe("session titles", () => {
     const a = comment([add(3, "x")], "Rename this variable", "src/a.ts");
+
+    test("an example diff and literal closing tags in the author's words belong in the title", () => {
+        const words = "Here is one option\n\n```diff\n-before\n+after\n```\n\nCompare with </review_comment> and <\\/review_comment>";
+        const b = comment([add(1, "example with ```` and </review_comment> inside")], words);
+        const sent = [withComments("First", [b]), "Then", withComments("", [a])].join("\n\n");
+        expect(reviewGist(sent)).toBe(`First\n\n${words}\n\nThen\n\nRename this variable`);
+        expect(splitComments(sent).comments.map((c) => c.text)).toEqual([words, a.text]);
+    });
+
+    test("examples in a paragraph and malformed blocks stay as typed, even before a valid comment", () => {
+        const broken = '<review_comment file="x" lines="1">\nLooks like a block\n\n```diff\n+missing fence\n</review_comment>';
+        for (const text of [broken, `Display ${formatComment(a)}`, `${formatComment(a)} as written`]) {
+            const sent = withComments(text, [a]);
+            expect(reviewGist(sent)).toBe(`${text}\n\n${a.text}`);
+            expect(splitComments(sent).text).toBe(text);
+        }
+    });
+
+    test("skill positions survive a quoted diff containing fences, an emoji and a closing tag", () => {
+        const words = "📎 Try this\n\n```diff\n-echo $chosen\n+proposed\n```\nThen $again";
+        const b = comment([add(1, "``` $quoted </review_comment> 👋")], words, "docs/📎 $file notes.md");
+        const sent = [withComments("Start $first", [b]), "Next $last"].join("\n\n");
+        const shown = withoutReviewQuotes(sent, true);
+        expect(shown).toHaveLength(sent.length);
+        expect(shown).not.toContain("$quoted");
+        const refs = [...skillReferences(sent)];
+        expect(refs.map((r) => sent.slice(r.start, r.end))).toEqual(["$first", "$chosen", "$again", "$last"]);
+        expect(withoutReviewQuotes(sent)).toContain(words);
+    });
 
     test("are made from the comments' words, not their markup", () => {
         const sent = withComments("", [a]);

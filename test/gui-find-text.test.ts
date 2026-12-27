@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderMarkdown } from "../gui/src/lib/markdown";
 import { createFindText } from "../src/transcript/find-text";
-import { decodeHTML } from "entities";
+import { readReferences } from "../src/transcript/characters";
 
 // As the server reads them (src/server/find.ts): the window reads them with its own parser, the page itself.
-const { htmlText } = createFindText(decodeHTML);
+const { htmlText } = createFindText(readReferences);
 import { STREAM_DEMO, longMarkdown } from "../scripts/mock-llm";
 
 const chrome = [process.env.CAVVY_TEST_CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome", "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome"].find((p) => p && existsSync(p));
@@ -75,7 +75,7 @@ test("two readers can search the same Markdown with independent decoders and cac
     let calls = 0;
     const a = createFindText((s) => {
         calls++;
-        return decodeHTML(s);
+        return readReferences(s);
     });
     const b = createFindText((s) => s);
     expect(a.plain("Both &amp;")).toBe("Both &\n");

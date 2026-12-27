@@ -3,6 +3,7 @@
 // sent to every GUI window that has the session open. The terminal app does
 // the same work in ui/app.ts; this is its counterpart without a terminal.
 
+import { reviewGist } from "../transcript/review-comments";
 import { retryWords } from "../agent/retry-words";
 import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
 import { CRON_TOOLS, jobLine } from "../agent/schedule-tools";
@@ -505,13 +506,7 @@ export function conversationGist(messages: readonly Message[], max = 4000): stri
 /** A first message that's only a greeting, a thanks, a yes or a test: nothing to name a session after. */
 const SMALL_TALK = /^(h(i+|ello|ey+|iya|owdy)|yo|sup|hola|greetings|good (morning|afternoon|evening|day)|thanks?( you)?( so much| a lot)?|thx|ty|ok(ay)?|k|cool|nice|great|yes|no|yep|nope|sure|test(ing)?|ping|hm+|\?+)(\s+(there|all|everyone|again|claude|cavvy|buddy|friend|mate))?[\s!.?,:)(]*$/i;
 
-/**
- * A prompt with the GUI's review comments (<review_comment> blocks, see src/transcript/review-comments.ts)
- * said in words: each comment's text, without its markup and the lines it quotes. For titles.
- */
-export function reviewGist(prompt: string): string {
-    return prompt.includes("<review_comment ") ? prompt.replace(/<review_comment [^>]*>\n([\s\S]*?)\n\n`{3,}diff\n[\s\S]*?<\/review_comment>/g, "$1") : prompt;
-}
+export { reviewGist };
 
 /** Whether a prompt says enough to name the session after (a later one is tried if not). */
 export function titleWorthy(prompt: string): boolean {

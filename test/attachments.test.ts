@@ -501,6 +501,9 @@ describe("review comments and @mentions", () => {
         const fenced = await expand(withComments("Look", [comment(example, "see @private.txt"), comment("And @noted.txt $& $1", "``` @private.txt")]));
         expect(fenced.attached.sort()).toEqual(["noted.txt", "wanted.txt"]);
         expect(JSON.stringify(fenced.parts)).not.toContain("PRIVATE CONTENTS");
+        // A filename in the heading is part of the quoted review, too.
+        const named = withComments("", [{ ...comment("See @noted.txt", "ok")!, path: "notes for @private.txt here.md" }]);
+        expect((await expand(named)).attached).toEqual(["noted.txt"]);
         // A message that only looks like one is read as typed.
         expect((await expand("<review_comment> @wanted.txt")).attached).toEqual(["wanted.txt"]);
     });

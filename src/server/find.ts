@@ -5,13 +5,12 @@
 
 import { createFindText, matchesIn, MAX_MATCHES } from "../transcript/find-text";
 import { nextSlice } from "../util/slices";
-import { decodeHTML } from "entities";
+import { readReferences } from "../transcript/characters";
 import type { SessionFindMatch, Turn } from "./protocol";
 
 export { MAX_MATCHES };
 
-// No page here to read character references: the table a page reads them by.
-const { foldedParts } = createFindText(decodeHTML);
+const { foldedParts } = createFindText(readReferences);
 
 /**
  * Each turn's parts as Find searches them, kept with what they were worked out from: a long session has thousands of

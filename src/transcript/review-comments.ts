@@ -6,6 +6,7 @@
 
 import type { DiffLine } from "../server/protocol";
 import { slashName } from "../agent/command-text";
+import { REVIEW_BLOCK, reviewQuote } from "../util/review-quotes";
 
 /** Deleted lines are numbered in the old file; context and added lines in the new one. */
 export type Side = "old" | "new";
@@ -127,16 +128,13 @@ export function withComments(text: string, comments: readonly ReviewComment[]): 
 /** A sent comment read back: what the transcript shows, and what goes back to the box. */
 export type SentComment = Omit<ReviewComment, "id" | "created">;
 
-const BLOCK = /<review_comment file="([^"]*)" lines="([^"]*)">\n([\s\S]*?)\n<\/review_comment>/y;
+const BLOCK = new RegExp(REVIEW_BLOCK.source, "y");
 
 function parseBlock(path: string, body: string): SentComment | undefined {
-    const closing = body.lastIndexOf("\n");
-    const fence = body.slice(closing + 1);
-    if (!/^`{3,}$/.test(fence)) return undefined;
-    const open = body.lastIndexOf(`\n\n${fence}diff\n`, closing);
-    if (open < 0) return undefined;
-    const text = unescapeBody(body.slice(0, open));
-    const snippet = unescapeBody(body.slice(open + fence.length + 7, closing));
+    const quote = reviewQuote(body);
+    if (!quote) return undefined;
+    const text = unescapeBody(body.slice(0, quote.at));
+    const snippet = unescapeBody(quote.snippet);
     const lines = snippetLines(snippet);
     const start = lines[0] && lineRef(lines[0]);
     const end = lines.at(-1) && lineRef(lines.at(-1)!);
@@ -144,31 +142,46 @@ function parseBlock(path: string, body: string): SentComment | undefined {
     return { path, start, end, text, snippet };
 }
 
-/**
- * The typed text and the comments in it. A comment is a well-formed block standing as its own
- * paragraph: after the text as sent, or between messages that were queued and then sent together.
- * A message that merely mentions the tag is left alone.
- */
-export function splitComments(message: string): { text: string; comments: SentComment[] } {
-    if (!message.includes("<review_comment ")) return { text: message, comments: [] };
-    const comments: SentComment[] = [];
-    const kept: string[] = [];
+/** The standalone comments in a prompt, including a batch of queued messages. */
+function* sentComments(message: string) {
     let from = 0;
     for (let i = message.indexOf("<review_comment "); i >= 0; i = message.indexOf("<review_comment ", i + 1)) {
         if (i < from || (i > 0 && message.slice(i - 2, i) !== "\n\n")) continue;
         BLOCK.lastIndex = i;
         const m = BLOCK.exec(message);
-        const c = m && parseBlock(unescapeAttr(m[1]!), m[3]!);
-        if (!m || !c) continue;
+        const comment = m && parseBlock(unescapeAttr(m[1]!), m[2]!);
+        if (!comment) continue;
         const end = BLOCK.lastIndex;
-        const rest = message.slice(end);
-        if (!rest.startsWith("\n\n") && rest.trim()) continue;
-        comments.push(c);
-        kept.push(message.slice(from, i));
-        from = rest.trim() ? end + 2 : message.length;
+        if (!message.startsWith("\n\n", end) && message.slice(end).trim()) continue;
+        from = end;
+        yield { start: i, end, comment };
+    }
+}
+
+/** For session titles, keep each comment's words in the order they were sent. */
+export function reviewGist(prompt: string): string {
+    if (!prompt.includes("<review_comment ")) return prompt;
+    let from = 0, out = "";
+    for (const { start, end, comment } of sentComments(prompt)) {
+        out += prompt.slice(from, start) + comment.text;
+        from = end;
+    }
+    return out + prompt.slice(from);
+}
+
+/** The text and its comments as they were sent. A message that merely mentions the tag stays as typed. */
+export function splitComments(message: string): { text: string; comments: SentComment[] } {
+    if (!message.includes("<review_comment ")) return { text: message, comments: [] };
+    const comments: SentComment[] = [];
+    const kept: string[] = [];
+    let from = 0;
+    for (const { start, end, comment } of sentComments(message)) {
+        comments.push(comment);
+        kept.push(message.slice(from, start));
+        from = end;
     }
     if (!comments.length) return { text: message, comments: [] };
-    kept.push(message.slice(from));
+    if (message.slice(from).trim()) kept.push(message.slice(from));
     const text = kept.map((part) => part.replace(/^\n+|\n+$/g, "")).filter(Boolean).join("\n\n");
     return { text, comments };
 }
