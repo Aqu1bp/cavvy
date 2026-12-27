@@ -7,6 +7,7 @@ import { getProvider } from "../providers/registry";
 import { modelRef, type ModelInfo } from "../providers/types";
 import { RpcError } from "../server/rpc-error";
 import type { StoppedTask } from "../server/protocol";
+import type { CliGoals } from "./cli-goals";
 import type { Agent } from "./agent";
 import type { IdleCompactTimer } from "./idle-compact";
 import type { SessionSchedules } from "./schedule-host";
@@ -33,6 +34,7 @@ interface Host {
     busy: boolean;
     idleCompact: IdleCompactTimer;
     schedules: SessionSchedules;
+    cliGoals: CliGoals;
 }
 
 interface View {
@@ -76,6 +78,7 @@ export class SessionAccounts {
         if (agent?.accountChanged(cli)) host.idleCompact.disarm();
         const name = getProvider(thread)?.name ?? thread;
         const how = switchHow(had, session.backends.get(thread)?.id, session.messageCount > 0);
+        host.cliGoals.accountChanged(cli, how === "native");
         const switched = accountSwitch(thread, selected, name, how, had !== undefined && how !== "native");
         const change = switched && session.recordSwitch(switched);
         view.switched(name, selected, change);

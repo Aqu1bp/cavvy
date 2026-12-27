@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { spawnSync } from "bun";
 import type { App, QueuedDraft } from "../ui/app";
-import type { Draft } from "../ui/editor";
+import { type Draft, withoutImageLabels } from "../ui/editor";
 import { describeTask } from "../agent/background";
 import { sessionMarkdown } from "../agent/export";
 import { renderTodos } from "../ui/app";
@@ -71,7 +71,7 @@ import { runsPluginCommand } from "../plugins/native";
 import { formatSkill, loadSkills, sameSkills, skillRoots, type Skill } from "../agent/skills";
 import { cliRunsSkill } from "../backends/native-skills";
 import { rewindCommand } from "./rewind";
-import { GoalController, goalClearedNotice, goalSummary, parseGoalCommand } from "../agent/goal";
+import { type GoalController, goalAction, goalSummary, parseGoalCommand } from "../agent/goal";
 import { checkAgentCli, vendorOf, type AgentCliStatus } from "../backends/index";
 import { findCli } from "../backends/cli";
 import { agentCli, baseCli } from "../backends/defs";
@@ -2278,6 +2278,13 @@ export function commandRefusesImages(app: App, text: string): string | undefined
     return cmd && !cmd.images ? cmd.name : undefined;
 }
 
+export function commandImageProblem(app: App, text: string, draft: Draft): string | undefined {
+    const name = commandRefusesImages(app, text);
+    if (name) return `/${name} can't take images, so it wasn't run. Remove the images to run it.`;
+    const cmd = slashDraft(text) ? slashCommand(withoutImageLabels(draft)) : undefined;
+    if (cmd?.name === "goal" && goalAction(cmd.args, true, false) === "refuse") return "Only /goal <condition> takes images.";
+}
+
 /**
  * Returns false when the text isn't a command and should be sent as a prompt.
  * `draft` holds the images typed with it; a command that can't use them isn't
@@ -2308,17 +2315,20 @@ export async function runCommand(app: App, text: string, draft?: Draft): Promise
         if (draft?.attachments.size) app.editor.restore([draft]);
         return true;
     }
-    if (draft?.attachments.size && !cmd.images) {
-        app.notice(`/${cmd.name} can't take images, so it wasn't run. Remove the images to run it.`, "warn");
-        app.editor.restore([draft]);
-        return true;
+    if (draft?.attachments.size) {
+        const problem = commandImageProblem(app, text, draft);
+        if (problem) {
+            app.notice(problem, "warn");
+            app.editor.restore([draft]);
+            return true;
+        }
     }
     // A command means the user is back: an idle compaction gives way to it (and to /goal, which may start or steer a turn).
     if (app.busy && (!cmd.whileBusy || cmd.name === "goal")) await app.yieldIdleCompaction?.();
-    // On Claude Code and Codex, /goal is theirs: it goes to them (src/ui/app.ts nativeGoalCommand).
-    if (cmd.name === "goal" && app.nativeGoals()) return app.nativeGoalCommand(text.trim(), args);
-    // A new goal waits its turn in the queue like a prompt (with its images); the rest of /goal answers at once.
-    if (app.busy && cmd.name === "goal" && parseGoalCommand(args).kind === "set") return false;
+    if (cmd.name === "goal") {
+        if (goalAction(args, false, app.busy) === "queue") return false;
+        if (app.nativeGoals()) return app.nativeGoalCommand(text.trim(), args);
+    }
     if (app.busy && !cmd.whileBusy) {
         // Turn-starting commands queue like a prompt (by the caller); a bare /plan only switches mode, so it can't wait.
         if (cmd.custom || cmd.skill || cmd.mcpPrompt || cmd.name === "init" || cmd.name === "review" || (cmd.name === "plan" && args)) return false;
@@ -2342,33 +2352,20 @@ async function goalCommand(app: App, args: string, draft?: Draft) {
     if (!goal) return app.notice("No session yet.", "error");
     const c = parseGoalCommand(args);
     if (c.kind !== "set") app.print(["", theme.muted(`> /goal${args.trim() ? " " + args.trim() : ""}`)]);
-    if (draft?.attachments.size && c.kind !== "set") {
-        app.editor.restore([draft]);
-        return app.notice("Only /goal <condition> takes images.", "warn");
-    }
     switch (c.kind) {
         case "invalid":
             return app.notice(c.message, "error");
         case "status":
             return app.print(() => goalStatusLines(goal));
-        case "clear": {
-            const was = goal.clear();
-            // A new goal sent mid-turn waits in the queue: cleared with it, not set after.
-            return app.notice(goalClearedNotice(was, app.dropQueuedGoals()));
-        }
+        case "clear":
         case "pause":
-            if (!goal.active) return app.notice("No goal set");
-            goal.pause("Paused with /goal pause. /goal resume continues it.");
-            return app.notice(app.busy ? "Goal paused: the current turn finishes, then it waits for you. /goal resume continues it." : "Goal paused. /goal resume continues it.");
         case "resume":
-            if (!goal.active) return app.notice("No goal set. /goal <condition> sets one.");
-            goal.resume();
-            if (app.busy) app.notice("Goal resumed: it's checked when the current turn ends.");
-            return;
+            return app.controlGoal(c.kind);
         case "set": {
             if (!app.agent) return app.notice("No model is selected. Pick one with /model (or add an API key with /login).", "error");
             const { prompt, display } = goal.set(c.condition);
-            if (!app.helperAnswers()) app.notice(`No model besides ${app.model?.name ?? "this one"} can check the goal, so it reports for itself each turn. Set smallModel (/config) to another provider's model for an independent check.`, "info");
+            const note = goal.selfCheckNotice(app.model?.name, "Set smallModel (/config) to another provider's model for an independent check.");
+            if (note) app.notice(note, "info");
             await app.startTurn(prompt, { display, kind: "command", draft, goal: true });
             return;
         }
