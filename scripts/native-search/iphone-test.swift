@@ -20,32 +20,44 @@ final class SearchTest: XCTestCase {
         XCTAssert(commit.waitForExistence(timeout: 20))
         XCTAssertTrue(commit.wait(for: \.isEnabled, toEqual: true, timeout: 10))
         commit.tap()
-        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
-        XCTAssert(field.waitForExistence(timeout: 10))
-        field.tap()
-        // Check each keyboard edit before sending the next one. The FieldEdits
-        // test separately exercises the case where several edits arrive together.
-        func expectMessage(_ text: String) {
-            let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: field)
-            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 10), .completed, "Expected commit message ‘\(text)’")
-        }
-        field.typeText("My message")
-        expectMessage("My message")
-        field.typeText(XCUIKeyboardKey.delete.rawValue)
-        expectMessage("My messag")
-        field.typeText("e")
-        expectMessage("My message")
+        // The conversation has its own input while the sheet opens. Wait for
+        // the sheet to finish reading the files before choosing an editor.
         let generate = app.buttons["Generate"].firstMatch
         XCTAssert(generate.waitForExistence(timeout: 10))
-        generate.tap()
-        let changed = NSPredicate(format: "value != %@ AND value != nil", "My message")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: field)], timeout: 20), .completed)
-        if "@BUILD@" == "after" {
-            let undo = app.buttons["Undo"].firstMatch
-            XCTAssert(undo.waitForExistence(timeout: 10), "No Undo for the old message")
-            undo.tap()
-            expectMessage("My message")
+        XCTAssertTrue(generate.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        let submit = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "Commit [0-9]+ files?")).firstMatch
+        XCTAssert(submit.waitForExistence(timeout: 10))
+        XCTAssertFalse(submit.isEnabled)
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
+        XCTAssert(field.waitForExistence(timeout: 10))
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        field.tap()
+        // Separate typing from the delete and retype. FieldEdits tests rapid
+        // edits whose acknowledgements arrive together.
+        func expectMessage(_ text: String, after step: String) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: field)
+            if XCTWaiter.wait(for: [match], timeout: 10) != .completed {
+                let length = (field.value as? String)?.count ?? -1
+                XCTFail("Commit after \(step) expected \(text.count) characters. Got \(length), submit enabled \(submit.isEnabled), keyboards \(app.keyboards.count)")
+            }
         }
+        field.typeText("My")
+        expectMessage("My", after: "first word")
+        // The submit button is enabled by the core, not by the text field.
+        XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        field.typeText(" message")
+        expectMessage("My message", after: "typing")
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        expectMessage("My messag", after: "delete")
+        field.typeText("e")
+        expectMessage("My message", after: "retype")
+        generate.tap()
+        let changed = NSPredicate(format: "value != %@ AND value != nil AND value != ''", "My message")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: field)], timeout: 20), .completed)
+        let undo = app.buttons["Undo"].firstMatch
+        XCTAssert(undo.waitForExistence(timeout: 10), "No Undo for the old message")
+        undo.tap()
+        expectMessage("My message", after: "Undo")
     }
 
     @MainActor func testCompareModels() {
