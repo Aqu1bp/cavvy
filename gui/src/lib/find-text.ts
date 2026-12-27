@@ -2,7 +2,7 @@
 // appears in it. No page needed: the window counts the turns it has, the server those it hasn't sent
 // (src/server/find.ts), and both count the same way.
 
-import { foldCase, type Block, type Turn } from "@shared/protocol";
+import { foldCase, type Block, type SessionFindMatch, type Turn } from "@shared/protocol";
 import { answerReads, answersOf, cardOf } from "./cards";
 import { planTitle } from "./plan-chat";
 import { commandDescription, sameInARow, toolLabel } from "./tool-words";
@@ -15,13 +15,9 @@ import { hasCompactSummary, noticeReads, quietWake } from "./notices";
 /** More than this and the count says "N+". */
 export const MAX_MATCHES = 5000;
 
-export interface FindMatch {
-    turnId: string;
-    /** The row it's in: "prompt", or a block's id (the element with that data-find). */
-    part: string;
-    /** Which match in that row. */
-    n: number;
-}
+// A page can leave the window between steps. Keep the same position
+// for a local match that we receive for a match found by the server.
+export type FindMatch = SessionFindMatch;
 
 const shownText = new Map<string, string>();
 /** How much shownText holds (characters, sources and texts): let go of past SHOWN_MOST, as 4,000 long replies were many megabytes kept for good. */
@@ -165,10 +161,13 @@ export function matchesIn(turns: readonly Turn[], parts: (t: Turn) => readonly {
     const out: FindMatch[] = [];
     if (!q) return out;
     for (const t of turns) {
+        const pos = t.pos;
         for (const p of parts(t)) {
             let n = 0;
             for (let i = p.folded.indexOf(q); i >= 0; i = p.folded.indexOf(q, i + q.length)) {
-                out.push({ turnId: t.id, part: p.part, n: n++ });
+                const match: FindMatch = { turnId: t.id, part: p.part, n: n++ };
+                if (pos) match.pos = pos;
+                out.push(match);
                 if (out.length >= MAX_MATCHES) return out;
             }
         }

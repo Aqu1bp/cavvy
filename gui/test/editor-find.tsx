@@ -4,7 +4,8 @@ import { render } from "solid-js/web";
 import type { SessionState, ToolBlock, Turn } from "@shared/protocol";
 import { TurnView } from "../src/components/TurnView";
 import { FindBar } from "../src/components/FindBar";
-import { findMatches, textRanges } from "../src/lib/find";
+import { findMatches } from "../src/lib/find";
+import { textRanges } from "../src/lib/find-highlight";
 import { app, rpc, setApp } from "../src/state/app";
 import { findOpen, setFindOpen, setFindQuery, setFindReveal } from "../src/state/ui";
 import "../src/styles/markdown.css";
@@ -56,7 +57,7 @@ export async function checkEditorFind(root: HTMLElement) {
     let col!: HTMLDivElement;
     const dispose = render(() => <>
         <Show when={findOpen()}>
-            <FindBar earlier={() => 0} gap={() => undefined} elsewhere={async () => []} bring={async () => {}} turns={() => [turn]} scroller={() => scroller} col={() => col} dock={() => 0} show={() => {}} anchor={() => undefined} clearAnchor={() => {}} />
+            <FindBar earlier={() => 0} gap={() => undefined} elsewhere={async () => []} bring={(_m, show) => show()} turns={() => [turn]} scroller={() => scroller} col={() => col} dock={() => 0} show={() => {}} anchor={() => undefined} clearAnchor={() => {}} />
         </Show>
         <div ref={scroller} style={{ height: "460px", overflow: "auto" }}>
             <div ref={col}><TurnView turn={turn} state={state} last /></div>

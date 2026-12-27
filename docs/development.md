@@ -78,6 +78,8 @@ To check steering, add `--steer` to both benchmark commands. After opening a hit
 
 To compare composer menus, run `bun --no-env-file scripts/completion-bench.ts "$baseline/dist" "$baseline/core.js"` and `bun --no-env-file scripts/completion-bench.ts`. Add `--legacy` to the first command if that build used the original phone action. Each trace types `@auth` at 35 or 90 ms per key and opens the command menu twice. The added 300 ms wait is on the server. The trace counts file and task requests, their unframed bytes, simultaneous file requests, time from the last key to its rows, total command requests including prefetches, and time to each command list. The rows are observed in the page and the phone core, with up to 10 ms of sampling delay for commands.
 
+For Find within a conversation, use `bun --no-env-file scripts/find-bench.ts "$baseline/dist" "$baseline/core.js"`, then repeat without arguments. Each build searches 302 turns. One result is already on screen and the other is on an earlier page. Report milliseconds to the first result and to both, with and without a 300 ms delay on `session.find`. Sampling can add up to 5 ms on desktop or 10 ms on the phone. Keep these separate from the cross-session Search measurements.
+
 ## Servers over a slow link
 
 `bun scripts/slow-link-bench.ts` times what a window waits for on a server across a slow network: connecting, the sidebar listing its sessions, opening one, a large diff, and coming back after the connection drops, with the bytes each took. The server is the tests' pretend one (`test/helpers/fake-ssh.ts`), its link as slow as asked: `--rtt 300 --kbps 400` (the default) is a phone on 3G, `--rtt 600 --kbps 150` a bad one. Run it on two checkouts to compare them; `--json` keeps the numbers.

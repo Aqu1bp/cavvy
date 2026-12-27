@@ -3,10 +3,10 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { startMachine } from "../../test/helpers/phone-core";
 import { initProject } from "./project";
-import { history } from "./fixture";
+import { pagedHistory } from "./fixture";
 
 const file = process.argv[2]!;
-const machine = await startMachine(history, { project: initProject, models: () =>
+const machine = await startMachine(pagedHistory, { project: initProject, models: () =>
     ["Opus", "Sonnet", "Haiku"].map((name) => ({ provider: "mock", id: "mock-" + name.toLowerCase(), name: "Mock " + name })),
 });
 try {

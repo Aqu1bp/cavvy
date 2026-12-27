@@ -834,6 +834,8 @@ export interface SessionHandle {
     seq: number;
     /** Whose `seq` it is (SessionSnapshot.epoch): a reconnect asks for what it missed since, from it. */
     epoch?: string;
+    /** Changes when turn and block ids may have been assigned anew, even on older servers without epochs. */
+    turnGeneration?: number;
     queue: SessionOp[];
     scheduled: boolean;
     draft: () => Draft | undefined;
@@ -916,6 +918,7 @@ function adopt(snap: SessionSnapshot): SessionHandle {
                 // session.shown also warms snapshots on the replacement runtime.
                 const link = away.get(id) ?? rpc;
                 if (lastShown.get(link)?.id === id) lastShown.delete(link);
+                existing.turnGeneration = (existing.turnGeneration ?? 0) + 1;
                 setHandleVersion((v) => v + 1);
             }
             existing.set(reconcile({ state, turns: kept ? [...snap.turns, { ...unwrap(kept) }] : snap.turns, agents: snap.agents ?? [], earlier: snap.earlier ?? 0, agentsMore: snap.agentsMore }, { key: "id", merge: false }));

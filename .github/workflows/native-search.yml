@@ -6,6 +6,12 @@ on:
     paths:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
+      - gui/src/components/FindBar.tsx
+      - gui/src/state/conversation-find.ts
+      - gui/src/state/find-session.ts
+      - gui/src/lib/find.ts
+      - gui/src/lib/find-text.ts
+      - gui/src/lib/find-highlight.ts
       - gui/src/components/Transcript.tsx
       - gui/src/state/steering.ts
       - gui/src/lib/live-line.ts

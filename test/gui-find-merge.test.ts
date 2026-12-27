@@ -45,3 +45,28 @@ test("a gap's matches (turns between a page fetched far up and the later ones) c
     const filled = [turns[0]!, turns[1]!, turn("t7", "apple"), turn("t8", "apple"), turns[2]!];
     expect(allMatches(filled, "apple", there, undefined).map((m) => m.turnId)).toEqual(["t1", "t5", "t7", "t8", "t9"]);
 });
+
+test("a previous answer still orders the gap on the right side of a newly loaded page", () => {
+    // The old answer was for all turns before t9. Bringing in t5 creates a gap for t7 and t8.
+    const turns = [turn("t5", "apple"), turn("t6", "pear"), turn("t9", "apple")];
+    const there = ["t1", "t5", "t7", "t8"].map((turnId) => ({ turnId, part: "prompt", n: 0 }));
+    expect(allMatches(turns, "apple", there, "t6").map((m) => m.turnId)).toEqual(["t1", "t5", "t7", "t8", "t9"]);
+});
+
+test("a long single part stays in order and earlier results count toward the shared ceiling", () => {
+    const turns = [turn("one", "a".repeat(5001)), turn("two", "a")];
+    const before = { turnId: "earlier", part: "prompt", n: 0 };
+    const list = allMatches(turns, "a", [before]);
+    expect(list).toHaveLength(5000);
+    expect(list[0]).toEqual(before);
+    expect(list.at(-1)).toEqual({ turnId: "one", part: "prompt", n: 4998 });
+});
+
+test("a jump within a gap puts earlier matches before the new page", () => {
+    const pos = (index: number) => ({ seg: 1, index });
+    const turns = [7, 9].map((n) => ({ ...turn("t" + n, "apple"), pos: pos(n) }));
+    const there = [5, 6, 7, 8].map((n) => ({ turnId: "t" + n, part: "prompt", n: 0, gap: true as const, pos: pos(n) }));
+    const all = allMatches(turns, "apple", there, "t7");
+    expect(all.map((m) => m.turnId)).toEqual(["t5", "t6", "t7", "t8", "t9"]);
+    expect(all.filter((m) => "gap" in m && m.gap).map((m) => m.turnId)).toEqual(["t8"]);
+});

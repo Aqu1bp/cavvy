@@ -48,7 +48,7 @@ for (const kind of ["cli", "native"] as const) {
         const all = await call("session.open", { id: t.id });
         for (const query of ["the server", "Turn 7:", "READ", "npm test", "no such words anywhere", "e"]) {
             const server = (await call("session.find", { id: t.id, query })).matches as { turnId: string; part: string; n: number; pos?: unknown }[];
-            expect({ query, matches: server.map(({ turnId, part, n }) => ({ turnId, part, n })) }).toEqual({ query, matches: findMatches(all.turns, query) });
+            expect({ query, matches: server }).toEqual({ query, matches: findMatches(all.turns, query) });
             // Each with where its turn is, to bring it into the window.
             expect(server.every((m) => m.pos !== undefined)).toBe(true);
         }
@@ -85,7 +85,7 @@ test("in turns a window has folded, the server finds what the window would in th
     for (const query of ["npm test", "the server", "PASS"]) {
         const found = (await call("session.find", { id: t.id, query, before: open.turns[0].id, turns: folded })).matches as { turnId: string; part: string; n: number }[];
         const want = findMatches(all as never, query).filter((m) => all.findIndex((x) => x.id === m.turnId) < all.length - 30 || folded.includes(m.turnId));
-        expect({ query, found: found.map(({ turnId, part, n }) => ({ turnId, part, n })) }).toEqual({ query, found: want });
+        expect({ query, found }).toEqual({ query, found: want });
         inFolded += want.filter((m) => folded.includes(m.turnId)).length;
     }
     expect(inFolded).toBeGreaterThan(0);

@@ -128,6 +128,22 @@ final class SearchTest: XCTestCase {
             XCTAssert(opened.waitForExistence(timeout: 10), "The tapped message isn't on screen")
             XCTAssert(count.exists, "The conversation lost the match while displaying the message")
         }
+        // Three visible matches and one in the previous turn. The test
+        // server's answer is delayed for this query on both builds.
+        let inside = app.textFields["Find in conversation"].firstMatch
+        XCTAssert(inside.waitForExistence(timeout: 15), "No conversation Find field")
+        inside.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        inside.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "on")
+        if !previous {
+            XCTAssert(app.staticTexts["3 of 3+"].firstMatch.waitForExistence(timeout: 5), "Local matches hidden")
+        }
+        let last = app.staticTexts["4 of 4"].firstMatch
+        XCTAssert(last.waitForExistence(timeout: 15), "Missing earlier match")
+        app.buttons["Previous match"].firstMatch.tap()
+        XCTAssert(app.staticTexts["3 of 4"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Next match"].firstMatch.tap()
+        XCTAssert(last.waitForExistence(timeout: 5))
+
         // Closing Find starts the same stream of replies in each private test build.
         let close = app.buttons["Close"].firstMatch
         XCTAssert(close.waitForExistence(timeout: 10), "Missing Find close button")

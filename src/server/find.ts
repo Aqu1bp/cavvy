@@ -88,7 +88,7 @@ export async function findBefore(
             continue;
         }
         for (const m of matchesIn([t], parts, query)) {
-            out.push({ ...m, ...(t.pos ? { pos: t.pos } : {}), ...(inGap(i) ? { gap: true as const } : {}) });
+            out.push(inGap(i) ? { ...m, gap: true } : m);
             if (out.length >= MAX_MATCHES) return out;
         }
     }

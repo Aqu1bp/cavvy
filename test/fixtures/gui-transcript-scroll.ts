@@ -142,6 +142,8 @@ const create = (tag: string): any => {
     return n;
 };
 const [jump, setJump] = solid.createSignal<any>();
+let delayedJump: (() => void) | undefined;
+const queries: string[] = [];
 const [findShown, setFindShown] = solid.createSignal(false);
 const [panelHold, setPanelHold] = solid.createSignal<any>();
 let findProps: any;
@@ -218,8 +220,16 @@ const scope = {
     matchMedia: () => ({ matches: reduced }), CSS: { escape: (s: string) => s },
     jumpTarget: jump, setJumpTarget: setJump, findOpen: findShown, panelHold, keysHere: (pane: { focused: () => boolean }) => pane.focused(), usePane: () => ({ focused: () => paneFocused, parked: () => !paneFocused, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), shellLayout: () => ({ inspector: { open: false, mode: "dock", width: 360 } }),
     takeDockGlide: () => { const glides = dockGlide; dockGlide = false; return glides; }, GROW_MS: 240, GROW_EASE: "cubic-bezier(0.2, 0.8, 0.2, 1)",
-    openFind() {}, setFindQuery() {}, toast() { throw new Error("unexpected toast"); },
-    turnAt: (turns: any[], _seg: number, index: number) => turns[index], BAR_ROOM: 48,
+    openFind() {}, setFindQuery(text: string) { queries.push(text); }, toast() { throw new Error("unexpected toast"); },
+    sessionFind: (h: () => any) => ({
+        earlier: () => h().view.earlier ?? 0,
+        target: (pos: { index: number; later?: boolean }, land: (t: unknown) => void) => {
+            const send = () => land(h().view.turns[pos.index]);
+            if (pos.later) delayedJump = send;
+            else send();
+        },
+    }),
+    BAR_ROOM: 48,
     rewindTarget: { set() {} }, setRewindOpen() {}, ArrowDown: () => node("icon"), FindBar: (p: any) => { findProps = p; return node("find"); }, CardFoldsProvider: (p: any) => p.children,
     setTimeout(fn: () => void) { tasks.push(fn); return 0; },
     // What's at a point of the view: the row of the column laid out there.
@@ -398,11 +408,17 @@ try {
     assert.equal(turn("turn-2").getBoundingClientRect().top, 48, "explicit search navigation wins over saved position");
     flush(); resize();
     assert.equal(turn("turn-2").getBoundingClientRect().top, 48);
+    setJump({ sessionId: "a", index: 1, seg: 0, query: "stale", role: "user", later: true });
+    assert.ok(delayedJump);
     scroll(0); setATurns(turns(131));
     assert.ok(frames.size > 0, "sending schedules a bottom jump");
     dispose();
     assert.equal(frames.size, 0, "disposing cancels stale frame work");
     assert.equal(observers.size, 0);
+    dispose = mount(b);
+    delayedJump();
+    assert.deepEqual(queries, ["prompt"], "a late search result cannot open Find in the next transcript");
+    dispose();
     dispose = mount(a, false);
     setATurns(turns(132)); flush(); settle(); scroll(0);
     assert.ok(button("jump"), "a send before initial restoration still enables scroll tracking");

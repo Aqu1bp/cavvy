@@ -2,12 +2,12 @@ import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMou
 import { ArrowDown, ArrowUpLeft, GitFork } from "lucide-solid";
 import type { Turn } from "@shared/protocol";
 import { fork, forkAnchor } from "../state/actions";
-import { activate, app, earlierArriving, fillGap, forgetEarlier, loadEarlier, loadEarlierTo, loadTurn, onRenew, onReset, rpc, toast, transcriptMounted, type SessionHandle } from "../state/app";
+import { activate, app, earlierArriving, fillGap, forgetEarlier, loadEarlier, loadEarlierTo, onRenew, onReset, toast, transcriptMounted, type SessionHandle } from "../state/app";
 import { findOpen, jumpTarget, openFind, panelHold, setFindQuery, rewindTarget, setJumpTarget, setRewindOpen, shellLayout, takeDockGlide } from "../state/ui";
 import { GROW_EASE, GROW_MS } from "../lib/composer-size";
 import { prefs } from "../state/prefs";
-import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, transcriptPositions, TURN_PAGE as PAGE, type ScrollAnchor, type TranscriptPosition } from "../lib/transcript-scroll";
-import { turnAt } from "../lib/find";
+import { AGAIN, anchoredTop, atBottom, BAR_ROOM, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, transcriptPositions, TURN_PAGE as PAGE, type ScrollAnchor, type TranscriptPosition } from "../lib/transcript-scroll";
+import { sessionFind } from "../state/find-session";
 import { FOLLOW_ROOM, ROOM_KEPT, ROOM_WRITTEN_MS, roomFor, roomLeft } from "../lib/follow";
 import { GLIDE_MAX, glideFrom, liveLine, specialActivity } from "../lib/live-line";
 import { createSteering } from "../state/steering";
@@ -21,7 +21,8 @@ import { TurnView } from "./TurnView";
 import { LiveLine, motionMs } from "./LiveLine";
 import { CardFoldsProvider } from "./blocks/Activity";
 import { Spinner } from "./ui/bits";
-import { BAR_ROOM, FindBar, type FindAnchor } from "./FindBar";
+import { FindBar } from "./FindBar";
+import type { FindAnchor } from "../state/conversation-find";
 import { keysHere, usePane } from "../state/split";
 
 /** How long new content takes to glide into place at the end, before Settings → Motion scales it. */
@@ -54,11 +55,6 @@ const TURN_HEIGHTS_KEPT = 8;
 const openedAwayIn = new Set<string>();
 /** What a turn put in again went in skipped with is let go of this long after it first comes near (as work-rendering's rows). */
 const AGAIN_MS = 2000;
-/**
- * Turns fetched for a jump far up (Find, ⌘K): about a screen from the one jumped to; those after come as they're read
- * down to (LaterTurns). A page of 40 there took the server 52 ms of the jump's 124 (a 100,000-item session, Linux).
- */
-const JUMP_PAGE = 12;
 /**
  * Turns drawn at most while reading far up: as "Show earlier" puts a page in above, those far below the place read are
  * held back (they go in again a page at a time as they're read down to). Every turn drawn costs each frame something
@@ -287,15 +283,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         });
     };
     const turns = () => p.handle.view.turns;
-    /** The turns the window holds a gap for, between two of its own (Find searches them where they are). */
-    const findGap = createMemo(() => {
-        const g = p.handle.view.gap;
-        if (!g) return undefined;
-        const t = turns();
-        const at = t.findIndex((x) => x.id === g.after);
-        const next = at >= 0 ? t[at + 1]?.id : undefined;
-        return next ? { after: g.after, before: next } : undefined;
-    }, undefined, { equals: (a, b) => a?.after === b?.after && a?.before === b?.before });
+    const find = sessionFind(() => p.handle);
     const visible = createMemo(() => {
         const t = turns();
         return t.slice(Math.max(0, t.length - shown()), t.length - trimmed());
@@ -1521,6 +1509,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         });
     };
     const jump = (j: { role: FindAnchor["role"]; query: string }, turn: Turn | undefined) => {
+        if (disposed) return;
         if (!turn) return toast("That message isn't here any more.");
         setAnchor({ turnId: turn.id, role: j.role });
         setFindQuery(j.query);
@@ -1533,12 +1522,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         if (!j || j.sessionId !== p.handle.id || !turns().length) return;
         untrack(() => {
             setJumpTarget(undefined);
-            const found = turnAt(turns(), j.seg, j.index);
-            // The last before a gap may be it, or one of those the gap stands for: the page is fetched again from it.
-            const gap = p.handle.view.gap;
-            if (gap ? found && found.id !== gap.after : found || !p.handle.view.earlier) return jump(j, found);
-            // Before the turns the session opened with: those back to it come first.
-            void loadEarlier(p.handle, { through: { seg: j.seg, index: j.index }, upTo: JUMP_PAGE }).then(() => untrack(() => jump(j, turnAt(turns(), j.seg, j.index))));
+            find.target(j, (t) => jump(j, t));
         });
     });
 
@@ -1655,7 +1639,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             </div>
             </div>
             <Show when={finding()}>
-                <FindBar turns={turns} earlier={() => p.handle.view.earlier ?? 0} gap={findGap} elsewhere={(query, before, folded, gap) => rpc.call("session.find", { id: p.handle.id, query, before, ...(folded.length ? { turns: folded } : {}), ...(gap ? { gap } : {}) }).then((r) => r.matches)} bring={(m) => loadEarlier(p.handle, m.pos ? { through: m.pos, upTo: JUMP_PAGE } : { all: true }).then(() => undefined)} whole={(turnId) => loadTurn(p.handle, turnId)} scroller={() => scroller} dock={() => p.dock ?? 0} col={() => content} show={show} anchor={anchor} clearAnchor={() => setAnchor(undefined)} onNavigate={navigated} />
+                <FindBar {...find} scroller={() => scroller} dock={() => p.dock ?? 0} col={() => content} show={show} anchor={anchor} clearAnchor={() => setAnchor(undefined)} onNavigate={navigated} />
             </Show>
             <Show when={!stick() && !scrolledDown()}>
                 {/* It has the dock's height itself (it isn't inherited). */}

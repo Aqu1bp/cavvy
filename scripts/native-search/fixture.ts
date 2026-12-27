@@ -5,6 +5,10 @@ export const history = {
     conversations: Array.from({ length: 40 }, (_, i) => [`Found **saffron** on page ${i}.`]),
 };
 
+// On the phone the result is on the newest page. Searching for “on” also
+// finds the end of “section” in each prompt, including the earlier one.
+export const pagedHistory = { ...history, conversations: history.conversations.map((turn) => ["Earlier reply", ...turn]) };
+
 type Sample = Record<string, number>;
 export function median(rows: Sample[]) {
     return Object.fromEntries(Object.keys(rows[0]!).map((k) => [k, +rows.map((r) => r[k]!).sort((a, b) => a - b)[Math.floor(rows.length / 2)]!.toFixed(2)]));
@@ -74,8 +78,23 @@ export async function desktop(runs: number, stream?: (ws: WebSocket, id: string)
         await wait(() => document.body.innerText.includes("1 of 1"));
         const opened = shown.slice(before);
         const counts = { rows, firstBurstMs, openShown: opened.length, distinct: new Set(opened).size, calls: calls - startCalls };
+        let conversationMs: number | undefined;
+        if (stream) {
+            const bar = document.querySelector<HTMLInputElement>(".findbar input")!;
+            const index = () => /^([123]) of 3$/.exec(document.querySelector(".findbar-count")?.textContent ?? "")?.[1];
+            const start = performance.now();
+            bar.value = "on";
+            bar.dispatchEvent(new Event("input", { bubbles: true }));
+            await wait(index);
+            conversationMs = performance.now() - start;
+            const selected = Number(index());
+            document.querySelector<HTMLButtonElement>('.findbar [aria-label="Previous match"]')!.click();
+            await wait(() => Number(index()) === (selected === 1 ? 3 : selected - 1));
+            document.querySelector<HTMLButtonElement>('.findbar [aria-label="Next match"]')!.click();
+            await wait(() => Number(index()) === selected);
+        }
         const times = stream && openedSession ? await stream(openedSession.ws, openedSession.id) : undefined;
-        result.textContent = JSON.stringify({ ...counts, times });
+        result.textContent = JSON.stringify({ ...counts, conversationMs, times });
         result.dataset.status = "ok";
     } catch (error) {
         result.textContent = String(error);

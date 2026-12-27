@@ -116,6 +116,7 @@ search() {
     cp "$data/Library/Application Support/core/cGlja2Vy" "$tmp/$side-$n-picker.json"
     cp "$data/Library/Application Support/core/YmVuY2g=" "$tmp/$side-$n.json"
     fixture status "$tmp/$side-$n.json"
+    cp "$data/Library/Application Support/core/Y29udmVyc2F0aW9u" "$tmp/$side-$n-conversation.json"
     cp "$data/Library/Application Support/core/c3RyZWFt" "$tmp/$side-$n-stream.json"
     return "$failed"
 }

@@ -25,6 +25,21 @@ function probe() {
     const rows: Row[] = [], waiting = new Map<number, () => void>();
     let ready = false, last = 0, now: { text: string; at: number; busy?: boolean; done?: boolean } | undefined;
     const picker: number[] = [];
+    // Ask for the latest turn. Hold only the second query's lookup so
+    // XCTest can inspect the local count before the older match arrives.
+    let findAt: number | undefined, localMs: number | undefined;
+    const send = native.wsSend;
+    native.wsSend = (socket: number, json: string) => {
+        if (json.includes('"session.open"') || json.includes('"session.find"')) {
+            const call = JSON.parse(json);
+            if (call.method === "session.open") {
+                call.params.last = 1;
+                return send(socket, JSON.stringify(call));
+            }
+            if (call.method === "session.find" && call.params.query === "on") return void setTimeout(() => send(socket, json), 5000);
+        }
+        send(socket, json);
+    };
     // Older cores answer a call. Newer ones update the open menu.
     let queries = 0, final: { id: number; at: number; rev?: number } | undefined;
     const option = (items: any[]) => {
@@ -54,6 +69,7 @@ function probe() {
             if (picker.length === 7) call(0, "attach", JSON.stringify({ name: "brief.pdf", type: "application/pdf", data: "JVBERi0xLjQKJSVFT0Y=" }));
             return result;
         }
+        if (name === "inside" && JSON.parse(json || "{}").text === "on") findAt = Date.now();
         if (name === "find") now = { text: JSON.parse(json).text.trim(), at: Date.now() };
         return call(id, name, json);
     };
@@ -67,6 +83,16 @@ function probe() {
     const turn = (done: () => void) => { waiting.set(--last, done); native.ask(last, "open", '{"url":"http://["}'); };
     native.emit = (view: string, json: string) => {
         emit(view, json);
+        if (findAt !== undefined && json.includes('"label"')) {
+            const v = JSON.parse(json);
+            if (v.text === "on" && v.n) {
+                localMs ??= Date.now() - findAt;
+                if (v.label === "4 of 4") {
+                    native.store("conversation", JSON.stringify({ localMs, fullMs: Date.now() - findAt }));
+                    findAt = undefined;
+                }
+            }
+        }
         if (final?.rev !== undefined && json.includes('"picks"')) {
             const menu = JSON.parse(json);
             if (menu.rev === final.rev) option(menu.picks);
@@ -141,6 +167,8 @@ async function report(dir: string) {
         const times = picks.flatMap((r) => r.slice(1, 7));
         console.log("iPhone", side, "model selection", { ...median(times.map((pickMs) => ({ pickMs }))), runs: times.length });
         const rounds: Row[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}.json`)).json()));
+        const find = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-conversation.json`)).json()));
+        console.log("iPhone", side, "Find with 5s delay", find);
         const thoughts = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-stream.json`)).json()));
         console.log("iPhone", side, "100 turns, mean ms per thought", thoughts.map(thoughtMs));
         if (side === "after" && rounds.some((r) => !r.some((x) => x.word === "expanded"))) throw new Error("The phone did not show all 40 hits");

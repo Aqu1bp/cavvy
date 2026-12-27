@@ -71,8 +71,8 @@ try {
     }, undefined, 60000);
     const result = response.result?.value;
     if (result?.status !== "ok") throw new Error(result?.message ?? "The Mac palette check did not complete");
-    const { rows, firstBurstMs, openShown, distinct, calls, times } = JSON.parse(result.message);
-    console.log("Mac", { ...median(rows), firstBurstMs, openShown, distinct, calls, thoughtMs: thoughtMs(times) });
+    const { rows, firstBurstMs, openShown, distinct, calls, conversationMs, times } = JSON.parse(result.message);
+    console.log("Mac", { ...median(rows), firstBurstMs, openShown, distinct, calls, conversationMs, thoughtMs: thoughtMs(times) });
     if (rows.length !== 25 || rows.some((r: any) => r.exactFirst !== 1 || r.hits !== 40)) throw new Error("Unexpected Mac search results");
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
     if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
