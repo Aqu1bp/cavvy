@@ -144,7 +144,7 @@ search() {
     local jump="$data/Library/Application Support/core/anVtcA=="
     if [ -f "$jump" ]; then
         echo "Find after tapping the message (ms)"
-        grep -Eo '(tapped|sent|closed|reply|error|looking|complete|incomplete)=[0-9]+' "$jump" || true
+        grep -Eo '(tapped|sent|closed|reply|error|looking|complete|incomplete|another|main|left)=[0-9]+' "$jump" || true
     fi
     # Engine.swift names each stored key's file in base64: "picker" and "bench".
     cp "$data/Library/Application Support/core/bWVudGlvbg==" "$tmp/$side-$n-mention.json"

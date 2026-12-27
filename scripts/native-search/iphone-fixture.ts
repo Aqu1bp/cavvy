@@ -50,7 +50,10 @@ function probe(update: typeof updateTitles) {
     const observed = new Promise<void>((done) => { sawLocal = done; });
     // The partial count can mean either a request in flight or a failed
     // one. Record only stages and elapsed time for the tapped search hit.
+    // Keep tracing through the first edit. A second lookup could put
+    // the partial count back after we already saw a complete answer.
     const trace: string[] = [];
+    let inside: string | undefined;
     let tapped: number | undefined, pending: { socket: number; id: number } | undefined;
     const mark = (stage: string) => {
         if (tapped === undefined || trace.length >= 24) return;
@@ -122,6 +125,7 @@ function probe(update: typeof updateTitles) {
         if (name === "changes.ask") commitAt = Date.now();
         if (name === "inside") {
             const text = JSON.parse(json || "{}").text;
+            if (text !== "saffron") tapped = undefined;
             if (text === "on") findAt = Date.now();
             if (text === "on " && findAt !== undefined) {
                 seenMs = Date.now() - findAt;
@@ -129,6 +133,8 @@ function probe(update: typeof updateTitles) {
             }
         }
         if (name === "find.open") {
+            trace.length = 0;
+            inside = undefined;
             tapped = Date.now();
             mark("tapped");
         }
@@ -146,12 +152,16 @@ function probe(update: typeof updateTitles) {
     native.emit = (view: string, json: string) => {
         if (view === listView) changed?.((t) => json.includes(t));
         emit(view, json);
-        if (tapped !== undefined && json.includes('"label"') && json.includes('"saffron"')) {
+        if (tapped !== undefined && (view === inside || json.includes('"text":"saffron"'))) {
             const v = JSON.parse(json);
             if (v.on && v.text === "saffron") {
+                if (inside && view !== inside) mark("another");
+                inside = view;
                 mark(v.busy ? "looking" : v.label === "1 of 1" ? "complete" : "incomplete");
-                if (v.label === "1 of 1") tapped = undefined;
-            }
+                // A main-thread round trip after emit. The UI test separately
+                // checks what the screen actually says.
+                if (v.label === "1 of 1") turn(() => mark("main"));
+            } else if (view === inside) mark("left");
         }
         if (commitAt !== undefined && json.includes('"What changed"')) {
             const page = JSON.parse(json);
