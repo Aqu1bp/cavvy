@@ -30,6 +30,11 @@ on:
       - gui/src/components/CliEnv.tsx
       - gui/src/lib/accounts.ts
       - gui/src/lib/cli-env.ts
+      - mobile/core/src/views/plugins.ts
+      - gui/src/components/Plugins.tsx
+      - gui/src/lib/plugins.ts
+      - gui/src/lib/tags.tsx
+      - gui/src/lib/message-tags.ts
       - mobile/core/src/views/providers.ts
       - gui/src/lib/usage.ts
       - gui/src/lib/usage-limits.ts

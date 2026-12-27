@@ -1,6 +1,7 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
 import { medianUpdate, updateTitles } from "./rows";
+import { pluginsReply } from "./plugins";
 import { providerReply } from "./providers";
 import { usageReply } from "./usage";
 import { reviewReply } from "./review";
@@ -28,7 +29,7 @@ function pair(fixture: Fixture) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -57,12 +58,15 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     // After the stream check, opening the work log delivers a request to
     // the session underneath. XCTest checks it after dismissing the sheet.
     let shown: { socket: number; id: string } | undefined, approvalAt: number | undefined;
+    let catalog: { view?: string; at?: number; reads: number } | undefined;
     let providers = false, editAt: number | undefined;
     let variables: string | undefined;
     let dashboard: { view: string; cost?: boolean; unallocated?: boolean; at?: number } | undefined;
     let files: { view: string; at: number } | undefined;
     const openView = phone.open;
     phone.open = (view: string, name: string, params: string) => {
+        if (name === "page:plugins") catalog = { reads: 0 };
+        if (catalog && name === "page:discover") catalog.view = view;
         if (name === "page:cli-env") variables = view;
         if (name === "page:providers" || name === "page:cli-env") providers = true;
         if (name === "usage") dashboard = { view };
@@ -84,7 +88,9 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     native.wsSend = (socket: number, json: string) => {
         const list = branches(json);
         if (list) branchReads++;
-        const answer = list ?? preview(json) ?? review(json) ?? usage(json) ?? (providers ? provider(json) : undefined);
+        const listing = catalog && plugins(json);
+        if (listing && catalog) catalog.reads++;
+        const answer = listing ?? list ?? preview(json) ?? review(json) ?? usage(json) ?? (providers ? provider(json) : undefined);
         if (answer) return void setTimeout(() => phone.socket(socket, "message", answer), 0);
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
             const call = JSON.parse(json);
@@ -121,6 +127,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
             if (p.query === "team guide" && !projectMeasured && !project) project = { at: Date.now(), rev: p.rev };
         }
         if (name === "usage.metric" && dashboard && JSON.parse(json).metric === "tokens") dashboard.at = Date.now();
+        if (catalog && name === "discover.find" && JSON.parse(json).text === "needle") catalog.at = Date.now();
         if (name === "env.name" || name.startsWith("env.name:")) editAt = Date.now();
         if (name === "git.q") {
             const at = Date.now();
@@ -163,6 +170,13 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     native.emit = (view: string, json: string) => {
         if (view === listView) changed?.((t) => json.includes(t));
         emit(view, json);
+        if (catalog && view === catalog.view && catalog.at) {
+            const page = JSON.parse(json);
+            if (page.search?.text === "needle" && page.sections?.length === 1 && page.sections[0].rows.length === 1 && page.sections[0].rows[0].label === "Item 199") {
+                native.store("plugins", JSON.stringify({ findMs: Date.now() - catalog.at, reads: catalog.reads }));
+                catalog.at = undefined;
+            }
+        }
         if (view === variables && editAt && json.includes("Letters, digits and _ only") && JSON.parse(json).buttons?.[0]?.off) {
             native.store("provider", JSON.stringify({ editMs: Date.now() - editAt }));
             editAt = undefined;
@@ -265,7 +279,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply});${inPhone}`);
     return path;
 }
 
@@ -292,6 +306,9 @@ async function status(path: string) {
 async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
+        const plugins = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-plugins.json`)).json()));
+        if (plugins.some((s) => !Number.isFinite(s.findMs) || s.reads !== 1)) throw new Error("Plugin search missing or repeated listing");
+        console.log("iPhone", side, "plugin search", plugins);
         const providers = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-provider.json`)).json()));
         if (providers.some((s) => !Number.isFinite(s.editMs))) throw new Error("Missing variable edit");
         console.log("iPhone", side, "variable edit", providers);

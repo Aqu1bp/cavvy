@@ -18,6 +18,8 @@ SwiftTerm brings a build plugin that writes its version into a source file, whic
 - `App/` draws. `Live` and `Watch` hold one of the core's views (`../core/src/views`); `Store.act` does something by its name (`act({…})` in the core). Settings and most panels are pages the core describes and `PageView` draws.
 - The browser's and the simulator's pictures come over a socket of their own (`App/Stream.swift`); terminals are drawn by SwiftTerm (`App/Terminal.swift`).
 
+The phone bundles use shared logic from [`lib`](../../gui/src/lib) and [`state`](../../gui/src/state). Keep desktop components, JSX and CSS out of both scripts. Put shared parsing or state in a TypeScript module so SwiftUI can use the result without loading a desktop view. Run `bun mobile/core/build.ts --check` from the repository root to verify the imports.
+
 Every method in `src/server/protocol.ts` is asked by the phone or listed in `../core/parity.ts` with why not: `test/mobile-parity.test.ts` fails for one that's neither.
 
 What it does for the person using it, and what it can't, is in [docs/mobile.md](../../docs/mobile.md).

@@ -1,9 +1,8 @@
 // A machine's plugins: those installed, those its marketplaces have, and the marketplaces (gui/src/components/Plugins.tsx).
 
-import { createSignal } from "solid-js";
-import type { PluginActionParams, PluginInfo, PluginsInfo } from "@shared/protocol";
-import { countsText, SCOPE_DONE, SCOPES, SUGGESTED, uninstallText, whereText } from "../../../../gui/src/components/Plugins";
-import { categoryOf } from "../../../../gui/src/lib/plugins";
+import { createMemo, createSignal } from "solid-js";
+import type { PluginActionParams, PluginsInfo } from "@shared/protocol";
+import { canInstallHere, categoryOf, countsText, isInstalled, pluginIndex, SCOPE_DONE, SCOPES, SUGGESTED, uninstallText, whereText } from "../../../../gui/src/lib/plugins";
 import { basename, plural } from "../../../../gui/src/lib/format";
 import { app, homeOn, linkFor, reportError, toast } from "../../../../gui/src/state/app";
 import { act } from "../act";
@@ -43,7 +42,7 @@ page<{ key: string }>("plugins", ({ key }) => {
     const got = asked(async () => { const r = await (await linkFor(key)).call("plugins.list", { cwd: folderOn(key) }); setLists((l) => ({ ...l, [key]: r })); return r; });
     return () => {
         const v = lists()[key];
-        const mine = (v?.plugins ?? []).filter((p) => p.installed || p.missing);
+        const mine = (v?.plugins ?? []).filter(isInstalled);
         return {
             title: "Plugins", sub: nameOn(key), loading: !got.get() && !got.error(), error: got.error(),
             sections: !v ? [] : [
@@ -67,19 +66,15 @@ page<{ key: string }>("plugins", ({ key }) => {
 
 page<{ key: string }>("discover", ({ key }) => {
     const [query, setQuery] = createSignal("");
+    const index = createMemo(() => pluginIndex((lists()[key]?.plugins ?? []).filter((p) => !isInstalled(p))));
     act({ "discover.find": (p) => void setQuery(p.text) });
     return () => {
-        const all = (lists()[key]?.plugins ?? []).filter((p) => !p.installed && !p.missing);
-        const q = query().trim().toLowerCase();
-        const by = new Map<string, PluginInfo[]>();
-        for (const p of all) {
-            const c = categoryOf(p.category).name;
-            if (q && !`${p.name} ${p.description ?? ""} ${p.author ?? ""} ${p.marketplace} ${c}`.toLowerCase().includes(q)) continue;
-            by.set(c, [...(by.get(c) ?? []), p]);
-        }
+        const q = query().trim();
+        const groups = index()(q).groups.filter((c) => c.items.length);
+        groups.sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
         return {
-            title: "Discover", search: { text: query(), placeholder: "Search plugins", do: ["discover.find"] }, empty: q ? `No plugins match “${query().trim()}”.` : lists()[key]?.marketplaces.length ? "Everything here is installed" : "No marketplaces yet",
-            sections: [...by].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([title, l]) => ({ title, rows: l.map((p): PageRow => ({ k: "row", id: p.id, label: p.name, detail: p.description, go: ["plugin", { key, id: p.id }] })) })),
+            title: "Discover", search: { text: query(), placeholder: "Search plugins", do: ["discover.find"] }, empty: q ? `No plugins match “${q}”.` : lists()[key]?.marketplaces.length ? "Everything here is installed" : "No marketplaces yet",
+            sections: groups.map(({ name, items }) => ({ title: name, rows: items.map((p): PageRow => ({ k: "row", id: p.id, label: p.name, detail: p.description, go: ["plugin", { key, id: p.id }] })) })),
         };
     };
 });
@@ -91,7 +86,7 @@ page<{ key: string; id: string }>("plugin", ({ key, id }) => {
         const v = lists()[key];
         const p = v?.plugins.find((x) => x.id === id);
         if (!p) return { title: "", sections: [], empty: "Not listed any more." };
-        const here = Boolean(v!.cwd && v!.trusted);
+        const here = canInstallHere(v);
         const project = v!.cwd && basename(v!.cwd);
         return {
             title: p.name, sub: [p.author, p.version].filter(Boolean).join(" · ") || p.marketplace,

@@ -18,6 +18,30 @@ final class SearchTest: XCTestCase {
         changes.tap()
     }
 
+    @MainActor func testPluginSearch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let list = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
+        XCTAssert(list.waitForExistence(timeout: 60))
+        for text in ["Menu", "Settings", "Mac", "Plugins", "Discover"] {
+            let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+            XCTAssert(button.waitForExistence(timeout: 15), "Missing \(text)")
+            button.tap()
+        }
+        let field = app.textFields["Search plugins"].firstMatch
+        XCTAssert(field.waitForExistence(timeout: 15))
+        let first = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Item 0")).firstMatch
+        XCTAssert(first.waitForExistence(timeout: 15))
+        field.tap()
+        field.typeText("needle")
+        XCTAssertTrue(first.wait(for: \.exists, toEqual: false, timeout: 10))
+        let last = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Item 199")).firstMatch
+        XCTAssert(last.waitForExistence(timeout: 10))
+        XCUIDevice.shared.press(.home)
+    }
+
     @MainActor func testProviderVariables() {
         continueAfterFailure = false
         let app = XCUIApplication()
