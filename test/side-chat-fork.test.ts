@@ -95,7 +95,8 @@ describe("a side chat on Claude Code", () => {
         expect(copy!.cwd).toBe(parent!.cwd);
         // The question goes with what the copy has to be told, and not the conversation: the copy has it.
         const q = promptWith("where is it now?")!;
-        expect(q).toContain("The session never ended or stopped.");
+        // Of a session at rest Claude Code says nothing false: an interruption it has is a real one.
+        expect(q).not.toContain("The session never ended or stopped.");
         expect(q).toContain("its last turn is over, and nothing is running.");
         expect(q).not.toContain("<conversation-so-far>");
         // The session's own CLI session is as it was, not marked shared, and its process goes on with it.
@@ -109,7 +110,7 @@ describe("a side chat on Claude Code", () => {
         expect(spawns().length).toBe(2);
         // Told again how the session is by then, and that it has gone on; not what a copy is told once.
         const since = promptWith("and since?")!;
-        expect(since).not.toContain("The session never ended");
+        expect(since).not.toContain("This is a side chat");
         expect(since).toContain("as Cavvy sees it now: its last turn is over, and nothing is running.\nIt has gone on since the conversation you have");
         await ask(s, "sure?");
         expect(promptWith("sure?")).toContain("as Cavvy sees it now");
@@ -128,6 +129,7 @@ describe("a side chat on Claude Code", () => {
         expect(s.rt.busy).toBe(true);
         const q = promptWith("where is it now?")!;
         expect(q).toContain(`it's working on a turn.\nRunning there now:\n- ${title}`);
+        expect(q).toContain("The session never ended or stopped.");
         // The CLI has the turn under way: none of it goes again.
         expect(q).not.toContain("<conversation-so-far>");
         await until(() => s.rt.idle);
@@ -136,17 +138,50 @@ describe("a side chat on Claude Code", () => {
     });
 
     test("isn't sent again what the session said and was told in the turn under way: its CLI has it", async () => {
-        const s = await claudeSession({ FAKE_SCENARIO: "steer-live", FAKE_TOOL_MS: "2500" }, { running: true });
+        const s = await claudeSession({ FAKE_SECOND_SCENARIO: "steer-live", FAKE_TOOL_MS: "2000" });
+        // Its next turn, on the same process, which said its session id in the first.
+        const steered = (r: typeof s.rt) => JSON.stringify(r.session.messages).includes("use the other file");
+        await s.engine.handle(s.c, "session.send", { id: s.id, text: "the second task" });
         await until(() => s.rt.snapshot().turns.at(-1)?.blocks.some((b) => b.t === "tool" && b.status === "running"));
+        const title = s.rt.doingNow.calls[0]!;
         await s.engine.handle(s.c, "session.send", { id: s.id, text: "use the other file", mode: "steer" });
         // In the session's history already, past its CLI session's place, which moves at the turn's end.
-        await until(() => s.rt.session.messages.some((m) => JSON.stringify(m.content).includes("use the other file")));
+        await until(() => steered(s.rt));
         expect(s.rt.busy).toBe(true);
-        expect(s.rt.session.backends.get("claude-code")!.synced).toBeLessThan(s.rt.session.messageCount);
-        process.env.FAKE_SCENARIO = "answer";
-        await ask(s, "where is it now?");
-        expect(promptWith("where is it now?")).not.toContain("use the other file");
+        // The call it steered past still runs, though the message is a turn of its own on screen.
+        expect(s.rt.doingNow.calls).toEqual([title]);
+        const q0 = ask(s, "where is it now?");
+        await until(() => promptWith("where is it now?"));
+        const q = promptWith("where is it now?")!;
+        expect(q).not.toContain("the second task");
+        expect(q).not.toContain("use the other file");
+        await q0;
         await until(() => s.rt.idle);
+    });
+
+    test("hears how the session is with a message steered into its own turn", async () => {
+        const s = await claudeSession({ FAKE_SCENARIO: "steer-live", FAKE_TOOL_MS: "300" });
+        process.env.FAKE_TOOL_MS = "1500";
+        const { id } = (await s.engine.handle(s.c, "session.sideChat", { id: s.id, text: "look into it" })) as { id: string };
+        const side = s.engine.runtimes.get(id)!;
+        await until(() => side.doingNow.calls.length);
+        await s.engine.handle(s.c, "session.send", { id, text: "and is it done?", mode: "steer" });
+        await until(() => side.idle && promptWith("and is it done?"));
+        expect(promptWith("and is it done?")).toContain("as Cavvy sees it now: its last turn is over");
+    });
+
+    test("a question a hook blocks leaves nothing for the next one", async () => {
+        writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "grep -q blockme && exit 2 || exit 0" }] }] } }));
+        try {
+            const s = await claudeSession();
+            await ask(s, "first");
+            await ask(s, "blockme");
+            await ask(s, "third");
+            expect(promptWith("blockme")).toBeUndefined();
+            expect(promptWith("third")!.match(/as Cavvy sees it now/g)?.length).toBe(1);
+        } finally {
+            writeFileSync(join(iso.home, "settings.json"), JSON.stringify({}));
+        }
     });
 
     test("is told what the session waits for the user to allow", async () => {
@@ -154,7 +189,7 @@ describe("a side chat on Claude Code", () => {
         await until(() => s.rt.asks.length);
         process.env.FAKE_SCENARIO = "answer";
         await ask(s, "why is it not moving?");
-        expect(promptWith("why is it not moving?")).toMatch(/stopped until the user answers it there\.\nWaiting for the user there, not run or done yet:\n- permission: .*npm test.*\nWhat's said here/);
+        expect(promptWith("why is it not moving?")).toMatch(/stopped until the user answers it there\.\nWaiting for the user there, not run or done yet:\n- permission: .*npm test.*\nWhat.s said here/);
         expect(s.rt.asks.length).toBe(1);
         s.rt.interrupt();
         await until(() => s.rt.idle);
@@ -215,8 +250,10 @@ describe("a side chat on Claude Code", () => {
         expect(spawns().length).toBe(1);
         expect(JSON.stringify(mock.bodies.at(-1)!.messages)).toContain("start the work");
         expect(JSON.stringify(mock.bodies.at(-1)!.messages)).toContain("the user is asking about the conversation above");
-        expect(JSON.stringify(mock.bodies.at(-1)!.messages)).not.toContain("The session never ended");
+        expect(JSON.stringify(mock.bodies.at(-1)!.messages)).not.toContain("as Cavvy sees it now");
         // Answered there already: a move to Claude Code then doesn't copy the session as it has become since.
+        await ask(s, "still on it?");
+        expect(JSON.stringify(mock.bodies.at(-1)!.messages)).not.toContain("as Cavvy sees it now");
         await s.engine.handle(s.c, "session.setModel", { id, ref: "claude-code:default", persist: false });
         await ask(s, "and now?");
         expect(spawns().at(-1)!.argv).not.toContain("--fork-session");
@@ -236,6 +273,7 @@ describe("a side chat on Claude Code", () => {
         const s = await claudeSession();
         const side = await ask(s, "where is it now?");
         expect(side.toolState.suggest!.suggest({ title: "t", prompt: "p", why: "w" }, "c1")).toEqual({ error: expect.stringContaining("Mention the problem in your answer") });
+        expect(side.tools().map((t) => t.name)).not.toContain("SuggestTask");
         expect(side.snapshot().state.suggestions ?? []).toEqual([]);
     });
 });

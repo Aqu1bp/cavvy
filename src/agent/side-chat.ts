@@ -68,13 +68,18 @@ function listed(title: string, items: readonly string[]): string {
 
 /**
  * Said instead to a copy of the parent's CLI session. Claude Code writes into a copy that the session before it ended:
- * a call under way was interrupted, background work failed or stopped. None of it is so, and a model that isn't told
+ * a call under way was interrupted, background work failed or stopped. It isn't so (of a session at rest, with
+ * nothing in the background, it writes nothing: an interruption there is a real one), and a model that isn't told
  * that, and what the session is really doing, answers that the work has stopped (seen on 2.1.358).
  */
 export function forkReminder(now: ParentNow): string {
     return [
         `This is a side chat: the user is asking about the conversation above without adding to it. By "you", "it" or "the work" they mean the session above, not this side chat, so answer about the session.`,
-        `The session never ended or stopped. Claude Code only wrote that because it opened a copy of the conversation for this side chat: every notice above that a previous session or process ended, that a call was interrupted or its outcome is unknown, or that a background task didn't finish and failed or stopped, comes from the copying and is false. Don't repeat those notices or weigh them against what follows.`,
+        ...(now.state !== "idle" || now.background.length
+            ? [
+                  `The session never ended or stopped. Claude Code only wrote that because it opened a copy of the conversation for this side chat: every notice at the end of the conversation that a previous session or process ended, that a call was interrupted or its outcome is unknown, or that a background task didn't finish and failed or stopped, comes from the copying and is false. Don't repeat those notices or weigh them against what follows. (Where the user interrupted it earlier in the conversation, that was real.)`,
+              ]
+            : []),
         `Cavvy runs the session and watches its process. Its state now: ${described(now)}`,
         `What's said here never reaches the session or its agent. Answer the question; don't carry on the session's task or wait for, redo or stop what it runs, and don't change files unless the user asks you to here. Tasks can't be suggested from a side chat: mention such a problem in your answer.`,
     ].join("\n");

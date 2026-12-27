@@ -933,7 +933,7 @@ export class Runtime {
         // One whose CLI session is a copy of its parent's has the parent's tools, or none of the copied conversation is
         // read from the prompt cache: this one is there, and says no.
         else if (this.side.fork) this.toolState.suggest = { suggest: () => ({ error: "Tasks can't be suggested from a side chat. Mention the problem in your answer instead." }) };
-        this.toolState.notes = engine.notesHost((this.side?.fork && engine.runtimes.get(this.side.of)) || this);
+        this.toolState.notes = engine.notesHost(this);
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
         this.reviewer = ws.settings.reviewModel;
@@ -1080,28 +1080,38 @@ export class Runtime {
         return this.view.state.interactions;
     }
 
-    /** How far the parent was when a side chat's copy of it was last told (tellParentNow). */
+    /** How far the parent was when a side chat's copy of it was last told (parentNote). */
     private parentAt?: string;
 
-    /** A side chat's copy of its parent's CLI session hears what the parent is doing with each question: the copy can't see it. */
-    private tellParentNow(agent: Agent) {
-        const parent = this.side?.fork && this.engine.runtimes.get(this.side.of);
-        if (!parent) return;
-        // Moved to another CLI or model before its first question: that one is sent the conversation, not a copy.
-        if (!this.session.messageCount && agent.model.provider !== this.side!.fork!.provider) return agent.addReminder(sideChatReminder(this.side!.context));
+    /**
+     * What goes beside a question to a side chat whose CLI session is a copy of its parent's: what the parent is doing,
+     * which the copy can't see. Nothing to a model of another provider: that one has the conversation as it was.
+     */
+    private parentNote(): string | undefined {
+        const fork = this.side?.fork;
+        const parent = fork && this.engine.runtimes.get(this.side!.of);
+        if (!parent) return undefined;
+        const first = !this.session.messageCount;
+        if (this.agent?.model.provider !== fork.provider) return first ? sideChatReminder(this.side!.context) : undefined;
         const last = parent.view.turns.at(-1);
         const at = `${last?.id}:${last?.blocks.length}:${last?.status}`;
-        agent.addReminder(this.session.messageCount ? sinceReminder(parent.doingNow, this.parentAt !== at) : forkReminder(parent.doingNow));
+        const moved = this.parentAt !== at;
         this.parentAt = at;
+        return first ? forkReminder(parent.doingNow) : sinceReminder(parent.doingNow, moved);
     }
 
     /** What it's doing, for its side chat: its state, its open calls and its background work, as its window shows them. */
     get doingNow(): ParentNow {
         const { interactions, backgroundTasks } = this.view.state;
-        const blocks = this.busy ? (this.view.turns.at(-1)?.blocks ?? []) : [];
+        // Messages steered in start turns of their own here: a call that began before one is in the turn before (drainedTurn).
+        const turns = this.view.turns;
+        let from = turns.length - 1;
+        while (from > 0 && turns[from]!.prompt?.steered) from--;
+        const blocks = this.busy ? turns.slice(Math.max(0, from)).flatMap((t) => t.blocks) : [];
+        // Not every card holds up a turn: a sign-in's left up, a question it goes on beside.
+        const holds = (i: Interaction) => !(i.kind === "question" && i.nonblocking) && !this.signIns.kept(i.id);
         return {
-            // Not every card holds up a turn: a sign-in's left up, a question it goes on beside.
-            state: !this.busy ? "idle" : interactions.some((i) => !(i.kind === "question" && i.nonblocking)) ? "waiting" : "working",
+            state: !this.busy ? "idle" : interactions.some(holds) ? "waiting" : "working",
             calls: blocks.flatMap((b) => (b.t === "tool" && b.status === "running" ? [b.title] : [])),
             asks: interactions.map(askedFor),
             background: (backgroundTasks ?? []).filter((t) => t.status === "running").map((t) => `${t.kind === "agent" ? "sub-agent" : t.kind === "other" ? "task" : t.kind}: ${t.label}`),
@@ -2887,7 +2897,7 @@ export class Runtime {
         const native = this.nativeSearch();
         const off = this.settings().webSearch === "off";
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && !this.side && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
@@ -4969,7 +4979,9 @@ export class Runtime {
         // An agent CLI's turn: one with attachments that waited for these (it goes alone, after them) can go next.
         if (getProvider(this.agent?.model.provider ?? this.model?.provider ?? "")?.kind === "agent" && this.queued.some((q) => q.attachments?.length && q.mode === "steer" && !q.held && !q.sending && !this.waits(q))) queueMicrotask(() => this.agent?.queueChanged());
         return take.map((q, i) => {
-            const context = tagged[i]!.map((t) => t.text).join("\n\n");
+            // Beside the last: they go together.
+            const note = i === take.length - 1 ? this.parentNote() : undefined;
+            const context = [...tagged[i]!.map((t) => t.text), ...(note ? [note] : [])].join("\n\n");
             return q.attachments?.length || context ? { text: q.text, admission: "go" as const, ...(q.attachments?.length ? { attachments: q.attachments } : {}), ...(context ? { context } : {}) } : q.text;
         });
     }
@@ -5382,7 +5394,6 @@ export class Runtime {
                 const before = this.session.messageCount;
                 // The user's own prompt, sent now (not an event's, nor a turn its CLI began by itself).
                 if (opts.kind !== "wake" && !opts.adopt) this.tellSuggested();
-                if (!opts.adopt) this.tellParentNow(agent);
                 reason = await agent.run(parts, { signal: ac.signal, display, kind: opts.kind, cliCommand, ...(opts.adopt ? { adopt: opts.adopt } : {}), admitted: opts.admitted, ...(opts.from ? { from: opts.from } : {}), ...(opts.admission ? { admission: opts.admission } : {}) });
                 this.notStopped(agent);
                 withdraw = opts.ran?.(reason, this.session.messageCount > before) === true;
@@ -5475,6 +5486,8 @@ export class Runtime {
             this.attachmentWarnings(opts.attachments, say);
             parts.push(...opts.attachments);
         }
+        const note = this.parentNote();
+        if (note) parts.push({ type: "text", text: `<system-reminder>\n${note}\n</system-reminder>` });
         return parts;
     }
 

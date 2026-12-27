@@ -3207,11 +3207,15 @@ export class Engine {
 
     /** What `rt`'s agent may read and say of its project's suggested tasks (src/tools/suggestion-note-tools.ts). */
     notesHost(rt: Runtime): NotesHost {
-        const scope = () => (rt.session.meta.sorts ? ("all" as const) : rt.session.tagged.size ? ("tagged" as const) : undefined);
+        // A side chat whose CLI session is a copy of its parent's has what the parent has too: the same tools, for the
+        // prompt cache.
+        const parent = () => (rt.side?.fork ? this.runtimes.get(rt.side.of) : undefined);
+        const scope = () => (rt.session.meta.sorts || parent()?.session.meta.sorts ? ("all" as const) : rt.session.tagged.size || parent()?.session.tagged.size ? ("tagged" as const) : undefined);
+        const tagged = (key: string) => rt.session.tagged.has(key) || Boolean(parent()?.session.tagged.has(key));
         const keyOf = (k: KnownSuggestion) => `${k.session}#${k.id}`;
         const mine = () => {
             const all = this.suggestedIn(rt.ws.cwd);
-            return scope() === "all" ? all.filter((k) => k.state === "pending") : all.filter((k) => rt.session.tagged.has(keyOf(k)));
+            return scope() === "all" ? all.filter((k) => k.state === "pending") : all.filter((k) => tagged(keyOf(k)));
         };
         return {
             scope,

@@ -2571,7 +2571,7 @@ export class Agent {
         try {
             return await this.runBackendTurn(backend, parts, signal, woken, adopt?.ref);
         } finally {
-            this.turnTaken = undefined;
+            this.turnOn = undefined;
             stopWaking?.();
             this.delegateCalls = [];
             // Written after the backend sync cursor: a resumed CLI must see this
@@ -2800,7 +2800,7 @@ export class Agent {
             // An adopted turn's move of its place carries what it wasn't sent, in the same line (adoptedUnsent).
             sessionId: (id, canFork) => {
                 thread = id;
-                this.turnTaken = provider;
+                this.saidId = true;
                 // What goes with a side chat's first prompt stays its fork's unsent until that prompt is taken, as any other's.
                 const borrowed = this.session.backends.has(provider) ? undefined : this.borrowedThread(provider, place);
                 this.session.setBackendSession(provider, id, this.session.messageCount, place, this.adoptedUnsent?.provider === provider ? this.adoptedUnsent.text : borrowed?.unsent, canFork);
@@ -3021,6 +3021,9 @@ export class Agent {
         // A secret variable another Cavvy saved since this one read them (a CLI is started synchronously).
         await loadAgentSecrets(this.model.provider);
         const base = this.backendTurn(AbortSignal.any([signal, stopper.signal]), session, sink);
+        this.modelTookPrompt = false;
+        this.saidId = false;
+        this.turnOn = provider;
         this.runningIn = base.cwd;
         let stopRounds = 0;
         // The user's own message, for the skills it names: its first part, not the files and notes after it.
@@ -3080,7 +3083,8 @@ export class Agent {
                 }
                 // A side chat's fork that didn't start, whatever the reason, isn't tried again: it has the conversation
                 // written out too, and what stops that one is said as usual.
-                const forkFailed = borrowed !== undefined && result.reason === "error" && Boolean(result.refused) && !result.limit;
+                const started = !result.refused && this.session.backends.has(provider);
+                const forkFailed = borrowed !== undefined && result.reason === "error" && !started && !result.limit;
                 if ((result.resumeFailed || forkFailed) && !adopting && !base.signal.aborted) {
                     // Gone, or made in another folder: start a new one with this conversation as context.
                     this.session.forgetBackendSession(provider);
@@ -3271,13 +3275,16 @@ export class Agent {
         }
         const thread = this.session.forkableBackend(provider, place);
         if (!thread) return undefined;
-        // Its CLI took the turn under way: it has what the turn said and did since, which isn't past its place yet.
-        const unsent = this.turnTaken === provider ? (this.adoptedUnsent?.text ?? "") : this.backendPrompt("", cut, thread).trim();
+        // Its CLI has the turn under way (it said its session id for it, or the model has answered some of it): what the
+        // turn was sent, said and did is in the thread, though its place moves past that only as the turn ends.
+        const taken = this.turnOn === provider && (this.saidId || this.modelTookPrompt);
+        const unsent = taken ? (this.adoptedUnsent?.text ?? "") : this.backendPrompt("", cut, thread).trim();
         return { provider, id: thread.id, ...(place ? { place } : {}), ...(unsent ? { unsent } : {}), ...(this.o.appendSystemPrompt ? { appendSystemPrompt: this.o.appendSystemPrompt } : {}) };
     }
 
-    /** The CLI that has taken the turn under way (it said its session id for it). */
-    private turnTaken?: string;
+    /** The CLI the turn under way runs on, and whether it has said its session id in it (a live process says it once). */
+    private turnOn?: string;
+    private saidId = false;
 
     /** The other session's thread couldn't be forked: this one was given the conversation written out instead. */
     private forkFailed = false;
