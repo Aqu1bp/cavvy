@@ -1,11 +1,10 @@
 import { For, Show } from "solid-js";
 import { ChevronDown, FilePen, Hand, Map as MapIcon, ShieldAlert, ShieldCheck } from "lucide-solid";
 import { MODE_LABELS, type PermissionModeId } from "@shared/protocol";
+import { permissionModes } from "../lib/permission-modes";
 import { setMode } from "../state/actions";
 import { Menu } from "./ui/Menu";
 import type { ComposerMenu } from "./ModelPicker";
-
-export const MODES: PermissionModeId[] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 
 export function ModeIcon(p: { mode: PermissionModeId; size?: number }) {
     const s = p.size ?? 13;
@@ -22,18 +21,9 @@ export function ModeIcon(p: { mode: PermissionModeId; size?: number }) {
     );
 }
 
-export function nextMode(m: PermissionModeId, bypass: boolean): PermissionModeId {
-    const cycle: PermissionModeId[] = ["default", "acceptEdits", "plan", "auto"];
-    if (bypass) cycle.push("bypassPermissions");
-    return cycle[(cycle.indexOf(m) + 1) % cycle.length]!;
-}
-
-const BYPASS_OFF = "Turn on “Allow bypass mode” in Settings first.";
-
 /** Words alone, on the button and in its menu. Plan, in the accent, and Bypass, in red, on the button: the two worth noticing. */
 export function ModePicker(p: ComposerMenu & { /** The session it's for (default: the one shown). */ sessionId?: string; mode: PermissionModeId; bypassAllowed: boolean }) {
     let anchor: HTMLButtonElement | undefined;
-    const describe = (m: PermissionModeId) => MODE_LABELS[m].description;
     return (
         <>
             <button
@@ -50,28 +40,24 @@ export function ModePicker(p: ComposerMenu & { /** The session it's for (default
             </button>
             <Menu label="Permission mode" open={p.open} anchor={() => anchor} onClose={() => p.setOpen(false)} placement={p.placement ?? "top"} align="start" offset={8} width={336} class="menu menu-wide menu-choice">
                 <div class="menu-label">Permission mode</div>
-                <For each={MODES}>
-                    {(m) => {
-                        const disabled = () => m === "bypassPermissions" && !p.bypassAllowed;
-                        return (
-                            <button
-                                class="menu-item menu-item-two"
-                                role="menuitemradio"
-                                aria-checked={p.mode === m}
-                                disabled={disabled()}
-                                onClick={() => {
-                                    p.setOpen(false);
-                                    void setMode(m, p.sessionId);
-                                }}
-                            >
-                                <span class="menu-item-text">
-                                    <span class="menu-item-name">{MODE_LABELS[m].label}</span>
-                                    {/* Off, what turns it on matters more than what it does. */}
-                                    <span class="menu-item-sub">{disabled() ? BYPASS_OFF : describe(m)}</span>
-                                </span>
-                            </button>
-                        );
-                    }}
+                <For each={permissionModes(p.bypassAllowed)}>
+                    {(m) => (
+                        <button
+                            class="menu-item menu-item-two"
+                            role="menuitemradio"
+                            aria-checked={p.mode === m.id}
+                            disabled={m.off}
+                            onClick={() => {
+                                p.setOpen(false);
+                                void setMode(m.id, p.sessionId);
+                            }}
+                        >
+                            <span class="menu-item-text">
+                                <span class="menu-item-name">{m.name}</span>
+                                <span class="menu-item-sub">{m.detail}</span>
+                            </span>
+                        </button>
+                    )}
                 </For>
             </Menu>
         </>

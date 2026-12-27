@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { checkCommit } from "./commit";
 import { checkMachines } from "./machines";
 import { inSidebar, medianUpdate } from "./rows";
+import { approvalInWindow } from "./approval";
 import { inWindow, thoughtMs } from "./steering";
 import { CdpClient, CdpError } from "../../src/browser/cdp";
 import { isolate } from "../../test/helpers/isolate";
@@ -69,13 +70,14 @@ try {
     await waitForHistory(client);
     console.log("Sample sessions visible, starting Mac search");
     const response = await client.send("Runtime.evaluate", {
-        expression: `(${desktop})(25, ${inWindow}, ${inSidebar}, ${checkMachines}).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
+        expression: `(${desktop})(25, ${inWindow}, ${inSidebar}, ${checkMachines}, ${approvalInWindow}).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
         awaitPromise: true, returnByValue: true,
     }, undefined, 60000);
     const result = response.result?.value;
     if (result?.status !== "ok") throw new Error(result?.message ?? "The Mac palette check did not complete");
-    const { rows, firstBurstMs, openShown, distinct, calls, conversationMs, times, updates } = JSON.parse(result.message);
-    console.log("Mac", { ...median(rows), firstBurstMs, openShown, distinct, calls, conversationMs, rowMs: medianUpdate(updates), thoughtMs: thoughtMs(times) });
+    const { rows, firstBurstMs, openShown, distinct, calls, conversationMs, times, updates, approvalMs } = JSON.parse(result.message);
+    if (!Number.isFinite(approvalMs)) throw new Error("Missing permission check");
+    console.log("Mac", { approvalMs, ...median(rows), firstBurstMs, openShown, distinct, calls, conversationMs, rowMs: medianUpdate(updates), thoughtMs: thoughtMs(times) });
     if (rows.length !== 25 || rows.some((r: any) => r.exactFirst !== 1 || r.hits !== 40)) throw new Error("Unexpected Mac search results");
     const git = await client.send("Runtime.evaluate", { expression: `(${checkCommit})()`, awaitPromise: true, returnByValue: true });
     if (git.exceptionDetails || !Number.isFinite(git.result?.value?.commitOpenMs)) throw new Error(git.exceptionDetails?.exception?.description ?? "No Commit measurement");

@@ -72,6 +72,8 @@ The benchmark searches 300 active and 300 archived sessions on a local test serv
 
 For the session list, add `--rows` to both commands. Ten title changes arrive on the list socket. The benchmark reports the median of the last nine, ending at the updated row in the Mac DOM or the list emitted to Swift. The phone keeps its Lock Screen view open during the run.
 
+For a permission prompt, add `--approval` to both commands. It injects a command into the test client, checks the warning, host and variable name and leaves the request unanswered. Chromium also verifies that an expanded edit and a long command stay scrolled when another request arrives or leaves. The timing includes waiting for the next frame and ends at the DOM update or the view emitted to Swift. It measures time to appear, not CPU cost.
+
 For the model picker, add `--models 200 --runs 25` to both benchmark commands. Each sample selects and deselects a model with the menu open. The desktop check also exercises the Send button with zero, one and two selections.
 
 The Native search workflow runs the base and proposed merge on the same runner for each client. The Mac job drives the packaged window and checks its DOM. The iPhone job runs XCUITest against release builds in an isolated Simulator with Reduce Motion enabled. It supplies a local test connection in a temporary bundle and checks the SwiftUI results and the jump into a conversation. Both jobs also check model selection. The phone times each selection through the synchronous handoff of the updated views to Swift. Phone search timings include two callbacks on the main thread after the core emits a result. Neither timing includes the final paint. Use a physical device to evaluate real network handoffs and battery use.
