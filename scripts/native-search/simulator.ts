@@ -10,8 +10,8 @@ const machine = await startMachine(pagedHistory, { project: initProject, models:
     ["Opus", "Sonnet", "Haiku"].map((name) => ({ provider: "mock", id: "mock-" + name.toLowerCase(), name: "Mock " + name })),
 });
 try {
-    const { port, token, id } = machine;
-    writeFileSync(file + ".tmp", JSON.stringify({ port, token, id }), { mode: 0o600 });
+    const { port, token, id, cwd } = machine;
+    writeFileSync(file + ".tmp", JSON.stringify({ port, token, id, cwd }), { mode: 0o600 });
     renameSync(file + ".tmp", file);
     await new Promise<void>((resolve) => process.once("SIGTERM", () => resolve()));
 } finally {

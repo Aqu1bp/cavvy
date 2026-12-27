@@ -3,7 +3,7 @@
 import type { DiffLine, FileDiff, GhAction, GhCheck, GhCheckCounts, GhDraftComment, GhEvent, GhFile, GhIssue, GhIssueRow, GhMergeMethod, GhPull, GhPullRow, GhPullState, GhReviewState, GhThread } from "@shared/protocol";
 import { stackOf } from "../../../src/server/github/stack";
 import { plural } from "./format";
-import { AROUND, buildComment, lineRef, locate, type ReviewComment } from "../../../src/transcript/review-comments";
+import { AROUND, buildComment, lineRef, linesPhrase, locate, type ReviewComment } from "../../../src/transcript/review-comments";
 
 // ---- Lists ----
 
@@ -243,15 +243,19 @@ export function draftOf(c: ReviewComment, diff: Pick<FileDiff, "hunks"> | undefi
 /** What goes with a review's text. */
 export const reviewWords = (p: { comments: readonly unknown[]; moved: number }) => [p.comments.length && `With ${plural(p.comments.length, "comment")} on lines`, p.moved && `${plural(p.moved, "comment")} on changed lines ${p.moved === 1 ? "goes" : "go"} in the text`].filter(Boolean).join(". ");
 /** What a review sends: its comments by line, and in its text those whose lines have changed, so none is lost. */
-export function reviewParts(drafts: readonly ReviewComment[], files: readonly GhFile[], body: string): { comments: GhDraftComment[]; body: string; moved: number } {
+export function reviewParts(drafts: readonly ReviewComment[], files: readonly GhFile[], body: string) {
     const comments: GhDraftComment[] = [];
     const moved: string[] = [];
+    const unplaced: { id: string; label: string; text: string }[] = [];
     for (const c of drafts) {
         const d = draftOf(c, files.find((f) => f.path === c.path));
         if (d) comments.push(d);
-        else moved.push(`\`${c.path}\`: ${c.text}`);
+        else {
+            moved.push(`\`${c.path}\`: ${c.text}`);
+            unplaced.push({ id: c.id, label: `${c.path}, ${linesPhrase(c)}`, text: c.text });
+        }
     }
-    return { comments, body: [body.trim(), ...moved].filter(Boolean).join("\n\n"), moved: moved.length };
+    return { comments, body: [body.trim(), ...moved].filter(Boolean).join("\n\n"), moved: moved.length, unplaced };
 }
 
 // ---- Files ----
@@ -342,6 +346,12 @@ class FileReview {
     get count() {
         return this.threads.reduce((n, t) => t.resolved ? n : n + 1, this.drafts.length);
     }
+}
+
+const sameRows = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((row, i) => row === b[i]);
+/** These are store objects. The card still follows edits and resolution on each one. */
+export function sameFileReview(a: FileReview | undefined, b: FileReview | undefined) {
+    return a === b || (!!a && !!b && sameRows(a.threads, b.threads) && sameRows(a.drafts, b.drafts));
 }
 
 export function reviewsByPath(threads: readonly GhThread[], drafts: readonly ReviewComment[]) {

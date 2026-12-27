@@ -10,7 +10,7 @@ import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjec
 import { chooseProject } from "./actions";
 import { github, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
-import { draftOf, isPull, issuePrompt, jobPrompt, landed, OPEN, readIn, reviewParts, reviewsByPath, type Job } from "../lib/github";
+import { draftOf, isPull, issuePrompt, jobPrompt, landed, OPEN, readIn, reviewParts, reviewsByPath, reviewWords, sameFileReview, type Job } from "../lib/github";
 import { buildComment, type ReviewComment } from "../../../src/transcript/review-comments";
 
 // ---- Whose repository ----
@@ -584,12 +584,23 @@ export function fileReviews(place: () => Place | undefined, pull: () => GhPull |
     return (path: string) => watching()?.().get(path);
 }
 
+/** A draft added or removed in one file must leave the other files' editors mounted. */
+export function useFileReview(place: () => Place | undefined, pull: () => GhPull | undefined, path: () => string) {
+    const byPath = fileReviews(place, pull);
+    return createMemo(() => byPath(path()), undefined, { equals: sameFileReview });
+}
+
 export const reviewBody = (p: Place, n: Of) => drafts.review[prKey(p, n)]?.body ?? "";
 export function setReviewDrafts(p: Place, n: Of, change: (list: readonly ReviewComment[]) => ReviewComment[]) {
     setDrafts("review", prKey(p, n), { comments: change(reviewDrafts(p, n)) });
     keep("review", prKey(p, n));
 }
-export const setReviewBody = (p: Place, n: Of, body: string) => (setDrafts("review", prKey(p, n), { comments: [...reviewDrafts(p, n)], body }), keep("review", prKey(p, n)));
+export function setReviewBody(p: Place, n: Of, body: string) {
+    const k = prKey(p, n);
+    if (drafts.review[k]) setDrafts("review", k, "body", body);
+    else setDrafts("review", k, { body, comments: [] });
+    keep("review", k);
+}
 /** What a review sent goes; what was written since stays. */
 export function clearReview(p: Place, n: Of, sent: readonly ReviewComment[], body: string) {
     const left = reviewDrafts(p, n).filter((c) => !sent.some((s) => s.id === c.id && s.text === c.text));
@@ -647,7 +658,89 @@ export async function setViewed(p: Place, number: number, path: string, on: bool
 
 /** As the machine says it too (src/server/github/act.ts). */
 const MOVED = "New commits were pushed since you looked. Check them, then try again.";
-export type Verdict = "comment" | "approve" | "changes";
+export const VERDICTS = [
+    { id: "comment", label: "Comment", send: "Send review" },
+    { id: "approve", label: "Approve", send: "Approve" },
+    { id: "changes", label: "Ask for changes", send: "Ask for changes" },
+] as const;
+export type Verdict = typeof VERDICTS[number]["id"];
+const [sending, setSending] = createSignal<ReadonlySet<string>>(new Set());
+
+/** The review the person is about to send. Only place comments while the form is open,
+ * when its files or drafts change. Typing the summary doesn't move a comment. */
+export function reviewForm(place: () => Place | undefined, pull: () => GhPull | undefined) {
+    const [verdict, setVerdict] = createSignal<Verdict>("comment");
+    const [opened, setOpened] = createSignal<string>();
+    const key = () => { const p = place(), v = pull(); return p && v && prKey(p, v); };
+    const current = () => !!opened() && opened() === key();
+    const problem = () => opened() && !current() ? "Repository changed. Reopen the review." : undefined;
+    const busy = () => sending().has(key() ?? "");
+    const drafts = createMemo(() => {
+        const p = place(), v = pull();
+        return p && v ? waitingFor(p, v) : [];
+    });
+    const body = () => { const p = place(), v = pull(); return p && v ? reviewBody(p, v) : ""; };
+    const edit = (text: string) => {
+        const p = place(), v = pull();
+        if (p && v && current()) setReviewBody(p, v, text);
+    };
+    const parts = createMemo(() => {
+        if (!current() || !drafts().length) return;
+        const p = place(), v = pull();
+        const data = p && v && filesEntry(p, v.number).data;
+        return data && reviewParts(drafts(), data.files, "");
+    });
+    const choose = (id: Verdict) => {
+        if (current() && !busy() && !pull()?.mine && VERDICTS.some((x) => x.id === id)) setVerdict(id);
+    };
+    const choice = () => VERDICTS.find((x) => x.id === (pull()?.mine ? "comment" : verdict()))!;
+    const ready = () => current() && !busy() && (choice().id === "approve" || Boolean(body().trim() || drafts().length));
+    const remove = (id: string) => {
+        const p = place(), v = pull();
+        if (!p || !v || busy() || !parts()?.unplaced.some((x) => x.id === id)) return;
+        const of = asOf(v);
+        const list = reviewDrafts(p, of);
+        const at = list.findIndex((c) => c.id === id);
+        if (at < 0) return;
+        const removed = list[at]!;
+        setReviewDrafts(p, of, (all) => all.filter((c) => c.id !== id));
+        toast("Comment removed", "info", { label: "Undo", run: () => {
+            if (!reviewDrafts(p, of).some((c) => c.id === id)) setReviewDrafts(p, of, (all) => [...all.slice(0, at), removed, ...all.slice(at)]);
+        } });
+    };
+    let seen = "", opening = 0, last: string | undefined;
+    // A fork can have the very same commit. Keep both the repository and the head that were shown.
+    const open = () => {
+        const k = untrack(key);
+        if (!k) return;
+        if (last !== k) setVerdict("comment");
+        last = k;
+        seen = untrack(() => pull()!.headOid);
+        setOpened(k);
+        onCleanup(() => { opening++; setOpened(undefined); });
+    };
+    const send = async () => {
+        const p = place(), v = pull(), k = key(), mine = opening;
+        if (!p || !v || !k || !ready()) return false;
+        setSending((s) => new Set(s).add(k));
+        try {
+            const sent = await sendReview(p, v, choice().id, seen);
+            if (opening !== mine || k !== key()) return false;
+            if (sent === "moved") seen = v.headOid;
+            if (sent === true) setVerdict("comment");
+            return sent === true;
+        } finally {
+            setSending((s) => { const next = new Set(s); next.delete(k); return next; });
+        }
+    };
+    return {
+        open, drafts, body, edit, choice, choose, ready, busy, remove, send, problem,
+        placeholder: () => drafts().length ? "Say something about it all (optional)" : "What do you think?",
+        note: () => { const p = parts(); return p && reviewWords(p); },
+        unplaced: () => parts()?.unplaced ?? [],
+    };
+}
+
 /** Sends the review: its verdict, what's written for it, and the comments waiting. `seen`: the commit it was begun on. Whether it went; if not, why is said ("moved": there are new commits, and it's of those from now on). */
 export async function sendReview(p: Place, pull: GhPull, said: Verdict, seen = pull.headOid): Promise<boolean | "moved"> {
     const files = filesEntry(p, pull.number);

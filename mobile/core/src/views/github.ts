@@ -6,12 +6,12 @@ import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "
 import type { GhAction, GhActor, GhCheck, GhComment, GhIssue, GhIssueRow, GhLabel, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { plain } from "../../../../gui/src/lib/find-text";
 import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
-import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, isPull, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, otherPull, PULL_VIEWS, pullGroups, refOf, repoAt, reviewed, reviewParts, reviewWords, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
+import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, isPull, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, otherPull, PULL_VIEWS, pullGroups, refOf, repoAt, reviewed, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
 import { app, connOn, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
 import * as gh from "../../../../gui/src/state/github";
-import type { Entry, Failure, Place, Verdict } from "../../../../gui/src/state/github";
+import type { Entry, Failure, Place } from "../../../../gui/src/state/github";
 import { setFolderPickerOpen } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { machineList, machineOfKey } from "../hub";
@@ -618,7 +618,7 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
     const { place } = placed(() => o);
     const pull = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
     const all = () => (place() ? gh.filesEntry(place()!, o.number).data : undefined);
-    const reviews = gh.fileReviews(place, pull);
+    const ofFile = gh.useFileReview(place, pull, () => o.path);
     const diff = createMemo(() => { const f = all()?.files.find((x) => x.path === o.path); return f && (o.hunks ? { ...f, hunks: o.hunks.map((i) => f.hunks[i]).filter((h) => h !== undefined) } : f); });
     const flat = createMemo(() => (diff()?.hunks ?? []).flatMap((h, hunk) => h.lines.map((l) => ({ l, hunk }))));
     /** Which lines are drawn: the commit's, by where each is in it, and the base's by what they say: it can move without a new name or commit. */
@@ -642,7 +642,7 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
         const lines = flat().map((x) => x.l);
         const repo = repoAt(v.url);
         const on_ = (c: ReviewComment) => { const i = lines.findIndex((l) => { const r = lineRef(l); return r?.side === c.end.side && r.line === c.end.line; }); return i < 0 ? undefined : i; };
-        const review = reviews(d.path);
+        const review = ofFile();
         const threads = (review?.threads ?? []).flatMap((t) => { const c = threadComment(t, d); const i = c && on_(c); return i === undefined ? [] : [{ i, thread: threadOf(t, repo) }]; });
         const drafts = (review?.drafts ?? []).map((c) => ({ i: locate(c, lines), draft: { id: c.id, at: linesLabel(c), md: words(c.text, repo), going: gh.isGoing(c.id) || undefined } }));
         return {
@@ -659,44 +659,39 @@ act({
     },
 });
 
-const VERDICTS: { id: Verdict; label: string; send: string }[] = [{ id: "comment", label: "Comment", send: "Send review" }, { id: "approve", label: "Approve", send: "Approve" }, { id: "changes", label: "Ask for changes", send: "Ask for changes" }];
+let reviewPage = 0;
 page<One>("gh-review", (o) => {
     const { place } = placed(() => o);
-    const v = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
-    const [verdict, setVerdict] = createSignal<Verdict>("comment");
-    /** The commit it was begun on. */
-    let seen: string | undefined;
-    createEffect(() => { seen ??= v()?.headOid; });
-    const [busy, setBusy] = createSignal(false);
+    const pull = () => { const p = place(); return p && gh.pullEntry(p, o.number).data; };
+    const form = gh.reviewForm(place, pull);
+    const loaded = createMemo(() => Boolean(pull()));
+    createEffect(on(loaded, (ready) => { if (ready) form.open(); }));
+    const n = ++reviewPage;
+    const pick = `gh.review.as:${n}`, edit = `gh.review.body:${n}`, remove = `gh.review.remove:${n}`, send = `gh.review.send:${n}`;
     act({
-        "gh.review.as": (p) => void setVerdict(p.verdict),
-        "gh.review.body": (p) => v() && gh.setReviewBody(place()!, v()!, p.text),
-        async "gh.review.send"() {
-            if (busy() || !v()) return;
-            setBusy(true);
-            try {
-                const sent = await gh.sendReview(place()!, v()!, verdict(), seen);
-                if (sent === "moved") seen = v()?.headOid;
-                return sent === true ? { close: 1 } : undefined;
-            } finally {
-                setBusy(false);
-            }
-        },
+        [pick]: (p) => form.choose(p.verdict),
+        [edit]: (p) => form.edit(p.text),
+        [remove]: (p) => form.remove(p.id),
+        [send]: async () => (await form.send()) ? { close: 1 } : undefined,
     });
     return () => {
-        const [p, d] = [place(), v()];
-        if (!p || !d) return { title: "Review", loading: true, sections: [] };
-        const drafts = gh.waitingFor(p, d);
-        const files = gh.filesEntry(p, o.number).data;
-        const body = gh.reviewBody(p, d);
-        const parts = reviewParts(drafts, files?.files ?? [], body);
+        const d = pull();
+        if (!d) return { title: "Review", loading: true, sections: [] };
+        if (form.problem()) return { title: "Review", error: form.problem(), sections: [] };
         return {
             title: "Review", sub: `#${o.number}`,
             sections: [
-                !d.mine && { rows: VERDICTS.map((x): PageRow => ({ k: "row", id: x.id, label: x.label, on: verdict() === x.id, do: ["gh.review.as", { verdict: x.id }] })) },
-                { foot: drafts.length && files ? reviewWords(parts) : undefined, rows: [{ k: "field", id: "body", value: body, placeholder: drafts.length ? "Say something about it all (optional)" : "What do you think?", lines: 4, draft: true, do: ["gh.review.body"] }] },
+                !d.mine && { rows: gh.VERDICTS.map((x): PageRow => ({ k: "row", id: x.id, label: x.label, on: form.choice().id === x.id, off: form.busy(), do: [pick, { verdict: x.id }] })) },
+                { foot: form.note(), rows: [{ k: "field", id: "body", value: form.body(), placeholder: form.placeholder(), lines: 4, draft: true, do: [edit] }] },
+                ...form.unplaced().map((c) => ({
+                    title: c.label,
+                    rows: [
+                        { k: "note", id: c.id, label: c.text, mono: true },
+                        { k: "button", id: `remove:${c.id}`, label: "Remove comment", tone: "danger", off: form.busy(), do: [remove, { id: c.id }] },
+                    ] as PageRow[],
+                })),
             ],
-            buttons: [{ k: "button", id: "send", label: VERDICTS.find((x) => x.id === verdict())!.send, tone: "accent", busy: busy(), off: verdict() !== "approve" && !parts.body && !parts.comments.length, do: ["gh.review.send"] }],
+            buttons: [{ k: "button", id: "send", label: form.choice().send, tone: "accent", busy: form.busy(), off: !form.ready(), do: [send] }],
         };
     };
 });

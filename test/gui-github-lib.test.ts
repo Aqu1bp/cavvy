@@ -1,7 +1,7 @@
 // What the Pull requests and Issues screens work out (gui/src/lib/github.ts): grouping, checks, where comments sit.
 
 import { describe, expect, test } from "bun:test";
-import { reviewsByPath, checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, otherPull, readIn, refOf, repoAt, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
+import { reviewsByPath, sameFileReview, checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, otherPull, readIn, refOf, repoAt, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
 import { buildComment } from "../src/transcript/review-comments";
 import { parsePatch } from "../src/server/github/patch";
 import type { GhCheck, GhEvent, GhFile, GhPull, GhPullRow, GhThread } from "../src/server/github/types";
@@ -91,6 +91,7 @@ describe("comments on lines", () => {
     });
     test("one whose lines are gone goes into the review's text, so it isn't lost", () => {
         const r = reviewParts([draft(2, 4), draft(2, 4, "gone.ts")], [file("a.ts")], "Looks good ");
+        expect(r.unplaced).toEqual([{ id: "d", label: "gone.ts, lines 2–3", text: "why" }]);
         expect(r.comments).toHaveLength(1);
         expect(r).toMatchObject({ moved: 1, body: "Looks good\n\n`gone.ts`: why" });
     });
@@ -200,4 +201,16 @@ test("a file review counts unresolved threads and drafts, reading each path just
     expect(by.get("dir/1.ts")!.threads).toEqual([open[1]!, resolved]);
     expect(by.get("dir/1.ts")!.drafts).toEqual([draft]);
     expect(by.get("1.ts")?.count).toBe(1);
+});
+
+test("removing another file's draft keeps editors, but replacing a thread or draft updates them", () => {
+    const t = thread({ path: "one.ts" });
+    const draft = buildComment({ id: "pending", path: "one.ts", lines: [{ t: "add", b: 1, text: "one" }], text: "why" })!;
+    const before = reviewsByPath([t], [draft, { ...draft, id: "other", path: "gone.ts" }]).get("one.ts");
+    const after = reviewsByPath([t], [draft]).get("one.ts");
+    expect(sameFileReview(before, after)).toBe(true);
+    expect(sameFileReview(before, reviewsByPath([{ ...t }], [draft]).get("one.ts"))).toBe(false);
+    expect(sameFileReview(before, reviewsByPath([t], [{ ...draft, text: "how" }]).get("one.ts"))).toBe(false);
+    expect(sameFileReview(before, reviewsByPath([t], []).get("one.ts"))).toBe(false);
+    expect(sameFileReview(before, undefined)).toBe(false);
 });
