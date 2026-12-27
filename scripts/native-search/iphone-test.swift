@@ -113,29 +113,46 @@ final class SearchTest: XCTestCase {
         }
         let tapped = message.label
         message.tap()
-        if !previous {
-            let count = app.staticTexts["1 of 1"].firstMatch
-            guard count.waitForExistence(timeout: 20) else {
-                if app.scrollViews["find.results.40"].exists { return XCTFail("The results sheet stayed open after the tap") }
-                if app.staticTexts["No matches"].exists { return XCTFail("The conversation found no matches") }
-                if app.buttons["Next match"].exists { return XCTFail("The conversation opened Find without the expected count") }
-                return XCTFail("The conversation's Find bar is missing after the tap")
-            }
-            // All 40 messages match. Only one has the page number we tapped.
-            guard let range = tapped.range(of: #"Found saffron on page [0-9]+\."#, options: .regularExpression) else {
-                return XCTFail("The selected search result lacks its page number")
-            }
-            let opened = app.descendants(matching: .any).matching(has(String(tapped[range]))).firstMatch
-            XCTAssert(opened.waitForExistence(timeout: 10), "The tapped message isn't on screen")
-            XCTAssert(count.exists, "The conversation lost the match while displaying the message")
+        let count = app.staticTexts["1 of 1"].firstMatch
+        guard count.waitForExistence(timeout: 20) else {
+            if app.scrollViews["find.results.40"].exists { return XCTFail("The results sheet stayed open after the tap") }
+            if app.staticTexts["No matches"].exists { return XCTFail("The conversation found no matches") }
+            if app.buttons["Next match"].exists { return XCTFail("The conversation opened Find without the expected count") }
+            return XCTFail("The conversation's Find bar is missing after the tap")
         }
+        // All 40 messages match. Only one has the page number we tapped.
+        guard let range = tapped.range(of: #"Found saffron on page [0-9]+\."#, options: .regularExpression) else {
+            return XCTFail("The selected search result lacks its page number")
+        }
+        let opened = app.descendants(matching: .any).matching(has(String(tapped[range]))).firstMatch
+        XCTAssert(opened.waitForExistence(timeout: 10), "The tapped message isn't on screen")
+        XCTAssert(count.exists, "The conversation lost the match while displaying the message")
         // Three visible matches and one in the previous turn. The test
         // server's answer is delayed for this query on both builds.
-        let inside = app.textFields["Find in conversation"].firstMatch
+        let bar = app.textFields.matching(identifier: "Find in conversation")
+        let inside = bar.firstMatch
         XCTAssert(inside.waitForExistence(timeout: 15), "No conversation Find field")
+        func checkQuery(_ text: String) {
+            // UITextField can expose its placeholder as the empty value.
+            let value = text.isEmpty
+                ? NSPredicate(format: "value == nil OR value == '' OR value == %@", "Find in conversation")
+                : NSPredicate(format: "value == %@", text)
+            guard bar.matching(value).firstMatch.waitForExistence(timeout: 5) else {
+                let length = inside.exists ? (inside.value as? String)?.count : nil
+                return XCTFail("Expected Find query ‘\(text)’, field length \(length ?? -1), keyboards \(app.keyboards.count)")
+            }
+        }
+        checkQuery("saffron")
         inside.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        inside.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "on")
-        XCTAssert(app.staticTexts["3 of 3+"].firstMatch.waitForExistence(timeout: 5), "Local matches hidden")
+        inside.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
+        checkQuery("")
+        inside.typeText("on")
+        checkQuery("on")
+        guard app.staticTexts["3 of 3+"].firstMatch.waitForExistence(timeout: 5) else {
+            let counts = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+ of [0-9]+[+]?"))
+            let label = counts.firstMatch.exists ? counts.firstMatch.label : "none"
+            return XCTFail("Local matches hidden, count \(label), query still on = \(inside.value as? String == "on")")
+        }
         // Signal that we saw the local count. Find trims its query, so this
         // releases the delayed lookup without starting a new search.
         inside.typeText(" ")
