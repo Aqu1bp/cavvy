@@ -138,7 +138,7 @@ globalThis.start = async () => {
 
 test("the mounted turn views share the steer chain and stop watching when the last closes", async () => {
     const entry = join(dir, "steering.ts");
-    writeFileSync(entry, `import { createRoot, createSignal } from "solid-js";
+    writeFileSync(entry, `import { createMemo, createRoot, createSignal } from "solid-js";
 import { watchTurns } from ${JSON.stringify(join(root, "mobile/core/src/turns.ts"))};
 const [on, steer] = createSignal(false), [status, finish] = createSignal("running");
 let passes = 0;
@@ -146,7 +146,14 @@ const first = { id: "a", status: "done", blocks: [{ t: "tool", get status() { re
 const last = { id: "b", status: "running", blocks: [], prompt: { get steered() { passes++; return on(); } } };
 const [list, replace] = createSignal([first, last]);
 const handle = { view: { get turns() { return list(); } } };
-const views = Array.from({ length: 100 }, () => createRoot((close) => ({ read: watchTurns(() => handle), close })));
+const [current, swap] = createSignal(handle);
+const views = Array.from({ length: 100 }, (_, i) => createRoot((close) => {
+    const read = watchTurns(i < 99 ? current : createMemo((had) => current() ?? had));
+    return { read, close };
+}));
+globalThis.swap = swap;
+globalThis.first = views[0].read;
+globalThis.restore = () => swap(handle);
 globalThis.show = () => views.at(-1).read();
 globalThis.closeFirst = () => views.splice(0, 99).forEach((v) => v.close());
 globalThis.closeLast = () => views.pop().close();
@@ -158,15 +165,84 @@ Object.assign(globalThis, { steer, finish, passes: () => passes });`);
     ctx.steer(true);
     expect(ctx.passes()).toBe(2);
     expect(ctx.show().rowsLive()).toBe(true);
+    ctx.swap({ view: { turns: [{ id: "replacement", status: "done" }] } });
+    expect(ctx.show().positions().get("replacement")).toBe(0);
+    expect(ctx.first()).toBe(ctx.show());
+    ctx.steer(false);
+    expect(ctx.passes()).toBe(2);
+    ctx.restore();
+    ctx.steer(true);
+    expect(ctx.passes()).toBe(4);
+    ctx.swap(undefined);
+    expect(ctx.first()).toBeUndefined();
+    expect(ctx.show().rowsLive()).toBe(true);
     ctx.closeFirst();
     ctx.finish("ok");
     expect(ctx.show().rowsLive()).toBe(false);
-    expect(ctx.passes()).toBe(2);
+    expect(ctx.passes()).toBe(4);
     expect(ctx.show().positions().get("b")).toBe(1);
     ctx.earlier();
     expect(ctx.show().positions().get("b")).toBe(2);
-    expect(ctx.passes()).toBe(3);
+    expect(ctx.passes()).toBe(5);
     ctx.closeLast();
     ctx.steer(false);
-    expect(ctx.passes()).toBe(3);
+    expect(ctx.passes()).toBe(5);
+});
+
+test("a failing turn index cannot interrupt an unrelated view's update", async () => {
+    const entry = join(dir, "turn-error.ts");
+    writeFileSync(entry, `import { batch, createSignal } from "solid-js";
+import { openView, view } from ${JSON.stringify(join(root, "mobile/core/src/view.ts"))};
+import { watchTurns } from ${JSON.stringify(join(root, "mobile/core/src/turns.ts"))};
+const [bad, fail] = createSignal(false), [count, change] = createSignal(1);
+const row = { get id() { if (bad()) throw Error("stale turn"); return "ok"; } };
+const h = { view: { turns: [row] } };
+view("chat", () => {
+    const turns = watchTurns(() => h);
+    return () => turns().positions().size;
+});
+view("unrelated", () => count);
+openView("a", "chat", "");
+openView("b", "unrelated", "");
+globalThis.update = () => batch(() => { fail(true); change(2); });
+`);
+    const said: string[] = [], errors: string[] = [];
+    const ctx = createContext({ native: { emit: (id: string, json: string) => said.push(id + json) }, console: { error: (...a: unknown[]) => errors.push(a.join(" ")) } });
+    runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "turn-error.js" })).path, "utf8"), ctx);
+    ctx.update();
+    expect(said).toEqual(["a1", "b1", "b2"]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("stale turn");
+});
+
+test("a thought updates the live line without reading earlier turns' steering flags", async () => {
+    const entry = join(dir, "thought.ts");
+    const from = (p: string) => JSON.stringify(join(root, p));
+    writeFileSync(entry, `import ${from("mobile/core/src/shims.ts")};
+import ${from("mobile/core/src/views/turn.ts")};
+import { openView } from ${from("mobile/core/src/view.ts")};
+import { openSession, rpc, setApp } from ${from("gui/src/state/app.ts")};
+let reads = 0;
+const id = "s";
+const turns = Array.from({length: 40}, (_, n) => ({ id: "t" + n, status: "done", blocks: [], prompt: { text: "Done", get steered() { reads++; return false; } } }));
+turns.push({ id: "last", status: "running", prompt: { text: "Next" }, blocks: [{ t: "thinking", id: "thinking", text: "First" }] });
+rpc.call = async () => ({ state: { id, cwd: "/repo", busy: true, activity: { label: "Thinking" }, interactions: [] }, turns });
+setApp({ conn: "open", activeId: id });
+globalThis.start = async () => {
+    const h = await openSession(id);
+    openView("v", "turn", JSON.stringify({ session: id, turn: "last" }));
+    globalThis.count = () => reads;
+    globalThis.step = () => h.set("turns", 40, "blocks", 0, "text", "First\\nSecond");
+};`);
+    let detail: string | undefined;
+    const native = new Proxy({ emit: (_: string, json: string) => { detail = JSON.parse(json).rows.find((r: any) => r.k === "live")?.detail; } }, { get: (o, k) => Reflect.get(o, k) ?? (() => {}) });
+    const ctx = createContext({ native, boot: { storage: {}, name: "Phone", locale: "en-US" }, console });
+    runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "thought.js" })).path, "utf8"), ctx);
+    await ctx.start();
+    expect(detail).toBe("First");
+    const before = ctx.count();
+    expect(before).toBeGreaterThan(0);
+    ctx.step();
+    expect(detail).toBe("Second");
+    expect(ctx.count()).toBe(before);
 });
