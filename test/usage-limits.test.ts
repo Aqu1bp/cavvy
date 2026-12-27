@@ -876,6 +876,17 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
 describe("reset times in words", () => {
     const now = new Date(2026, 9, 16, 14, 0).getTime();
 
+    test("the terminal sentence and exact meter agree across units and days", () => {
+        const at = new Date(2026, 0, 2, 23, 55).getTime();
+        for (const [minutes, phrase] of [[0.3, "1m"], [59.5, "1h"], [125, "2h 5m"], [1439.6, "1d"], [1500, "1d 1h"]] as const) {
+            const reset = at + minutes * 60_000;
+            expect(resetPhrase(reset, at)).toEndWith(`(in ${phrase})`);
+            expect(resetLabel(reset, at, true)).toEndWith(`, in ${phrase}`);
+        }
+        expect(resetPhrase(at - 10, at)).toContain("may have reset already");
+        expect(resetLabel(at - 10, at, true)).not.toContain("in ");
+    });
+
     test("today: the time, and how long", () => {
         expect(untilText(now + 125 * 60_000, now)).toBe("2h 5m");
         expect(resetPhrase(now + 125 * 60_000, now)).toMatch(/^at \S.* \(in 2h 5m\)$/);
