@@ -70,6 +70,7 @@ try {
     assert.deepEqual(asked, []);
     // The reader back at the end: the window keeps its last 100 turns, the rest counted as it opened without them, their
     // sub-agents as their list shows them (the one still running stays whole).
+    h.set("agents", (agents) => [...agents, { ...agent("middle"), id: "live", status: "running" }, { ...agent("middle"), id: "waiting", status: "waiting" }]);
     const had = h.view.turns.length;
     forgetEarlier(h, 100);
     assert.equal(h.view.turns.length, 100);
@@ -77,6 +78,11 @@ try {
     assert.equal(h.view.earlier, 10 + had - 100);
     assert.equal(agent("middle").partial, true);
     assert.equal(agent("middle").report, undefined);
+    assert.equal(agent("middle").prompt, undefined);
+    assert.deepEqual(agent("middle").blocks, []);
+    assert.equal(agent("middle").status, "failed");
+    assert.equal(agent("live").prompt, "the instructions");
+    assert.equal(agent("waiting").report, "what it found");
     assert.equal(agent("late").partial, undefined);
     // Fewer than that: nothing.
     forgetEarlier(h, 500);
