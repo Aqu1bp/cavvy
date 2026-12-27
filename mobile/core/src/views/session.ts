@@ -5,12 +5,12 @@ import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "
 import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
 import { sessionTitle } from "../../../../gui/src/components/Header";
 import { listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
-import { MODES } from "../../../../gui/src/components/ModePicker";
+import { permissionModes } from "../../../../gui/src/lib/permission-modes";
 import { stepsTrayShown } from "../../../../gui/src/components/StepsTray";
 import { goalStatus } from "../../../../gui/src/components/GoalTab";
 import { nextText, resumeText } from "../../../../gui/src/components/ScheduleTab";
 import { agentProvider, agentStep } from "../../../../gui/src/lib/agent-marks";
-import { approvalChoices, approvalQuestion } from "../../../../gui/src/lib/approval";
+import { approvalContent } from "../../../../gui/src/lib/approval";
 import { agentRows, backgroundOf, commandRows, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopAllOf, stopTarget, workSection, type Placed, type WorkRow } from "../../../../gui/src/lib/background";
 import { uncleared } from "../../../../gui/src/lib/background-cleared";
 import { now } from "../../../../gui/src/lib/clock";
@@ -51,23 +51,22 @@ export function cardOf(session: string, it: Interaction, count: number): Record<
     const h = handleFor(session);
     switch (it.kind) {
         case "permission": {
-            const q = approvalQuestion(it);
+            const content = approvalContent(it);
             const run = it.agentId ? h?.view.agents.find((a) => a.id === it.agentId) : undefined;
-            const shell = it.toolName === "Bash" || it.toolName === "Monitor";
+            // The native card has one preview above the explanatory lines.
             const lines: string[] = [];
-            if (it.command !== undefined && it.description && !shell) lines.push(it.description);
-            if (it.command !== undefined && it.hosts?.length) lines.push(`Sandboxed, with network access to ${it.hosts.join(", ")}`);
-            if (it.command !== undefined && it.secrets?.length) lines.push(`It gets \`${it.secrets.map((n) => `$${n}`).join(", ")}\` in its environment.`);
-            if (it.url && it.description) lines.push(it.description);
-            if (it.json) lines.push(it.title);
-            if (!it.command && !it.diff && !it.path && !it.url && !it.json && (it.description || it.heading === "Use a tool")) lines.push(it.description ?? it.title);
-            if (!it.dangerous && it.reason && !shell) lines.push(it.reason);
+            let command, body, diff;
+            for (const d of content.details) {
+                if (d.kind === "line") lines.push(d.code ? d.text + "`" + d.code + "`" + d.after : d.text);
+                else if (d.kind === "diff") diff = diffOf(d.diff);
+                else if (d.kind === "command") command = d.text;
+                else body ??= d.text;
+            }
             return {
-                ...card, before: q.before, code: q.code, danger: it.dangerous ? (it.reason ?? "This action looks potentially destructive.") : undefined,
-                sub: it.agentLabel ? undefined : it.where, asker: it.agentLabel ? { name: it.agentLabel.replace(/ \([^()\s]+:[^()\s]+\)$/, ""), id: it.agentId, provider: run && agentProvider(run, h?.view.state.model?.provider, h?.view.agents) } : undefined,
-                note: it.classifierReason ? `Auto mode asked because: ${it.classifierReason}` : undefined, plain: it.plain, plainLabel: it.plain ? (it.plainLabel ?? "AI summary") : undefined,
-                command: it.command !== undefined && !q.inline ? it.command : undefined, diff: it.diff && diffOf(it.diff), body: !it.diff && it.path && !q.inline ? it.path : (it.url ?? it.json), lines,
-                choices: approvalChoices(it.options).row.map(({ o }) => ({ id: o.id, label: o.short ?? o.label, full: o.label })),
+                ...card, before: content.before, code: content.code, danger: content.danger, sub: content.sub,
+                asker: it.agentLabel ? { name: content.asker, id: it.agentId, provider: run && agentProvider(run, h?.view.state.model?.provider, h?.view.agents) } : undefined,
+                note: content.note, plain: content.plain, plainLabel: content.plainLabel, command, diff, body, lines,
+                choices: content.choices.row.map(({ o }) => ({ id: o.id, label: o.short ?? o.label, full: o.label })),
             };
         }
         case "question":
@@ -94,7 +93,7 @@ export function modelView(session: string | undefined, state: SessionState | und
         efforts: takesEffort(m) ? effortSteps(m).map((e) => ({ id: e.id, name: e.label })) : [], effort, step: effortStep(m, effort, prefs.effortBefore[session ?? "new"]), persistent: effortOn(m, "persistent") && { on: effort === "persistent" }, fastOk: m?.supportsFastMode || undefined, fast: state?.fastMode || undefined, effortName: takesEffort(m) ? effortOf(effort)?.label : undefined,
     };
 }
-export const modeView = (mode: SessionState["mode"], bypass: boolean) => ({ id: mode, name: MODE_LABELS[mode].label, all: MODES.map((m) => ({ id: m, name: MODE_LABELS[m].label, detail: m === "bypassPermissions" && !bypass ? "Turn on “Allow bypass mode” in Settings first." : MODE_LABELS[m].description, off: (m === "bypassPermissions" && !bypass) || undefined })) });
+export const modeView = (mode: SessionState["mode"], bypass: boolean) => ({ id: mode, name: MODE_LABELS[mode].label, all: permissionModes(bypass) });
 
 const liveWork = (s: SessionState, agents: NonNullable<ReturnType<typeof handleFor>>["view"]["agents"]) => {
     const tasks = backgroundOf(s);
@@ -140,6 +139,12 @@ view<{ id: string }>("session", (p) => {
         });
     }));
     // What it missed is on its way: said when that takes long enough to wonder.
+    // Changes to the session's activity need not rebuild the same approval or its diff.
+    const card = createMemo(() => {
+        const items = h()?.view.state.interactions;
+        // Kept from before: what it asked then may have been answered since.
+        return items?.[0] && !fromBefore(id) ? cardOf(id, items[0], items.length) : undefined;
+    });
     const [late, setLate] = createSignal(false);
     createEffect(on(() => h()?.ready() ?? true, (ready) => {
         setLate(false);
@@ -162,8 +167,6 @@ view<{ id: string }>("session", (p) => {
         // With no line, that's the trouble, not its machine: said above, and opened once there is one.
         if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error || cutOff(r?.machine), error: cutOff(r?.machine) ? undefined : opening?.error };
         const turns = handle.view.turns;
-        // Kept from before: what it asked then may have been answered since.
-        const first = fromBefore(id) ? undefined : s.interactions[0];
         const works = whereWorks(s);
         const ctx = contextView(s, true);
         const steps = stepsTrayShown(id, handle.view) ? stepsLine(s.todos, s.busy) : undefined;
@@ -173,7 +176,7 @@ view<{ id: string }>("session", (p) => {
             turns: [...tracked()!.positions().keys()], held: [...tracked()!.held()], earlier: handle.view.earlier || undefined, gap: gap && { after: gap.after, label: plural(gap.count, "later turn") }, more: (gap && gap.count) || undefined,
             // Work that isn't a turn (a compaction, one while idle): said at the end, as a turn's would be.
             live: s.busy && !fromBefore(id) && specialActivity(s.activity?.label) && !turns.some((t) => t.status === "running") ? liveLine({ blocks: [], activity: s.activity, interactions: [], showThinking: false }) : undefined,
-            card: first && cardOf(id, first, s.interactions.length),
+            card: card(),
             queue: s.queued.map((text, i) => {
                 const q = queueRow(s.queuedModes?.[i], s.busy, s.queuedWhy?.[i] || undefined), said = splitComments(text).text;
                 return { id: s.queueIds[i], text: (said.startsWith("!") ? said : tagged(said).text) || (s.queuedAttached?.[i] ?? ""), with: s.queuedAttached?.[i] || undefined, hint: q.hint, detail: q.detail, action: q.action?.label, joining: q.joining || undefined };
@@ -184,7 +187,7 @@ view<{ id: string }>("session", (p) => {
             watches: s.watches?.filter((w) => !s.interactions.some((i) => i.kind === "signin" && w.kind === "sign-in" && signInCardFor(w.id, i))).map((w) => ({ id: w.id, kind: w.kind, label: w.label, detail: w.detail, url: w.url })),
             suggested: (s.suggestions ?? []).filter((x) => x.state === "pending").map((x) => ({ id: x.id, turn: turns.find((t) => t.blocks.some((b) => b.id === x.id))?.id })),
             context: { pct: ctx.pct === undefined ? undefined : Math.round(Math.min(1, ctx.pct) * 100), line: ctx.line, tone: (ctx.pct ?? 0) >= 0.85 ? "danger" : (ctx.pct ?? 0) >= 0.7 ? "warning" : undefined },
-            model: modelView(id, s), mode: modeView(s.mode, Boolean(s.bypassAllowed || app.settings.allowBypass)), forkOf: s.forkOf, sideChat: s.sideChat, secrets: s.secrets?.length ? s.secrets : undefined, accountNeeded: s.accountNeeded, trusted: s.trusted,
+            model: modelView(id, s), mode: modeView(s.mode, s.bypassAllowed), forkOf: s.forkOf, sideChat: s.sideChat, secrets: s.secrets?.length ? s.secrets : undefined, accountNeeded: s.accountNeeded, trusted: s.trusted,
             mcp: s.mcp?.length ? { on: s.mcp.filter((m) => m.status === "connected").length, all: s.mcp.length, bad: s.mcp.filter((m) => m.status === "failed" || m.status === "needs-auth").length || undefined } : undefined,
         };
     };

@@ -242,6 +242,17 @@ final class SearchTest: XCTestCase {
         } else {
             XCTAssert(detail.waitForExistence(timeout: 30), "Steering hid the activity")
         }
-        XCTAssert(app.buttons.matching(has("Read 200 files")).firstMatch.waitForExistence(timeout: 10), "Missing tool summary")
+        let summary = app.buttons.matching(has("Read 200 files")).firstMatch
+        XCTAssert(summary.waitForExistence(timeout: 10), "Missing tool summary")
+        summary.tap()
+        XCTAssert(close.waitForExistence(timeout: 10), "Missing work log")
+        close.tap()
+        // A synthetic request. Inspect the card without approving anything.
+        XCTAssert(app.staticTexts.matching(has("Review the destination")).firstMatch.waitForExistence(timeout: 10))
+        for text in ["echo report-1", "reports.example.com", "REPORT_KEY"] {
+            XCTAssert(app.staticTexts.matching(has(text)).firstMatch.exists, "Missing approval detail: \(text)")
+        }
+        XCTAssert(app.buttons["Allow once"].firstMatch.exists)
+        XCTAssert(app.buttons["Deny"].firstMatch.exists)
     }
 }

@@ -30,3 +30,43 @@ export function approvalQuestion(it: Pick<PermissionInteraction, "heading" | "to
     }
     return { before: it.heading.replace(/[?.]$/, ""), inline: false };
 }
+
+type Detail =
+    | { kind: "command" | "code" | "line"; text: string; code?: string; after?: string }
+    | { kind: "diff"; diff: NonNullable<PermissionInteraction["diff"]> };
+
+/** The information needed to answer one request. Keep warnings independent of
+ * the preview, so they remain visible even on the phone's compact card. */
+export function approvalContent(it: PermissionInteraction) {
+    const { before, code, inline } = approvalQuestion(it);
+    const shell = it.toolName === "Bash" || it.toolName === "Monitor";
+    const details: Detail[] = [];
+    const line = (text: string) => details.push({ kind: "line", text });
+    if (it.command !== undefined) {
+        if (!inline) details.push({ kind: "command", text: it.command });
+        // A shell description is the agent's interpretation. Show the actual command.
+        if (it.description && !shell) line(it.description);
+        if (it.hosts?.length) line(`Sandboxed, with network access to ${it.hosts.join(", ")}`);
+        if (it.secrets?.length) details.push({ kind: "line", text: "It gets ", code: it.secrets.map((n) => `$${n}`).join(", "), after: " in its environment." });
+    }
+    if (it.diff) details.push({ kind: "diff", diff: it.diff });
+    else if (it.path && !inline) details.push({ kind: "code", text: it.path });
+    if (it.url) {
+        details.push({ kind: "code", text: it.url });
+        if (it.description) line(it.description);
+    }
+    if (it.json) {
+        line(it.title);
+        details.push({ kind: "code", text: it.json });
+    }
+    if (!it.command && !it.diff && !it.path && !it.url && !it.json && (it.description || it.heading === "Use a tool")) line(it.description ?? it.title);
+    if (!it.dangerous && it.reason && !shell) line(it.reason);
+    return {
+        before, code, details, choices: approvalChoices(it.options),
+        danger: it.dangerous ? (it.reason ?? "This action looks potentially destructive.") : undefined,
+        sub: it.agentLabel ? undefined : it.where,
+        asker: it.agentLabel?.replace(/ \([^()\s]+:[^()\s]+\)$/, ""),
+        note: it.classifierReason ? `Auto mode asked because: ${it.classifierReason}` : undefined,
+        plain: it.plain, plainLabel: it.plain ? (it.plainLabel ?? "AI summary") : undefined,
+    };
+}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { approvalChoices, approvalQuestion } from "../gui/src/lib/approval";
-import type { PermissionOption } from "../src/server/protocol";
+import { approvalChoices, approvalContent, approvalQuestion } from "../gui/src/lib/approval";
+import type { PermissionInteraction, PermissionOption } from "../src/server/protocol";
 
 const yes: PermissionOption = { id: "yes", label: "Allow once" };
 const no: PermissionOption = { id: "no", label: "Deny" };
@@ -33,4 +33,40 @@ test("an approval card asks its question, with what it's about in it where that'
     // Anything else is the heading, asked: the card adds the question mark.
     expect(ask({ heading: "Fetch a web page", toolName: "WebFetch" })).toEqual({ before: "Fetch a web page", inline: false });
     expect(ask({ heading: "Read outside the workspace", toolName: "Read", category: "read", path: "/etc/hosts" })).toEqual({ before: "Read outside the workspace", inline: false });
+});
+
+const content = (patch: Partial<PermissionInteraction>) => approvalContent({
+    id: "it", kind: "permission", heading: "Use a tool", title: "Check", toolName: "Test", options: [yes, session, no], ...patch,
+});
+
+test("the approval keeps the command and its scope, dropping a shell description and showing the risk once", () => {
+    for (const toolName of ["Bash", "Monitor"]) {
+        const card = content({ toolName, command: "echo test", description: "words", hosts: ["one", "two"], secrets: ["ONE", "TWO"], dangerous: true, reason: "Review first",
+            agentLabel: "Audit (mock:small)", where: "here", classifierReason: "Needs review", plain: "Explain" });
+        expect(card).toMatchObject({ asker: "Audit", note: "Auto mode asked because: Needs review", plain: "Explain", plainLabel: "AI summary", danger: "Review first" });
+        expect(card.sub).toBeUndefined();
+        expect(card.code).toBeUndefined();
+        expect(card.details).toEqual([
+            { kind: "command", text: "echo test" },
+            { kind: "line", text: "Sandboxed, with network access to one, two" },
+            { kind: "line", text: "It gets ", code: "$ONE, $TWO", after: " in its environment." },
+        ]);
+    }
+    const inline = content({ toolName: "Bash", command: "echo test", description: "words", reason: "words" });
+    expect(inline.code).toBe("echo test");
+    expect(inline.details).toEqual([]);
+    expect(content({ dangerous: true }).danger).toBe("This action looks potentially destructive.");
+});
+
+test("approval details keep the ordering of web, extension, edit and unlabelled previews", () => {
+    const url = "https://example.com/page";
+    expect(content({ url, description: "Read this page" }).details).toEqual([{ kind: "code", text: url }, { kind: "line", text: "Read this page" }]);
+    expect(content({ json: "{}", reason: "Needs approval" }).details).toEqual([
+        { kind: "line", text: "Check" }, { kind: "code", text: "{}" }, { kind: "line", text: "Needs approval" },
+    ]);
+    expect(content({}).details).toEqual([{ kind: "line", text: "Check" }]);
+    const path = "app.ts";
+    const diff = { path, status: "modified" as const, added: 0, removed: 0, hunks: [] };
+    expect(content({ toolName: "Edit", heading: "Edit a file", category: "edit", path, diff })).toMatchObject({ code: path, details: [{ kind: "diff", diff }] });
+    expect(content({ path, where: "Project" })).toMatchObject({ sub: "Project", details: [{ kind: "code", text: path }] });
 });

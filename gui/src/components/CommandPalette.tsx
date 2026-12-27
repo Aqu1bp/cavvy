@@ -9,7 +9,7 @@ import { terminalOpen, setTerminalOpen } from "../state/terminal";
 import { openGithub, openGit, paletteOpen, setAgentFocus, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
 import { ago, tildify } from "../lib/format";
 import { recentProjects } from "../lib/home-project";
-import { MODES } from "./ModePicker";
+import { permissionModes } from "../lib/permission-modes";
 import { Dialog } from "./ui/Dialog";
 import { deleteOpen } from "./Header";
 import { Spinner } from "./ui/bits";
@@ -123,9 +123,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
             );
             const st = handleFor(id())?.view.state;
             const current = st?.mode ?? app.settings.defaultMode ?? "default";
-            const bypassOff = !(st?.bypassAllowed || app.settings.allowBypass);
-            for (const m of MODES) {
-                const off = m === "bypassPermissions" && bypassOff;
+            for (const { id: m, off } of permissionModes(st?.bypassAllowed)) {
                 out.push({ id: `mode-${m}`, section: "Permission mode", label: `Mode: ${MODE_LABELS[m].label}`, meta: off ? "Off in Settings" : m === current ? "Current" : undefined, keywords: MODE_LABELS[m].description, disabled: off, run: () => void setMode(m) });
             }
         }

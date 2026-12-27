@@ -155,6 +155,7 @@ search() {
     cp "$data/Library/Application Support/core/c3RhcnR1cA==" "$tmp/$side-$n-startup.json"
     cp "$data/Library/Application Support/core/Y29tbWl0" "$tmp/$side-$n-commit.json"
     cp "$data/Library/Application Support/core/cm93cw==" "$tmp/$side-$n-rows.json"
+    cp "$data/Library/Application Support/core/YXBwcm92YWw=" "$tmp/$side-$n-approval.json"
     cp "$data/Library/Application Support/core/c3RyZWFt" "$tmp/$side-$n-stream.json"
     return "$failed"
 }

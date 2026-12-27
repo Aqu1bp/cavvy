@@ -14,7 +14,8 @@ import { comparisonAttachmentProblem, enoughModels, type CompareOption } from ".
 import { defaultRef, listedModel } from "../lib/model-catalog";
 import { ModelPicker } from "./ModelPicker";
 import { startRun } from "./RunSheet";
-import { ModePicker, nextMode } from "./ModePicker";
+import { ModePicker } from "./ModePicker";
+import { nextMode } from "../lib/permission-modes";
 import { keysHere, usePane } from "../state/split";
 import { InteractionTab } from "./InteractionDock";
 import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
@@ -126,7 +127,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const settings = () => (p.sessionId ? app.settings : homeSettings());
     // Home's: the one picked there, else what its server says a session in that folder starts in (an older one: the default).
     const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeShownMode()) ?? settings().defaultMode ?? "default";
-    const bypassAllowed = () => Boolean(st()?.bypassAllowed || settings().allowBypass);
+    // An open session reports its own machine's policy, which can differ from this window's.
+    const bypassAllowed = () => Boolean(p.sessionId ? st()?.bypassAllowed : settings().allowBypass);
     // A side chat runs no shell lines: what's written is what's asked.
     const shell = () => !p.aside && !answering() && text().startsWith("!");
     /** Review comments left in this session's diff; they go with the next message. */
