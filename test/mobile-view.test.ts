@@ -135,3 +135,38 @@ globalThis.start = async () => {
     expect(preview('turn({status:"aborted"})')).toBeUndefined();
     expect(preview('turn({status:"done"})')).toBeUndefined();
 });
+
+test("the mounted turn views share the steer chain and stop watching when the last closes", async () => {
+    const entry = join(dir, "steering.ts");
+    writeFileSync(entry, `import { createRoot, createSignal } from "solid-js";
+import { watchTurns } from ${JSON.stringify(join(root, "mobile/core/src/turns.ts"))};
+const [on, steer] = createSignal(false), [status, finish] = createSignal("running");
+let passes = 0;
+const first = { id: "a", status: "done", blocks: [{ t: "tool", get status() { return status(); } }] };
+const last = { id: "b", status: "running", blocks: [], prompt: { get steered() { passes++; return on(); } } };
+const [list, replace] = createSignal([first, last]);
+const handle = { view: { get turns() { return list(); } } };
+const views = Array.from({ length: 100 }, () => createRoot((close) => ({ read: watchTurns(() => handle), close })));
+globalThis.show = () => views.at(-1).read();
+globalThis.closeFirst = () => views.splice(0, 99).forEach((v) => v.close());
+globalThis.closeLast = () => views.pop().close();
+globalThis.earlier = () => replace([{id:"before",status:"done"}, first, last]);
+Object.assign(globalThis, { steer, finish, passes: () => passes });`);
+    const ctx = createContext({});
+    runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "steering.js" })).path, "utf8"), ctx);
+    expect(ctx.passes()).toBe(1);
+    ctx.steer(true);
+    expect(ctx.passes()).toBe(2);
+    expect(ctx.show().rowsLive()).toBe(true);
+    ctx.closeFirst();
+    ctx.finish("ok");
+    expect(ctx.show().rowsLive()).toBe(false);
+    expect(ctx.passes()).toBe(2);
+    expect(ctx.show().positions().get("b")).toBe(1);
+    ctx.earlier();
+    expect(ctx.show().positions().get("b")).toBe(2);
+    expect(ctx.passes()).toBe(3);
+    ctx.closeLast();
+    ctx.steer(false);
+    expect(ctx.passes()).toBe(3);
+});

@@ -7,7 +7,7 @@ import type { Item } from "../../../../gui/src/components/blocks/Activity";
 import { changesOf, END_TEXT, FILES_SHOWN, reviewable, stoppedText } from "../../../../gui/src/components/TurnView";
 import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, shortPrompt } from "../../../../gui/src/lib/format";
-import { heldTurns, liveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
+import { liveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
 import { hasErrorCard, leadingNotices, onlyLimit, quietWake } from "../../../../gui/src/lib/notices";
 import { commandLead } from "../../../../gui/src/lib/commands";
 import { sentTags } from "../../../../gui/src/lib/tags";
@@ -22,6 +22,7 @@ import { here, itemRows, liveStep, peerRow, runRows, saidLive, turnItems, type R
 import { homeIn } from "../paths";
 import { asides } from "../composer";
 import { fromBefore } from "../saved";
+import { watchTurns } from "../turns";
 import { view } from "../view";
 
 /** Sessions whose reader is reading up from the end: a turn that finishes keeps its work open, so nothing they read moves. */
@@ -118,11 +119,12 @@ view<{ session: string; turn: string }>("turn", (p) => {
     const session = p.session;
     // Deleted while it's on screen: it's shown as it was until the screen is left.
     const h = createMemo<ReturnType<typeof handleFor>>((had) => handleFor(session) ?? had);
-    const at = createMemo(() => h()?.view.turns.findIndex((t) => t.id === p.turn) ?? -1);
+    const turns = watchTurns(h);
+    const at = createMemo(() => turns()?.positions().get(p.turn) ?? -1);
     const turn = createMemo<Turn | undefined>((had) => (at() >= 0 ? h()!.view.turns[at()] : had));
     const state = () => h()!.view.state;
     const last = createMemo(() => at() >= 0 && at() === h()!.view.turns.length - 1);
-    const held = createMemo(() => Boolean(h() && heldTurns(h()!.view.turns).has(p.turn)));
+    const held = createMemo(() => turns()?.held().has(p.turn) ?? false);
     const running = () => turn()?.status === "running";
     const foldable = createMemo(() => Boolean(turn()) && !running() && !held());
     const items = createMemo((): Item[] => {
@@ -133,7 +135,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
     const segs = createMemo(() => workSegments(items()));
     // (Kept from before, it may be long over: said again once its machine has answered.)
     const live = createMemo(() => running() && last() && state().busy && !fromBefore(session));
-    const line = createMemo(() => (live() ? liveLine({ blocks: turn()!.blocks, activity: state().activity, interactions: state().interactions, showThinking: prefs.showThinking, cwd: state().cwd, home: homeIn(state().cwd), rowsLive: h()!.view.turns.some((t) => t.id !== p.turn && t.status !== "running" && heldTurns(h()!.view.turns).has(t.id)) }) : undefined));
+    const line = createMemo(() => (live() ? liveLine({ blocks: turn()!.blocks, activity: state().activity, interactions: state().interactions, showThinking: prefs.showThinking, cwd: state().cwd, home: homeIn(state().cwd), rowsLive: turns()?.rowsLive() }) : undefined));
     const key = workKey(p.turn);
     // Its reader is up in it as it ends: what they read stays where it is.
     createComputed(on(foldable, (now, was) => { if (was === false && now && readingUp.has(session)) setOpen(session, key, true); }));
