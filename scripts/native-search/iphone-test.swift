@@ -122,7 +122,16 @@ final class SearchTest: XCTestCase {
             XCTAssert(opened.waitForExistence(timeout: 10), "The tapped message isn't on screen")
             XCTAssert(count.exists, "The conversation lost the match while displaying the message")
         }
-        // The timings are written a moment after the last search.
-        sleep(1)
+        // Closing Find starts the same stream of replies in each private test build.
+        let close = app.buttons["Close"].firstMatch
+        XCTAssert(close.waitForExistence(timeout: 10), "Missing Find close button")
+        close.tap()
+        let detail = app.staticTexts.matching(has("Checking the test report")).firstMatch
+        if previous {
+            let either = NSCompoundPredicate(orPredicateWithSubpredicates: [has("Working"), has("Checking the test report")])
+            XCTAssert(app.staticTexts.matching(either).firstMatch.waitForExistence(timeout: 30), "No status after steering")
+        } else {
+            XCTAssert(detail.waitForExistence(timeout: 30), "Steering hid the activity")
+        }
     }
 }

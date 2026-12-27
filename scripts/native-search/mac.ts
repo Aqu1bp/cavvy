@@ -3,6 +3,7 @@
 // selected message actually opens. Only counts and durations go to the log.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { inWindow, thoughtMs } from "./steering";
 import { CdpClient, CdpError } from "../../src/browser/cdp";
 import { isolate } from "../../test/helpers/isolate";
 import { initProject } from "./project";
@@ -65,13 +66,13 @@ try {
     await waitForHistory(client);
     console.log("Sample sessions visible, starting Mac search");
     const response = await client.send("Runtime.evaluate", {
-        expression: `(${desktop})(25).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
+        expression: `(${desktop})(25, ${inWindow}).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
         awaitPromise: true, returnByValue: true,
     }, undefined, 60000);
     const result = response.result?.value;
     if (result?.status !== "ok") throw new Error(result?.message ?? "The Mac palette check did not complete");
-    const { rows, firstBurstMs, openShown, distinct, calls } = JSON.parse(result.message);
-    console.log("Mac", { ...median(rows), firstBurstMs, openShown, distinct, calls });
+    const { rows, firstBurstMs, openShown, distinct, calls, times } = JSON.parse(result.message);
+    console.log("Mac", { ...median(rows), firstBurstMs, openShown, distinct, calls, thoughtMs: thoughtMs(times) });
     if (rows.length !== 25 || rows.some((r: any) => r.exactFirst !== 1 || r.hits !== 40)) throw new Error("Unexpected Mac search results");
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
     if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
