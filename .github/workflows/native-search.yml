@@ -22,6 +22,11 @@ on:
       - mobile/core/src/views/settings.ts
       - mobile/core/src/views/dialogs.ts
       - mobile/app/App/Cards.swift
+      - src/server/git-pr-ref.ts
+      - gui/src/lib/branches.ts
+      - gui/src/state/git-branches.ts
+      - gui/src/components/GitBranches.tsx
+      - gui/src/components/git-dialogs.ts
       - gui/src/components/PublishDialog.tsx
       - gui/src/components/PublishStatus.tsx
       - gui/src/lib/publish-form.ts

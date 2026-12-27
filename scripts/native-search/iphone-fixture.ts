@@ -1,6 +1,7 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
 import { medianUpdate, updateTitles } from "./rows";
+import { branchReply } from "./branches";
 import { publishReply } from "./publish";
 import { approvalEvent } from "./approval";
 import { inPhone, thoughtMs } from "./steering";
@@ -24,7 +25,7 @@ function pair(fixture: Fixture) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -64,9 +65,13 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
             phone.socket(target.socket, "message", message);
         }, 0);
     };
+    const branchKeys: number[] = [];
+    let branchReads = 0;
     const send = native.wsSend;
     native.wsSend = (socket: number, json: string) => {
-        const answer = preview(json);
+        const list = branches(json);
+        if (list) branchReads++;
+        const answer = list ?? preview(json);
         if (answer) return void setTimeout(() => phone.socket(socket, "message", answer), 0);
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
             const call = JSON.parse(json);
@@ -97,6 +102,13 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
             const p = JSON.parse(json);
             queries++;
             if (p.text === "@guide" && p.cursor === 6) final = { id, rev: p.rev, at: Date.now() };
+        }
+        if (name === "git.q") {
+            const at = Date.now();
+            const result = call(id, name, json);
+            branchKeys.push(Date.now() - at);
+            if (JSON.parse(json).text === "work-99") native.store("branches", JSON.stringify({ branchKeys, branchReads }));
+            return result;
         }
         if (name === "models.pick") {
             const at = Date.now();
@@ -201,7 +213,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply});${inPhone}`);
     return path;
 }
 
@@ -228,6 +240,9 @@ async function status(path: string) {
 async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
+        const branches = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-branches.json`)).json()));
+        if (branches.some((b) => b.branchReads !== 1 || !b.branchKeys.length)) throw new Error("Expected one branch list per picker");
+        console.log("iPhone", side, "branch keys", branches);
         const files = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-mention.json`)).json()));
         console.log("iPhone", side, "file suggestion", files);
         const picks: number[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-picker.json`)).json()));

@@ -140,4 +140,26 @@ Object.assign(home!, { state: "closed" });
 searches.length = 0;
 assert.deepEqual(((await rpc.call("sessions.search", { query: "needle" })) as typeof found).hits.map((h) => [h.id, h.machine]), [["b1", undefined]]);
 assert.deepEqual(searches.map(([who]) => who), ["box"]);
+
+// Identical checkout paths on the Mac and the server must not cross.
+const { branchSearch } = await import("../../gui/src/state/git-branches");
+const { createRoot } = await import("../../gui/node_modules/solid-js/dist/solid.js");
+createRoot((dispose: () => void) => {
+    setApp("sessions", [summary("here", { machine: "box" }), summary("local", { updatedAt: 9 })] as never);
+    const list = () => ({ local: [{ name: "app", worktree: "/srv/app" }], remote: [] });
+    const own = branchSearch(list, undefined, {});
+    const mac = branchSearch(list, undefined, { there: { on: "", link: rpc } });
+    const pick = (search: typeof own) => {
+        const row = search("app")!.rows[0]!;
+        return row.kind === "worktree" && row.session?.id;
+    };
+    assert.equal(pick(own), "here");
+    assert.equal(pick(mac), "local");
+    setApp("sessions", 1, { updatedAt: 99, id: "newer" });
+    assert.equal(pick(own), "here");
+    assert.equal(pick(mac), "newer");
+    setApp("sessions", 0, "archived", true);
+    assert.equal(pick(own), undefined);
+    dispose();
+});
 process.exit(0);

@@ -2,16 +2,40 @@ import XCTest
 
 /// Search as a person uses it: the button, the keyboard, what's on screen, a tap on a result.
 final class SearchTest: XCTestCase {
-    @MainActor private func openChanges(_ app: XCUIApplication) {
+    @MainActor private func openPanels(_ app: XCUIApplication) {
         let chat = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
         XCTAssert(chat.waitForExistence(timeout: 60))
         chat.tap()
         let panels = app.buttons["Panels"].firstMatch
         XCTAssert(panels.waitForExistence(timeout: 20))
         panels.tap()
+    }
+
+    @MainActor private func openChanges(_ app: XCUIApplication) {
+        openPanels(app)
         let changes = app.buttons["Changes"].firstMatch
         XCTAssert(changes.waitForExistence(timeout: 10))
         changes.tap()
+    }
+
+    @MainActor func testBranches() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openPanels(app)
+        let git = app.buttons["Git"].firstMatch
+        XCTAssert(git.waitForExistence(timeout: 10))
+        git.tap()
+        let field = app.textFields["Find or create a branch"].firstMatch
+        XCTAssert(field.waitForExistence(timeout: 15))
+        let first = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "topic-0")).firstMatch
+        XCTAssert(first.waitForExistence(timeout: 15))
+        field.tap()
+        field.typeText("work-99")
+        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "/example/work-99")).firstMatch
+        XCTAssertTrue(first.wait(for: \.exists, toEqual: false, timeout: 10))
+        XCTAssert(result.waitForExistence(timeout: 10))
     }
 
     @MainActor func testCommitDraft() {

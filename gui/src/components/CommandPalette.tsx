@@ -6,7 +6,8 @@ import { activate, app, handleFor, reportError, rpc, sessionPresenceVersion } fr
 import { archive, chooseProject, exportSession, fork, newSession, openProject, openReview, setMode, togglePanel, toggleSidebar } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
-import { openGithub, openGit, paletteOpen, setAgentFocus, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
+import { openGithub, paletteOpen, setAgentFocus, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
+import { openGit } from "./git-dialogs";
 import { ago, tildify } from "../lib/format";
 import { recentProjects } from "../lib/home-project";
 import { permissionModes } from "../lib/permission-modes";
