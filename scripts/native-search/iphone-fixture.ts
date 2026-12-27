@@ -182,6 +182,15 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent) {
         if (approvalAt !== undefined && json.includes('"approve-1"') && JSON.parse(json).card?.id === "approve-1") {
             native.store("approval", JSON.stringify({ approvalMs: Date.now() - approvalAt }));
             approvalAt = undefined;
+            // Once the first card is on its way, another request arrives.
+            // The pending list includes a fresh copy of the original.
+            const target = shown!;
+            turn(() => {
+                const first = JSON.parse(approval(target.id, 1));
+                const second = JSON.parse(approval(target.id, 2));
+                second.event.ops[0].patch.interactions.unshift(first.event.ops[0].patch.interactions[0]);
+                phone.socket(target.socket, "message", JSON.stringify(second));
+            });
         }
         if (commitAt !== undefined && json.includes('"What changed"')) {
             const page = JSON.parse(json);
