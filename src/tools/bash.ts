@@ -6,7 +6,7 @@ import { appendFileSync, closeSync, constants, createReadStream, existsSync, mkd
 import { join } from "path";
 import { tmpdir } from "os";
 import type { BackgroundShell, Tool, ToolContext } from "./types";
-import { stripAnsi } from "../ui/ansi";
+import { stripAnsi } from "../util/ansi";
 import { redact, redactPrefix, knownSecrets, lineRedactor } from "../util/redact";
 import { truncateMiddle, isInside } from "../util/files";
 import { childEnv } from "../util/env";

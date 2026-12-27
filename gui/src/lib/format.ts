@@ -131,10 +131,7 @@ export function splitTitle(title: string): { verb: string; arg?: string } {
     return { verb: title };
 }
 
-export function stripAnsi(s: string): string {
-    // eslint-disable-next-line no-control-regex
-    return s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]/g, "");
-}
+export { stripAnsi } from "../../../src/util/ansi";
 
 export function dayGroup(ms: number, now = new Date()): string {
     const d = new Date(ms);
