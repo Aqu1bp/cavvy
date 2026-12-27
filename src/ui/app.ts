@@ -1,13 +1,15 @@
 // The interactive terminal app: prompt, transcript rendering, dialogs,
 // permission prompts, and wiring between the agent and the screen.
 
-import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, type Wake } from "../agent/wakes";
+import { wakeTurn } from "../agent/wake-turn";
+import { WakeQueue, WatcherMap, stopWatchers, type Wake } from "../agent/wakes";
 import { spawnSync } from "bun";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { Screen, type Entry, type Printable } from "./screen";
 import { Editor, imagesIn, plainText, withoutImage, type Draft } from "./editor";
+import { admitSteers, steeringBatch } from "../agent/steering";
 import { followUpDefault, loadQueue, saveQueue, type FollowUp, type StoredQueued } from "../agent/queue-store";
 import type { Key } from "./keys";
 import { CHORD_TIMEOUT_MS, strokeId, type Keymap } from "../keybindings/core";
@@ -2686,34 +2688,16 @@ export class App {
         return true;
     }
 
-    /** Events a tool asked to be woken for (a watched PR): a turn of their own when nothing else is going on. */
     private wake() {
-        // Looked at again later: the turns a CLI started itself (adopts) are looked for here, not in the
-        // WakeQueue, whose poke does nothing without events of its own.
-        const again = () => (this.accounts.waiting ? this.wake() : this.toolState.wakes?.poke());
-        // An idle compaction stops: the wake runs on the cache that's still warm, not after a summary nobody asked for.
-        if (this.idleCompacting) return void this.yieldIdleCompaction().then(again);
-        // Busy or with messages queued, the turn's end looks again.
-        if (this.exiting || this.busy || this.queued.length) return;
-        // The session's CLI account was removed (#410): nothing runs until the user picks another (releaseForAccount looks again).
-        if (this.needsAccount()) return;
-        // A model switch, a dialog open, no agent yet, a goal between its turns (it goes first, as with scheduled
-        // prompts): look again in a moment.
-        if (this.switching || !this.agent || this.dialogs.length || this.goalPending()) {
-            setTimeout(again, 1000).unref?.();
-            return;
-        }
-        // A turn an agent CLI started by itself goes first: it's running already, its events held until it's taken.
-        const adopt = this.accounts.take();
-        if (adopt) {
-            const label = adopt.label?.trim() || `${getProvider(adopt.provider)?.name ?? adopt.provider} reported back`;
-            return void this.startTurn(label, { display: label, kind: "wake", adopt });
-        }
-        // Stopped at the usage limit until it resets: they go with the resume, or with the user's message if that's first.
-        if (this.schedules.resuming) return;
-        const wakes = this.toolState.wakes!.takeForTurn();
-        if (!wakes.length) return;
-        void this.startTurn(formatWakes(wakes), { display: wakeDisplay(wakes), kind: "wake", wakes });
+        wakeTurn(this, {
+            accounts: () => this.accounts,
+            check: () => this.wake(),
+            missingAccount: () => !!this.needsAccount(),
+            compacting: this.idleCompacting,
+            queued: this.queued.length,
+            closed: this.exiting,
+            blocked: !!(this.switching || this.dialogs.length),
+        });
     }
 
     /**
@@ -2796,43 +2780,29 @@ export class App {
      * those doesn't hold a steer back: steering is joining the turn now.
      */
     private drainQueued(admit?: (text: string) => Promise<Admitted>): string[] | Promise<Admitted[]> {
-        const steering = () => this.queued.filter((d) => d.mode === "steer" && this.joins(d));
-        const take = steering();
-        if (!take.length) return [];
-        return admit ? this.admitQueued(take, admit, steering) : this.steerWith(take);
+        const ready = () => steeringBatch(this.queued, (d) => this.joins(d));
+        const batch = ready();
+        if (!batch.length) return [];
+        if (!admit) return this.steerWith(batch);
+        return admitSteers(batch, {
+            check: (d) => admit(plainText(d.text)),
+            queued: () => this.queued,
+            restore: (back) => this.restoreBlocked(back),
+            ready,
+            take: (go) => this.steerWith(go),
+        });
     }
 
-    /**
-     * Their UserPromptSubmit hooks run while they stay queued: an interrupt meanwhile hands them back to the
-     * prompt. One a hook blocks comes back now, to change or drop (the hook's warning says why), unless
-     * something new has been typed (then it's in history, ↑); the rest go.
-     */
-    private async admitQueued(take: QueuedDraft[], admit: (text: string) => Promise<Admitted>, steering: () => QueuedDraft[]): Promise<Admitted[]> {
-        const blocked: QueuedDraft[] = [];
-        const admitted = new Map<QueuedDraft, Admitted>();
-        for (const d of take) {
-            const a = await admit(plainText(d.text));
-            if (a.admission === "stopped") return [];
-            if (a.admission === "blocked") blocked.push(d);
-            else admitted.set(d, a);
+    /** Leave newer typing in the prompt. Its history holds the blocked messages in that case. */
+    private restoreBlocked(back: QueuedDraft[]) {
+        this.queued = this.queued.filter((d) => !back.includes(d));
+        this.queueUpdated();
+        if (this.editor.isEmpty && this.inputMode === "prompt") this.editor.restore(back);
+        else {
+            for (const d of back) this.editor.pushHistory(plainText(d.text), d);
+            this.notice(`What you've typed since stays; the blocked message is in history (↑).`, "warn");
         }
-        const back = blocked.filter((d) => this.queued.includes(d));
-        if (back.length) {
-            this.queued = this.queued.filter((d) => !back.includes(d));
-            this.queueUpdated();
-            if (this.editor.isEmpty && this.inputMode === "prompt") this.editor.restore(back);
-            else {
-                for (const d of back) this.editor.pushHistory(plainText(d.text), d);
-                this.notice(`What you've typed since stays; the blocked message is in history (↑).`, "warn");
-            }
-            this.renderLive();
-        }
-        // One taken back meanwhile (Esc) doesn't go.
-        const still = steering();
-        const go = take.filter((d) => admitted.has(d) && still.includes(d));
-        this.steerWith(go);
-        // Each with what its own hooks added (two alike are still two).
-        return go.map((d) => admitted.get(d)!);
+        this.renderLive();
     }
 
     private steerWith(take: QueuedDraft[]): string[] {
