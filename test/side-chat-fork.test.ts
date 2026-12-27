@@ -167,17 +167,16 @@ describe("a side chat on Claude Code", () => {
         expect(promptWith("and is it done?")).toContain("as Cavvy sees it now: its last turn is over");
     });
 
-    test("is introduced with its first question where a /goal went before it", async () => {
+    test("takes no commands, from /btw too: a /goal is asked as it is, with what the copy has to be told", async () => {
         const s = await claudeSession();
-        await s.engine.handle(s.c, "session.sideChat", { id: s.id, text: "/goal be brief" });
+        await s.engine.handle(s.c, "session.send", { id: s.id, text: "/btw /goal be brief" });
         const side = s.engine.runtimes.get(s.rt.snapshot().state.sideChat!.id)!;
         await until(() => side.idle && side.session.messageCount >= 2);
-        expect(promptWith("/goal be brief")).toBe("/goal be brief");
-        await ask(s, "where is it now?");
-        expect(promptWith("where is it now?")).toContain("This is a side chat");
-        expect(promptWith("where is it now?")).not.toContain("It has gone on since");
-        await ask(s, "and now?");
-        expect(promptWith("and now?")).not.toContain("This is a side chat");
+        expect(side.snapshot().turns[0]!.prompt!.text).toBe("/goal be brief");
+        const q = promptWith("/goal be brief")!;
+        expect(q).not.toMatch(/^\s*\//);
+        expect(q).toContain("This is a side chat");
+        expect(side.snapshot().state.goal).toBeUndefined();
     });
 
     test("a hook sees the question alone, and one it blocks changes nothing for the next", async () => {
