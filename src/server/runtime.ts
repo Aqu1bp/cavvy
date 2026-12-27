@@ -1083,7 +1083,7 @@ export class Runtime {
         return this.view.state.interactions;
     }
 
-    /** How far its parent was as a side chat's copy of it was made (parentNote). */
+    /** How far its parent was as a side chat's copy of it was introduced ("": it was sent the conversation, not a copy). */
     private copiedAt?: string;
 
     /**
@@ -1094,11 +1094,15 @@ export class Runtime {
         const fork = this.side?.fork;
         const parent = fork && this.engine.runtimes.get(this.side!.of);
         if (!parent) return undefined;
-        const first = !this.session.messageCount;
-        if (!this.onCopy) return first ? sideChatReminder(this.side!.context) : undefined;
+        const empty = !this.session.messageCount;
+        if (!this.onCopy) return empty ? sideChatReminder(this.side!.context) : undefined;
+        // Its first question, or the first after a /goal, which goes without a note. After another model's turns there's
+        // no copy to introduce.
+        const first = this.copiedAt === undefined && (empty || this.session.backends.has(fork.provider));
         const last = parent.view.turns.at(-1);
         const at = `${last?.id}:${last?.blocks.length}:${last?.status}`;
         if (first) this.copiedAt = at;
+        else this.copiedAt ??= "";
         return first ? forkReminder(parent.doingNow) : sinceReminder(parent.doingNow, this.copiedAt !== at);
     }
 
