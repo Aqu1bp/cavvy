@@ -12,6 +12,9 @@ export const electron: ElectronBridge | undefined = undefined;
 export const isElectron = false;
 export const isDesktop = false;
 export const isPhone = true;
+export const serversUi = () => import("./servers-ui");
+export const setupUi = () => import("../../../gui/src/state/setup");
+export const themeEvents = () => import("../../../gui/src/state/theme-events");
 export const MACHINE_KEY = "cavvy.machine";
 export const machine: string | undefined = undefined;
 export const os: Os = "other";
@@ -54,7 +57,7 @@ export async function notify(title: string, body: string, onClick?: () => void, 
         taps.set(id, onClick);
         if (taps.size > 50) taps.delete(taps.keys().next().value!);
     }
-    await ask("notify", { id, title, body, // One of another machine's says which in its tag alone (OtherMachines.tsx).
+    await ask("notify", { id, title, body, // One of another machine's says which in its tag alone (state/other-machines.ts).
     session: opts.id ?? /^machine:.*:([^:]+)$/s.exec(opts.tag ?? "")?.[1] }).catch(() => undefined);
 }
 export const tapped = (id: string) => taps.get(id)?.();

@@ -17,7 +17,8 @@ import { Dialog } from "./ui/Dialog";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
 import { ServerConnect } from "./ServerConnect";
-import { machineState, watchOthers } from "./OtherMachines";
+import { machineState } from "../state/other-machines";
+import { watchOthers } from "./OtherMachines";
 import "../lib/lent";
 import "../styles/servers.css";
 
@@ -75,7 +76,7 @@ export function openMachines(anchor: HTMLElement, align: "start" | "end" = "star
 
 /**
  * The window's Cavvy answered (each time it connects): a window on a server is on it now, and where this computer
- * has servers, the other machines' sessions are shown under the window's own (OtherMachines.tsx).
+ * has servers, the other machines' sessions are shown under the window's own (state/other-machines.ts).
  */
 export function connected() {
     if (machine) setMachineIssue(undefined);

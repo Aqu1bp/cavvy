@@ -1,11 +1,11 @@
 // Stands in for gui/src/components/Servers.tsx when the core is bundled: what the window's state asks of it. The
 // phone's machines are always its "servers", and what one needs from the user is said on its row (views/machines.ts).
 
-import { watchOthers } from "../../../gui/src/components/OtherMachines";
+import { watchMachines } from "../../../gui/src/state/other-machines";
 import { activate, reportError } from "../../../gui/src/state/app";
 export { HERE, refreshServerList, serverList, serverTouched, setServerSync } from "../../../gui/src/state/servers";
 
-export const connected = () => watchOthers("This phone");
+export const connected = () => watchMachines("This phone");
 export const setMachineIssue = () => {};
 export const machineCredentials = () => Promise.resolve(undefined);
 /** A window goes to a machine: the phone shows its session instead. */

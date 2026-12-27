@@ -10,6 +10,7 @@ type Row = { word: string; ms: number; toSwiftMs: number; right: boolean; count:
 // Runs before core.js: one paired Mac, reached at the test server instead of over iroh.
 function pair(fixture: Fixture) {
     const g = globalThis as any, { native, boot } = g, ask = native.ask;
+    g.startedAt = Date.now();
     g.boot = { ...boot, storage: { "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: fixture.id, platform: "darwin" }]) } };
     const to = JSON.stringify({ port: fixture.port, token: fixture.token });
     const answers: Record<string, [boolean, string]> = { connect: [true, to], lane: [true, to], received: [true, '{"list":0,"window":0}'], machines: [false, '{"message":"no"}'] };
@@ -23,6 +24,15 @@ function pair(fixture: Fixture) {
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
 function probe(update: typeof updateTitles) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
+    // This test runs in an isolated VM. Track any attempts to find the
+    // Mac sidebar in the phone's document from launch through the first tap.
+    const { startedAt } = globalThis as any;
+    const startup = { coreMs: Date.now() - startedAt, sidebarChecks: 0, listMs: undefined as number | undefined };
+    const query = document.querySelector;
+    document.querySelector = <T extends Element>(selector: string) => {
+        if (selector === ".win-rail") startup.sidebarChecks++;
+        return query.call(document, selector) as T | null;
+    };
     let listSocket: number | undefined, listView: string | undefined, changed: ((has: (t: string) => boolean) => void) | undefined;
     const open = native.wsOpen;
     native.wsOpen = (id: number, url: string, protocols: string) => {
@@ -79,6 +89,7 @@ function probe(update: typeof updateTitles) {
             if (picker.length === 7) call(0, "attach", JSON.stringify({ name: "brief.pdf", type: "application/pdf", data: "JVBERi0xLjQKJSVFT0Y=" }));
             return result;
         }
+        if (name === "find.open") native.store("startup", JSON.stringify(startup));
         if (name === "changes.ask") commitAt = Date.now();
         if (name === "inside") {
             const text = JSON.parse(json || "{}").text;
@@ -125,6 +136,7 @@ function probe(update: typeof updateTitles) {
         }
         if (!ready) {
             const v = JSON.parse(json);
+            if (v?.rows?.length && typeof v.archived === "number") startup.listMs ??= Date.now() - startedAt;
             ready = v?.rows?.length === 300 && v.archived === 300 && !v.early && listSocket !== undefined;
             if (ready) {
                 listView = view;
@@ -201,6 +213,10 @@ async function report(dir: string) {
         const times = picks.flatMap((r) => r.slice(1, 7));
         console.log("iPhone", side, "model selection", { ...median(times.map((pickMs) => ({ pickMs }))), runs: times.length });
         const rounds: Row[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}.json`)).json()));
+        const load = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-startup.json`)).json()));
+        if (load.some((r) => !Number.isFinite(r.listMs))) throw new Error("Missing startup measurement");
+        if (side === "after" && load.some((r) => r.sidebarChecks)) throw new Error("The phone looked for a desktop sidebar");
+        console.log("iPhone", side, "startup", load);
         const drafts = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-commit.json`)).json()));
         if (drafts.some((r) => !Number.isFinite(r.commitOpenMs))) throw new Error("Missing Commit measurement");
         console.log("iPhone", side, "Commit", drafts);

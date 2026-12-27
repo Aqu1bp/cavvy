@@ -4,7 +4,7 @@
 //   bun mobile/core/build.ts            once
 //   bun mobile/core/build.ts --check    says what the bundle takes from the GUI's components (should be little)
 //
-// The window's own code goes in as it is, but for three files that say where it runs (STANDS_IN).
+// The window's own code goes in as it is, apart from the platform modules (STANDS_IN).
 
 import { mkdirSync } from "fs";
 import { dirname, join, relative, resolve } from "path";
@@ -16,7 +16,6 @@ const out = join(root, "mobile", "app", "Script");
 
 const STANDS_IN: Record<string, string> = {
     [join(gui, "lib", "platform")]: join(here, "src", "platform.ts"),
-    [join(gui, "components", "Servers")]: join(here, "src", "servers-ui.ts"),
     [join(root, "src", "servers", "bounded-socket")]: join(here, "src", "bounded-socket.ts"),
     [join(root, "src", "tools", "lent")]: join(here, "src", "lent.ts"),
 };

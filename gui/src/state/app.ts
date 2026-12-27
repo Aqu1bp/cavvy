@@ -10,7 +10,7 @@ import { applyOp, fromWireLimits, fromWireState, type SessionView } from "@share
 import { servedKey } from "../lib/limits";
 import { ConnectionLost, Rpc, RpcError, type ConnectionState } from "../lib/rpc";
 import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
-import { canReveal, credentials, focused, isElectron, isPhone, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
+import { canReveal, credentials, focused, isElectron, isPhone, machine, notify, isDesktop, showWindow, windowKey, serversUi, setupUi, themeEvents } from "../lib/platform";
 import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
 import { COALESCE_MS, combineEnded, noticeRoute } from "../lib/background";
@@ -34,10 +34,7 @@ import { onStep } from "../lib/stream-clock";
 import { waitedOn } from "../lib/waited-on";
 import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKey } from "../lib/transcript-scroll";
 
-// On a server, the window talks to the Cavvy there; this computer's own Cavvy says where that is (lib/machines.ts).
-export const serversUi = () => import("../components/Servers");
-/** Setting up (a model, a first project), in place of Home's card: fetched when it's first needed. */
-export const setupUi = () => import("../components/Setup");
+export { serversUi, setupUi, themeEvents };
 /** What's said of a chat from Home that couldn't get a worktree of its own (actions.ts createIn). */
 export const unmadeWorktree = () => import("./unmade");
 /** Why a window on a server isn't connected, in a few words, for the banner that says it's reconnecting. */
@@ -70,7 +67,7 @@ rpc.route = (method, params) => {
     const p = params as { id?: unknown; sessionId?: unknown } | undefined;
     const id = /^(session|browser|simulator)\./.test(method) && typeof p?.id === "string" ? p.id : typeof p?.sessionId === "string" ? p.sessionId : undefined;
     const link = id !== undefined ? away.get(id) : undefined;
-    // What a row offers, while that machine can't be reached: through this computer's Cavvy (OtherMachines.tsx),
+    // What a row offers, while that machine can't be reached: through this computer's Cavvy (state/other-machines.ts),
     // which does it at once and sends it there once it's back.
     if (link && link.state !== "open" && RELAYED_SESSION_METHODS.some((m) => m === method)) return undefined;
     return link ? (link.call as (m: string, p: unknown) => Promise<unknown>)(method, params) : undefined;
@@ -1843,7 +1840,7 @@ export function requestTrust(path: string, then: () => void, purpose?: "mcp-appr
 
 /**
  * The sessions on the user's other machines, where this Cavvy has servers: listed with this machine's own, each
- * with the machine it's on (`list`: components/OtherMachines.tsx keeps them, and adds and removes one as it
+ * with the machine it's on (`list`: state/other-machines.ts keeps them, and adds and removes one as it
  * changes). And `shown`: one of the window's own as its row shows it, when more is known of it than the machine
  * it's on says (lib/lent.ts, in a window on a server).
  */
@@ -1985,9 +1982,6 @@ function recheckUpdate() {
     if (document.visibilityState !== "visible" || app.conn !== "open" || !u?.checkedAt || u.unavailable || u.updating || u.checking) return;
     rpc.call("app.update.check", { maxAgeMs: UPDATE_STALE_MS }).then((info) => setApp("update", reconcile(info)), () => undefined);
 }
-
-/** What the server says about themes is handled there, loaded with the first of it or the first theme shown (App.tsx). */
-export const themeEvents = () => import("./theme-events");
 
 let keybindingsLoaded = false;
 export async function refreshKeybindings() {
@@ -2371,7 +2365,7 @@ export function start() {
                 reportError(e);
             }
             // The first run's screen is a picture: drawn too, or SHOW_WINDOW_MS is up.
-            if (!machine && !app.homeCwd) await setupUi().then((m) => m.drawn, () => undefined);
+            if (!isPhone && !machine && !app.homeCwd) await setupUi().then((m) => m.drawn, () => undefined);
             // The first screen is drawn, with what it shows: the window comes up on it.
             showWindow();
         })();

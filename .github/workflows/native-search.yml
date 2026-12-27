@@ -21,6 +21,16 @@ on:
       - gui/src/lib/find.ts
       - gui/src/lib/find-text.ts
       - gui/src/lib/find-highlight.ts
+      - gui/src/components/Servers.tsx
+      - gui/src/components/OtherMachines.tsx
+      - gui/src/state/other-machines.ts
+      - gui/src/lib/platform.ts
+      - gui/src/state/theme-events.ts
+      - gui/src/components/ThemeBackdrop.tsx
+      - gui/src/components/ThemeGallery.tsx
+      - mobile/core/src/platform.ts
+      - mobile/core/src/servers-ui.ts
+      - mobile/core/build.ts
       - gui/src/components/Sidebar.tsx
       - gui/src/state/session-row.ts
       - gui/src/lib/session-order.ts
@@ -138,10 +148,10 @@ jobs:
                 if (p.invalid) throw Error("Invalid stream sample");
               }
             }'
-      - name: Compare startup when the session list changes
+      - name: Compare startup when the session list or platform code changes
         if: matrix.client == 'Mac'
         run: |
-          if git diff --quiet HEAD^1 HEAD -- gui/src/components/Sidebar.tsx gui/src/state/session-row.ts gui/src/lib/{session-order,session-status}.ts; then
+          if git diff --quiet HEAD^1 HEAD -- gui/src/components/{Sidebar,Servers,OtherMachines,ThemeBackdrop}.tsx gui/src/state/{session-row,other-machines,theme-events}.ts gui/src/lib/{platform,session-order,session-status}.ts; then
             exit 0
           fi
           bun run perf:bench --only startup --runs 2 \
