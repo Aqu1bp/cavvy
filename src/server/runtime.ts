@@ -42,7 +42,7 @@ import { Session, type TurnNotice } from "../agent/session";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt } from "../commands/index";
 import { asWords, expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
-import { addPermissionRule, loadScopeChecked, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
+import { addPermissionRule, loadScopeChecked, notifyAfterMs, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
 import { canEnterMode, MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
@@ -82,7 +82,7 @@ import { continuationGroups, modelRef, parseModelRef, textOf, toolCallsOf, assis
 import { expandMentions } from "../agent/mentions";
 import { expandMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
-import { notifyAfterMs } from "../ui/notify";
+import { notificationDue, turnNotice } from "../agent/turn-end";
 import { displayPath, isInside, noRoom } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
@@ -5371,11 +5371,12 @@ export class Runtime {
         if (withdraw && !this.closed) this.withdrawTurn(turn.id);
         const elapsed = Date.now() - this.turnStartedAt;
         const notify = () => {
-            if (reason && reason !== "aborted" && (reason === "error" || elapsed >= notifyAfterMs(this.settings()))) {
+            const kind = turnNotice(reason);
+            if (kind && notificationDue(kind, elapsed, notifyAfterMs(this.ws.settings))) {
                 // What it suggested this turn and still waits for the user, said with it.
                 const suggested = this.turnSuggested.filter((id) => this.session.suggestions.get(id)?.state === "pending").length;
                 const also = suggested ? ` · suggested ${suggested} task${suggested === 1 ? "" : "s"}` : "";
-                this.engine.notify(this, reason === "error" ? "error" : "done", reason === "error" ? `Stopped with an error${also}` : `Finished in ${turnDuration(elapsed)}${also}`);
+                this.engine.notify(this, kind, kind === "error" ? `Stopped with an error${also}` : `Finished in ${turnDuration(elapsed)}${also}`);
             }
         };
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
