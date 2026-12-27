@@ -113,7 +113,7 @@ export function FindBar(p: Omit<FindSource, "query"> & {
         return k >= 0 ? k : ms.length - 1;
     };
 
-    const { matches, cur, go, label } = createConversationFind({
+    const { matches, step, label } = createConversationFind({
         query: findQuery, turns: p.turns, earlier: p.earlier, gap: p.gap,
         elsewhere: p.elsewhere, anchor: p.anchor, clearAnchor: p.clearAnchor,
         fromView, reveal: showMatch, warm: true,
@@ -151,7 +151,7 @@ export function FindBar(p: Omit<FindSource, "query"> & {
                 setFindQuery(text());
                 return;
             }
-            go(cur() + (e.shiftKey ? -1 : 1));
+            step(e.shiftKey ? -1 : 1);
         }
     };
     // From the input or a button: closes the bar, and goes no further (the app's Esc interrupts).
@@ -166,10 +166,10 @@ export function FindBar(p: Omit<FindSource, "query"> & {
         <div class="findbar find-bar" role="search" aria-label="Conversation" on:keydown={onBarKey}>
             <input ref={input} value={text()} onInput={(e) => onInput(e.currentTarget.value)} on:keydown={onKey} placeholder="Find in conversation" spellcheck={false} aria-label="Find in conversation" />
             <span class="findbar-count num" role="status" aria-live="polite" aria-atomic="true">{label()}</span>
-            <button class="icon-btn icon-btn-sm" title="Previous (Shift+Enter)" aria-label="Previous match" disabled={matches().length < 2} onClick={() => go(cur() - 1)}>
+            <button class="icon-btn icon-btn-sm" title="Previous (Shift+Enter)" aria-label="Previous match" disabled={matches().length < 2} onClick={() => step(-1)}>
                 <ChevronUp size={14} />
             </button>
-            <button class="icon-btn icon-btn-sm" title="Next (Enter)" aria-label="Next match" disabled={matches().length < 2} onClick={() => go(cur() + 1)}>
+            <button class="icon-btn icon-btn-sm" title="Next (Enter)" aria-label="Next match" disabled={matches().length < 2} onClick={() => step(1)}>
                 <ChevronDown size={14} />
             </button>
             <button class="icon-btn icon-btn-sm" title="Close (Esc)" aria-label="Close find" onClick={close}>

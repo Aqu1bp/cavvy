@@ -72,6 +72,8 @@ The benchmark searches 300 active and 300 archived sessions on a local test serv
 
 The Native search workflow runs the base and proposed merge on the same runner for each client. The Mac job drives the packaged window and checks its DOM. The iPhone job runs XCUITest against release builds in an isolated Simulator with Reduce Motion enabled. It supplies a local test connection in a temporary bundle and checks the SwiftUI results and the jump into a conversation. Phone timings include two callbacks on the main thread after the core emits a result. Neither timing includes the final paint. Use a physical device to evaluate real network handoffs and battery use.
 
+For Find within a conversation, use `bun --no-env-file scripts/find-bench.ts "$baseline/dist" "$baseline/core.js"`, then repeat without arguments. Each build searches 302 turns. One result is already on screen and the other is on an earlier page. Report milliseconds to the first result and to both, with and without a 300 ms delay on `session.find`. Sampling can add up to 5 ms on desktop or 10 ms on the phone. Keep these separate from the cross-session Search measurements.
+
 ## Servers over a slow link
 
 `bun scripts/slow-link-bench.ts` times what a window waits for on a server across a slow network: connecting, the sidebar listing its sessions, opening one, a large diff, and coming back after the connection drops, with the bytes each took. The server is the tests' pretend one (`test/helpers/fake-ssh.ts`), its link as slow as asked: `--rtt 300 --kbps 400` (the default) is a phone on 3G, `--rtt 600 --kbps 150` a bad one. Run it on two checkouts to compare them; `--json` keeps the numbers.

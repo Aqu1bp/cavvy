@@ -65,26 +65,46 @@ export function createConversationFind(p: FindSource & {
     const result = () => answer()?.for === request() ? answer() : undefined;
     const pending = () => !!request() && !result();
 
-    // Track the same fields the counter actually reads, including edits of
-    // unchanged length. After the first edit, stop listening until the next
-    // count. A busy stream cannot postpone it or wake it on every chunk.
+    // Keep the finished prefix until the query, page or folds change. Tracking
+    // every word of the history as a Solid dependency would retain a signal
+    // for each one. Only the last turn and work carried by a steer can stream.
+    const pages = createMemo(() => {
+        const query = p.query();
+        if (!query) return;
+        const turns = p.turns();
+        let at = Math.max(0, turns.length - 1);
+        while (at && turns[at]?.prompt?.steered) at--;
+        const past = turns.slice(0, at).filter((t) => !t.folded);
+        const live = turns.slice(at).filter((t) => !t.folded);
+        return { query, live, fixed: untrack(() => findMatches(past, query)) };
+    });
+    // After the first edit, stop listening until the next count. Even edits
+    // of unchanged length count, and a busy stream can't postpone the count.
     const [edits, setEdits] = createSignal(0);
     const local = createMemo(() => {
-        const q = p.query();
-        if (!q) return [];
+        const page = pages();
+        if (!page) return [];
+        if (!page.live.length || page.fixed.length >= MAX_MATCHES) return page.fixed;
         edits();
-        range(); // A loaded page or unfolded turn is ready to count now.
         let timer: ReturnType<typeof setTimeout> | undefined;
         const track = createReaction(() => { timer = setTimeout(() => setEdits((n) => n + 1), 300); });
         onCleanup(() => clearTimeout(timer));
-        let list: FindMatch[] = [];
-        track(() => { list = findMatches(p.turns().filter((t) => !t.folded), q); });
-        return list;
+        let tail: FindMatch[] = [];
+        track(() => { tail = findMatches(page.live, page.query); });
+        return page.fixed.concat(tail).slice(0, MAX_MATCHES);
     });
-    const matches = createMemo(() => {
-        const here = local(), there = result()?.list;
-        return there?.length ? untrack(() => mergeMatches(p.turns(), here, there, range()?.gap?.after)) : here;
-    }, undefined, { equals: false }); // Even an empty answer can release a waiting jump.
+    const count = createMemo<{ query: string; list: FindMatch[]; complete: boolean }>((last) => {
+        const query = p.query(), remote = result();
+        const complete = !pending() && !remote?.failed;
+        // Bringing in a turn can change the remaining folds or even create
+        // a gap. Keep the order already known so Next and Previous still
+        // work while the updated page is being counted.
+        if (!complete && last.complete && last.query === query) return last;
+        const here = local();
+        const list = remote?.list.length ? untrack(() => mergeMatches(p.turns(), here, remote.list, range()?.gap?.after)) : here;
+        return { query, list, complete };
+    }, { query: "", list: [], complete: false }, { equals: false }); // An empty answer can release a waiting jump.
+    const matches = () => count().list;
 
     const [cur, setCur] = createSignal(-1);
     let shown: FindMatch | undefined, counted: string | undefined;
@@ -95,6 +115,35 @@ export function createConversationFind(p: FindSource & {
         shown = list[k];
         p.reveal(shown);
     };
+    const first = (list: FindMatch[]) => list.length && p.fromView ? p.fromView(list) : list.length - 1;
+    const step = (by: number) => {
+        const list = matches();
+        if (!list.length) return;
+        counted = p.query();
+        go((cur() < 0 ? first(list) : cur()) + by);
+        if (p.anchor()) p.clearAnchor();
+    };
+    const waitToPlace = (list: FindMatch[]) => {
+        const r = range();
+        if (p.fromView) return !!r?.gap;
+        if (!r || (!r.gap && !r.folded.length)) return false;
+        // The phone starts at the newest result. Don't scroll up past a
+        // newer turn whose matches the server is still counting.
+        const turns = p.turns(), newest = list.at(-1)?.turnId;
+        for (let i = turns.length - 1; i >= 0; i--) {
+            const t = turns[i]!;
+            if (t.id === r.gap?.after || t.folded) return true;
+            if (t.id === newest) break;
+        }
+        return false;
+    };
+    const hold = () => {
+        setCur(-1);
+        if (shown) {
+            shown = undefined;
+            p.reveal(undefined);
+        }
+    };
     createEffect(on([matches, p.anchor], ([list, anchor]) => {
         const q = p.query();
         const again = q === counted;
@@ -103,8 +152,8 @@ export function createConversationFind(p: FindSource & {
         if (q && pending()) {
             if (anchor) {
                 const turn = p.turns().find((t) => t.id === anchor.turnId);
-                if (!turn || turn.folded) return void setCur(-1);
-            } else if (p.fromView && !again && range()?.gap) return void setCur(-1);
+                if (!turn || turn.folded) return hold();
+            } else if (!again && waitToPlace(list)) return hold();
         }
         counted = q;
         if (anchor && q) {
@@ -119,16 +168,16 @@ export function createConversationFind(p: FindSource & {
             if (i >= 0) return void setCur(i);
             if (pending()) return void setCur(-1);
         }
-        go(list.length && p.fromView ? p.fromView(list) : list.length - 1);
+        go(first(list));
     }));
 
     const label = () => {
         if (!p.query()) return "";
         const n = matches().length;
-        if (cur() < 0 && pending()) return "";
+        if (cur() < 0 && pending()) return n ? `${n}+` : "";
         if (!n) return result()?.failed ? "Search incomplete" : "No matches";
         const more = n >= MAX_MATCHES || pending() || result()?.failed;
         return `${cur() + 1} of ${n}${more ? "+" : ""}`;
     };
-    return { matches, cur, go, pending, label };
+    return { matches, cur, step, pending, label };
 }

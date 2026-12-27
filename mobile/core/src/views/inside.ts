@@ -133,14 +133,14 @@ function conversationSearch(id: string) {
             setAt((was) => ({ turn: m.turnId, row: m.part === "prompt" ? `${m.turnId}:prompt` : row, down, n: (was?.n ?? 0) + 1 }));
         })().catch(() => undefined);
     };
-    const { matches, pending, cur, go, label } = createConversationFind({
+    const { matches, pending, step: move, label } = createConversationFind({
         query: text, turns, earlier: () => h()?.view.earlier ?? 0, gap, delay: 200,
         elsewhere: (query, before, folded, gap) => rpc.call("session.find", { id, query, before, ...(folded.length ? { turns: folded } : {}), ...(gap ? { gap } : {}) }).then((r) => r.matches),
         anchor: () => here()?.near,
         clearAnchor: () => setFinding((f) => f && { id: f.id, text: f.text }),
         reveal,
     });
-    createEffect(on(step, (s) => here() && matches().length && go(cur() + s.by), { defer: true }));
+    createEffect(on(step, (s) => here() && move(s.by), { defer: true }));
 
     return () => {
         if (!here()) return { on: false };

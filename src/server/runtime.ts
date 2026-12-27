@@ -705,8 +705,8 @@ export class Runtime {
     /** Meanwhile, the first prompt (firstPrompt), as the store has it, and each sub-agent's place among those of the store. */
     private storedFirst?: string;
     private agentPlace = new WeakMap<AgentRun, number>();
-    /** Find calls so far (find): an earlier one still working stops. */
-    private finding = 0;
+    /** Latest Find request on each connection. */
+    private finding?: WeakMap<object, number>;
     /** What Find searches in each turn, worked out (find.ts), while it's being used: let go of findKeeping.ms after. */
     private findCache: FindCache = new WeakMap();
     private findForget?: ReturnType<typeof setTimeout>;
@@ -2085,17 +2085,20 @@ export class Runtime {
     }
 
     /** Find in the turns before `before` and in its `gap` (those the window hasn't been sent): src/server/find.ts. */
-    async find(query: string, before?: string, also?: readonly string[], gap?: { after: string; before: string }): Promise<SessionFindMatch[]> {
+    async find(client: object, query: string, before?: string, also?: readonly string[], gap?: { after: string; before: string }): Promise<SessionFindMatch[]> {
         this.flush();
-        // The latest asked: one asked before it stops (the window counts only the latest).
-        const asked = ++this.finding;
+        // Typing supersedes only this client's earlier request. The index
+        // is shared, but two windows can search the same session at once.
+        const active = this.finding ??= new WeakMap();
+        const asked = (active.get(client) ?? 0) + 1;
+        active.set(client, asked);
         const found = await findBefore(this.view.turns, query, {
             before,
             gap,
             also: also?.length ? new Set(also) : undefined,
             whole: (t) => this.whole(t),
             stamped: (t) => (this.headOnly(t) ? `stored@${this.storedAt.get(t)!.at}` : undefined),
-            stale: () => asked !== this.finding || this.closed,
+            stale: () => asked !== active.get(client) || this.closed,
             cache: this.findCache,
         });
         // Kept for the next query; let go of once Find hasn't been used for a while (a long session's text, all of it).

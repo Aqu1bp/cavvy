@@ -5781,7 +5781,7 @@ export class Engine {
                 const g = p.gap as { after?: unknown; before?: unknown } | undefined;
                 const gap = g && typeof g === "object" && typeof g.after === "string" && typeof g.before === "string" ? { after: g.after, before: g.before } : undefined;
                 await rt.allTurns();
-                return { matches: await rt.find(str(p.query, "query"), typeof p.before === "string" ? p.before : undefined, also, gap) };
+                return { matches: await rt.find(client, str(p.query, "query"), typeof p.before === "string" ? p.before : undefined, also, gap) };
             }
             case "session.agentList": {
                 const rt = this.runtimes.get(str(p.id, "id"));

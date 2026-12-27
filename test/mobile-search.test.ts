@@ -241,3 +241,59 @@ test("Find shows local results while waiting, preserves selection and recounts l
         pending.resolve();
     }
 }, 20_000);
+
+test("Previous still reaches every match while a folded or earlier turn is being brought in", async () => {
+    const id = machine.older[0]!;
+    phone = startPhone(machine);
+    await until(() => phone.views.get("list")?.rows.length);
+    for (const name of ["session", "inside"]) phone.tell("open", name, name, JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => phone.views.get("session")?.turns?.length);
+    const socket = [...phone.sockets].find(([, w]) => !w.watch && !w.lane)![0];
+    const turn = (id: string, folded = false) => ({
+        id, startedAt: 1, status: "done", prompt: { text: "green" }, blocks: [], folded: folded || undefined,
+    });
+    let seq = 20_000;
+    const reset = (turns: ReturnType<typeof turn>[], earlier = 0) => phone.tell("socket", socket, "message", JSON.stringify({
+        event: { type: "session.ops", sessionId: id, seq: ++seq, ops: [{ op: "reset", turns, earlier }] },
+    }));
+    const inside = () => phone.views.get("inside");
+    const pending = Promise.withResolvers<void>();
+    const handle = machine.engine.handle;
+    let refreshes = 0;
+    machine.engine.handle = async (c, name, raw) => {
+        const r = raw as { turnId: string; turns?: string[]; before: string };
+        if (name === "session.turn") return { turn: turn(r.turnId), agents: [] } as never;
+        if (name === "session.turns") return { turns: [turn("second", true)], earlier: 1 } as never;
+        if (name !== "session.find") return handle.call(machine.engine, c, name, raw);
+        if (r.before === "second" || r.turns?.length === 1) {
+            refreshes++;
+            await pending.promise;
+        }
+        return { matches: ["first", "second"].map((turnId) => ({ turnId, part: "prompt", n: 0 })) } as never;
+    };
+    try {
+        reset([turn("first", true), turn("second", true), turn("last")]);
+        await until(() => phone.views.get("session")?.turns?.length === 3);
+        await phone.run("inside", { id, text: "green" });
+        await until(() => inside().label === "3 of 3");
+        await phone.run("inside.step", { by: -1 });
+        await until(() => inside().at?.turn === "second" && refreshes);
+        expect(inside().n).toBe(3);
+        expect(inside().label).toBe("2 of 3+");
+        await phone.run("inside.step", { by: -1 });
+        await until(() => inside().at?.turn === "first");
+        await phone.run("inside", {});
+        reset([turn("last")], 2);
+        await until(() => phone.views.get("session")?.turns?.length === 1);
+        await phone.run("inside", { id, text: "green" });
+        await until(() => inside().label === "3 of 3");
+        await phone.run("inside.step", { by: -1 });
+        await until(() => inside().at?.turn === "second");
+        expect(inside().n).toBe(3);
+        expect(inside().label).toBe("2 of 3+");
+    } finally {
+        machine.engine.handle = handle;
+        pending.resolve();
+    }
+}, 20_000);

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 const { createEffect, createMemo, createRoot, createSignal, on, onCleanup, onMount, untrack } = solid;
 import { componentCode, node } from "../gui-component-harness";
+import type { SessionFindMatch, Turn } from "../../src/server/protocol";
 import { createConversationFind } from "../../gui/src/state/conversation-find";
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setTimeout(r, 0)); };
@@ -54,6 +55,48 @@ try {
     await settle();
     assert.equal(cleared, 1);
     assert.equal(reveals.at(-1), "f", "the jump lands in its turn");
+
+    const turn = (id: string, folded = false): Turn => ({ id, blocks: [], status: "done", prompt: { text: "green" }, ...(folded ? { folded: true } : {}) });
+    const match = (turnId: string) => ({ turnId, part: "prompt", n: 0 });
+    for (const gap of [false, true]) for (const step of [false, true]) {
+        const answer = Promise.withResolvers<SessionFindMatch[]>();
+        const first = turn("a"), second = turn("b"), last = turn("c", true);
+        // When c is in a gap, d (the next turn held by the client) has no matches.
+        const tail = gap ? { ...turn("d"), prompt: { text: "other" } } : last;
+        const visits: string[] = [];
+        const f = createRoot(() => createConversationFind({
+            turns: () => [first, second, tail], earlier: () => 0, query: () => "green",
+            gap: () => gap ? { after: "b", before: "d" } : undefined,
+            anchor: () => undefined, clearAnchor() {},
+            elsewhere: () => answer.promise, reveal: (m) => { if (m) visits.push(m.turnId); },
+        }));
+        assert.equal(f.label(), "2+", "show the count without scrolling past a possible newer match");
+        assert.deepEqual(visits, []);
+        if (step) f.step(-1);
+        answer.resolve([{ ...match("c"), ...(gap ? { gap: true } : {}) }]);
+        await settle();
+        assert.deepEqual(visits, [step ? "a" : "c"]);
+        assert.equal(f.label(), step ? "1 of 3" : "3 of 3");
+    }
+    {
+        const [loaded, setLoaded] = createSignal([turn("one", true), turn("two", true), turn("three")]);
+        const again = Promise.withResolvers<SessionFindMatch[]>();
+        const f = createRoot(() => createConversationFind({
+            turns: loaded, earlier: () => 0, query: () => "green", gap: () => undefined,
+            anchor: () => undefined, clearAnchor() {}, fromView: (ms) => ms.length - 1,
+            elsewhere: async (_q, _before, ids) => ids.length === 2 ? ids.map(match) : again.promise,
+            reveal() {},
+        }));
+        await settle();
+        f.step(-1);
+        setLoaded([turn("one", true), turn("two"), turn("three")]);
+        assert.equal(f.label(), "2 of 3+");
+        f.step(-1);
+        assert.equal(f.matches()[f.cur()]?.turnId, "one");
+        again.reject(Error("offline"));
+        await settle();
+        assert.equal(f.label(), "1 of 3+", "a failed refresh keeps the known matches");
+    }
 } catch (e) {
     console.error(e);
     process.exit(1);
