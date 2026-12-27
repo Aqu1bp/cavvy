@@ -32,9 +32,11 @@ function probe(update: typeof updateTitles) {
     const rows: Row[] = [], waiting = new Map<number, () => void>();
     let ready = false, last = 0, now: { text: string; at: number; busy?: boolean; done?: boolean } | undefined;
     const picker: number[] = [];
-    // Ask for the latest turn. Hold only the second query's lookup so
-    // XCTest can inspect the local count before the older match arrives.
-    let findAt: number | undefined, localMs: number | undefined;
+    // Load just the latest turn. Even after the five-second delay, keep
+    // the older match back until XCTest has seen the local count.
+    let findAt: number | undefined, localMs: number | undefined, seenMs: number | undefined;
+    let sawLocal!: () => void;
+    const observed = new Promise<void>((done) => { sawLocal = done; });
     const send = native.wsSend;
     native.wsSend = (socket: number, json: string) => {
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
@@ -43,7 +45,7 @@ function probe(update: typeof updateTitles) {
                 call.params.last = 1;
                 return send(socket, JSON.stringify(call));
             }
-            if (call.method === "session.find" && call.params.query === "on") return void setTimeout(() => send(socket, json), 5000);
+            if (call.method === "session.find" && call.params.query === "on") return void setTimeout(() => void observed.then(() => send(socket, json)), 5000);
         }
         send(socket, json);
     };
@@ -76,7 +78,14 @@ function probe(update: typeof updateTitles) {
             if (picker.length === 7) call(0, "attach", JSON.stringify({ name: "brief.pdf", type: "application/pdf", data: "JVBERi0xLjQKJSVFT0Y=" }));
             return result;
         }
-        if (name === "inside" && JSON.parse(json || "{}").text === "on") findAt = Date.now();
+        if (name === "inside") {
+            const text = JSON.parse(json || "{}").text;
+            if (text === "on") findAt = Date.now();
+            if (text === "on " && findAt !== undefined) {
+                seenMs = Date.now() - findAt;
+                sawLocal();
+            }
+        }
         if (name === "find") now = { text: JSON.parse(json).text.trim(), at: Date.now() };
         return call(id, name, json);
     };
@@ -93,10 +102,10 @@ function probe(update: typeof updateTitles) {
         emit(view, json);
         if (findAt !== undefined && json.includes('"label"')) {
             const v = JSON.parse(json);
-            if (v.text === "on" && v.n) {
-                localMs ??= Date.now() - findAt;
+            if (v.text === "on" || v.text === "on ") {
+                if (v.label === "3 of 3+") localMs ??= Date.now() - findAt;
                 if (v.label === "4 of 4") {
-                    native.store("conversation", JSON.stringify({ localMs, fullMs: Date.now() - findAt }));
+                    native.store("conversation", JSON.stringify({ localMs, seenMs, fullMs: Date.now() - findAt }));
                     findAt = undefined;
                 }
             }
@@ -186,6 +195,7 @@ async function report(dir: string) {
         const updates = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-rows.json`)).json()));
         console.log("iPhone", side, "session title update ms", updates.map(medianUpdate));
         const find = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-conversation.json`)).json()));
+        if (find.some((f) => !(0 <= f.localMs && f.localMs <= f.seenMs && f.seenMs <= f.fullMs && f.fullMs >= 5000))) throw new Error("Expected local matches before the delayed answer");
         console.log("iPhone", side, "Find with 5s delay", find);
         const thoughts = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-stream.json`)).json()));
         console.log("iPhone", side, "100 turns, mean ms per thought", thoughts.map(thoughtMs));

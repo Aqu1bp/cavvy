@@ -135,9 +135,10 @@ final class SearchTest: XCTestCase {
         XCTAssert(inside.waitForExistence(timeout: 15), "No conversation Find field")
         inside.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         inside.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "on")
-        if !previous {
-            XCTAssert(app.staticTexts["3 of 3+"].firstMatch.waitForExistence(timeout: 5), "Local matches hidden")
-        }
+        XCTAssert(app.staticTexts["3 of 3+"].firstMatch.waitForExistence(timeout: 5), "Local matches hidden")
+        // Signal that we saw the local count. Find trims its query, so this
+        // releases the delayed lookup without starting a new search.
+        inside.typeText(" ")
         let last = app.staticTexts["4 of 4"].firstMatch
         XCTAssert(last.waitForExistence(timeout: 15), "Missing earlier match")
         app.buttons["Previous match"].firstMatch.tap()
