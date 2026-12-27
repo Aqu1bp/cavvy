@@ -9,7 +9,9 @@ import { agentProvider } from "../../gui/src/lib/agent-marks";
 import { editInFolder } from "../../gui/src/lib/edit-folder";
 
 // The real ChangesCard (compiled from TurnView.tsx); only the server call and leaf widgets are stubbed.
-const source = readFileSync(new URL("../../gui/src/components/TurnView.tsx", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
+const source = ["state/turn-changes.ts", "components/TurnView.tsx"]
+    .map((file) => readFileSync(new URL("../../gui/src/" + file, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, ""))
+    .join("\n");
 const calls: unknown[][] = [];
 let fail = false;
 let incomplete = false;

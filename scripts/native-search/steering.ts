@@ -2,7 +2,7 @@
 // work forward, and a tool on the previous turn starts and finishes.
 import type { SessionOp, ToolBlock, Turn } from "../../src/server/protocol";
 
-export function steering(n: number) {
+export function steering(n: number, calls = 0) {
     const last = "reply", previous = "prev";
     const tool: ToolBlock = { id: "reading", t: "tool", name: "Read", title: "Read(src/main.ts)", input: { file_path: "src/main.ts" }, status: "running", startedAt: Date.now() };
     const state = (label: string): SessionOp => ({ op: "state", patch: { busy: true, activity: { label, since: Date.now() } } });
@@ -11,7 +11,11 @@ export function steering(n: number) {
         status: "done", prompt: { text: "Question " + i },
         blocks: [{ id: "text-" + i, t: "text", text: "Reply " + i }],
     }));
-    const initial: Turn = { id: last, status: "running", prompt: { text: "Continue" }, blocks: [{ id: "thought", t: "thinking", text: "Start" }] };
+    // A large run before the thought. Its summary should be stable while the last block changes.
+    const reads = Array.from({ length: calls }, (_, i): ToolBlock => ({
+        id: "file-" + i, t: "tool", name: "Read", title: "Read(" + i + ".ts)", input: { file_path: i + ".ts" }, status: "ok",
+    }));
+    const initial: Turn = { id: last, status: "running", prompt: { text: "Continue" }, blocks: [...reads, { id: "thought", t: "thinking", text: "Start" }] };
     const label = "Checking the test report";
     return {
         reset: [{ op: "reset", turns: [...history, initial] }, state("Thinking")] satisfies SessionOp[],
@@ -76,6 +80,7 @@ export async function windowStream(ws: WebSocket, id: string, sample: ReturnType
         return () => { window.requestAnimationFrame = raf; };
     });
     await wait(sample.label);
+    if (!document.querySelector('.turn[data-turn="reply"] .tools-summary')?.textContent?.includes("Read 200 files")) throw new Error("Missing tool summary");
     update(sample.tool);
     await wait("Working");
     update(sample.done);
@@ -114,8 +119,8 @@ export function phoneStream(sample: ReturnType<typeof steering>, run: typeof str
     };
 }
 
-export const inWindow = `(ws, id) => (${windowStream})(ws, id, (${steering})(100), ${stream})`;
-export const inPhone = `\n;(${phoneStream})((${steering})(100), ${stream});`;
+export const inWindow = `(ws, id) => (${windowStream})(ws, id, (${steering})(100, 200), ${stream})`;
+export const inPhone = `\n;(${phoneStream})((${steering})(100, 200), ${stream});`;
 
 export function thoughtMs(times: number[]) {
     if (times.length !== 20 || !times.every(Number.isFinite)) throw new Error("Missing thought samples");

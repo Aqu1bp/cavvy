@@ -5,6 +5,12 @@ import { stoppedText, switchWord, type Block, type NoticeBlock, type NoticeLimit
 import { resetLabel } from "./limits";
 import { answerReads, staysInTurn } from "./cards";
 
+const CLI_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
+export const cliName = (id: string, providers: readonly { id: string; name?: string }[]) => CLI_NAMES[id] ?? providers.find((p) => p.id === id)?.name ?? id;
+
+/** A /goal verdict starts with its own mark (src/agent/goal.ts): shown as an icon instead. */
+export const GOAL_MARK = /^([◎✓✗]) /;
+
 /**
  * How a notice is drawn: a switch's line between turns, what a switch stopped on a line of its own (said after a
  * message came), a CLI's compaction as a rule, an info line, a warning's pill, an error's card.

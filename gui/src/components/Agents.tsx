@@ -7,7 +7,7 @@
 import { createEffect, createMemo, createSignal, Index, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { ArrowLeft, Bot, ChevronRight, CornerDownLeft, Square } from "lucide-solid";
 import { LiveLine } from "./LiveLine";
-import { liveLine, workSegments } from "../lib/live-line";
+import { createLiveLine, workSegments } from "../lib/live-line";
 import { prefs } from "../state/prefs";
 import type { AgentRun, Block, NoticeBlock, TextBlock, ThinkingBlock } from "@shared/protocol";
 import { app, homeFolderOf, loadAgent, machineFor, type SessionHandle } from "../state/app";
@@ -16,7 +16,8 @@ import { newSession, stopAgent } from "../state/actions";
 import { paneDock, setAgentFocus } from "../state/ui";
 import { clock, duration, plural } from "../lib/format";
 import { now } from "../lib/clock";
-import { ActivityGroup, CardFoldsProvider, groupBlocks, Thinking, WorkRun, type Item } from "./blocks/Activity";
+import { groupBlocks, type Item } from "../lib/activity";
+import { ActivityGroup, CardFoldsProvider, Thinking, WorkRun } from "./blocks/Activity";
 import { shortModelRef } from "../lib/tool-words";
 import { Markdown } from "./blocks/Markdown";
 import { ClosePane, Crumb, CrumbSep, sessionTitle, TitleBar } from "./Header";
@@ -131,11 +132,10 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
     };
     const provider = () => agentProvider(a(), st().model?.provider, p.handle.view.agents);
     /** What's under way, on the live line at the end of its steps: what it waits on you for, else its call running. */
-    const line = createMemo(() => {
-        if (!live(a())) return undefined;
-        if (a().status === "waiting") return { key: "wait", kind: "wait" as const, label: "Waiting for you" };
-        return liveLine({ blocks: a().blocks, activity: undefined, interactions: [], showThinking: prefs.showThinking, cwd: st().cwd, home: app.hello?.homeDir });
-    });
+    const activeLine = createLiveLine(() => a().status === "running" ? a().blocks : undefined, () => ({
+        interactions: [], showThinking: prefs.showThinking, cwd: st().cwd, home: app.hello?.homeDir,
+    }));
+    const line = createMemo(() => a().status === "waiting" ? { key: "wait", kind: "wait" as const, label: "Waiting for you" } : activeLine());
     /** What it's waiting on you for (its own sub-agents' requests too): answered here as in the session. */
     const asks = () => st().interactions.filter((i) => i.kind === "permission" && i.agentId !== undefined && within(p.handle.view.agents, i.agentId, a().id));
     // The transcript keeps room at its end for the dock, which grows while it asks. (--dock-h goes on
