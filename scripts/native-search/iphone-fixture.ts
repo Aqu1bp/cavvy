@@ -159,7 +159,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
             if (p.query === "team guide" && !projectMeasured && !project) project = { at: Date.now(), rev: p.rev };
         }
         if (name === "usage.metric" && dashboard && JSON.parse(json).metric === "tokens") dashboard.at = Date.now();
-        if (catalog && name === "discover.find" && JSON.parse(json).text === "needle") catalog.at = Date.now();
+        if (catalog && (name === "discover.find" || name.startsWith("discover.find:")) && JSON.parse(json).text === "needle") catalog.at = Date.now();
         if (name === "env.name" || name.startsWith("env.name:")) editAt = Date.now();
         if (name === "git.q") {
             const at = Date.now();

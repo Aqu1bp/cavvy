@@ -123,9 +123,13 @@ test("a window on the user's computer lists and restores what was deleted on its
     // Plugins are the window's own machine's, or a server's picked in the panel: listed from and done to that one,
     // with the folder in view only when it's on it.
     const plugins = await read("Plugins.tsx");
-    expect(plugins).toContain("const from = { link: on ? await linkFor(on) : rpc, cwd: folderOn(on) };");
-    expect(plugins).toContain('const r = await from.link.call("plugins.action", { ...params, cwd: from.cwd } as PluginActionParams);');
-    expect(plugins).toContain("return its === (on || own) ? app.homeCwd : undefined;");
+    const catalog = await read("../state/plugin-catalog.ts");
+    expect(plugins).toContain("load(on, pluginFolder(on))");
+    expect(catalog).toContain("const link = on ? await linkFor(on) : rpc;");
+    expect(catalog).toContain('const listing = await link.call("plugins.list", { cwd });');
+    expect(catalog).toContain('const r = await from.link.call("plugins.action", { ...params, cwd: from.cwd } as PluginActionParams);');
+    expect(catalog).toContain("(machineOf(id) ?? \"\") === target");
+    expect(catalog).toContain("(homeOn() ?? machine ?? \"\") === target");
     // No call about plugins goes anywhere but where the rows came from (a maker's logo is lib/avatars.ts's).
     expect(plugins.split("rpc.call(").length).toBe(2);
 });
