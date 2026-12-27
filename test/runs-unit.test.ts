@@ -302,23 +302,25 @@ describe("run orchestration without sockets", () => {
         expect(worktreesOf(main)).toEqual(["fix-the-login-redirect-mock-sonnet"]);
     });
 
-    test("an unsupported PDF fails only that model, before creating its worktree", async () => {
+    test("an unsupported PDF stops the comparison before creating a worktree", async () => {
         const main = repo();
         const listings: ProviderListing[] = [{ provider: getProvider("mock")!, status: "ok", models: [{ provider: "mock", id: "mock-opus", supportsPdf: false }, { provider: "mock", id: "mock-sonnet", supportsPdf: true }] }];
         const h = host({ setModel: () => true, listings });
-        const result = await startRun(h.h, parse({ ...request(main), files: [{ name: "paper.pdf", data: Buffer.from("%PDF-1.4\n%%EOF").toString("base64") }] }));
-        expect(result.results.map((row) => row.ok)).toEqual([false, true]);
-        expect(result.results[0]).toMatchObject({ error: expect.stringContaining("can't read PDFs") });
-        expect(worktreesOf(main)).toEqual(["fix-the-login-redirect-mock-sonnet"]);
+        const req = parse({ ...request(main), files: [{ name: "paper.pdf", data: Buffer.from("%PDF-1.4\n%%EOF").toString("base64") }] });
+        await expect(startRun(h.h, req)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("mock-opus can't read PDFs") });
+        expect(h.opened).toEqual([]);
+        expect(worktreesOf(main)).toEqual([]);
     });
 
-    test("unsupported images fail only that model", async () => {
+    test("an image incompatible with the last selection stops every model", async () => {
         const main = repo();
         const listings: ProviderListing[] = [{ provider: getProvider("mock")!, status: "ok", models: [{ provider: "mock", id: "mock-opus", supportsImages: false }, { provider: "mock", id: "mock-sonnet", supportsImages: true }] }];
         const h = host({ setModel: () => true, listings });
-        const result = await startRun(h.h, parse({ ...request(main), images: [{ mediaType: "image/png", data: PNG }] }));
-        expect(result.results.map((row) => row.ok)).toEqual([false, true]);
-        expect(worktreesOf(main)).toEqual(["fix-the-login-redirect-mock-sonnet"]);
+        const req = parse({ ...request(main), images: [{ mediaType: "image/png", data: PNG }] });
+        req.models.reverse();
+        await expect(startRun(h.h, req)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("mock-opus can't read images") });
+        expect(h.opened).toEqual([]);
+        expect(worktreesOf(main)).toEqual([]);
     });
 
     test("one branch lock fails only that model and exposes no Git stderr", async () => {

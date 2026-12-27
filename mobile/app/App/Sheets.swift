@@ -138,7 +138,7 @@ struct ModelSheet: View {
     var body: some View {
         Watch(name: "models", params: at) { v in
             Group { if listing { list(v) } else { effort(v) } }
-                .onChange(of: v.now.exists ? v.now.efforts.list.isEmpty && !v.now.fastOk.bool && !v.picks.exists : nil, initial: true) { was, now in
+                .onChange(of: v.now.exists ? v.picks.exists || (v.now.efforts.list.isEmpty && !v.now.fastOk.bool) : nil, initial: true) { was, now in
                     guard let now, now != bare else { return }
                     bare = now
                     if now { if was == nil || was == true { size = .fraction(0.76); listing = true } else if !listing { dismiss() } }
@@ -149,7 +149,7 @@ struct ModelSheet: View {
     private func effort(_ v: J) -> some View {
         let levels = v.now.efforts.list, now = levels.firstIndex { $0.id.str == v.now.step.str }, persistent = v.now.persistent.on.bool
         return VStack(alignment: .leading, spacing: 26) {
-            Button { size = .fraction(0.76); withAnimation(.smooth(duration: 0.3)) { listing = true } } label: { HStack(spacing: 12) { AgentMark(agent: v.now.provider.str, size: 24); Text(v.picks.list.count > 1 ? v.picked.strings.joined(separator: ", ") : v.now.name.str).font(.ui(22, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.7); Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.fg3); Spacer() }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain)
+            Button { size = .fraction(0.76); withAnimation(.smooth(duration: 0.3)) { listing = true } } label: { HStack(spacing: 12) { AgentMark(agent: v.now.provider.str, size: 24); Text(v.now.name.str).font(.ui(22, .semibold)).foregroundStyle(p.fg).lineLimit(1).minimumScaleFactor(0.7); Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(p.fg3); Spacer() }.frame(height: 40).contentShape(.rect) }.buttonStyle(.plain)
             if !levels.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack { Text(persistent ? "Keeps at long tasks, higher usage" : "Effort").font(.ui(persistent ? 14 : 16, .medium)).foregroundStyle(p.fg2).contentTransition(.opacity); Spacer(); Text(persistent ? "Persistent" : now.map { levels[$0].name.str } ?? "Provider's default").foregroundStyle(p.fg).contentTransition(.opacity) }.font(.ui(16, .medium)).lineLimit(1).frame(height: 22)
@@ -170,7 +170,7 @@ struct ModelSheet: View {
             HStack(spacing: 10) {
                 Button { back() } label: { Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundStyle(p.fg).frame(width: 40, height: 44) }.buttonStyle(.plain).accessibilityLabel("Back")
                 HStack(spacing: 8) { Image(systemName: "magnifyingglass").foregroundStyle(p.fg3); TextField("Search models", text: $find).font(.ui(16)).tint(p.accent).autocorrectionDisabled() }.padding(.horizontal, 14).frame(height: 44).background(p.fill, in: .capsule)
-                if id == nil { Button { store.act("models.several", ["on": !several]) } label: { Image(systemName: "square.on.square").font(.system(size: 16, weight: .medium)).foregroundStyle(several ? p.inkFg : p.fg2).frame(width: 40, height: 40).background(several ? p.ink : .clear, in: .circle) }.buttonStyle(.plain).accessibilityLabel("Pick several models") }
+                if id == nil && (v.canCompare.bool || several) { Button { store.act("models.several", ["on": !several]) } label: { Image(systemName: "square.on.square").font(.system(size: 16, weight: .medium)).foregroundStyle(several ? p.inkFg : p.fg2).frame(width: 40, height: 40).background(several ? p.ink : .clear, in: .circle) }.buttonStyle(.plain).accessibilityLabel("Pick several models") }
             }.padding(.horizontal, 14).padding(.top, 20)
             if find.isEmpty { ScrollView(.horizontal) { HStack(spacing: 2) { ForEach(tabs, id: \.self) { t in
                 let is_ = on == t
@@ -183,6 +183,10 @@ struct ModelSheet: View {
             ScrollView { LazyVStack(spacing: 0) {
                 if let a = group?.accounts, a.exists { ScrollView(.horizontal) { HStack(spacing: 8) { ForEach(a.list, id: \.id.str) { x in Button { store.act("models.account", at.merging(["provider": on, "account": x.id.str]) { q, _ in q }) } label: { HStack(spacing: 6) { Text(x.name.str); if let l = x.limit.text.string { Text(l).foregroundStyle(p.warn) } }.font(.ui(14, .medium)).foregroundStyle(x.on.bool ? p.fg : p.fg3).padding(.horizontal, 13).frame(height: 34).overlay { Capsule().strokeBorder(x.on.bool ? p.fg3 : p.line) }.contentShape(.capsule) }.buttonStyle(.plain) } }.padding(.horizontal, 20) }.scrollIndicators(.hidden).padding(.bottom, 8) }
                 if let e = group?.error.string { VStack(spacing: 10) { Text(e).font(.ui(15)).foregroundStyle(p.fg3).multilineTextAlignment(.center); Button("Try again") { store.act("models.refresh", at) }.buttonStyle(Press(kind: .quiet, height: 40, wide: false)) }.padding(30) }
+                ForEach(v.missing.list, id: \.ref.str) { model in
+                    Button("Remove \(model.name.str) (unavailable)") { store.act("models.pick", ["ref": model.ref.str]) }
+                        .font(.ui(15)).foregroundStyle(p.warn).frame(minHeight: 44)
+                }
                 ForEach(shown, id: \.1.ref.str) { g, m in
                     let picked = several ? v.picks.strings.contains(m.ref.str) : m.on.bool
                     Button { if several { store.act("models.pick", ["ref": m.ref.str]) } else { store.act("model", at.merging(["ref": m.ref.str]) { a, _ in a }); back() } } label: {

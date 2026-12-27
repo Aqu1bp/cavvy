@@ -17,13 +17,11 @@ import { getProvider, readAgentConfig, type ProviderDef } from "../providers/reg
 import { modelRef, parseModelRef, type AttachedPart, type FilePart, type ImagePart, type ModelInfo } from "../providers/types";
 import { redact } from "../util/redact";
 import { isInside } from "../util/files";
-import type { Billing, PermissionModeId, RunOutcome, RunResult } from "./protocol";
+import { comparisonMediaProblem, MAX_MODELS, MIN_MODELS, type Billing, type PermissionModeId, type RunOutcome, type RunResult } from "./protocol";
 import { RpcError } from "./rpc-error";
 import { checkFiles, checkMedia, fileSaver } from "./attachments";
 import { checkCreate, checkStart, createWorktreeWithHooks, listWorktrees, noBranch, runGitAsync, WORKTREES_DIR, type Log } from "./worktrees";
 
-export const MIN_MODELS = 2;
-export const MAX_MODELS = 4;
 /** More paid-API models than this need the user's say-so. */
 export const PAID_WITHOUT_ASKING = 2;
 const MAX_TEXT = 200_000;
@@ -203,6 +201,13 @@ async function checkModel(ref: string, listings: ProviderListing[], withImages: 
     const def = parsed && getProvider(parsed.provider);
     const name = parsed?.id ?? ref;
     if (!parsed || !def) return { ref, name, ok: false, error: `${redact(ref).slice(0, 120)} isn't a model Cavvy knows. Pick another one.` };
+    const info = listings.find((l) => l.provider.id === def.id)?.models.find((m) => m.id === parsed.id);
+    // A client can have an older listing. Refuse the whole request here, before
+    // confirmation or side effects. Failures starting a session remain per model.
+    if (info && (withImages || withPdf)) {
+        const why = comparisonMediaProblem({ name: info.name ?? info.id, supportsImages: info.supportsImages, supportsPdf: readsPdf(info) }, withImages, withPdf);
+        if (why) throw new RpcError(why, "invalid");
+    }
     try {
         await clientFor(def.id);
     } catch {
@@ -214,11 +219,8 @@ async function checkModel(ref: string, listings: ProviderListing[], withImages: 
                   : `No API key for ${def.name}. Add one in Settings → Providers, or pick another model.`;
         return { ref, name, ok: false, error };
     }
-    const info = listings.find((l) => l.provider.id === def.id)?.models.find((m) => m.id === parsed.id);
     if (!info) return { ref, name, ok: false, error: `${def.name} doesn't list ${redact(parsed.id).slice(0, 120)}. Refresh the model list, or pick another model.` };
     const shown = info.name ?? info.id;
-    if (withImages && info.supportsImages === false) return { ref, name: shown, ok: false, error: `${shown} doesn't take images. Remove the images, or pick another model.` };
-    if (withPdf && !readsPdf(info)) return { ref, name: shown, ok: false, error: `${shown} can't read PDFs. Remove the PDFs, or pick another model.` };
     return { ref, name: shown, ok: true, billing: await billingOf(def), info };
 }
 

@@ -1,3 +1,5 @@
+import * as catalog from "../../gui/src/lib/model-catalog";
+import { createComparison, compareLabel, PICK_MODELS } from "../../gui/src/lib/comparison";
 import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createEffect, createSignal, onCleanup } from "../../gui/node_modules/solid-js/dist/solid.js";
@@ -83,20 +85,22 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
         },
     });
     const [open, setOpen] = createSignal(false);
-    const [comparePicks, setComparePicks] = createSignal<string[]>();
     const chosen: string[] = [];
     const warnings: string[] = [];
     const accountPicks: string[] = [];
     const models = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"].map((name) => ({ ref: `mock:${name}`, id: name, name, provider: "mock" }));
+    const [listed, setListed] = createSignal(models);
+    const modelsFor = () => [{ provider: "mock", providerName: "Mock", models: listed() }, ...(more.groups ?? [])];
+    const comparison = createComparison(() => "home", modelsFor, (message) => warnings.push(message));
     const ModelPicker = component(source("ModelPicker"), "ModelPicker", {
         pickerSlot: {},
-        Menu, menuIndex, menuTypeahead, comparePicks, setComparePicks, planLimitKey, meterOf, nearLimit, limitBadge, limitFor, limitName, windowShort, planTitle, covers, resolvedOn, servedFor: () => ({}), tokens, now: () => 0,
+        Menu, menuIndex, menuTypeahead, ...catalog, comparison, compareLabel, PICK_MODELS, planLimitKey, meterOf, nearLimit, limitBadge, limitFor, limitName, windowShort, planTitle, covers, resolvedOn, servedFor: () => ({}), tokens, now: () => 0,
         // The effort of the model in use, under the list (none of these models takes one).
         takesEffort, effortLevels, effortOf, effortOn, effortStep, effortBeside, effortKey, setEffort: async () => true, setFastMode() {},
         // None of the window's own: what's offered is the session's machine's (modelsFor), whichever that is.
         app: { models: [], providers: more.providers ?? [], get limits() { return (typeof more.limits === "function" ? more.limits() : more.limits) ?? {}; } },
         refreshModelsFor() {}, connFor: () => "open", awayMachine: () => more.away,
-        modelsFor: () => [{ provider: "mock", providerName: "Mock", models }, ...(more.groups ?? [])],
+        modelsFor,
         // Another machine's session has that machine's providers, never the window's own.
         providersFor: () => (more.away === undefined ? more.providers : more.machineProviders) ?? [],
         // And that machine's accounts' limits.
@@ -122,7 +126,9 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
     };
     trigger.focus(); trigger.click();
     for (const [id, cb] of frames) { frames.delete(id); cb(); }
-    return { root, doc, trigger, key, open, comparePicks, chosen, warnings, accountPicks, find,
+    return { root, doc, trigger, key, open, comparePicks: comparison.picks,
+        omit: (id: string) => setListed(models.filter((m) => m.id !== id)),
+        problem: () => comparison.problem({ available: true }), chosen, warnings, accountPicks, find,
         tabs: () => all(root).filter((n) => n.props.role === "tab").map(adapt),
         accountButton: () => find((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-account")),
         accountButtons: () => all(root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-account")).length,
@@ -188,6 +194,20 @@ test("unavailable Compare is disabled and excluded from keyboard focus", () => {
     f.toggle().click();
     expect(f.comparePicks()).toBeUndefined();
     expect(text(f.root)).toContain("Requires a Git project");
+});
+
+test("a missing selection can be removed without losing other models or sending silently", () => {
+    const f = picker();
+    f.toggle().click();
+    f.options()[1].click();
+    f.options()[2].click();
+    expect(f.comparePicks()).toEqual(["mock:Alpha", "mock:Bravo", "mock:Charlie"]);
+    f.omit("Bravo");
+    expect(f.problem()).toContain("Bravo");
+    expect(f.comparePicks()).toHaveLength(3);
+    f.find((n) => n.tag === "button" && text(n).includes("Remove Bravo")).click();
+    expect(f.comparePicks()).toEqual(["mock:Alpha", "mock:Charlie"]);
+    expect(f.problem()).toBeUndefined();
 });
 
 test("the model chip's tooltip and accessible name say whose model it is", () => {

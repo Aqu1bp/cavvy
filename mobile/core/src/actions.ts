@@ -15,7 +15,8 @@ import { undoRestore } from "../../../gui/src/state/rewind-undo";
 import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
-import { comparePicks, inspectorPane, rewindTarget, setComparePicks, setInspectorPane, setReview, setRewindOpen } from "../../../gui/src/state/ui";
+import { comparison } from "../../../gui/src/state/comparison";
+import { inspectorPane, rewindTarget, setInspectorPane, setReview, setRewindOpen } from "../../../gui/src/state/ui";
 import { act } from "./act";
 import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, history, pasted, pastedBack, setGoing, stash, submit, takeBack, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
@@ -45,6 +46,7 @@ forgets.add((key) => {
     if (localStorage.getItem(RECENT) === key) localStorage.removeItem(RECENT);
     forgetCommands(key);
     localStorage.removeItem(`phone.project.${key}`);
+    comparison.forget(`home@${key}`);
     composerStorage.delete(`home@${key}`);
     composerDrafts.delete(`home@${key}`);
     if (b && was) setGoing(undefined), (was.text.trim() || was.attachments.length) && b.draft.putBack({ key: b.key(), draft: was });
@@ -283,7 +285,8 @@ act({
     async submit(p) {
         if (p.id) return submit(p.id, p);
         const on = homeOn(), cwd = app.homeCwd, had = lastProject(on ?? ""), picked = pickedAt;
-        const r = await (comparePicks()?.length ? sendToSeveral(p.text, p.draft) : submit(undefined, p));
+        const picks = comparison.picks();
+        const r = await (picks ? sendToSeveral(picks, p.text, p.draft) : submit(undefined, p));
         // The next one starts there too, not in the worktree this one got; unless another folder was picked meanwhile.
         if (r.how === "sent" && on && cwd && lastProject(on) === had) localStorage.setItem(`phone.project.${on}`, cwd);
         if (r.how === "sent" && on && picked === pickedAt) localStorage.setItem(LAST, on);
@@ -325,7 +328,6 @@ act({
     },
     fast: (p) => setFastMode(p.on, p.id),
     favorite: (p) => setPrefs("favoriteModels", (l) => (l.includes(p.ref) ? l.filter((r) => r !== p.ref) : [...l, p.ref])),
-    compare: (p) => setComparePicks(p.refs ?? undefined),
 
     // ---- background work
     stopAgent: (p) => stopAgent(p.id, p.agent),

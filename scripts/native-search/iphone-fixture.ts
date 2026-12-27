@@ -23,7 +23,16 @@ function probe() {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     const rows: Row[] = [], waiting = new Map<number, () => void>();
     let ready = false, last = 0, now: { text: string; at: number; busy?: boolean; done?: boolean } | undefined;
+    const picker: number[] = [];
     phone.call = (id: number, name: string, json: string) => {
+        // Picking is synchronous, including the views the core passes to Swift.
+        if (name === "models.pick") {
+            const at = Date.now();
+            const result = call(id, name, json);
+            picker.push(Date.now() - at);
+            native.store("picker", JSON.stringify(picker));
+            return result;
+        }
         if (name === "find") now = { text: JSON.parse(json).text.trim(), at: Date.now() };
         return call(id, name, json);
     };
@@ -99,6 +108,11 @@ async function status(path: string) {
 async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
+        const picks: number[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-picker.json`)).json()));
+        if (picks.some((times) => times.length < 7)) throw new Error(`${side}: missing model selections`);
+        // Omit the first tap and the extra check after reopening the menu.
+        const times = picks.flatMap((r) => r.slice(1, 7));
+        console.log("iPhone", side, "model selection", { ...median(times.map((pickMs) => ({ pickMs }))), runs: times.length });
         const rounds: Row[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}.json`)).json()));
         if (side === "after" && rounds.some((r) => !r.some((x) => x.word === "expanded"))) throw new Error("The phone did not show all 40 hits");
         for (const word of ["auth", "saffron"]) {
