@@ -12,7 +12,7 @@ import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
 import { SUGGEST_TOOLS } from "../tools/suggest-tools";
 import { NOTE_TOOLS } from "../tools/suggestion-note-tools";
-import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
+import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestHost, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { LiveTurn, PeerStep } from "../agent/peers";
@@ -932,7 +932,10 @@ export class Runtime {
         if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
         // One whose CLI session is a copy of its parent's has the parent's tools, or none of the copied conversation is
         // read from the prompt cache: this one is there, and says no.
-        else if (this.side.fork) this.toolState.suggest = { suggest: () => ({ error: "Tasks can't be suggested from a side chat. Mention the problem in your answer instead." }) };
+        else if (this.side.fork) {
+            const refuse: SuggestHost = { suggest: () => ({ error: "Tasks can't be suggested from a side chat. Mention the problem in your answer instead." }) };
+            Object.defineProperty(this.toolState, "suggest", { get: () => (this.onCopy ? refuse : undefined) });
+        }
         this.toolState.notes = engine.notesHost(this);
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
@@ -1080,8 +1083,8 @@ export class Runtime {
         return this.view.state.interactions;
     }
 
-    /** How far the parent was when a side chat's copy of it was last told (parentNote). */
-    private parentAt?: string;
+    /** How far its parent was as a side chat's copy of it was made (parentNote). */
+    private copiedAt?: string;
 
     /**
      * What goes beside a question to a side chat whose CLI session is a copy of its parent's: what the parent is doing,
@@ -1092,12 +1095,16 @@ export class Runtime {
         const parent = fork && this.engine.runtimes.get(this.side!.of);
         if (!parent) return undefined;
         const first = !this.session.messageCount;
-        if (this.agent?.model.provider !== fork.provider) return first ? sideChatReminder(this.side!.context) : undefined;
+        if (!this.onCopy) return first ? sideChatReminder(this.side!.context) : undefined;
         const last = parent.view.turns.at(-1);
         const at = `${last?.id}:${last?.blocks.length}:${last?.status}`;
-        const moved = this.parentAt !== at;
-        this.parentAt = at;
-        return first ? forkReminder(parent.doingNow) : sinceReminder(parent.doingNow, moved);
+        if (first) this.copiedAt = at;
+        return first ? forkReminder(parent.doingNow) : sinceReminder(parent.doingNow, this.copiedAt !== at);
+    }
+
+    /** A side chat on the CLI its parent's session is copied for (SideChatOrigin.fork). */
+    private get onCopy(): boolean {
+        return this.side?.fork !== undefined && this.model?.provider === this.side.fork.provider;
     }
 
     /** What it's doing, for its side chat: its state, its open calls and its background work, as its window shows them. */
@@ -1109,7 +1116,9 @@ export class Runtime {
         while (from > 0 && turns[from]!.prompt?.steered) from--;
         const blocks = this.busy ? turns.slice(Math.max(0, from)).flatMap((t) => t.blocks) : [];
         // Not every card holds up a turn: a sign-in's left up, a question it goes on beside.
-        const holds = (i: Interaction) => !(i.kind === "question" && i.nonblocking) && !this.signIns.kept(i.id);
+        // (A call that waits on that same card does.)
+        const awaiting = blocks.some((b) => b.t === "tool" && b.status === "awaiting");
+        const holds = (i: Interaction) => !(i.kind === "question" && i.nonblocking) && (awaiting || !this.signIns.kept(i.id));
         return {
             state: !this.busy ? "idle" : interactions.some(holds) ? "waiting" : "working",
             calls: blocks.flatMap((b) => (b.t === "tool" && b.status === "running" ? [b.title] : [])),
@@ -2897,7 +2906,7 @@ export class Runtime {
         const native = this.nativeSearch();
         const off = this.settings().webSearch === "off";
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && !this.side && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
@@ -2931,7 +2940,7 @@ export class Runtime {
             ...(this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             // Its CLI's session is a copy of its parent's: with the parent's system prompt too, which the prompt cache needs.
-            ...(this.side?.fork ? { forkFrom: this.side.fork, appendSystemPrompt: this.side.fork.appendSystemPrompt } : {}),
+            ...(this.side?.fork ? { forkFrom: this.side.fork, beside: () => this.parentNote(), appendSystemPrompt: this.side.fork.appendSystemPrompt } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
             model: this.model,
@@ -4979,9 +4988,7 @@ export class Runtime {
         // An agent CLI's turn: one with attachments that waited for these (it goes alone, after them) can go next.
         if (getProvider(this.agent?.model.provider ?? this.model?.provider ?? "")?.kind === "agent" && this.queued.some((q) => q.attachments?.length && q.mode === "steer" && !q.held && !q.sending && !this.waits(q))) queueMicrotask(() => this.agent?.queueChanged());
         return take.map((q, i) => {
-            // Beside the last: they go together.
-            const note = i === take.length - 1 ? this.parentNote() : undefined;
-            const context = [...tagged[i]!.map((t) => t.text), ...(note ? [note] : [])].join("\n\n");
+            const context = tagged[i]!.map((t) => t.text).join("\n\n");
             return q.attachments?.length || context ? { text: q.text, admission: "go" as const, ...(q.attachments?.length ? { attachments: q.attachments } : {}), ...(context ? { context } : {}) } : q.text;
         });
     }
@@ -5486,8 +5493,6 @@ export class Runtime {
             this.attachmentWarnings(opts.attachments, say);
             parts.push(...opts.attachments);
         }
-        const note = this.parentNote();
-        if (note) parts.push({ type: "text", text: `<system-reminder>\n${note}\n</system-reminder>` });
         return parts;
     }
 

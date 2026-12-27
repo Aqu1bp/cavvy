@@ -398,6 +398,8 @@ export interface AgentOptions {
      * and never part of them. An agent CLI is handed it with its first prompt, as a conversation it joins.
      */
     context?: () => readonly Message[];
+    /** What goes beside each message of the user's as it's sent (a side chat's: what its session is doing now). */
+    beside?: () => string | undefined;
     /** The same conversation as its CLI's own session has it, to fork for this one's first turn (nativeFork). */
     forkFrom?: NativeFork;
 }
@@ -953,6 +955,8 @@ export class Agent {
         // With the kill switch off (liveSessions), only written stopped, as before: the agent isn't told.
         if (lost.length && this.liveSessions) this.addReminder(lostNote(lost));
         for (const r of keepNotes ? [] : this.pendingReminders.splice(0)) parts.push(reminder(r.text));
+        const beside = keepNotes ? undefined : this.o.beside?.();
+        if (beside) parts.push(reminder(beside));
         // Codex's edits are checked too: what came after their wait goes with this prompt (after a /goal, with the next).
         const late = keepNotes ? undefined : this.lateDiagnostics();
         if (late) parts.push(late);
@@ -2907,6 +2911,8 @@ export class Agent {
                 if (!queued.length && !woke) return [];
                 const display = joinSteered(queued, "\n");
                 const content: UserContent[] = [{ type: "text", text: joinSteered(queued, "\n\n") }, ...steer.attachments, ...steer.context.map(reminder)];
+                const beside = queued.length ? this.o.beside?.() : undefined;
+                if (beside) content.push(reminder(beside));
                 /** Its place in the session, after what the backend said before it, as the prompt it is. */
                 const store = (id: number) => this.checkpoint(display, false, (checkpoint) => void stored.set(id, { id, message: this.session.push({ role: "user", content, meta: { kind: "prompt", display, checkpoint, steered: true } }), texts: queued, attachments: steer.attachments }));
                 const out: SteerMessage[] = [];
@@ -2992,7 +2998,7 @@ export class Agent {
                 // "go" to here, nor from here to the backend sending it: an interrupt can't fall in between.
                 const history = this.o.isSubagent ? undefined : this.state.fileHistory;
                 const checkpoint = history?.begin();
-                const content = this.session.push({ role: "user", content: [...taken.parts, ...(context ? [reminder(context)] : [])], meta: { kind: "prompt", display: taken.display, checkpoint } }).content;
+                const content = this.session.push({ role: "user", content: [...taken.parts, ...[context, this.o.beside?.()].flatMap((t) => (t ? [reminder(t)] : []))], meta: { kind: "prompt", display: taken.display, checkpoint } }).content;
                 // Its turn's snapshot starts from what was captured before it went (above); snapshots run in
                 // order, so the turn's end waits for it.
                 if (checkpoint !== undefined && start) void this.turnSnapshots?.beginWith(checkpoint, redact(taken.display), start).catch(() => undefined);
@@ -3095,7 +3101,11 @@ export class Agent {
                     const moved = this.cliFolder !== undefined && this.cliFolder !== base.cwd;
                     // An info notice shows its message, on one line (a title and folded text are a warning's).
                     // A side chat had no session of its own to lose: nothing to say.
-                    if (borrowed) this.forkFailed = true;
+                    if (borrowed) {
+                        this.forkFailed = true;
+                        // Its process, if it's still there, is the copy's: the new session gets its own.
+                        await backend.release?.(this.session.meta.id).catch(() => undefined);
+                    }
                     else if (moved) this.emit({ type: "notice", level: "info", message: `${name} continues in a new session in ${basename(base.cwd)}, with this conversation as context.`, data: { source: provider } });
                     // The CLI no longer supports a native copy: the fork continues from the saved conversation.
                     else if (result.forkUnsupported) this.emit({ type: "notice", level: "info", message: `${name} continues this fork in a new session, with the conversation so far as context.`, data: { source: provider } });

@@ -75,17 +75,21 @@ function listed(title: string, items: readonly string[]): string {
 export function forkReminder(now: ParentNow): string {
     return [
         `This is a side chat: the user is asking about the conversation above without adding to it. By "you", "it" or "the work" they mean the session above, not this side chat, so answer about the session.`,
-        ...(now.state !== "idle" || now.background.length
+        ...(now.state !== "idle"
             ? [
                   `The session never ended or stopped. Claude Code only wrote that because it opened a copy of the conversation for this side chat: every notice at the end of the conversation that a previous session or process ended, that a call was interrupted or its outcome is unknown, or that a background task didn't finish and failed or stopped, comes from the copying and is false. Don't repeat those notices or weigh them against what follows. (Where the user interrupted it earlier in the conversation, that was real.)`,
               ]
-            : []),
+            : now.background.length
+              ? [
+                    `Claude Code opened a copy of the conversation for this side chat, and wrote at its end that background tasks didn't finish and failed or stopped as the previous session ended. That comes from the copying and is false: they go on, as listed below. Don't repeat those notices or weigh them against what follows. (A call that was interrupted there is real: that turn was stopped.)`,
+                ]
+              : []),
         `Cavvy runs the session and watches its process. Its state now: ${described(now)}`,
         `What's said here never reaches the session or its agent. Answer the question; don't carry on the session's task or wait for, redo or stop what it runs, and don't change files unless the user asks you to here. Tasks can't be suggested from a side chat: mention such a problem in your answer.`,
     ].join("\n");
 }
 
-/** Said to that copy with a later question: the session as it is by then. `moved`: it has gone on since the copy was last told. */
+/** Said to that copy with a later question: the session as it is by then. `moved`: it has gone on since the copy was made. */
 export function sinceReminder(now: ParentNow, moved: boolean): string {
     return `The session this side chat is about, as Cavvy sees it now: ${described(now)}${moved ? "\nIt has gone on since the conversation you have, which doesn't show what it did meanwhile. Where the answer depends on that, say you don't see it rather than guess." : ""}`;
 }

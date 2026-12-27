@@ -112,9 +112,6 @@ describe("a side chat on Claude Code", () => {
         const since = promptWith("and since?")!;
         expect(since).not.toContain("This is a side chat");
         expect(since).toContain("as Cavvy sees it now: its last turn is over, and nothing is running.\nIt has gone on since the conversation you have");
-        await ask(s, "sure?");
-        expect(promptWith("sure?")).toContain("as Cavvy sees it now");
-        expect(promptWith("sure?")).not.toContain("It has gone on since");
         expect(s.rt.session.backends.get("claude-code")!.id).toBe(before.id);
         expect(side.session.backends.get("claude-code")!.id).toBe(own.id);
     });
@@ -170,15 +167,18 @@ describe("a side chat on Claude Code", () => {
         expect(promptWith("and is it done?")).toContain("as Cavvy sees it now: its last turn is over");
     });
 
-    test("a question a hook blocks leaves nothing for the next one", async () => {
-        writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "grep -q blockme && exit 2 || exit 0" }] }] } }));
+    test("a hook sees the question alone, and one it blocks changes nothing for the next", async () => {
+        writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "grep -q 'blockme\\|as Cavvy sees it' && exit 2 || exit 0" }] }] } }));
         try {
             const s = await claudeSession();
             await ask(s, "first");
+            await s.engine.handle(s.c, "session.send", { id: s.id, text: "carry on" });
+            await until(() => promptWith("carry on") && s.rt.idle);
             await ask(s, "blockme");
             await ask(s, "third");
             expect(promptWith("blockme")).toBeUndefined();
             expect(promptWith("third")!.match(/as Cavvy sees it now/g)?.length).toBe(1);
+            expect(promptWith("third")).toContain("It has gone on since the conversation you have");
         } finally {
             writeFileSync(join(iso.home, "settings.json"), JSON.stringify({}));
         }
@@ -273,6 +273,8 @@ describe("a side chat on Claude Code", () => {
         const s = await claudeSession();
         const side = await ask(s, "where is it now?");
         expect(side.toolState.suggest!.suggest({ title: "t", prompt: "p", why: "w" }, "c1")).toEqual({ error: expect.stringContaining("Mention the problem in your answer") });
+        // Moved to another model, that one isn't offered it: there's no copy's cache to keep.
+        await s.engine.handle(s.c, "session.setModel", { id: side.id, ref: "mock:mock-opus", persist: false });
         expect(side.tools().map((t) => t.name)).not.toContain("SuggestTask");
         expect(side.snapshot().state.suggestions ?? []).toEqual([]);
     });
@@ -290,6 +292,8 @@ describe("what a copy is told of its session", () => {
         expect(told({ state: "waiting", calls: [], asks: ["permission: Bash(x)"], background: [] })).toContain("stopped until the user answers it there.\nWaiting for the user there, not run or done yet:\n- permission: Bash(x)\n");
         expect(told({ state: "idle", calls: [], asks: [], background: [] })).toContain("its last turn is over, and nothing is running.");
         expect(told({ state: "idle", calls: [], asks: [], background: ["shell: dev"] })).toContain("what it left running in the background goes on.\nRunning there in the background:\n- shell: dev");
+        // Its last turn may really have been stopped: only what it says of the background isn't so.
+        expect(told({ state: "idle", calls: [], asks: [], background: ["shell: dev"] })).not.toContain("The session never ended or stopped.");
         expect(sinceReminder({ state: "idle", calls: [], asks: [], background: [] }, false)).toEndWith("its last turn is over, and nothing is running.");
     });
 });
