@@ -23,18 +23,23 @@ export function mergeMatches(turns: readonly Turn[], here: FindMatch[], there: r
     if (!there.length) return here;
     const loaded = new Map(turns.map((t) => [t.id, !t.folded]));
     const byTurn = new Map<string, FindMatch[]>();
-    const before: FindMatch[] = [], gap: FindMatch[] = [];
+    const before: FindMatch[] = [], gap: (FindMatch & { gap?: true })[] = [];
     function add(m: FindMatch) {
         const list = byTurn.get(m.turnId);
         if (list) list.push(m);
         else byTurn.set(m.turnId, [m]);
     }
+    let reachedPage = false;
     for (const m of there) {
         // A turn brought in whole since the request is counted locally.
         if (loaded.has(m.turnId)) {
+            reachedPage = true;
             if (!loaded.get(m.turnId)) add(m);
-        } else if (m.gap) gap.push(m);
-        else before.push(m);
+        } else if (gapAfter && (m.gap || reachedPage)) {
+            // A jump may have opened this gap since the answer. In file
+            // order, a missing turn after a loaded match is inside it.
+            gap.push(m.gap ? m : { ...m, gap: true });
+        } else before.push(m);
     }
     for (const m of here) add(m);
     for (const t of turns) {

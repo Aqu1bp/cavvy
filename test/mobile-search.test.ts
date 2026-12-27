@@ -269,6 +269,7 @@ test("Previous still reaches every match while a folded or earlier turn is being
         if (r.before === "second" || r.turns?.length === 1) {
             refreshes++;
             await pending.promise;
+            throw Error("offline");
         }
         return { matches: ["first", "second"].map((turnId) => ({ turnId, part: "prompt", n: 0 })) } as never;
     };
@@ -284,14 +285,29 @@ test("Previous still reaches every match while a folded or earlier turn is being
         await phone.run("inside.step", { by: -1 });
         await until(() => inside().at?.turn === "first");
         await phone.run("inside", {});
+        const previous = refreshes;
         reset([turn("last")], 2);
         await until(() => phone.views.get("session")?.turns?.length === 1);
         await phone.run("inside", { id, text: "green" });
         await until(() => inside().label === "3 of 3");
         await phone.run("inside.step", { by: -1 });
-        await until(() => inside().at?.turn === "second");
+        await until(() => inside().at?.turn === "second" && refreshes > previous);
         expect(inside().n).toBe(3);
         expect(inside().label).toBe("2 of 3+");
+        pending.resolve();
+        await until(() => !inside().busy);
+        expect(inside().label).toBe("2 of 3+");
+        // A failed refresh must not freeze counting in the turns we do have.
+        const append = (text: string) => phone.tell("socket", socket, "message", JSON.stringify({
+            event: { type: "session.ops", sessionId: id, seq: ++seq, ops: [
+                { op: "turn.patch", turnId: "last", patch: { prompt: { text } } },
+            ] },
+        }));
+        append("green green");
+        await until(() => inside().label === "2 of 4+");
+        append("green");
+        await until(() => inside().label === "2 of 3+");
+        expect(inside().at?.turn).toBe("second");
     } finally {
         machine.engine.handle = handle;
         pending.resolve();

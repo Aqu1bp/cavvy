@@ -11,10 +11,8 @@ export const BAR_ROOM = 104;
 
 /** Find in the conversation: "3 of 12", Enter / Shift+Enter to step, Esc to close. */
 export function FindBar(p: Omit<FindSource, "query"> & {
-    /** Brings a match's turn into the window (one of those it hadn't been sent), back through it. */
-    bring: (m: SessionFindMatch) => Promise<void>;
-    /** A turn the window has folded, whole (loadTurn): a match in its work is shown once it is. */
-    whole: (turnId: string) => Promise<void>;
+    /** Show a match once its turn is here and unfolded. */
+    bring: (m: SessionFindMatch, show: () => void, selected: () => boolean) => void;
     scroller: () => HTMLElement | undefined;
     col: () => HTMLElement | undefined;
     /** The composer dock's height: a match is shown above it. */
@@ -90,11 +88,7 @@ export function FindBar(p: Omit<FindSource, "query"> & {
             // Once the page and the rows opened for it are drawn.
             requestAnimationFrame(() => requestAnimationFrame(() => shownMatch === m && focusMatch(m, true)));
         };
-        // One the window hasn't been sent: brought in first, back through its turn. One it has folded: whole first.
-        const turn = untrack(p.turns).find((t) => t.id === m.turnId);
-        if (turn && !turn.folded) reveal();
-        else if (turn) void p.whole(turn.id).then(reveal);
-        else void p.bring(m).then(reveal);
+        p.bring(m, reveal, () => shownMatch === m);
     };
 
     /** The first match in or after the turn at the top of the view; the last one when all are above. */

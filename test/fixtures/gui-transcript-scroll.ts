@@ -218,7 +218,11 @@ const scope = {
     jumpTarget: jump, setJumpTarget: setJump, findOpen: findShown, panelHold, keysHere: (pane: { focused: () => boolean }) => pane.focused(), usePane: () => ({ focused: () => paneFocused, parked: () => !paneFocused, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), shellLayout: () => ({ inspector: { open: false, mode: "dock", width: 360 } }),
     takeDockGlide: () => { const glides = dockGlide; dockGlide = false; return glides; }, GROW_MS: 240, GROW_EASE: "cubic-bezier(0.2, 0.8, 0.2, 1)",
     openFind() {}, setFindQuery() {}, toast() { throw new Error("unexpected toast"); },
-    turnAt: (turns: any[], _seg: number, index: number) => turns[index], BAR_ROOM: 48,
+    sessionFind: (h: () => any) => ({
+        earlier: () => h().view.earlier ?? 0,
+        target: (pos: { index: number }, land: (t: unknown) => void) => land(h().view.turns[pos.index]),
+    }),
+    BAR_ROOM: 48,
     rewindTarget: { set() {} }, setRewindOpen() {}, ArrowDown: () => node("icon"), FindBar: (p: any) => { findProps = p; return node("find"); }, CardFoldsProvider: (p: any) => p.children,
     setTimeout(fn: () => void) { tasks.push(fn); return 0; },
     // What's at a point of the view: the row of the column laid out there.

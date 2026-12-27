@@ -3,14 +3,15 @@
 // It starts at the newest match, where the reader is. A result picked in Search lands here too, on that message.
 
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
-import { foldCase, type SessionFindMatch, type Turn } from "@shared/protocol";
+import { foldCase, type Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { answerReads, answersOf, cardOf } from "../../../../gui/src/lib/cards";
 import { findParts, setEntityDecoder } from "../../../../gui/src/lib/find-text";
-import { turnAt, type FindMatch } from "../../../../gui/src/lib/find";
+import type { FindMatch } from "../../../../gui/src/lib/find";
 import { workSegments } from "../../../../gui/src/lib/live-line";
 import { quietBlocks, quietWake, shownBlocks } from "../../../../gui/src/lib/notices";
-import { fillGap, handleFor, loadEarlier, loadTurn, rpc } from "../../../../gui/src/state/app";
+import { handleFor } from "../../../../gui/src/state/app";
+import { sessionFind } from "../../../../gui/src/state/find-session";
 import { createConversationFind, type FindAnchor } from "../../../../gui/src/state/conversation-find";
 import { jumpTarget, setJumpTarget } from "../../../../gui/src/state/ui";
 import { act } from "../act";
@@ -25,7 +26,6 @@ setEntityDecoder(plain);
 /** The conversation being searched and for what; `near`: the message a result of Search was. */
 const [finding, setFinding] = createSignal<{ id: string; text: string; near?: FindAnchor }>();
 const [step, setStep] = createSignal({ by: 0, n: 0 });
-const PAGE = 12;
 
 /** The folds a row is under, opened: the turn's work, and its run of steps. */
 function open(session: string, t: Turn, part: string) {
@@ -86,27 +86,17 @@ function conversationSearch(id: string) {
     const h = createMemo(() => handleFor(id));
     const here = createMemo(() => (finding()?.id === id ? finding() : undefined));
     const text = createMemo(() => here()?.text.trim() ?? "");
-    const turns = () => h()?.view.turns ?? [];
-    const gap = createMemo(() => {
-        const after = h()?.view.gap?.after;
-        const next = after ? turns()[turns().findIndex((t) => t.id === after) + 1]?.id : undefined;
-        return after && next ? { after, before: next } : undefined;
-    });
+    const find = sessionFind(h);
 
     // A result of Search: found by its message once the session is here.
     createEffect(() => {
         const j = jumpTarget();
-        if (!j || j.sessionId !== id || !turns().length) return;
+        if (!j || j.sessionId !== id || !find.turns().length) return;
         untrack(() => {
             setJumpTarget(undefined);
-            const land = () => {
-                if (closed) return;
-                const t = turnAt(turns(), j.seg, j.index);
-                setFinding({ id, text: j.query, near: t && { turnId: t.id, role: j.role } });
-            };
-            const found = turnAt(turns(), j.seg, j.index);
-            if (h()!.view.gap ? found && found.id !== h()!.view.gap!.after : found || !h()!.view.earlier) return land();
-            void loadEarlier(h()!, { through: { seg: j.seg, index: j.index }, upTo: PAGE }).then(land, land);
+            find.target(j, (t) => {
+                if (!closed) setFinding({ id, text: j.query, near: t && { turnId: t.id, role: j.role } });
+            });
         });
     });
 
@@ -121,21 +111,14 @@ function conversationSearch(id: string) {
     const reveal = (m: FindMatch | undefined) => {
         shown = m;
         if (!m) return void setAt(undefined);
-        const has = () => turns().find((t) => t.id === m.turnId);
-        void (async () => {
-            const pos = (m as SessionFindMatch).pos;
-            if (!has()) await ((m as SessionFindMatch).gap ? fillGap(h()!) : loadEarlier(h()!, pos ? { through: pos, upTo: PAGE } : { all: true }));
-            if (has()?.folded) await loadTurn(h(), m.turnId);
-            const t = has();
-            if (!t || shown !== m) return;
+        find.bring(m, (t) => {
             if (m.part !== "prompt") open(id, t, m.part);
             const { row, down } = rowOf(id, t, m, text());
             setAt((was) => ({ turn: m.turnId, row: m.part === "prompt" ? `${m.turnId}:prompt` : row, down, n: (was?.n ?? 0) + 1 }));
-        })().catch(() => undefined);
+        }, () => shown === m);
     };
     const { matches, pending, step: move, label } = createConversationFind({
-        query: text, turns, earlier: () => h()?.view.earlier ?? 0, gap, delay: 200,
-        elsewhere: (query, before, folded, gap) => rpc.call("session.find", { id, query, before, ...(folded.length ? { turns: folded } : {}), ...(gap ? { gap } : {}) }).then((r) => r.matches),
+        ...find, query: text, delay: 200,
         anchor: () => here()?.near,
         clearAnchor: () => setFinding((f) => f && { id: f.id, text: f.text }),
         reveal,

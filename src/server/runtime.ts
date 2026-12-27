@@ -2154,7 +2154,10 @@ export class Runtime {
             const end = Math.min(at, start + Math.max(1, Math.min(o.count ?? 40, 1000)));
             return { ...this.page(all.slice(start, end), start, o.fold), skipped: at - end };
         }
-        let from = Math.max(0, at - Math.max(1, Math.min(o.count ?? 40, 1000)));
+        // A capped jump must include the target, even when it is fewer
+        // than the default 40 turns back from the start of the window.
+        const count = o.through && o.upTo ? Math.min(o.count ?? 40, o.upTo) : o.count ?? 40;
+        let from = Math.max(0, at - Math.max(1, Math.min(count, 1000)));
         if (o.all) from = 0;
         else if (o.through) {
             // Back to the turn holding that message: the last one placed at or before it, as the window finds it (turnAt).

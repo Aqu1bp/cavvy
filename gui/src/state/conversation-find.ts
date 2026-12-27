@@ -93,17 +93,16 @@ export function createConversationFind(p: FindSource & {
         track(() => { tail = findMatches(page.live, page.query); });
         return page.fixed.concat(tail).slice(0, MAX_MATCHES);
     });
-    const count = createMemo<{ query: string; list: FindMatch[]; complete: boolean }>((last) => {
+    const count = createMemo<{ query: string; list: FindMatch[]; there: SessionFindMatch[] }>((last) => {
         const query = p.query(), remote = result();
-        const complete = !pending() && !remote?.failed;
-        // Bringing in a turn can change the remaining folds or even create
-        // a gap. Keep the order already known so Next and Previous still
-        // work while the updated page is being counted.
-        if (!complete && last.complete && last.query === query) return last;
+        // A page or fold can change while a reply streams. Keep the last
+        // server matches for this query until a refresh succeeds, but always
+        // recount the loaded turns, including any just brought in whole.
+        const there = remote && !remote.failed ? remote.list : request() && last.query === query ? last.there : [];
         const here = local();
-        const list = remote?.list.length ? untrack(() => mergeMatches(p.turns(), here, remote.list, range()?.gap?.after)) : here;
-        return { query, list, complete };
-    }, { query: "", list: [], complete: false }, { equals: false }); // An empty answer can release a waiting jump.
+        const list = there.length ? untrack(() => mergeMatches(p.turns(), here, there, range()?.gap?.after)) : here;
+        return { query, list, there };
+    }, { query: "", list: [], there: [] }); // An empty answer can release a waiting jump.
     const matches = () => count().list;
 
     const [cur, setCur] = createSignal(-1);

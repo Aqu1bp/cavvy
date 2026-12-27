@@ -28,7 +28,7 @@ const FindBar = componentCode("FindBar", {
 createRoot(() => FindBar({
     turns: () => turns, earlier: () => 0, gap: () => undefined,
     elsewhere: (q: string) => new Promise((answer) => asked.push({ q, answer })),
-    bring: async () => {}, whole: async () => {}, scroller: () => undefined, col: () => undefined, dock: () => 0, show() {},
+    bring: (_m: SessionFindMatch, show: () => void) => show(), scroller: () => undefined, col: () => undefined, dock: () => 0, show() {},
     anchor, clearAnchor: () => (cleared++, setAnchor(undefined)),
 }));
 
@@ -91,11 +91,15 @@ try {
         f.step(-1);
         setLoaded([turn("one", true), turn("two"), turn("three")]);
         assert.equal(f.label(), "2 of 3+");
+        setLoaded((ts) => [...ts, turn("four")]);
+        assert.equal(f.label(), "2 of 4+", "keep counting local matches during a refresh");
         f.step(-1);
         assert.equal(f.matches()[f.cur()]?.turnId, "one");
         again.reject(Error("offline"));
         await settle();
-        assert.equal(f.label(), "1 of 3+", "a failed refresh keeps the known matches");
+        assert.equal(f.label(), "1 of 4+", "a failed refresh keeps the known matches");
+        setLoaded((ts) => ts.slice(0, -1));
+        assert.equal(f.label(), "1 of 3+", "a failed refresh must not freeze the local count");
     }
 } catch (e) {
     console.error(e);

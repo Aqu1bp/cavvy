@@ -63,6 +63,7 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void
 
 const { start, rpc, openSession, loadEarlier, loadEarlierTo, handleFor, fillGap, forgetEarlier, OPEN_TURNS, OPEN_BYTES } = await import("../../gui/src/state/app");
 const { keyedTurn, placeBefore, turnKey } = await import("../../gui/src/lib/transcript-scroll");
+const { sessionFind } = await import("../../gui/src/state/find-session");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
 const lastOpen = () => opens.filter((o) => o.id === "long").at(-1)!;
 try {
@@ -159,6 +160,45 @@ try {
     assert.equal(deep.view.turns[0]!.prompt?.text, "prompt 900");
     assert.equal(deep.view.earlier, 900);
     assert.equal(deep.view.gap, undefined);
+
+    // The fixture server deliberately implements the older default page of
+    // 40. A capped request must still include the result just above us.
+    const find = sessionFind(() => deep);
+    pages.length = 0;
+    let shown: string | undefined;
+    find.target({ seg: 0, index: 1798 }, (t) => { shown = t?.prompt?.text; });
+    await settle();
+    assert.equal(shown, "prompt 899");
+    assert.equal(pages[0]!.count, 12);
+    assert.equal(pages[0]!.upTo, 12);
+    const show = (i: number) => find.bring({
+        turnId: turnsOf("deep")[i]!.id, part: "prompt", n: 0, pos: { seg: 0, index: i * 2 },
+    }, (t) => { shown = t.prompt?.text; });
+    show(55);
+    await settle();
+    assert.equal(shown, "prompt 55");
+    assert.ok(find.gap());
+    show(750);
+    await settle();
+    assert.equal(shown, "prompt 750", "a match more than one page into a gap");
+    assert.equal(pages.length, 3);
+    shown = undefined;
+    show(750);
+    assert.equal(shown, "prompt 750");
+    assert.equal(pages.length, 3, "no request for an already loaded match");
+
+    // An older result can lack a position. Walk the gap until the right
+    // page arrives, stopping if the reader selects another result.
+    const inGap = { turnId: turnsOf("deep")[855]!.id, part: "prompt", n: 0, gap: true as const };
+    let selected = true;
+    find.bring(inGap, () => assert.fail("stale navigation"), () => selected);
+    selected = false;
+    await settle();
+    assert.equal(pages.length, 4, "no further pages after cancelling");
+    find.bring(inGap, (t) => { shown = t.prompt?.text; });
+    await settle();
+    assert.equal(shown, "prompt 855");
+    assert.equal(pages.length, 6);
 } finally {
     rpc.close();
 }
