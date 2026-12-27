@@ -5,7 +5,6 @@ struct FilesScreen: View {
     let id: String?
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
-    @Environment(\.nav) private var nav
     @State private var q = ""
     var body: some View {
         Watch(name: "files", params: id.map { ["id": $0] } ?? [:]) { v in
@@ -103,28 +102,71 @@ struct SearchScreen: View {
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var q = ""
+    @State private var flags = Set<String>()
+    @State private var search: Live?
+    @State private var revision = 0
     @FocusState private var on: Bool
+
     var body: some View {
-        Watch(name: "project-search", params: id.map { ["id": $0] } ?? [:]) { v in
-            ScrollView { LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
-                if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger).padding(16) }
-                ForEach(v.files.list, id: \.path.str) { f in
-                    Section { ForEach(Array(f.hits.list.enumerated()), id: \.offset) { _, m in
-                        Button { nav.go(.file(id, f.path.str, m.line.int)) } label: { HStack(alignment: .firstTextBaseline, spacing: 10) { Text("\(m.line.int ?? 0)").font(.code(11)).foregroundStyle(p.fg4).frame(width: 34, alignment: .trailing); Text(hit(m)).lineLimit(2).multilineTextAlignment(.leading); Spacer(minLength: 0) }.padding(.vertical, 6).padding(.trailing, 14).contentShape(.rect) }.buttonStyle(RowPress())
-                    } } header: { Text(f.path.str).font(.code(13, .medium)).foregroundStyle(p.fg2).lineLimit(1).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).frame(height: 36).background(p.ground) }
-                }
-                if let l = v.line.string { Text(l).font(.ui(14)).foregroundStyle(p.fg3).padding(16) }
-            } }.scrollDismissesKeyboard(.immediately)
-                .safeAreaBar(edge: .top) {
-                    HStack(spacing: 6) {
-                        HStack(spacing: 9) { Image(systemName: "magnifyingglass").foregroundStyle(v.busy.bool ? p.fg : p.fg3).shine(v.busy.bool); TextField("Search in project", text: $q.said { store.tell("search.ask", ["query": $0]) }).font(.ui(16)).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never) }.padding(.horizontal, 14).frame(height: 44).background(p.fill, in: .capsule)
-                        flag("Aa", "caseSensitive", v, "Match case"); flag("W", "wholeWord", v, "Whole word"); flag(".*", "regex", v, "Regular expression")
-                    }.padding(.horizontal, 14).padding(.vertical, 6)
-                }
-        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).onAppear { on = q.isEmpty }
+        let busy = revision > (search?.v.rev.int ?? 0)
+        ProjectMatches(id: id, search: search)
+            .safeAreaBar(edge: .top) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(busy ? p.fg : p.fg3).shine(busy)
+                        TextField("Search in project", text: $q.said(ask)).font(.ui(16)).tint(p.accent).focused($on).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    }.padding(.horizontal, 14).frame(height: 44).background(p.fill, in: .capsule)
+                    flag("Aa", "caseSensitive", "Match case")
+                    flag("W", "wholeWord", "Whole word")
+                    flag(".*", "regex", "Regular expression")
+                }.padding(.horizontal, 14).padding(.vertical, 6)
+            }
+            .background { Floor() }.navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if search == nil { search = Live("project-search", id.map { ["id": $0] } ?? [:]) }
+                on = q.isEmpty
+            }
             .toolbar { ToolbarItem(placement: .principal) { Text("Search in project").font(.ui(17, .semibold)).foregroundStyle(p.fg) } }
     }
-    private func flag(_ t: String, _ k: String, _ v: J, _ l: String) -> some View { let is_ = v[k].bool; return Button { store.act("search.ask", [k: !is_]) } label: { Text(t).font(.code(14, .medium)).foregroundStyle(is_ ? p.inkFg : p.fg2).frame(width: 40, height: 40).background(is_ ? p.ink : .clear, in: .circle) }.buttonStyle(.plain).accessibilityLabel(l).accessibilityAddTraits(is_ ? .isSelected : []) }
+
+    private func ask(_ query: String) {
+        guard let search else { return }
+        revision += 1
+        store.tell("search.ask:\(search.id)", ["query": query, "rev": revision, "caseSensitive": flags.contains("caseSensitive"),
+            "wholeWord": flags.contains("wholeWord"), "regex": flags.contains("regex")])
+    }
+
+    private func flag(_ t: String, _ k: String, _ l: String) -> some View {
+        let selected = flags.contains(k)
+        return Button {
+            if selected { flags.remove(k) } else { flags.insert(k) }
+            ask(q)
+        } label: {
+            Text(t).font(.code(14, .medium)).foregroundStyle(selected ? p.inkFg : p.fg2).frame(width: 40, height: 40).background(selected ? p.ink : .clear, in: .circle)
+        }.buttonStyle(.plain).accessibilityLabel(l).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// The visible rows only depend on an answer. Typing updates the controls above them.
+private struct ProjectMatches: View {
+    let id: String?
+    let search: Live?
+    @Environment(\.p) private var p
+    @Environment(\.nav) private var nav
+
+    var body: some View {
+        let v = search?.v ?? J()
+        ScrollView { LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+            if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger).padding(16) }
+            ForEach(v.files.list, id: \.path.str) { f in
+                Section { ForEach(Array(f.hits.list.enumerated()), id: \.offset) { _, m in
+                    Button { nav.go(.file(id, f.path.str, m.line.int)) } label: { HStack(alignment: .firstTextBaseline, spacing: 10) { Text("\(m.line.int ?? 0)").font(.code(11)).foregroundStyle(p.fg4).frame(width: 34, alignment: .trailing); Text(hit(m)).lineLimit(2).multilineTextAlignment(.leading); Spacer(minLength: 0) }.padding(.vertical, 6).padding(.trailing, 14).contentShape(.rect) }.buttonStyle(RowPress())
+                } } header: { Text(f.path.str).font(.code(13, .medium)).foregroundStyle(p.fg2).lineLimit(1).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).frame(height: 36).background(p.ground) }
+            }
+            if let l = v.line.string { Text(l).font(.ui(14)).foregroundStyle(p.fg3).padding(16) }
+        } }.scrollDismissesKeyboard(.immediately)
+    }
+
     private func hit(_ m: J) -> AttributedString {
         let t = m.preview.text.str; var a = AttributedString(t); a.font = .code(13); a.foregroundColor = p.fg2
         for r in m.preview.ranges.list { if let s = r[0].int, let e = r[1].int, e > s, let x = Range(NSRange(location: s, length: e - s), in: a) { a[x].foregroundColor = p.fg; a[x].backgroundColor = p.warn.opacity(0.28) } }

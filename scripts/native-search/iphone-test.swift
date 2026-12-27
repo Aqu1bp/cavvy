@@ -18,6 +18,28 @@ final class SearchTest: XCTestCase {
         changes.tap()
     }
 
+    @MainActor func testProjectSearch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openPanels(app)
+        let search = app.buttons["Search in project"].firstMatch
+        XCTAssert(search.waitForExistence(timeout: 10))
+        search.tap()
+        let field = app.textFields["Search in project"].firstMatch
+        XCTAssert(field.waitForExistence(timeout: 15))
+        field.tap()
+        field.typeText("team guide")
+        let file = app.staticTexts["team guide.md"].firstMatch
+        XCTAssert(file.waitForExistence(timeout: 15))
+        let matchCase = app.buttons["Match case"].firstMatch
+        matchCase.tap()
+        XCTAssert(app.staticTexts["No results"].firstMatch.waitForExistence(timeout: 15))
+        matchCase.tap()
+        XCTAssert(file.waitForExistence(timeout: 15))
+    }
+
     @MainActor func testBranches() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -11,6 +11,7 @@ import { CaseSensitive, ChevronRight, File, Folder, Regex, Search, WholeWord } f
 import type { ProjectSearchResult, SearchHit } from "@shared/protocol";
 import { app, editorReaches, handleFor, homeOn, rpc, rpcFor } from "../state/app";
 import { openOutside, openPanelFile, projectKey } from "../state/file-panel";
+import { createProjectSearch, foundLine } from "../state/project-search";
 import { settingsTab } from "../state/ui";
 import { actionOf } from "../state/keybindings";
 import { basename } from "../lib/format";
@@ -79,15 +80,6 @@ function Preview(p: { hit: SearchHit }) {
     );
 }
 
-/** What a search in the project came to, in a line. */
-export function foundLine(r: ProjectSearchResult | undefined): string | undefined {
-    if (!r) return undefined;
-    const skipped = r.skippedLarge ? ` · ${r.skippedLarge.toLocaleString()} large ${r.skippedLarge === 1 ? "file" : "files"} skipped` : "";
-    if (!r.matches) return (r.timedOut || r.truncated ? "Stopped early: narrow the search" : "No results") + skipped;
-    const n = `${r.matches.toLocaleString()}${r.truncated ? "+" : ""} ${r.matches === 1 ? "result" : "results"} in ${r.files.length.toLocaleString()} ${r.files.length === 1 ? "file" : "files"}`;
-    return (r.timedOut ? `${n} · timed out` : n) + skipped;
-}
-
 function FileFinder() {
     const sessionId = () => app.activeId;
     const mode = () => finderOpen();
@@ -148,17 +140,13 @@ function FileFinder() {
     // Asked once typing pauses; a newer ask makes an older answer moot (and the server stops the older search).
     let asked = 0;
     let wait: ReturnType<typeof setTimeout> | undefined;
-    let searching = false;
-    const stopSearch = () => {
-        if (!searching) return;
-        searching = false;
-        void rpc.call("fs.searchCancel", { sessionId: sessionId() }).catch(() => undefined);
-    };
+    const project = createProjectSearch(250);
     createEffect(on([mode, q, caseSensitive, wholeWord, regex, dir], ([m, raw, cs, ww, re, folder]) => {
         clearTimeout(wait);
         enterWaits = undefined;
         const mine = ++asked;
         const id = sessionId();
+        if (m !== "search") project.cancel();
         if (!m || (!id && !app.homeCwd)) return;
         if (m === "files") {
             const query = withLine(raw.trim()).query;
@@ -191,32 +179,36 @@ function FileFinder() {
             return;
         }
         if (!id || !raw) {
-            stopSearch();
+            project.cancel();
             batch(() => (setFound(undefined), setError(undefined), setBusy(false)));
             return;
         }
         setBusy(true);
-        wait = setTimeout(() => {
-            searching = true;
-            rpc.call("fs.search", { sessionId: id, query: raw, caseSensitive: cs, wholeWord: ww, regex: re }).then(
-                (r) => {
-                    if (mine !== asked || r.cancelled) return;
-                    batch(() => (setFound(r), setError(undefined), setSel(0)));
-                    answered();
-                },
-                (e) => mine === asked && batch(() => (setFound(undefined), setError(errorText(e)))),
-            ).finally(() => {
-                if (mine !== asked) return;
-                searching = false;
+        project.search(rpcFor(id), { sessionId: id, query: raw, caseSensitive: cs, wholeWord: ww, regex: re }, (r, error) => {
+            batch(() => {
+                setFound(r);
+                setError(error);
                 setBusy(false);
+                if (r) setSel(0);
             });
-        }, 250);
+            if (r) answered();
+            else enterWaits = undefined;
+        });
     }));
     onCleanup(() => {
         clearTimeout(wait);
-        stopSearch();
+        project.cancel();
     });
-    createEffect(on(mode, (m) => !m && (clearTimeout(wait), stopSearch()), { defer: true }));
+
+    // Where each file starts in keyboard order. Count once, even for thousands of one-hit files.
+    const offsets = createMemo(() => {
+        let next = 0;
+        return found()?.files.map((f) => {
+            const first = next;
+            next += f.hits.length;
+            return first;
+        }) ?? [];
+    });
 
     /** The rows the keys go through, in order. */
     const rows = createMemo<Row[]>(() => {
@@ -344,9 +336,7 @@ function FileFinder() {
                     when={mode() === "files"}
                     fallback={
                         <For each={found()?.files ?? []} fallback={<Show when={!busy() && !error() && found()}><div class="pal-empty">{summary()}</div></Show>}>
-                            {(f) => {
-                                // The rows' index: the file's hits follow the rows of the files before it.
-                                const first = createMemo(() => rows().findIndex((r) => r.path === f.path));
+                            {(f, file) => {
                                 return (
                                     <div class="pal-group">
                                         <div class="pal-head ff-file" title={f.path}>
@@ -356,7 +346,7 @@ function FileFinder() {
                                         </div>
                                         <For each={f.hits}>
                                             {(hit, i) => (
-                                                <Option i={first() + i()} class="ff-hit">
+                                                <Option i={offsets()[file()]! + i()} class="ff-hit">
                                                     <span class="ff-ln">{hit.line}</span>
                                                     <span class="pal-label ff-pre">
                                                         <Preview hit={hit} />
