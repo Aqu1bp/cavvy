@@ -29,6 +29,14 @@ clean() {
     return "$status"
 }
 fixture() { bun --no-env-file "$here/iphone-fixture.ts" "$@"; }
+# Capture only aggregate runner stats, outside the measured searches. A lost
+# runner may never reach cleanup or print Xcode's final result.
+resources() {
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        sysctl vm.loadavg vm.swapusage || true
+        df -k "$tmp" | awk 'NR == 2 { print "Free disk (KiB)", $4 }' || true
+    fi
+}
 # The whole log stays private: on a failure, only what failed.
 quiet() {
     local what=$1; shift
@@ -75,6 +83,7 @@ build() {
 }
 boot() {
     # Keep the Simulator off the runner while Xcode compiles the two apps.
+    resources
     echo "Booting the test iPhone"
     xcrun simctl boot "$phone"
     quiet "Waiting for the home screen" xcrun simctl bootstatus "$phone" -b
@@ -83,6 +92,7 @@ boot() {
 }
 search() {
     local side=$1 n=$2 data failed=0
+    resources
     kill -0 "$(cat "$tmp/server")" || { echo "The test server stopped" >&2; exit 1; }
     # Resolve the project and Swift packages only at build time. Each fresh
     # build must produce exactly one test run for its own Release bundles.
