@@ -1,7 +1,7 @@
-// A side chat on Claude Code (src/agent/side-chat.ts): its CLI session is a copy of its session's, made with the first
+// A side chat on Claude Code or Codex (src/agent/side-chat.ts): its CLI session is a copy of its session's, made with the first
 // question, so it knows what that one knows and reads its prompt cache. The session's own CLI session and process are
 // never touched, and where there's no copy to make, the conversation goes written out. Through the real Engine and the
-// fake `claude` (test/fixtures/fake-claude.ts).
+// fake CLIs (test/fixtures/fake-claude.ts, fake-codex.ts).
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
@@ -14,6 +14,7 @@ const { createDemoProject } = await import("../scripts/demo-project");
 const { saveAgentConfig, removeAgentConfig } = await import("../src/providers/registry");
 const { Engine } = await import("../src/server/engine");
 const { startMockLlm } = await import("../scripts/mock-llm");
+const { clientFor } = await import("../src/providers/models");
 const { forkReminder, sinceReminder } = await import("../src/agent/side-chat");
 import type { SessionSnapshot } from "../src/server/protocol";
 
@@ -30,6 +31,7 @@ afterEach(async () => {
     for (const e of engines.splice(0)) await e.stop();
     clearFake();
     removeAgentConfig("claude-code");
+    removeAgentConfig("codex");
 });
 afterAll(() => {
     mock.stop();
@@ -292,8 +294,142 @@ describe("a side chat on Claude Code", () => {
     });
 });
 
+/** A session on the fake Codex, its first prompt sent (and answered, unless `running`). Its threads are kept as Codex keeps them. */
+async function codexSession(env: Record<string, string> = {}, o: { running?: boolean; settings?: object } = {}) {
+    clearFake();
+    const bin = tempDir("side-fork-codex-");
+    writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures", "fake-codex.ts")}" "$@"\n`);
+    chmodSync(join(bin, "codex"), 0o755);
+    saveAgentConfig("codex", { path: join(bin, "codex") });
+    Object.assign(process.env, { FAKE_SCENARIO: "web", FAKE_TRANSCRIPTS: "1", FAKE_LOG: join(tempDir("side-fork-log-"), "log.jsonl"), ...env });
+    writeFileSync(join(iso.home, "settings.json"), JSON.stringify(o.settings ?? {}));
+    const engine = new Engine({});
+    engines.push(engine);
+    const c = { subs: new Set<string>(), send: () => {} } as never;
+    engine.clients.add(c);
+    const cwd = createDemoProject(tempDir("side-fork-proj-"), { git: false });
+    const { state: { id } } = (await engine.handle(c, "session.create", { cwd })) as SessionSnapshot;
+    const rt = engine.runtimes.get(id)!;
+    await engine.handle(c, "models.list", { refresh: true });
+    await engine.handle(c, "session.setModel", { id, ref: "codex:default", persist: false });
+    await engine.handle(c, "session.send", { id, text: "start the work" });
+    if (!o.running) await until(() => rt.idle && rt.session.messageCount >= 2);
+    return { engine, c, id, rt, cwd };
+}
+
+/** What Codex was asked, by method: the threads opened (started, resumed, copied) and the turns, with their text. */
+const asked = (method: string) => log().filter((l) => l.received?.method === method).map((l) => l.received.params);
+const turnWith = (text: string) => asked("turn/start").map((p) => ({ thread: p.threadId as string, text: (p.input as { text?: string }[]).map((i) => i.text ?? "").join("\n") })).find((t) => t.text.includes(text));
+const said = (rt: { snapshot(): SessionSnapshot }) => notices(rt).filter((n) => /resume|not found|new one|new session|fork|copy/i.test(JSON.stringify(n)));
+const codexThread = (rt: { session: { backends: Map<string, { id: string }> } }) => rt.session.backends.get("codex")!.id;
+
+describe("a side chat on Codex", () => {
+    test("runs on a copy of the session's thread that isn't among the user's, made while the session works, and goes on in it", async () => {
+        const s = await codexSession({ FAKE_SCENARIO: "hang", FAKE_HANG_MS: "2500" }, { running: true });
+        const call = () => s.rt.snapshot().turns.at(-1)?.blocks.find((b) => b.t === "tool" && b.status === "running");
+        await until(call);
+        const title = (call() as { title: string }).title;
+        process.env.FAKE_SCENARIO = "web";
+        const side = await ask(s, "where is it now?");
+        expect(s.rt.busy).toBe(true);
+        const [fork, ...more] = asked("thread/fork");
+        expect(more.length).toBe(0);
+        expect(fork).toMatchObject({ threadId: codexThread(s.rt), ephemeral: true });
+        // All else as the session's own thread was opened, for the prompt cache.
+        const own = asked("thread/start").find((p) => p.developerInstructions?.includes("suggest_task"))!;
+        expect(fork.developerInstructions).toBe(own.developerInstructions);
+        expect(fork.model).toBe(own.model);
+        const q = turnWith("where is it now?")!;
+        expect(q.thread).toBe(codexThread(side));
+        expect(q.thread).not.toBe(codexThread(s.rt));
+        expect(q.text).toContain(`it's working on a turn.\nRunning there now:\n- ${title}`);
+        expect(q.text).toContain("Codex only wrote that its last turn was interrupted because it opened a copy");
+        expect(q.text).not.toContain("<conversation-so-far>");
+        await until(() => s.rt.idle);
+        expect(s.rt.snapshot().turns.at(-1)!.status).toBe("done");
+        await ask(s, "and since?");
+        expect(asked("thread/fork").length).toBe(1);
+        const since = turnWith("and since?")!;
+        expect(since.thread).toBe(q.thread);
+        expect(since.text).toContain("as Cavvy sees it now: its last turn is over, and nothing is running.\nIt has gone on since the conversation you have");
+        expect(said(side)).toEqual([]);
+    });
+
+    test("whose copy went with its process makes a new one, of the session as it is by then, and says nothing of it", async () => {
+        const s = await codexSession();
+        const side = await ask(s, "where is it now?");
+        const first = codexThread(side);
+        await s.engine.handle(s.c, "session.send", { id: s.id, text: "the second task" });
+        await until(() => turnWith("the second task") && s.rt.idle);
+        const client = (await clientFor("codex")) as unknown as { release(key: string): Promise<void> };
+        await client.release(side.id);
+        await ask(s, "and since?");
+        const forks = asked("thread/fork");
+        expect(forks.map((f) => [f.threadId, f.ephemeral])).toEqual([[codexThread(s.rt), true], [codexThread(s.rt), true]]);
+        // Never looked for: Codex doesn't have it any more.
+        expect(asked("thread/resume").some((p) => p.threadId === first)).toBe(false);
+        const q = turnWith("and since?")!;
+        expect(q.thread).toBe(codexThread(side));
+        // What was said here goes with it, without what it was told of the session then; not the session's own.
+        expect(q.text).toContain("What was said in this side chat before");
+        expect(q.text).toContain("where is it now?");
+        expect(q.text).not.toContain("the second task");
+        expect(q.text.match(/This is a side chat:/g)?.length).toBe(1);
+        expect(q.text).not.toContain("It has gone on since");
+        expect(said(side)).toEqual([]);
+        // And the new one is kept, sent none of that again.
+        await ask(s, "and then?");
+        expect(asked("thread/fork").length).toBe(2);
+        expect(turnWith("and then?")!.text).not.toContain("where is it now?");
+    });
+
+    test("whose copy goes just as it's asked gets the conversation written out, and says nothing of it", async () => {
+        const s = await codexSession();
+        const side = await ask(s, "where is it now?");
+        const client = (await clientFor("codex")) as unknown as { release(key: string): Promise<void>; running(key: string): boolean };
+        await client.release(side.id);
+        const running = client.running;
+        client.running = () => true;
+        try {
+            await ask(s, "and since?");
+        } finally {
+            client.running = running;
+        }
+        const q = turnWith("and since?")!;
+        expect(q.text).toContain("start the work");
+        expect(q.text).toContain("where is it now?");
+        expect(side.snapshot().turns.at(-1)!.status).toBe("done");
+        expect(said(side)).toEqual([]);
+    });
+
+    for (const [why, env, settings] of [
+        ["Codex can't copy threads", { FAKE_NO_FORK: "1" }, {}],
+        ["live sessions are off", {}, { agentCli: { liveSessions: false } }],
+    ] as const) {
+        test(`gets the conversation written out where ${why}, and says nothing of it`, async () => {
+            const s = await codexSession(env, { settings });
+            const own = codexThread(s.rt);
+            const side = await ask(s, "where is it now?");
+            const q = turnWith("where is it now?")!;
+            expect(q.text).toContain("<conversation-so-far>");
+            expect(q.text).toContain("start the work");
+            expect(side.snapshot().turns.at(-1)!.status).toBe("done");
+            expect(said(side)).toEqual([]);
+            expect(codexThread(s.rt)).toBe(own);
+            await ask(s, "and then?");
+            expect(turnWith("and then?")!.thread).toBe(codexThread(side));
+        });
+    }
+});
+
 describe("what a copy is told of its session", () => {
-    const told = forkReminder;
+    const told = (now: Parameters<typeof forkReminder>[0]) => forkReminder(now, "claude-code");
+    test("on Codex, that its last turn wasn't interrupted, only while it's under way", () => {
+        const at = (state: "working" | "waiting" | "idle", background: string[] = []) => forkReminder({ state, calls: [], asks: [], background }, "codex");
+        for (const state of ["working", "waiting"] as const) expect(at(state)).toContain("Codex only wrote that its last turn was interrupted");
+        for (const t of [at("idle"), at("idle", ["shell: x"])]) expect(t).not.toMatch(/interrupted|Claude Code/);
+    });
+
     test("its open calls and background work, a line each, long lists cut", () => {
         const text = told({ state: "working", calls: ["Bash(a\nb)"], asks: [], background: Array.from({ length: 23 }, (_, i) => `shell: job ${i}`) });
         expect(text).toContain("it's working on a turn.\nRunning there now:\n- Bash(a b)\nRunning there in the background:\n- shell: job 0\n");

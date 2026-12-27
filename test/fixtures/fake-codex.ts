@@ -1120,11 +1120,12 @@ async function handle(m: any) {
             const id = `thr-fork-${Math.random().toString(36).slice(2, 8)}`;
             // The copy has a rollout of its own, in this home (FAKE_TRANSCRIPTS): a later app-server can resume it.
             // It starts with what the forked thread's had.
-            if (process.env.FAKE_TRANSCRIPTS === "1" && rollout(String(p.threadId))) {
+            // An ephemeral copy has none (0.180): no other app-server finds it.
+            if (process.env.FAKE_TRANSCRIPTS === "1" && !p.ephemeral && rollout(String(p.threadId))) {
                 const dir = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions");
                 writeFileSync(join(dir, `${id}.jsonl`), readFileSync(join(dir, `${p.threadId}.jsonl`)));
             }
-            rollout(id, true);
+            if (!p.ephemeral) rollout(id, true);
             const u = usageOf.get(p.threadId);
             if (u) {
                 usageOf.set(id, { ...u });

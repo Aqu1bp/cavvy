@@ -441,7 +441,9 @@ export class CodexLiveConnection extends CodexTurn {
         if (o.resumeId) {
             try {
                 // Shared with a forked session: a copy of it goes on (a new thread), never the thread itself.
-                const r = await thread(o.fork ? "thread/fork" : "thread/resume", { ...threadParams, threadId: o.resumeId, excludeTurns: true });
+                // A side chat's copy is ephemeral: it isn't among the user's threads, and its first question reads the
+                // prompt cache (39.5k of 40.8k tokens; 9.9k for a kept fork, 0.180.0). It goes with this app-server.
+                const r = await thread(o.fork ? "thread/fork" : "thread/resume", { ...threadParams, threadId: o.resumeId, excludeTurns: true, ...(o.fork && t.forkAside ? { ephemeral: true } : {}) });
                 this.threadId = r?.thread?.id ?? (o.fork ? undefined : o.resumeId);
                 if (!this.threadId || (o.fork && this.threadId === o.resumeId)) throw new Error("Codex didn't fork the thread");
                 this.noteThread(r);
@@ -1895,6 +1897,12 @@ export class CodexLive {
             }
             run.next = next;
         }
+    }
+
+    /** The session's app-server is there (AgentBackendClient.running). */
+    running(key: string): boolean {
+        const s = this.pool.get(key, this.providerDef.id);
+        return s !== undefined && s.state !== "dead" && s.state !== "stopping";
     }
 
     async stopBackground(key: string, ids?: string[]): Promise<Record<string, BackgroundStop>> {

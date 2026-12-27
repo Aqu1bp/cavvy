@@ -174,7 +174,7 @@ import { modelRef, textOf, type AttachedPart, type ImagePart } from "../provider
 import { isAgentBackend } from "../backends/types";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED } from "./git-generate";
 import { attachmentsDir, checkFiles, checkMedia, fileSaver, toWire, validImage } from "./attachments";
-import { sideChatCut, sideChatDir, sideChatsDir } from "../agent/side-chat";
+import { sideChatCut, sideChatDir, sideChatsDir, type SideChatOrigin } from "../agent/side-chat";
 import { BrowserSession } from "../browser/session";
 import { PermissionChecker } from "../permissions/checker";
 import { BrowserError } from "../browser/page";
@@ -2116,15 +2116,7 @@ export class Engine {
         if (!rt) {
             // A new one: the one closed a moment ago can't be brought back any more.
             this.dropClosedSideChat(parent.id);
-            // Read for it if the parent doesn't hold them (a long agent CLI session), and let go of again there: the side
-            // chat holds the one copy. Otherwise the parent's own, shared.
-            const held = !parent.session.historyDigest;
-            const all = parent.session.messages;
-            const context = all.slice(0, sideChatCut(all));
-            // Its CLI's own session, for the side chat's to be a copy of: before the messages are let go of.
-            const fork = context.length ? parent.agent?.nativeFork(context.length) : undefined;
-            // Once what reading them left for this task is gone (Session.readMessages), and not while it works (as Runtime).
-            if (!held) queueMicrotask(() => !parent.busy && parent.session.letGoOfMessages());
+            const { context, fork } = this.sideChatOrigin(parent);
             const id = newSessionId();
             const dir = sideChatDir(id);
             mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -2149,6 +2141,20 @@ export class Engine {
         }
         if (text?.trim()) await rt.send(text.trim());
         return rt;
+    }
+
+    /** A session's conversation as a side chat is given it now, and its CLI's own session for the side chat's to be a copy of. */
+    sideChatOrigin(parent: Runtime): Pick<SideChatOrigin, "context" | "fork"> {
+        // Read for it if the parent doesn't hold them (a long agent CLI session), and let go of again there: the side
+        // chat holds the one copy. Otherwise the parent's own, shared.
+        const held = !parent.session.historyDigest;
+        const all = parent.session.messages;
+        const context = all.slice(0, sideChatCut(all));
+        // Before the messages are let go of.
+        const fork = context.length ? parent.agent?.nativeFork(context.length) : undefined;
+        // Once what reading them left for this task is gone (Session.readMessages), and not while it works (as Runtime).
+        if (!held) queueMicrotask(() => !parent.busy && parent.session.letGoOfMessages());
+        return { context, ...(fork ? { fork } : {}) };
     }
 
     /**

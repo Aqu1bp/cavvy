@@ -357,7 +357,8 @@ export interface BackendTurn {
     forkSession?: boolean;
     /**
      * With forkSession: the session it copies goes on by itself (a side chat's), so what the CLI says that session
-     * left behind (background work stopped with it) isn't so, and isn't shown.
+     * left behind (background work stopped with it) isn't so, and isn't shown. Codex keeps such a copy in its process
+     * alone (running), out of the user's list of threads.
      */
     forkAside?: boolean;
     /**
@@ -481,6 +482,8 @@ export interface AgentBackendClient extends ProviderClient {
      * the task is reported not running (SessionEvent background_task); none here means the backend can't.
      */
     stopBackground?(sessionKey: string, ids?: string[]): Promise<Record<string, BackgroundStop>>;
+    /** Whether the CLI process kept for a session is still there. Only for a backend whose copies need it (BackendTurn.forkAside). */
+    running?(sessionKey: string): boolean;
     /** Restart a session's live CLI process (it didn't answer an interrupt): what runs under it stops. */
     restart?(sessionKey: string): Promise<void>;
     /**

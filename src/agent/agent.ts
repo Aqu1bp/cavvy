@@ -56,7 +56,7 @@ import { FileWatchHooks, type FileEvent } from "./file-watch-hooks";
 import { instructionsLoadedHooks, sessionStartHooks } from "./session-hooks";
 import { askedCall, askedPlan, askedQuestions, type AskedQuestion } from "./asked";
 import { compactRequestMessage, estimateTokens, summaryMessage, transcriptCompactRequest, compactTranscriptText, handoffTranscript } from "./compact";
-import { withContext } from "./side-chat";
+import { withContext, withoutSideNotes } from "./side-chat";
 import { cacheTtl, idleCompactPlan, type CacheWindow, type IdleCompactPlan } from "./idle-compact";
 import { agentMemoryDir, agentMemoryPrompt, DEFAULT_MAX_TURNS, findSkill, loadAgents, readAgentMemory, type AgentDef } from "./agents";
 import { childMode, createAgentWorktree, finishAgentWorktree, fromServers, keepLocal, startAgentServers, withAgentHooks, worktreeNote, type AgentServers, type AgentWorktree, type WorktreeOutcome } from "./subagent-setup";
@@ -398,10 +398,15 @@ export interface AgentOptions {
      * and never part of them. An agent CLI is handed it with its first prompt, as a conversation it joins.
      */
     context?: () => readonly Message[];
-    /** What goes beside each message of the user's as it's sent (a side chat's: what its session is doing now). */
-    beside?: () => string | undefined;
+    /**
+     * What goes beside each message of the user's as it's sent (a side chat's: what its session is doing now).
+     * `copying`: a copy of that session (forkFrom) is made for it.
+     */
+    beside?: (copying: boolean) => string | undefined;
     /** The same conversation as its CLI's own session has it, to fork for this one's first turn (nativeFork). */
-    forkFrom?: NativeFork;
+    forkFrom?: () => NativeFork | undefined;
+    /** The copy is gone with its process: take the conversation (context, forkFrom) as it is now. False: it can't be copied now. */
+    copyAgain?: () => boolean;
 }
 
 /** Another session's CLI thread, for a side chat to fork: a copy of it, never the thread itself. */
@@ -955,7 +960,8 @@ export class Agent {
         // With the kill switch off (liveSessions), only written stopped, as before: the agent isn't told.
         if (lost.length && this.liveSessions) this.addReminder(lostNote(lost));
         for (const r of keepNotes ? [] : this.pendingReminders.splice(0)) parts.push(reminder(r.text));
-        const beside = keepNotes ? undefined : this.o.beside?.();
+        if (!keepNotes) this.renewCopy();
+        const beside = keepNotes ? undefined : this.o.beside?.(this.copying);
         if (beside) parts.push(reminder(beside));
         // Codex's edits are checked too: what came after their wait goes with this prompt (after a /goal, with the next).
         const late = keepNotes ? undefined : this.lateDiagnostics();
@@ -2506,7 +2512,7 @@ export class Agent {
      * conversation so far (it may have started on another model); a resumed
      * one gets what other models said since its last turn.
      */
-    private backendPrompt(text: string, promptIndex: number, resume?: { id: string; synced: number; unsent?: string }): string {
+    private backendPrompt(text: string, promptIndex: number, resume?: { id: string; synced: number; unsent?: string; again?: boolean }): string {
         // What it wasn't sent before its place (an adopted turn moved it past that): first, as it happened first.
         const body = this.missedPrompt(text, promptIndex, resume);
         return resume?.unsent ? `${resume.unsent}\n\n${body}` : body;
@@ -2536,8 +2542,8 @@ export class Agent {
         return { images: [...resent.images, ...images], documents: [...resent.documents, ...documents] };
     }
 
-    private missedPrompt(text: string, promptIndex: number, resume?: { id: string; synced: number }): string {
-        const missed = this.missedMessages(promptIndex, resume).map(withoutStateNotes);
+    private missedPrompt(text: string, promptIndex: number, resume?: { id: string; synced: number; again?: boolean }): string {
+        const missed = this.missedMessages(promptIndex, resume).map(withoutStateNotes).map((m) => (resume?.again ? withoutSideNotes(m) : m));
         // Only that its last turn was stopped, which it never heard (Cavvy stopped or died part way), and
         // Cavvy's notes to it since (a message that missed that turn): said plainly, not as another model's turn.
         if (resume && missed.length && missed.every((m) => m.role === "user" && (m.meta?.kind === "interrupt" || m.meta?.kind === "reminder"))) {
@@ -2550,7 +2556,9 @@ export class Agent {
         if (!transcript && !shortenedChars) return text;
         const intro = !resume
             ? "This conversation started before you joined it (with another model, or before the history was compacted or rewound). Here it is so far:"
-            : missed.some((m) => m.role === "assistant")
+            : resume.again
+              ? "What was said in this side chat before, after the conversation above:"
+              : missed.some((m) => m.role === "assistant")
               ? "While another model or account answered in this session, the conversation went on. Here is what happened since your last turn:"
               : "These messages went unanswered. Treat interrupted requests as context only.";
         const shortened = shortenedChars ? ` Parts of it were shortened or left out (${shortenedChars} characters); the user's messages are given whole where they fit.` : "";
@@ -2728,6 +2736,8 @@ export class Agent {
         const sessionSignal = () => (over() ? this.lifetime.signal : signal);
         /** The CLI's own session, for what it asks (noteAsked): this one's, whichever model or account the session is on by then. */
         let thread: string | undefined;
+        /** This round's thread is made as a side chat's copy (borrowedThread). */
+        let forkedAside = false;
         const asker = () => ({ provider, name, ...(thread ? { thread } : {}) });
         const inTurn = () => !over();
         const session: SessionHost = {
@@ -2805,6 +2815,7 @@ export class Agent {
             sessionId: (id, canFork) => {
                 thread = id;
                 this.saidId = true;
+                if (forkedAside && baseCli(provider) === "codex") this.copyId = id;
                 // What goes with a side chat's first prompt stays its fork's unsent until that prompt is taken, as any other's.
                 const borrowed = this.session.backends.has(provider) ? undefined : this.borrowedThread(provider, place);
                 this.session.setBackendSession(provider, id, this.session.messageCount, place, this.adoptedUnsent?.provider === provider ? this.adoptedUnsent.text : borrowed?.unsent, canFork);
@@ -2911,7 +2922,7 @@ export class Agent {
                 if (!queued.length && !woke) return [];
                 const display = joinSteered(queued, "\n");
                 const content: UserContent[] = [{ type: "text", text: joinSteered(queued, "\n\n") }, ...steer.attachments, ...steer.context.map(reminder)];
-                const beside = queued.length ? this.o.beside?.() : undefined;
+                const beside = queued.length ? this.o.beside?.(false) : undefined;
                 if (beside) content.push(reminder(beside));
                 /** Its place in the session, after what the backend said before it, as the prompt it is. */
                 const store = (id: number) => this.checkpoint(display, false, (checkpoint) => void stored.set(id, { id, message: this.session.push({ role: "user", content, meta: { kind: "prompt", display, checkpoint, steered: true } }), texts: queued, attachments: steer.attachments }));
@@ -2998,7 +3009,7 @@ export class Agent {
                 // "go" to here, nor from here to the backend sending it: an interrupt can't fall in between.
                 const history = this.o.isSubagent ? undefined : this.state.fileHistory;
                 const checkpoint = history?.begin();
-                const content = this.session.push({ role: "user", content: [...taken.parts, ...[context, this.o.beside?.()].flatMap((t) => (t ? [reminder(t)] : []))], meta: { kind: "prompt", display: taken.display, checkpoint } }).content;
+                const content = this.session.push({ role: "user", content: [...taken.parts, ...[context, this.o.beside?.(this.copying)].flatMap((t) => (t ? [reminder(t)] : []))], meta: { kind: "prompt", display: taken.display, checkpoint } }).content;
                 // Its turn's snapshot starts from what was captured before it went (above); snapshots run in
                 // order, so the turn's end waits for it.
                 if (checkpoint !== undefined && start) void this.turnSnapshots?.beginWith(checkpoint, redact(taken.display), start).catch(() => undefined);
@@ -3040,7 +3051,7 @@ export class Agent {
         let prompt = text;
         // The conversation so far goes beside a /goal (goalContext), so the command stays the whole prompt.
         const goalCommand = GOAL_COMMAND.test(text);
-        const toSend = (r?: { id: string; synced: number; unsent?: string }) =>
+        const toSend = (r?: { id: string; synced: number; unsent?: string; again?: boolean }) =>
             goalCommand && prompt === text ? { prompt, goalContext: this.backendPrompt("", promptIndex, r).trim() || undefined } : { prompt: this.backendPrompt(prompt, promptIndex, r) };
         let promptImages = images;
         let promptDocuments = documents;
@@ -3050,6 +3061,7 @@ export class Agent {
             const own = this.backendResume(provider, place);
             const borrowed = own ? undefined : this.borrowedThread(provider, place);
             const resume = own ?? borrowed;
+            forkedAside = borrowed !== undefined;
             // Until it says its id: the one resumed (a fork gets its own).
             thread = resume?.fork ? undefined : resume?.id;
             this.emit({ type: "request_start" });
@@ -3101,7 +3113,8 @@ export class Agent {
                     const moved = this.cliFolder !== undefined && this.cliFolder !== base.cwd;
                     // An info notice shows its message, on one line (a title and folded text are a warning's).
                     // A side chat had no session of its own to lose: nothing to say.
-                    if (borrowed) {
+                    // Nor when the copy it had went with its process as this was sent (renewCopy).
+                    if (borrowed || (own && own.id === this.copyId)) {
                         this.forkFailed = true;
                         // Its process, if it's still there, is the copy's: the new session gets its own.
                         await backend.release?.(this.session.meta.id).catch(() => undefined);
@@ -3113,6 +3126,7 @@ export class Agent {
                         const title = /no conversation found/i.test(said) ? "Session not found · started a new one" : "Couldn't resume · started a new one";
                         this.emit({ type: "notice", level: "warn", message: `${why}. Starting a new one with this conversation as context.`, data: { source: provider, title, text: said === why ? `${why}.` : `\`${said}\`` } });
                     }
+                    forkedAside = false;
                     const fresh = toSend();
                     syncedBefore = undefined;
                     result = await backend.runTurn({ ...base, approvedMcpServers: this.freshApprovals(base), fastMode: this.fastMode(), ...fresh, ...this.preamble(fresh.prompt, prompt), synthetic: woken, ...(prompt === text ? asked : {}), ...this.withResentMedia(promptImages, promptDocuments, promptIndex), resumeId: undefined });
@@ -3272,11 +3286,13 @@ export class Agent {
 
     /**
      * This session's CLI thread, for a side chat to fork: undefined where there's none, or its CLI isn't one that's
-     * known to copy a thread while a turn runs on it (Claude Code is). `cut`: how many of its messages the side chat has.
+     * known to copy a thread while a turn runs on it (Claude Code and Codex are). Codex's copy is kept only by its
+     * process (forkAside), so not with live sessions off. `cut`: how many of its messages the side chat has.
      */
     nativeFork(cut: number): NativeFork | undefined {
         const provider = this.model.provider;
-        if (baseCli(provider) !== "claude-code") return undefined;
+        const cli = baseCli(provider);
+        if (cli !== "claude-code" && !(cli === "codex" && this.liveSessions)) return undefined;
         let place: AccountPlace | undefined;
         try {
             place = this.backendPlace(provider);
@@ -3299,13 +3315,41 @@ export class Agent {
     /** The other session's thread couldn't be forked: this one was given the conversation written out instead. */
     private forkFailed = false;
 
-    /** The thread to fork for a side chat's first turn (forkFrom): until a turn of its own was answered, by any model. */
-    private borrowedThread(provider: string, place: AccountPlace | undefined): { id: string; synced: number; fork: true; unsent?: string } | undefined {
-        const f = this.o.forkFrom;
+    /** The side chat's copy where only its CLI's process keeps it (Codex's: BackendTurn.forkAside). */
+    private copyId?: string;
+    /** That copy is gone, and a new one can be made. */
+    private copyLost = false;
+
+    /**
+     * A side chat's copy went with its process (idle for long, or it crashed): its next message makes a new one, of the
+     * session as it is by then, which is sent what was said here.
+     */
+    private renewCopy() {
+        const provider = this.model.provider;
+        if (!this.copyId || this.session.backends.get(provider)?.id !== this.copyId || !isAgentBackend(this.client) || this.client.running?.(this.session.meta.id) !== false) return;
+        this.session.forgetBackendSession(provider);
+        this.copyId = undefined;
+        if (this.o.copyAgain?.()) this.copyLost = true;
+        else this.forkFailed = true;
+    }
+
+    /** The next prompt goes to a new copy of the side chat's session. */
+    private get copying(): boolean {
+        const provider = this.model.provider;
+        try {
+            return this.borrowedThread(provider, this.backendPlace(provider)) !== undefined;
+        } catch {
+            return false;
+        }
+    }
+
+    /** The thread to fork for a side chat's first turn (forkFrom), or once its copy is gone: until a turn of its own was answered, by any model. */
+    private borrowedThread(provider: string, place: AccountPlace | undefined): { id: string; synced: number; fork: true; unsent?: string; again?: boolean } | undefined {
+        const f = this.o.forkFrom?.();
         if (!f || this.forkFailed || f.provider !== provider || this.session.backends.has(provider)) return undefined;
         if (f.place ? !findsIn(provider, f.place, place) : place !== undefined) return undefined;
-        if (this.session.messagesSince(0).some((m) => m.role === "assistant")) return undefined;
-        return { id: f.id, synced: 0, fork: true, ...(f.unsent ? { unsent: f.unsent } : {}) };
+        if (!this.copyLost && this.session.messagesSince(0).some((m) => m.role === "assistant")) return undefined;
+        return { id: f.id, synced: 0, fork: true, ...(this.copyLost ? { again: true } : {}), ...(f.unsent ? { unsent: f.unsent } : {}) };
     }
 
     private async compactBackend(backend: AgentBackendClient, opts: { auto: boolean; signal: AbortSignal; instructions?: string; idle?: boolean }): Promise<boolean> {
