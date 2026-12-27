@@ -2,7 +2,7 @@
 
 import { batch } from "solid-js";
 import type { EffortLevel, InteractionResponse, MachineCardInfo, PermissionModeId, SignInAction } from "@shared/protocol";
-import { regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/components/RowExtras";
+import { neverSettle, regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/state/row-actions";
 import { signInPressed } from "../../../gui/src/lib/card-keys";
 import { composerDrafts } from "../../../gui/src/lib/composer-draft";
 import { composerStorage } from "../../../gui/src/lib/drafts";
@@ -173,7 +173,7 @@ act({
     },
     snooze: (p) => snoozeSessions([p.id], p.at),
     wake: (p) => wakeSessions([p.id]),
-    neverSettle: (p) => rpc.call("session.neverSettle", { id: p.id, on: p.on }),
+    neverSettle: (p) => neverSettle(p.id, p.on),
     stopRow: async (p) => (await opened(p.id), interrupt(p.id)),
     export: (p) => exportSession(p.id),
     compact: (p) => rpc.call("session.compact", { id: p.id }),

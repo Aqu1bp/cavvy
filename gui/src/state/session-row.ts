@@ -2,7 +2,17 @@
 import type { SessionSummary } from "@shared/protocol";
 import { machine } from "../lib/platform";
 import { awayOf } from "../lib/session-status";
-import { app, handleFor } from "./app";
+import { promptPreview } from "../lib/review-comments";
+import { app, handleFor, rowOf, type SessionHandle } from "./app";
+
+export function sessionTitle(h?: SessionHandle, listed?: SessionSummary): string {
+    if (h?.view.state.title) return h.view.state.title;
+    // Untitled: as its row names it (after its first prompt), not after the first of the turns this window has.
+    const row = listed ?? (h && rowOf(h.id));
+    if (row && row.title !== "New session") return row.title;
+    const first = h?.view.turns.find((t) => t.prompt)?.prompt?.text;
+    return (first !== undefined ? promptPreview(first).slice(0, 80) : undefined) ?? "New session";
+}
 
 /** main or master: most sessions are on it, so the row doesn't say it. */
 export const usualBranch = (branch: string | undefined) => branch === "main" || branch === "master";

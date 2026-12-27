@@ -41,6 +41,14 @@ on:
       - mobile/core/src/servers-ui.ts
       - mobile/core/build.ts
       - gui/src/components/Sidebar.tsx
+      - gui/src/components/GoalTab.tsx
+      - gui/src/components/Header.tsx
+      - gui/src/components/RowExtras.tsx
+      - gui/src/components/ScheduleTab.tsx
+      - gui/src/components/StepsTray.tsx
+      - gui/src/lib/plan-chat.ts
+      - gui/src/lib/session-progress.ts
+      - gui/src/state/row-actions.ts
       - gui/src/state/session-row.ts
       - gui/src/lib/session-order.ts
       - gui/src/lib/session-status.ts
@@ -149,7 +157,7 @@ jobs:
       - name: Compare streaming work when the conversation changes
         if: matrix.client == 'Mac'
         run: |
-          if git diff --quiet HEAD^1 HEAD -- gui/src/components/{Transcript,TurnView,blocks/Activity,blocks/Notices}.tsx gui/src/state/{steering,turn-changes}.ts gui/src/lib/{live-line,turn-layout,activity,notices}.ts; then
+          if git diff --quiet HEAD^1 HEAD -- gui/src/components/{Transcript,TurnView,StepsTray,blocks/Activity,blocks/Notices}.tsx gui/src/state/{steering,turn-changes}.ts gui/src/lib/{live-line,turn-layout,activity,notices,plan-chat}.ts; then
             exit 0
           fi
           bun run perf:bench --only stream --runs 2 --seconds 10 \

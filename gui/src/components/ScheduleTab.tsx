@@ -6,33 +6,10 @@ import { CalendarClock, Clock, CornerDownRight, Pause, Play, Repeat, RotateCw, T
 import type { ScheduleInfo } from "@shared/protocol";
 import { reportError, rpc, toast } from "../state/app";
 import { now } from "../lib/clock";
-import { until } from "../lib/limits";
+import { nextText, resumeText } from "../lib/session-progress";
 
 /** Shown before "Show all": more than this and the tab would crowd the transcript. */
 const SHOWN = 3;
-
-/** "10:08 AM" today, "Thu 10:08 AM" on another day. */
-function timeText(ms: number, at: number): string {
-    const d = new Date(ms);
-    const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    return d.toDateString() === new Date(at).toDateString() ? time : `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
-}
-
-export function nextText(s: ScheduleInfo, at: number): string {
-    if (s.paused) return "Paused";
-    if (s.due) return "Runs when this turn ends";
-    if (s.nextAt === undefined) return "";
-    return s.nextAt - at < 60_000 ? `Next ${timeText(s.nextAt, at)}` : `Next ${timeText(s.nextAt, at)} · in ${until(s.nextAt, at)}`;
-}
-
-/**
- * The resume after a usage limit, in a few words: when it picks up again (its prompt is for the agent, not the user).
- * Listed only where no limit card shows it (lib/notices.ts listedSchedules).
- */
-export function resumeText(s: ScheduleInfo, at: number): string {
-    if (s.due || s.nextAt === undefined) return "Continues when this turn ends";
-    return `Continues after the limit resets · ${timeText(s.nextAt, at)}${s.nextAt - at >= 60_000 ? `, in ${until(s.nextAt, at)}` : ""}`;
-}
 
 function KindIcon(p: { s: ScheduleInfo }) {
     return p.s.kind === "loop" ? <Repeat size={14} /> : p.s.kind === "resume" ? <RotateCw size={14} /> : p.s.recurring ? <CalendarClock size={14} /> : <Clock size={14} />;
