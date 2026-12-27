@@ -690,10 +690,16 @@ export function saveSignInRecipe(cwd: string, recipe: Omit<import("../agent/sign
 }
 
 export function addPermissionRule(scope: SettingsScope, cwd: string, list: "allow" | "deny" | "ask", rule: string) {
+    addPermissionRules(scope, cwd, list, [rule]);
+}
+
+/** An approval covering several commands is one change to one settings file. */
+export function addPermissionRules(scope: SettingsScope, cwd: string, list: "allow" | "deny" | "ask", rules: readonly string[]) {
+    if (!rules.length) return;
     updateSettings(scope, cwd, (s) => {
         const p = (s.permissions ??= {});
         const arr = (p[list] ??= []);
-        if (!arr.includes(rule)) arr.push(rule);
+        for (const rule of rules) if (!arr.includes(rule)) arr.push(rule);
     });
 }
 

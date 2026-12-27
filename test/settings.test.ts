@@ -197,6 +197,19 @@ describe("permission rules", () => {
         expect(read(paths.projectSettings(cwd))).toEqual({ model: "keep:me", permissions: { defaultMode: "plan", allow: ["Bash(git status)"], deny: ["WebFetch"] } });
     });
 
+    test("a group is persisted only once all the selected rules have been read", () => {
+        const cwd = project();
+        const file = paths.localSettings(cwd);
+        const initial = { permissions: { allow: ["Read"] }, model: "keep:me" };
+        write(file, initial);
+        const rules = ["Bash(touch:*)", "Bash(cp:*)"];
+        Object.defineProperty(rules, 1, { get() { throw new Error("second rule unavailable"); } });
+        expect(() => settings.addPermissionRules("local", cwd, "allow", rules)).toThrow("second rule unavailable");
+        expect(read(file)).toEqual(initial);
+        settings.addPermissionRules("local", cwd, "allow", ["Read", "Bash(cp:*)", "Bash(cp:*)"]);
+        expect(read(file)).toEqual({ permissions: { allow: ["Read", "Bash(cp:*)"] }, model: "keep:me" });
+    });
+
     test("local scope also writes .cavvy/.gitignore (once)", () => {
         const cwd = project();
         settings.addPermissionRule("local", cwd, "ask", "Write");

@@ -37,6 +37,22 @@ export interface ServerSetup {
     remove(name: string, o: { signal: AbortSignal; progress(text: string): void; signIn(target: string): Promise<boolean> }): Promise<void>;
 }
 
+/** Load the manager once on first use. An add or removal can change the
+ * list before it finishes, including when a later step fails. */
+export function lazyServerSetup(load: () => Promise<ServerSetup>, changed?: (removed?: string) => void): ServerSetup {
+    let ready: Promise<ServerSetup> | undefined;
+    const setup = () => ready ??= load();
+    return {
+        get: async (name) => (await setup()).get(name),
+        names: async () => (await setup()).names(),
+        hasKey: async (name) => (await setup()).hasKey(name),
+        makeKey: async (name) => (await setup()).makeKey(name),
+        copy: async (name) => (await setup()).copy(name),
+        add: async (spec, options) => (await setup()).add(spec, options).finally(() => changed?.()),
+        remove: async (name, options) => (await setup()).remove(name, options).finally(() => changed?.(name)),
+    };
+}
+
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LINE = /^[^\0-\x1f\x7f]{1,80}$/;
 const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_.@:%+[\]-]{0,252}$/;
