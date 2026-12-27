@@ -7,7 +7,8 @@ import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { createComposerDraft } from "../../gui/src/lib/composer-draft";
 import { composerStorage, createComposerStorage } from "../../gui/src/lib/drafts";
 import { composingKey, revealMenuOption } from "../../gui/src/lib/composer-menu";
-import { argsHint, matchSkills, skillToken, textPieces } from "../../gui/src/lib/commands";
+import { completionEdit, completionToken, createCompletions } from "../../gui/src/lib/completions";
+import { argsHint, textPieces } from "../../gui/src/lib/commands";
 import { createRunSheet, type RunRequest } from "../../gui/src/lib/run-sheet";
 import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../gui/src/lib/queue";
 import { canStop } from "../../gui/src/lib/session-status";
@@ -50,7 +51,7 @@ const renderer = {
 };
 const sourceOf = (name: string) => readFileSync(new URL(`../../gui/src/components/${name}.tsx`, import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
 /** With its menu, which the app loads when one first opens. */
-const source = sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
+const source = readFileSync(new URL("../../gui/src/state/completions.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace("export function", "function") + sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
 const compiled = transformSync(source, { filename: "Composer.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
 const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;").replace("export function Composer", "function Composer");
 const [session, setSession] = solid.createSignal<string | undefined>("a");
@@ -100,7 +101,7 @@ const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: 
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
 const [composerAdd, setComposerAdd] = solid.createSignal<any>();
-const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
+const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, completionEdit, completionToken, createCompletions, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
     comparePicks, setComparePicks, startRun: runSheet.startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
     aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
@@ -120,7 +121,7 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
     // Home's "Starts from".
     homeStartsFrom: () => startsFrom, pickStart: (_cwd: string, _on: string | undefined, ref?: string) => { startsFrom = ref; },
-    rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
+    rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "suggestions.find") return []; if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
     window: { innerHeight: 800, matchMedia: () => ({ matches: narrow }) },
     document: { get activeElement() { return focused; }, querySelector: () => modal ? {} : undefined, documentElement: { getBoundingClientRect: () => ({ top: 0, bottom: 800 }) } },
     requestAnimationFrame: (fn: () => void) => { frames.push(fn); return frames.length; }, cancelAnimationFrame: noop,
@@ -462,7 +463,7 @@ setSession(undefined);
     const before = calls.length;
     input("@READ");
     await Bun.sleep(80);
-    assert.deepEqual(calls.slice(before).map((c) => [c.method, c.params]), [["fs.mentions", { cwd: "/workspace", query: "READ" }]]);
+    assert.deepEqual(calls.slice(before).map((c) => [c.method, c.params]), [["fs.mentions", { cwd: "/workspace", query: "READ" }], ["suggestions.find", { cwd: "/workspace", query: "READ" }]]);
     // Over the session's own connection: its machine's files, when it's another machine's.
     assert.ok(askedFor.length > 0, "fs.mentions asked over rpcFor");
     // Each over the connection of the session on screen, sessions' and Home's alike.
@@ -646,6 +647,35 @@ assert.equal(list.scrollTop, 20);
     assert.equal(ta.props.value, "queued one\nhalf a prompt", "the prompt as it was, with the handed-back message");
     input("");
 }
+// Mid-sentence, a file selection advances past the separator. Enter sends
+// the resulting message instead of taking the very same file again.
+setSession("files");
+tick();
+input("see @fo please");
+ta.selectionStart = ta.selectionEnd = "see @fo".length;
+ta.props.onClick();
+await Bun.sleep(85);
+replies.at(-1)!.resolve(["foo.ts"]);
+await Bun.sleep(0);
+key("Enter");
+tick();
+assert.equal(ta.props.value, "see @foo.ts please");
+assert.equal(ta.selectionStart, "see @foo.ts ".length);
+await Bun.sleep(85);
+assert.equal(ta.props["aria-expanded"], false);
+key("Enter");
+await Bun.sleep(0);
+assert.equal(sent.at(-1)!.text, "see @foo.ts please");
+// A path already in a draft doesn't open a menu as the session changes.
+input("see @foo.ts");
+const lookupCount = replies.length;
+setSession("another");
+setSession("files");
+tick();
+assert.equal(ta.props.value, "see @foo.ts");
+await Bun.sleep(85);
+assert.equal(replies.length, lookupCount);
+input("");
 // Home switches folders without replacing its draft or waiting for commands.list.
 setSession(undefined);
 holdCommands = true;

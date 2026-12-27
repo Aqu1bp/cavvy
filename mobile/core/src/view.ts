@@ -4,12 +4,12 @@
 import { catchError, createRenderEffect, createRoot } from "solid-js";
 import { toJson } from "./json";
 
-type Make = (params: Record<string, never>) => () => unknown;
+type Make = (params: Record<string, never>, id: string) => () => unknown;
 const makes = new Map<string, Make>();
 const open = new Map<string, () => void>();
 
 /** Says what view `name` shows: `make` is run once for each opened, and what it returns is run again as what it reads changes. */
-export function view<P extends object = Record<string, never>>(name: string, make: (params: P) => () => unknown) {
+export function view<P extends object = Record<string, never>>(name: string, make: (params: P, id: string) => () => unknown) {
     makes.set(name, make as unknown as Make);
 }
 
@@ -23,7 +23,7 @@ export function openView(id: string, name: string, params: string) {
         // changing the window's state, half-way, for every other view.
         catchError(
             () => {
-                const value = make(params ? JSON.parse(params) : {});
+                const value = make(params ? JSON.parse(params) : {}, id);
                 let last: string | undefined;
                 createRenderEffect(() => {
                     const json = toJson(value());

@@ -185,7 +185,10 @@ describe("the core on its own", () => {
         await call("typed", { text: "for the Mac @pri", ask: "", draft: "home@Mac" });
         // Not sent, and no other machine is asked what it's got.
         expect((await call("submit", { text: "for the Mac @pri", ask: "", draft: "home@Mac" }))?.v).toEqual({ how: "kept" });
-        expect((await call("complete", { text: "for the Mac @pri", cursor: 16 }))?.v).toEqual([]);
+        runInContext(`phone.open("offers", "completions", JSON.stringify({ draft: "home@Mac" }))`, ctx);
+        await call("complete:offers", { text: "for the Mac @pri", cursor: 16, rev: 1 });
+        expect(views.get("offers").picks).toEqual([]);
+        runInContext('phone.close("offers")', ctx);
         // Another one picked meanwhile has its own, and the first keeps what was written for it.
         void call("homeOn", { machine: "Box" });
         await settle();

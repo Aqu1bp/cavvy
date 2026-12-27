@@ -5,19 +5,16 @@ import { batch, createEffect, createRoot, createSignal, on, untrack } from "soli
 import { cutOff } from "./hub";
 import { fromBefore } from "./saved";
 import { came, lastOf, marked, still, unsentOf, unwait, wait, waited, type Unsent } from "./unsent";
-import type { CommandInfo, Interaction, InteractionResponse } from "@shared/protocol";
+import type { Interaction, InteractionResponse } from "@shared/protocol";
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
 import { plural } from "../../../gui/src/lib/format";
 import { heldPicks, holdPicks } from "../../../gui/src/lib/question-pick";
-import { matchSkills, skillToken } from "../../../gui/src/lib/commands";
-import { findTasks } from "../../../gui/src/lib/tags";
-import { tagText } from "../../../src/agent/suggestion-tags";
 import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/composer-draft";
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
 import { splitComments, takesComments, withComments } from "../../../gui/src/lib/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
-import { app, connFor, connOn, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, openSession, reportError, rpc, rpcFor, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
+import { app, connFor, connOn, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, openSession, reportError, rpc, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
 import { RpcError } from "../../../gui/src/lib/rpc";
 import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
 
@@ -457,71 +454,3 @@ export async function submit(session: string | undefined, o: { text?: string; op
         b.setSending(false);
     }
 }
-
-// ---- the / @ $ menus
-
-const known = new Map<string, { at: number; list: CommandInfo[] }>();
-export const forgetCommands = (machine: string) => { for (const k of known.keys()) if (k.startsWith(`${machine}\0`)) known.delete(k); };
-async function commandsOf(session: string | undefined, cwd: string): Promise<CommandInfo[]> {
-    const provider = handleFor(session)?.view.state.model?.provider;
-    const key = `${session ?? homeOn() ?? ""}\0${cwd}\0${provider}`;
-    const had = known.get(key);
-    if (had && Date.now() - had.at < 60_000) return had.list;
-    const list = await rpcFor(session).call("commands.list", { cwd, provider });
-    known.set(key, { at: Date.now(), list });
-    return list;
-}
-
-export interface Pick {
-    kind: "command" | "skill" | "file" | "resource" | "task";
-    name: string;
-    detail?: string;
-    args?: string;
-    /** What the box holds once it's picked, and where the cursor goes. */
-    text: string;
-    at: number;
-}
-/** What can be put where the cursor is: commands for "/", skills for "$", files for "@". */
-export async function complete(session: string | undefined, text: string, cursor: number): Promise<Pick[]> {
-    const cwd = handleFor(session)?.view.state.cwd ?? app.homeCwd;
-    // A machine that hasn't answered has nothing to offer, and the one before it isn't asked.
-    if (!cwd || boxFor(session).card() || (!session && going() !== undefined)) return [];
-    const upto = text.slice(0, cursor);
-    const put = (start: number, word: string) => ({ text: text.slice(0, start) + word + text.slice(cursor), at: start + word.length });
-    if (/^\/\S*$/.test(text)) {
-        const q = text.slice(1).toLowerCase();
-        return (await commandsOf(session, cwd)).filter((c) => c.name.startsWith(q) || (q.length > 1 && c.name.includes(q))).slice(0, 100)
-            .map((c) => ({ kind: c.skill ? "skill" : "command", name: `/${c.name}`, detail: c.description, args: c.args, ...put(0, `/${c.name} `) }));
-    }
-    const skill = skillToken(upto);
-    if (skill) return matchSkills(await commandsOf(session, cwd), skill.query).map((c) => ({ kind: "skill", name: `$${c.name}`, detail: c.description, ...put(skill.start, `$${c.name} `) }));
-    // A name; or words after a space, which only a suggested task's title goes on with: not after a path, nor once no title has them.
-    const name = upto.match(/(?:^|\s)@("?[^\s"]*)$/)?.[1];
-    const words = name === undefined ? upto.match(/(?:^|\s)@("?[^\s"@./]+ [^"@\n]{0,60})$/)?.[1] : undefined;
-    const said = name ?? words;
-    if (said === undefined) return [];
-    const query = said.replace(/^"/, "");
-    const start = upto.length - said.length - 1;
-    const place = { key: () => "", call: (method: "fs.mentions" | "suggestions.find", q: { query: string; limit?: number }) => rpcFor(session).call(method, { ...q, cwd }) };
-    const on = session ?? homeOn();
-    if (words && noTask && noTask.on === on && noTask.cwd === cwd && noTask.start === start && words.startsWith(noTask.words) && Date.now() - noTask.at < 10_000) return [];
-    const mcp = (handleFor(session)?.view.state.mcp ?? []).some((s) => s.status === "connected" && s.resources);
-    const [files, tasks, resources] = await Promise.all([
-        words ? [] : rpcFor(session).call("fs.mentions", { cwd, query }),
-        query.trim() ? findTasks(place, query) : [],
-        session && mcp && query && !words ? rpc.call("session.mcpResources", { id: session, query }).catch(() => []) : [],
-    ]);
-    if (words && !tasks.length) noTask = { on, cwd, start, words, at: Date.now() };
-    const quoted = (p: string) => (/\s/.test(p) ? `@"${p}" ` : `@${p}${p.endsWith("/") ? "" : " "}`);
-    // Tasks before files whose names don't have what's typed, after a few that do.
-    const lead = files[0]?.split("/").at(-1)?.toLowerCase().includes(query.toLowerCase()) ? 4 : 0;
-    const found = files.map((path): Pick => ({ kind: "file", name: path, ...put(start, quoted(path)) }));
-    return [
-        ...found.slice(0, lead),
-        ...tasks.slice(0, 4).map((t): Pick => ({ kind: "task", name: t.title, detail: t.done, ...put(start, `${tagText(t.title)} `) })),
-        ...found.slice(lead),
-        ...resources.map((r): Pick => ({ kind: "resource", name: r.title ?? r.name, detail: r.server, ...put(start, `@${r.mention} `) })),
-    ].slice(0, 12);
-}
-/** Words after an @ that no suggested task's title has: nor has what's typed on from them, for a while. */
-let noTask: { on: string | undefined; cwd: string; start: number; words: string; at: number } | undefined;

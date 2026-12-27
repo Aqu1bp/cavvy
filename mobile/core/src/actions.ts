@@ -17,7 +17,7 @@ import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparePicks, inspectorPane, rewindTarget, setComparePicks, setInspectorPane, setReview, setRewindOpen } from "../../../gui/src/state/ui";
 import { act } from "./act";
-import { attach, attachedText, boxFor, complete, detach, forgetCommands, going, history, pasted, pastedBack, setGoing, stash, submit, takeBack, typed, unstash } from "./composer";
+import { attach, attachedText, boxFor, detach, going, history, pasted, pastedBack, setGoing, stash, submit, takeBack, typed, unstash } from "./composer";
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
@@ -43,7 +43,6 @@ forgets.add((key) => {
     if (homeOn() === key) homeHere(), setApp("homeCwd", "");
     dropLink(key);
     if (localStorage.getItem(RECENT) === key) localStorage.removeItem(RECENT);
-    forgetCommands(key);
     localStorage.removeItem(`phone.project.${key}`);
     composerStorage.delete(`home@${key}`);
     composerDrafts.delete(`home@${key}`);
@@ -294,7 +293,6 @@ act({
     pasted: (p) => pasted(p.id, p.text),
     attachedText: (p) => attachedText(p.id, p.file),
     pastedBack: (p) => pastedBack(p.id, p.file),
-    complete: (p) => complete(p.id, p.text, p.cursor),
     stash: (p) => stash(p.id),
     unstash: (p) => unstash(p.id, p.i, p.drop),
     history: (p) => history(p.id),
