@@ -2,17 +2,14 @@
 
 import type { SessionSummary } from "@shared/protocol";
 import { DAYS, type DayLabel } from "../../../gui/src/lib/session-order";
-import { sessionStatus } from "../../../gui/src/lib/session-status";
-
-/** The window's row status (Sidebar.tsx rowStatus). */
-type Status = "away" | "working" | "needs" | "failed" | "stopped" | "done" | "idle";
+import { rowNews, sessionStatus } from "../../../gui/src/lib/session-status";
+import type { RowStatus as Status } from "../../../gui/src/state/session-row";
 
 /** How it's doing when that's news, as the window's row says it. One at work says for how long, which is the app's to count. */
 export function wordOf(s: SessionSummary, status: Status, unread: boolean): string | undefined {
     if (status === "needs") return sessionStatus(s, 0)?.text;
-    if (status === "failed") return "Stopped";
     if (status === "working" || status === "away") return undefined;
-    return unread ? (s.stopped ? "Stopped" : "Done") : s.woke ? "Woke" : undefined;
+    return rowNews(s, unread);
 }
 
 /** Among what's going on, at the top: it waits on you, has something you haven't seen, or is at work (or was, when its machine was last heard from). */

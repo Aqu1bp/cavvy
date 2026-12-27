@@ -42,7 +42,7 @@ import { view } from "../view";
 import { cutOff } from "../hub";
 import { unsentOf } from "../unsent";
 import { fromBefore, show } from "../saved";
-import { awayLine, listProgress, nameOn, requestAllRows, sessionRow } from "./sessions";
+import { awayLine, listProgress, nameOn, requestAllRows, useRows } from "./sessions";
 import { tagged } from "./turn";
 
 /** The first thing a session waits for you on, as a card. */
@@ -288,7 +288,8 @@ act({
 const [followed, follow] = createSignal<string>();
 act({ follow: (p) => void follow(p.id) });
 view("outside", () => {
-    const mine = createMemo(() => app.sessions.filter((s) => !s.archived && !s.settled).map(sessionRow));
+    const list = useRows();
+    const mine = createMemo(() => list().filter(({ s }) => !s.archived && !s.settled).map(({ row }) => row));
     const one = createMemo(() => {
         const last = mine().find((r) => r.id === followed());
         const of = (status: string) => (last?.status === status ? last : mine().find((r) => r.status === status));

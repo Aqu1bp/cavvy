@@ -1,5 +1,8 @@
 // Where a session stands in the phone's list, and what its row says (mobile/core/src/standing.ts).
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { buildCore } from "../mobile/core/build";
+import { startMachine, startPhone, until } from "./helpers/phone-core";
 import type { SessionSummary } from "../src/server/protocol";
 import { isLive, shortName, standingOrder, wordOf } from "../mobile/core/src/standing";
 
@@ -45,3 +48,91 @@ test("a machine is said by what it is, unless two would read the same", () => {
     expect(shortName("boxone", ["boxone"])).toBe("boxone");
     expect(["Ana’s Sam’s Mac", "Sam’s Mac", "Mac"].map((n, _, all) => shortName(n, all))).toEqual(["Ana’s Sam’s Mac", "Sam’s Mac", "Mac"]);
 });
+
+test("the list and Lock Screen share row updates and stop watching after the last view closes", async () => {
+    const m = await startMachine();
+    let phone: ReturnType<typeof startPhone> | undefined;
+    try {
+        const build = await buildCore({ entry: join(import.meta.dir, "fixtures/phone-list.ts"), outdir: m.dir, name: "list.js" });
+        m.script = await Bun.file(build.path).text() + `
+            const Clock = Date;
+            let offset = 0;
+            globalThis.Date = class extends Clock {
+                static now() { return Clock.now() + offset; }
+                constructor(...a) { super(...(a.length ? a : [Clock.now() + offset])); }
+            };
+            phone.advance = () => { offset += 86400000; phone.dayTurned(); };`;
+        const p = phone = startPhone(m);
+        const list = () => p.views.get("list");
+        const row = (i: number) => list().rows.find((x: any) => x.id === "sample-" + i);
+        await until(() => list()?.rows.length);
+        p.tell("open", "outside", "outside", "{}");
+        // Changing a different row each time used to pin a whole list per
+        // updated session until both screens closed. Keep both screens open.
+        p.tell("seed", 64);
+        const prior: WeakRef<object>[] = [];
+        for (let i = 0; i < 32; i++) {
+            prior.push(p.tell("currentList"));
+            expect(p.tell("replace", i, "New " + i)).toBe(1);
+        }
+        // A conservative collector can still see individual stack slots.
+        await Bun.sleep(0);
+        Bun.gc(true);
+        Bun.gc(true);
+        expect(prior.filter((ref) => ref.deref()).length).toBeLessThan(4);
+        expect(row(31).title).toBe("New 31");
+        for (const n of [30, 300, 1000]) {
+            expect(p.tell("seed", n)).toBe(n);
+            expect(p.tell("replace", 3, "Changed")).toBe(1);
+            expect(row(3).title).toBe("Changed");
+            expect(list().rows.length).toBe(n);
+        }
+        await p.run("follow", { id: "sample-3" });
+        const outside = () => p.views.get("outside");
+        expect(outside().title).toBe("Changed");
+        p.tell("rename", "Example’s Laptop");
+        expect(row(3)).toMatchObject({ on: "Example’s Laptop", short: "Laptop" });
+        expect(outside().on).toBe("Example’s Laptop");
+        p.tell("update", 3, { seenAt: 1 });
+        expect(row(3)).toMatchObject({ fresh: true, word: "Done", day: "Today" });
+        p.tell("select", 3);
+        expect(row(3).fresh).toBeUndefined();
+        p.tell("select", 4);
+        expect(row(3).fresh).toBe(true);
+        // Reconnecting patches existing store objects, with ordinary data
+        // properties in place of the read counters.
+        p.tell("plain");
+        p.tell("update", 3, { status: "running" });
+        expect(outside().status).toBe("working");
+        expect(p.tell("reconnect", 3, { away: "reconnecting" })).toBe(true);
+        expect(list().rows[0]).toMatchObject({ id: "sample-3", status: "away", off: "Reconnecting" });
+        expect(outside()).toMatchObject({ id: "sample-3", status: "away", off: "Reconnecting" });
+        const now = Date.now();
+        expect(p.tell("reconnect", 3, { title: "Back", updatedAt: now })).toBe(true);
+        expect(row(3)).toMatchObject({ title: "Back", status: "working", at: now });
+        expect(outside()).toMatchObject({ title: "Back", status: "working", since: now });
+        expect(row(3).off).toBeUndefined();
+        expect(outside().off).toBeUndefined();
+        p.tell("update", 3, { status: "idle" });
+        p.tell("advance");
+        expect(row(3).day).toBe("Yesterday");
+        p.tell("update", 3, { snoozedUntil: Date.now() + 172800000 });
+        expect(row(3)).toBeUndefined();
+        expect(list().snoozed[0].snoozed).toBeTruthy();
+        p.tell("update", 3, { status: "waiting", waitingKind: "question" });
+        expect(list().rows[0]).toMatchObject({ id: "sample-3", status: "needs", word: "Has a question" });
+        expect(outside().status).toBe("needs");
+        p.tell("update", 4, { settled: true });
+        expect(list().settled.map((r: any) => r.id)).toEqual(["sample-4"]);
+        p.tell("close", "list");
+        expect(p.tell("replace", 3, "Still following")).toBe(1);
+        expect(outside().title).toBe("Still following");
+        p.tell("close", "outside");
+        expect(p.tell("replace", 3, "Reopen")).toBe(0);
+        p.tell("open", "list", "sessions", "{}");
+        expect(row(3).title).toBe("Reopen");
+    } finally {
+        phone?.end();
+        await m.stop();
+    }
+}, 30_000);

@@ -1,10 +1,10 @@
 // The sessions, as the list shows them: each with how it stands, in the window's words and order, and the machines.
 
-import { createEffect, createSignal } from "solid-js";
+import { catchError, createEffect, createMemo, createRoot, createSelector, createSignal, onCleanup } from "solid-js";
 import type { SessionSummary } from "@shared/protocol";
-import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, usualBranch } from "../../../../gui/src/components/Sidebar";
+import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, usualBranch } from "../../../../gui/src/state/session-row";
 import { asking } from "../../../../gui/src/lib/rail";
-import { dayOf, isSnoozed, orderSessions } from "../../../../gui/src/lib/session-order";
+import { compareSessions, dayOf, isSnoozed } from "../../../../gui/src/lib/session-order";
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
@@ -59,17 +59,28 @@ export function machineRows() {
     });
 }
 
-export function sessionRow(s: SessionSummary) {
-    const unread = isUnread(s);
-    const status = rowStatus(s, unread);
+const names = createMemo<Map<string, { name: string; short: string }>>((last) => {
+    rev();
+    const machines = machineList();
+    if (last && last.size === machines.length && machines.every((m) => last.get(m.key)?.name === m.name)) return last;
+    const all = machines.map((m) => m.name);
+    return new Map(machines.map((m) => [m.key, { name: m.name, short: shortName(m.name, all) }]));
+});
+
+export const sessionRow = (s: SessionSummary) => rowFor(s, s.id === app.activeId);
+function rowFor(s: SessionSummary, active: boolean) {
+    const unread = isUnread(s, active);
     const off = away(s);
-    const branch = branchOf(s);
-    const name = nameOn(s.machine);
+    const status = rowStatus(s, unread, off);
+    const branch = branchOf(s, active);
+    const model = modelOf(s);
+    const label = s.machine && names().get(s.machine);
+    const name = label ? label.name : s.machine;
     return {
-        id: s.id, title: s.title, project: s.projectName, machine: s.machine, on: name, short: name && shortName(name, machineList().map((m) => m.name)), branch: usualBranch(branch) ? undefined : branch,
+        id: s.id, title: s.title, project: s.projectName, machine: s.machine, on: name, short: label ? label.short : name && shortName(name, machineList().map((m) => m.name)), branch: usualBranch(branch) ? undefined : branch,
         status, off: off && AWAY_WORDS[off], ask: status === "needs" ? asking(s) : undefined, allows: (status === "needs" && s.waitingKind === "permission") || undefined,
         word: wordOf(s, status, unread), live: isLive(s, status, unread) || undefined,
-        fresh: unread || undefined, provider: modelOf(s)?.split(":")[0], model: modelOf(s), pinned: s.pinned || undefined, settled: s.settled || undefined, neverSettle: s.neverSettle || undefined, making: s.making || undefined,
+        fresh: unread || undefined, provider: model?.split(":")[0], model, pinned: s.pinned || undefined, settled: s.settled || undefined, neverSettle: s.neverSettle || undefined, making: s.making || undefined,
         at: status === "working" && s.turnStartedAt ? s.turnStartedAt : s.updatedAt, snoozed: isSnoozed(s) ? wakeTime(s.snoozedUntil!, Date.now()) : undefined, run: s.run && { id: s.run.id, model: s.run.modelName, label: s.run.label },
     };
 }
@@ -83,20 +94,70 @@ act({ "phone.stays": (p) => (localStorage.setItem(STAYS, p.on ? "1" : "0"), void
 /** Where each stood in the list (standing.ts). */
 const stood = new Map<string, number>();
 
-view("sessions", () => () => {
-    today();
-    const now = Date.now();
-    const ordered = orderSessions(app.sessions);
-    const shown = ordered.filter((s) => !s.settled && !isSnoozed(s));
-    const rows = standingOrder(shown.map((s) => ({ s, row: { ...sessionRow(s), day: dayOf(s, now) } })), stood);
-    const machines = machineRows();
-    // While the list is empty or all its rows are from last time, let iOS keep showing
-    // the previous list. A live row needn't wait for every other machine to answer.
-    const hold = early() && !(app.sessionsLoaded && machines.some((m) => m.up && rows.some((r) => r.machine === m.key && !r.off)));
-    const loaded = app.sessionsLoaded && (rows.length > 0 || !listProgress());
-    return {
-        conn: app.conn, loaded, early: hold || undefined, suggested: fresh() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines, rows,
-        settled: ordered.filter((s) => s.settled && !isSnoozed(s)).map(sessionRow), snoozed: ordered.filter(isSnoozed).map(sessionRow), archived: app.archived.length,
+/** Each summary has one derivation, whether the list, the Lock Screen or
+ * both are showing. Reconciliation can change a summary in place. */
+function createRows(end: () => void) {
+    const active = createSelector(() => app.activeId);
+    // Each row owns only its summary. With mapArray, keeping a single
+    // row alive could retain the entire store array it was created from.
+    const watch = (s: SessionSummary) => createRoot((dispose) => {
+        const read = createMemo(() => {
+            today();
+            return { s, row: { ...rowFor(s, active(s.id)), day: dayOf(s, Date.now()) } };
+        });
+        return { read, dispose };
+    });
+    type Entries = Map<SessionSummary, ReturnType<typeof watch>>;
+    const entries = createMemo((previous: Entries) => {
+        const next: Entries = new Map();
+        for (const s of app.sessions) next.set(s, previous.get(s) ?? watch(s));
+        for (const [s, entry] of previous) if (!next.has(s)) entry.dispose();
+        return next;
+    }, new Map());
+    onCleanup(() => {
+        for (const entry of entries().values()) entry.dispose();
+    });
+    const rows = createMemo(() => Array.from(entries().values(), (entry) => entry.read()));
+    return { end, rows, users: 0 };
+}
+let held: ReturnType<typeof createRows> | undefined;
+export function useRows() {
+    const list = held ??= createRoot((end) => catchError(() => createRows(end), (e) => console.error("sessions:", e))!, null);
+    list.users++;
+    onCleanup(() => {
+        if (--list.users) return;
+        list.end();
+        held = undefined;
+    });
+    return list.rows;
+}
+
+view("sessions", () => {
+    const list = useRows();
+    const groups = createMemo(() => {
+        const sorted = [...list()].sort((a, b) => compareSessions(a.s, b.s));
+        const shown: typeof sorted = [];
+        const settled: ReturnType<typeof sessionRow>[] = [], snoozed: typeof settled = [];
+        for (const entry of sorted) {
+            const asleep = isSnoozed(entry.s);
+            if (asleep || entry.s.settled) {
+                const { day, ...row } = entry.row;
+                (asleep ? snoozed : settled).push(row);
+            } else shown.push(entry);
+        }
+        return { rows: standingOrder(shown, stood), settled, snoozed };
+    });
+    return () => {
+        const { rows, settled, snoozed } = groups();
+        const machines = machineRows();
+        // While the list is empty or all its rows are from last time, let iOS keep showing
+        // the previous list. A live row needn't wait for every other machine to answer.
+        const hold = early() && !(app.sessionsLoaded && machines.some((m) => m.up && rows.some((r) => r.machine === m.key && !r.off)));
+        const loaded = app.sessionsLoaded && (rows.length > 0 || !listProgress());
+        return {
+            conn: app.conn, loaded, early: hold || undefined, suggested: fresh() || undefined, quiet: !prefs.notifications || undefined, stays: (prefs.notifications && stays()) || undefined, machines, rows,
+            settled, snoozed, archived: app.archived.length,
+        };
     };
 });
 /** A notification or the archive may be opened before even the first screen.

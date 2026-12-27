@@ -8,16 +8,17 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { initProject } from "./native-search/project";
 import { compareModels, desktop, history, median } from "./native-search/fixture";
+import { inSidebar, medianUpdate, updateTitles } from "./native-search/rows";
 import { inPhone, inWindow, thoughtMs } from "./native-search/steering";
 import { chromeFixture } from "../test/helpers/chrome";
 import { startMachine, startPhone, until } from "../test/helpers/phone-core";
 
-const { values } = parseArgs({ options: { steer: { type: "boolean" }, models: { type: "string" }, dist: { type: "string" }, core: { type: "string" }, runs: { type: "string", default: "9" } } });
+const { values } = parseArgs({ options: { rows: { type: "boolean" }, steer: { type: "boolean" }, models: { type: "string" }, dist: { type: "string" }, core: { type: "string" }, runs: { type: "string", default: "9" } } });
 const runs = Number(values.runs);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("Check --runs");
 const count = Number(values.models ?? 0);
 if (values.models !== undefined && (!Number.isSafeInteger(count) || count < 2)) throw new Error("Use --models 2 or more");
-if (count && values.steer) throw new Error("Choose either --steer or --models");
+if (count && (values.steer || values.rows)) throw new Error("Use --models separately from --steer and --rows");
 const chrome = [process.env.CAVVY_TEST_CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome"].find((p) => p && existsSync(p));
 if (!chrome) throw new Error("Set CAVVY_TEST_CHROME to Chrome's executable");
 
@@ -25,6 +26,20 @@ async function mobile(machine: Awaited<ReturnType<typeof startMachine>>) {
     const phone = startPhone(machine);
     try {
         await until(() => phone.views.get("list")?.rows.length === 300 && phone.views.get("list")?.archived === 300);
+        let rowMs: number | undefined;
+        if (values.rows) {
+            phone.tell("open", "outside", "outside", "{}");
+            const socket = [...phone.sockets].find(([, w]) => w.watch)![0];
+            const row = phone.views.get("list").rows.find((s: any) => s.title === "Audit the homepage 1");
+            rowMs = medianUpdate(await updateTitles(row.id, (s) => phone.tell("socket", socket, "message", s), (changed) => {
+                const set = phone.views.set;
+                phone.views.set = function (key, v) {
+                    if (key === "list") changed((title) => v.rows.some((r: any) => r.title === title));
+                    return set.call(this, key, v);
+                };
+                return () => { phone.views.set = set; };
+            }));
+        }
         phone.tell("open", "find", "find", "{}");
         const rows = [];
         let firstBurstMs = 0;
@@ -62,7 +77,7 @@ async function mobile(machine: Awaited<ReturnType<typeof startMachine>>) {
         await phone.run("find.open", { id, seg, index, role, machine: on, cwd, query: "saffron" });
         phone.tell("open", "inside", "inside", JSON.stringify({ id }));
         await until(() => phone.views.get("inside")?.label === "1 of 1");
-        const result = { ...median(rows), firstBurstMs, openShown: shown() - before };
+        const result = { ...median(rows), firstBurstMs, openShown: shown() - before, ...(values.rows && { rowMs }) };
         if (!values.steer) return result;
         phone.tell("open", "session", "session", JSON.stringify({ id }));
         await phone.run("inside", {});
@@ -111,7 +126,7 @@ try {
     const index = join(staticDir, "index.html");
     await Bun.write(index, (await Bun.file(index).text()).replace("</body>", '<script src="./bench.js"></script></body>'));
     const script = count ? `(${compareModels})(${runs}, ${!values.dist}).then(rows => finish("ok", JSON.stringify({ rows })), e => finish("error", String(e)));
-        function finish(status, message) { const el = document.createElement("div"); el.id = "result"; el.dataset.status = status; el.textContent = message; document.body.appendChild(el); }` : `(${desktop})(${runs}, ${values.steer ? inWindow : "undefined"})`;
+        function finish(status, message) { const el = document.createElement("div"); el.id = "result"; el.dataset.status = status; el.textContent = message; document.body.appendChild(el); }` : `(${desktop})(${runs}, ${values.steer ? inWindow : "undefined"}, ${values.rows ? inSidebar : "undefined"})`;
     await Bun.write(join(staticDir, "bench.js"), script);
     const machine = await startMachine(history, { staticDir, ...(count ? { project: initProject, models: () =>
         Array.from({ length: count }, (_, i) => {
@@ -128,8 +143,8 @@ try {
         try {
             const r = await chromeFixture(browser, profile, machine.loginUrl(), { startupMs: 30000, fixtureMs: 30000 });
             if (r.status !== "ok") throw new Error(r.message);
-            const { rows, firstBurstMs, openShown, distinct, calls, times } = JSON.parse(r.message);
-            console.log("Desktop", count ? median(rows) : { ...median(rows), firstBurstMs, openShown, distinct, calls, ...(values.steer && { thoughtMs: thoughtMs(times) }) });
+            const { rows, firstBurstMs, openShown, distinct, calls, times, updates } = JSON.parse(r.message);
+            console.log("Desktop", count ? median(rows) : { ...median(rows), firstBurstMs, openShown, distinct, calls, ...(values.rows && { rowMs: medianUpdate(updates) }), ...(values.steer && { thoughtMs: thoughtMs(times) }) });
         } finally {
             browser.kill();
             await browser.exited;

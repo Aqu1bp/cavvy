@@ -15,7 +15,7 @@ export function median(rows: Sample[]) {
 }
 
 // Runs inside the packaged Mac window or a private copy of the built GUI.
-export async function desktop(runs: number, stream?: (ws: WebSocket, id: string) => Promise<number[]>) {
+export async function desktop(runs: number, stream?: (ws: WebSocket, id: string) => Promise<number[]>, list?: (ws: WebSocket) => Promise<number[]>) {
     const shown: string[] = [];
     let calls = 0;
     let openedSession: { ws: WebSocket; id: string } | undefined;
@@ -94,7 +94,8 @@ export async function desktop(runs: number, stream?: (ws: WebSocket, id: string)
             await wait(() => Number(index()) === selected);
         }
         const times = stream && openedSession ? await stream(openedSession.ws, openedSession.id) : undefined;
-        result.textContent = JSON.stringify({ ...counts, conversationMs, times });
+        const updates = list && openedSession ? await list(openedSession.ws) : undefined;
+        result.textContent = JSON.stringify({ ...counts, conversationMs, times, updates });
         result.dataset.status = "ok";
     } catch (error) {
         result.textContent = String(error);
