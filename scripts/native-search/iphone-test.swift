@@ -23,8 +23,18 @@ final class SearchTest: XCTestCase {
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
         XCTAssert(field.waitForExistence(timeout: 10))
         field.tap()
-        field.typeText("My message" + XCUIKeyboardKey.delete.rawValue + "e")
-        XCTAssertEqual(field.value as? String, "My message")
+        // Check each keyboard edit before sending the next one. The FieldEdits
+        // test separately exercises the case where several edits arrive together.
+        func expectMessage(_ text: String) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: field)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 10), .completed, "Expected commit message ‘\(text)’")
+        }
+        field.typeText("My message")
+        expectMessage("My message")
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        expectMessage("My messag")
+        field.typeText("e")
+        expectMessage("My message")
         let generate = app.buttons["Generate"].firstMatch
         XCTAssert(generate.waitForExistence(timeout: 10))
         generate.tap()
@@ -34,8 +44,7 @@ final class SearchTest: XCTestCase {
             let undo = app.buttons["Undo"].firstMatch
             XCTAssert(undo.waitForExistence(timeout: 10), "No Undo for the old message")
             undo.tap()
-            let restored = NSPredicate(format: "value == %@", "My message")
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: field)], timeout: 10), .completed)
+            expectMessage("My message")
         }
     }
 
