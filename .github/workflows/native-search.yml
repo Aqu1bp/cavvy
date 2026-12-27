@@ -26,6 +26,11 @@ on:
       - gui/src/components/blocks/DiffView.tsx
       - gui/src/components/github/**
       - gui/src/lib/github.ts
+      - gui/src/lib/usage.ts
+      - gui/src/lib/usage-limits.ts
+      - gui/src/components/UsageView.tsx
+      - mobile/core/src/views/usage.ts
+      - mobile/app/App/Usage.swift
       - gui/src/lib/review-menu.ts
       - gui/src/state/github.ts
       - mobile/core/src/views/github.ts
