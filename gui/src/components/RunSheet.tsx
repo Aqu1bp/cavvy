@@ -4,22 +4,19 @@
 
 import { For, Match, Show, Switch } from "solid-js";
 import { activate, app, refreshProjects, refreshSessions, rpc } from "../state/app";
-import { toWire } from "../lib/attachments";
-import { createRunSheet, type RunPhase as Phase } from "../lib/run-sheet";
+import { createRunSheet, runOn, runPrompt, runSource, type RunPhase as Phase } from "../lib/run-sheet";
 import { basename, tildify } from "../lib/format";
-import { branchName } from "../lib/home-project";
 import { modelName, runModelName } from "../lib/model-name";
 import { Dialog } from "./ui/Dialog";
 import { Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
 
-const controller = createRunSheet({
-    start: (req, confirmPaid) => rpc.call("runs.start", { path: req.path, models: req.models, text: req.text, ...toWire(req.attachments), mode: req.mode, from: req.from, confirmPaid }),
-    trust: (folder, trust) => rpc.call("projects.trust", { path: folder, trust }),
-    refresh: () => { void refreshSessions(); void refreshProjects(); },
-});
+const controller = createRunSheet(() => runOn(rpc, () => {
+    void refreshSessions();
+    void refreshProjects();
+}));
 export const { startRun } = controller;
-const { sheet, close, confirm, decide } = controller;
+const { sheet, title, close, confirm, decide } = controller;
 
 /** A model's row: still making its worktree, or how its start went. */
 type Row = { model: string; modelName: string; pending?: boolean; ok?: boolean; error?: string; branch?: string; path?: string; sessionId?: string };
@@ -27,15 +24,6 @@ type Row = { model: string; modelName: string; pending?: boolean; ok?: boolean; 
 export function RunSheet() {
     const s = () => sheet();
     const phase = () => s()?.phase;
-    const title = () => {
-        const p = phase();
-        if (p?.kind === "confirm") return "Start paid models?";
-        if (p?.kind === "trust") return "Trust this project first?";
-        if (p?.kind === "done") return `Sent to ${p.results.filter((r) => r.ok).length} of ${p.results.length} models`;
-        if (p?.kind === "error") return "The run didn't start";
-        if (p?.kind === "unknown") return "Run outcome unknown";
-        return `Starting ${s()?.req.models.length ?? ""} models…`;
-    };
     const models = () => s()?.req.models ?? [];
     const busy = () => phase()?.kind === "starting";
     return (
@@ -43,7 +31,7 @@ export function RunSheet() {
             open={Boolean(s())}
             onClose={close}
             title={title()}
-            subtitle={s() ? `“${s()!.req.text.replace(/\s+/g, " ").trim().slice(0, 90) || "Attached files"}”` : undefined}
+            subtitle={s() && runPrompt(s()!.req)}
             width={520}
             edge
             footer={
@@ -74,7 +62,7 @@ export function RunSheet() {
                         )}
                     </Match>
                     <Match when={phase()?.kind === "done"}>
-                        <span class="dlg-foot-note">Each worktree starts from {s()!.req.from ? branchName(s()!.req.from!) : `${basename(s()!.req.path)}'s last commit`}.</span>
+                        <span class="dlg-foot-note">{runSource(s()!.req)}</span>
                         <button class="btn" autofocus onClick={close}>
                             Done
                         </button>

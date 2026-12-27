@@ -65,10 +65,10 @@ function setComparePicks(refs?: string[]) {
     for (const ref of refs?.slice(1) ?? []) comparison.toggle(ref);
 }
 const runs: { request: RunRequest; response: ReturnType<typeof Promise.withResolvers<{ results: RunResult[] }>> }[] = [];
-const runSheet = createRunSheet({
+const runSheet = createRunSheet(() => ({
     start: (request) => { const response = Promise.withResolvers<{ results: RunResult[] }>(); runs.push({ request, response }); return response.promise; },
     trust: async () => {}, refresh: () => {},
-});
+}));
 const replies: ReturnType<typeof Promise.withResolvers<string[]>>[] = [];
 /** The branch picked in Home's "Starts from". */
 let startsFrom: string | undefined;
