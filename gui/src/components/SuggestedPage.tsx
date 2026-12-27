@@ -3,7 +3,7 @@
 // left; on the right the one it's on, explained, to start or dismiss (blocks/SuggestCard.tsx), or those picked, to do so at once.
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { ArrowLeft, Bug, Check, ChevronRight, Eye, FlaskConical, FolderGit2, Gauge, Hand, Lightbulb, MessageCircleWarning, PackageX, Search, ShieldAlert, X } from "lucide-solid";
-import type { SuggestionCard, SuggestionNote, SuggestionRow } from "@shared/protocol";
+import type { SuggestionCard, SuggestionRow } from "@shared/protocol";
 import { activate, app, reportError, toast } from "../state/app";
 import { prefs } from "../state/prefs";
 import { focusComposer, setSettingsTab } from "../state/ui";
@@ -11,7 +11,8 @@ import { isDesktop, os } from "../lib/platform";
 import { since } from "../lib/format";
 import { now } from "../lib/clock";
 import { boxName, openStarted } from "../state/suggestions";
-import { apart, askAbout, asks, cardOf, dismiss, failed, FOLDED, follow, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sectioned, sessionTitle, silent, sorting, startedFrom, together, togetherCalls, waiting, waitingSignature, type Age, type Section } from "../state/suggested";
+import { createSuggestedList, setSuggestedProject, sortableTasks, taskKinds } from "../state/suggested-list";
+import { apart, askAbout, asks, cardOf, dismiss, failed, FOLDED, isNew, keyOf, plainTitle, sessionTitle, silent, sorting, startedFrom, together, togetherCalls, waiting, type Age, type Section } from "../state/suggested";
 import { Pending } from "./blocks/SuggestCard";
 import { SortDialog } from "./SuggestedSort";
 import { Bar } from "./github/Bar";
@@ -20,9 +21,6 @@ import { Dialog } from "./ui/Dialog";
 import { Spinner } from "./ui/bits";
 import "../styles/github.css";
 import "../styles/suggested.css";
-
-/** The project it was left on, so coming back finds it. */
-const [project, setProject] = createSignal<string>();
 
 const says = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const toSession = (r: SuggestionRow) => (setSettingsTab(undefined), void activate(r.session));
@@ -37,16 +35,10 @@ function Tick(p: { on: boolean; label: string; onPick: (e: MouseEvent) => void }
     );
 }
 
-const KINDS: Record<SuggestionNote["kind"], { label: string; icon: typeof Bug; tone?: "red" | "amber" }> = {
-    lost: { label: "Lost content", icon: PackageX, tone: "red" },
-    security: { label: "Security", icon: ShieldAlert, tone: "red" },
-    asks: { label: "Permissions", icon: Hand, tone: "amber" },
-    broken: { label: "Broken", icon: Bug },
-    misleading: { label: "Misleading", icon: MessageCircleWarning },
-    speed: { label: "Speed", icon: Gauge },
-    visual: { label: "Visual", icon: Eye },
-    tests: { label: "Tests", icon: FlaskConical },
-};
+const KINDS = taskKinds({
+    lost: PackageX, security: ShieldAlert, asks: Hand, broken: Bug,
+    misleading: MessageCircleWarning, speed: Gauge, visual: Eye, tests: FlaskConical,
+}, "red", "amber");
 
 /** Its card is asked for once the list has stayed on it this long: not for each one passed by on the way. */
 const SETTLED_MS = 90;
@@ -128,8 +120,6 @@ function Together(p: { rows: readonly SuggestionRow[]; onClose: () => void; onSt
 
 export default function SuggestedPage() {
     const close = () => setSettingsTab(undefined);
-    // Marked as new while the page is up, though they count as seen from now on.
-    const seen = prefs.suggestedSeen ?? 0;
     const [query, setQuery] = createSignal("");
     const [opened, setOpened] = createSignal<string>();
     const [picked, setPicked] = createSignal<ReadonlySet<string>>(new Set());
@@ -138,36 +128,15 @@ export default function SuggestedPage() {
     let el: HTMLDivElement | undefined;
     let find: HTMLInputElement | undefined;
 
-    const load = () => loadSuggested().then(() => failed() ?? sawSuggested());
-    createEffect(on(createMemo(waitingSignature), () => void load()));
-    onCleanup(follow());
+    const { seen, load, projects, at, working, places, searching, rows, groups } = createSuggestedList(query);
     // A session picked in the sidebar (the one already open too) or a new one: that's what's wanted now.
     createEffect(on([() => app.activeId, () => app.opening?.id, focusComposer], close, { defer: true }));
 
-    const projects = createMemo(() => {
-        const by = new Map<string, { key: string; name: string; machine?: string; n: number }>();
-        for (const r of waiting() ?? []) {
-            const key = projectKey(r);
-            const had = by.get(key);
-            if (had) had.n++;
-            else by.set(key, { key, name: projectName(r.project), machine: r.machine, n: 1 });
-        }
-        return [...by.values()].sort((a, b) => b.n - a.n);
-    });
-    // One whose last task has gone: all of them again.
-    const at = () => projects().find((x) => x.key === project());
-    const rows = createMemo(() => {
-        const words = query().toLowerCase().split(/\s+/).filter(Boolean);
-        return (waiting() ?? []).filter((r) => (!at() || projectKey(r) === at()!.key) && words.every((w) => `${r.note?.title ?? ""} ${r.note?.text ?? ""} ${r.title} ${sessionTitle(r)}`.toLowerCase().includes(w)));
-    });
-    const groups = createMemo(() => sectioned(rows()));
     const [toggled, setToggled] = createSignal<ReadonlySet<string>>(new Set());
     /** What can wait is closed, unless it's searched. */
-    const shown = (name: Section | Age) => Boolean(query().trim()) || FOLDED.has(name as Section) === toggled().has(name);
+    const shown = (name: Section | Age) => searching() || FOLDED.has(name as Section) === toggled().has(name);
     const toggle = (name: string) => setToggled((was) => (was.has(name) ? new Set([...was].filter((x) => x !== name)) : new Set([...was, name])));
     const inSight = createMemo(() => groups().flatMap((g) => (shown(g.name) ? g.items : [])));
-    /** Each one's place in the whole list, a search or not. */
-    const places = createMemo(() => new Map(sectioned((waiting() ?? []).filter((r) => (!at() || projectKey(r) === at()!.key) && r.note && r.note.level !== "done")).flatMap((g) => g.items).map((r, i) => [keyOf(r), i + 1])));
     // Only what's shown counts as picked: a filter doesn't leave some picked out of sight.
     const chosen = createMemo(() => inSight().filter((r) => picked().has(keyOf(r))));
     let last: string | undefined;
@@ -198,17 +167,7 @@ export default function SuggestedPage() {
         if (held && opened() === held && !inSight().some((r) => keyOf(r) === held)) setOpened(undefined);
         held = undefined;
     });
-    /** Being sorted now, of what's shown. */
-    const atWork = createMemo(() => {
-        const here = sorting().filter((s) => !at() || projectKey(s) === at()!.key);
-        return here.find((s) => asks(s.session)) ?? here[0];
-    });
-    /** What Sort goes over: those not sorted yet, else all of them again; not a search's few. */
-    const sortable = createMemo(() => {
-        const all = (waiting() ?? []).filter((r) => !at() || projectKey(r) === at()!.key);
-        const fresh = all.filter((r) => !r.note);
-        return fresh.length ? fresh : all;
-    });
+    const atWork = createMemo(() => working().find((s) => asks(s.session)) ?? working()[0]);
     /** Where only one of the two fits: the task, not the list. */
     const [reading, setReading] = createSignal(false);
     const hit = (key: string | undefined) => (key ? el?.querySelector<HTMLElement>(`.sgd-row[data-key="${CSS.escape(key)}"] .sgd-hit`) : undefined);
@@ -305,7 +264,7 @@ export default function SuggestedPage() {
                         {(shutMenu) => (
                             <div class="menu-scroll">
                                 <For each={[undefined, ...projects()]}>{(x) => (
-                                    <button class="menu-item" role="menuitemradio" aria-checked={x?.key === at()?.key} onClick={() => (shutMenu(), setProject(x?.key), setOpened(undefined))}>
+                                    <button class="menu-item" role="menuitemradio" aria-checked={x?.key === at()?.key} onClick={() => (shutMenu(), setSuggestedProject(x?.key), setOpened(undefined))}>
                                         <span class="menu-check"><Show when={x?.key === at()?.key}><Check size={14} /></Show></span>
                                         <span class="menu-item-name">{x ? x.name : "All projects"}</span>
                                         <span class="menu-item-note">{x ? `${x.machine ? `${x.machine} · ` : ""}${x.n}` : waiting()?.length}</span>
@@ -323,7 +282,7 @@ export default function SuggestedPage() {
                             if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), query() ? setQuery("") : find?.blur());
                         }} />
                     </label>
-                    <Show when={atWork()} fallback={<button class="btn btn-sm" onClick={() => setToSort(sortable())}>Sort</button>}>
+                    <Show when={atWork()} fallback={<button class="btn btn-sm" onClick={() => setToSort(sortableTasks())}>Sort</button>}>
                         {(s) => <button class="btn btn-sm" title="Open session" onClick={() => (setSettingsTab(undefined), void activate(s().session))}><Show when={asks(s().session)} fallback={<><Spinner size={13} />Sorting…</>}>Needs you</Show></button>}
                     </Show>
                 </Show>
