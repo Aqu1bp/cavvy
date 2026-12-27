@@ -79,7 +79,16 @@ export function fileSaver(cwd: string, session: string): SaveFile {
  * RpcError naming the file when it can't be either. Model support is checked at send time.
  */
 export function checkFiles(raw: unknown, save?: SaveFile): FilePart[] {
-    if (raw === undefined || raw === null) return [];
+    if (raw == null) return [];
+    const prepared = prepareFiles(raw, save);
+    prepared.saveFiles?.();
+    return prepared.files;
+}
+
+/** A comparison must validate every attachment before asking for confirmation,
+ * but can only write the saved files after the entire request is accepted. */
+export function prepareFiles(raw: unknown, save?: SaveFile): { files: FilePart[]; saveFiles?: () => void } {
+    if (raw == null) return { files: [] };
     if (!Array.isArray(raw)) throw new RpcError("files must be a list");
     if (raw.length > ATTACH_LIMITS.files) throw new RpcError(`A message can carry ${ATTACH_LIMITS.files} files at most; this one has ${raw.length}.`);
     const out: FilePart[] = [];
@@ -142,8 +151,11 @@ export function checkFiles(raw: unknown, save?: SaveFile): FilePart[] {
         storedFits();
         out.push({ type: "file", kind: "text", name, size: bytes.length, lines: lineCount(text), text, ...(pasted ? { pasted: true } : {}), ...(from ? { from } : {}) });
     }
-    for (const { part, bytes } of toSave) part.path = save!(part.name, bytes);
-    return out;
+    if (!toSave.length) return { files: out };
+    return { files: out, saveFiles() {
+        for (const { part, bytes } of toSave) part.path = save!(part.name, bytes);
+        toSave.length = 0;
+    } };
 }
 
 /** Refuse oversized attachments early, before serializers have to leave any out. */

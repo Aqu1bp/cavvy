@@ -11,13 +11,18 @@ export function median(rows: Sample[]) {
 }
 
 // Runs inside the packaged Mac window or a private copy of the built GUI.
-export async function desktop(runs: number) {
+export async function desktop(runs: number, stream?: (ws: WebSocket, id: string) => Promise<number[]>) {
     const shown: string[] = [];
     let calls = 0;
+    let openedSession: { ws: WebSocket; id: string } | undefined;
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (data) {
         if (typeof data === "string" && data.includes('"method"')) calls++;
-        if (typeof data === "string" && data.includes('"session.shown"')) shown.push(JSON.stringify(JSON.parse(data).params));
+        if (typeof data === "string" && data.includes('"session.shown"')) {
+            const { params } = JSON.parse(data);
+            shown.push(JSON.stringify(params));
+            if (params.id) openedSession = { ws: this, id: params.id };
+        }
         send.call(this, data);
     };
     const result = document.createElement("div");
@@ -68,11 +73,74 @@ export async function desktop(runs: number) {
         await wait(() => document.querySelector(".transcript")?.textContent?.includes("saffron"));
         await wait(() => document.body.innerText.includes("1 of 1"));
         const opened = shown.slice(before);
-        result.textContent = JSON.stringify({ rows, firstBurstMs, openShown: opened.length, distinct: new Set(opened).size, calls: calls - startCalls });
+        const counts = { rows, firstBurstMs, openShown: opened.length, distinct: new Set(opened).size, calls: calls - startCalls };
+        const times = stream && openedSession ? await stream(openedSession.ws, openedSession.id) : undefined;
+        result.textContent = JSON.stringify({ ...counts, times });
         result.dataset.status = "ok";
     } catch (error) {
         result.textContent = String(error);
         result.dataset.status = "failed";
     }
+    WebSocket.prototype.send = send;
     document.body.append(result);
+}
+
+// After opening a search hit, return Home and check the visible Send button
+// with one, zero and two models. The measured pair adds and removes a model.
+export async function compareModels(runs: number, proposed: boolean) {
+    const wait = async (selector: string, ready: (b: HTMLButtonElement) => boolean = () => true) => {
+        for (let i = 0; i < 500; i++) {
+            const b = document.querySelector<HTMLButtonElement>(selector);
+            if (b && ready(b)) return b;
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error(`Missing or inactive control: ${selector}`);
+    };
+    (await wait('.nav-row[title^="New session"]')).click();
+    const trigger = await wait(".home .bar-btn.model", (b) => !!b.textContent?.includes("Opus"));
+    const text = document.querySelector<HTMLTextAreaElement>(".home textarea")!;
+    text.focus();
+    const started = performance.now();
+    text.value = "@guide";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const item = await wait(".suggest-item", (b) => !!b.textContent?.includes("team guide.md"));
+    const fileMs = +(performance.now() - started).toFixed(1);
+    item.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    if (text.value !== '@"team guide.md" ') throw new Error("Missing quoted path");
+    const prompt = text.value + "Compare";
+    text.value = prompt;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    trigger.click();
+    const toggle = await wait('button[aria-label="Compare models"]', (b) => !b.disabled);
+    const option = (name: string) => wait(`.mp-item-main[title^="Mock ${name}"]`);
+    const opus = await option("Opus"), sonnet = await option("Sonnet");
+    const send = await wait(".home .send-btn");
+    toggle.click();
+    if (!send.disabled) throw new Error("One pick allowed a comparison");
+    opus.click();
+    if (!send.disabled) throw new Error("Zero picks allowed a send");
+    opus.click();
+    const rows = [];
+    for (let i = 0; i <= runs; i++) {
+        const t = performance.now();
+        sonnet.click();
+        if (send.disabled || !trigger.textContent?.includes("2 models")) throw new Error("Two picks did not enable comparison");
+        sonnet.click();
+        if (!send.disabled || text.value !== prompt) throw new Error("Lost the comparison or its draft");
+        if (i) rows.push({ pairMs: performance.now() - t, fileMs });
+    }
+    sonnet.click();
+    trigger.click();
+    // The mock provider uses a format that cannot carry PDFs. Paste a
+    // document as a person would and check the warning and the draft.
+    const data = new DataTransfer();
+    data.items.add(new File(["%PDF-1.4\n%%EOF"], "brief.pdf", { type: "application/pdf" }));
+    text.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data }));
+    const remove = await wait('button[aria-label="Remove brief.pdf"]');
+    if (proposed && (!send.disabled || !document.querySelector(".atts-note")?.textContent?.includes("Mock Opus can't read PDFs"))) {
+        throw new Error("Comparison failed to explain an unsupported attachment");
+    }
+    remove.click();
+    if (send.disabled || text.value !== prompt || !trigger.textContent?.includes("2 models")) throw new Error("Removing the file lost the comparison");
+    return rows;
 }

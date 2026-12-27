@@ -11,6 +11,9 @@ import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, 
 import { plural } from "../../../gui/src/lib/format";
 import { heldPicks, holdPicks } from "../../../gui/src/lib/question-pick";
 import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/composer-draft";
+import { comparison } from "../../../gui/src/state/comparison";
+import { comparisonAttachmentProblem } from "../../../gui/src/lib/comparison";
+import { defaultRef, listedModel } from "../../../gui/src/lib/model-catalog";
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
 import { splitComments, takesComments, withComments } from "../../../gui/src/lib/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
@@ -247,10 +250,18 @@ export function boxFor(session: string | undefined): Box {
     return b;
 }
 
-const readsImages = (b: Box) => modelOfBox(b)?.supportsImages !== false;
-const readsPdf = (b: Box) => modelOfBox(b)?.supportsPdf !== false;
 function modelOfBox(b: Box) {
-    return b.state()?.model ?? modelsFor(b.session).flatMap((g) => g.models).find((m) => m.ref === settingsOf(b.session).model);
+    const current = b.state()?.model;
+    if (current) return current;
+    const list = modelsFor(b.session);
+    return listedModel(defaultRef(settingsOf(b.session), list), list);
+}
+function attachmentProblem(b: Box, files: Attachment[]) {
+    if (!files.length) return;
+    const picks = b.session === undefined && comparison.picks();
+    if (picks) return comparisonAttachmentProblem(files, picks, modelsFor(undefined));
+    const m = modelOfBox(b);
+    return blockedBy(files, m?.supportsPdf !== false, m?.supportsImages !== false);
 }
 /** A machine's own settings: the phone has none for a session. */
 const settingsOf = (session: string | undefined) => (session ? machinesInside.machineSettings[machineOf(session) ?? ""] : homeSettings()) ?? app.settings;
@@ -270,7 +281,7 @@ export function boxView(session: string | undefined) {
         draft: b.key(),
         rev: b.rev(), text: untrack(() => b.draft.text()), sending: b.sending() || undefined,
         attachments: list.map((a) => ({ id: attachmentId(a), name: a.name, kind: a.kind, ext: extensionOf(a.name), tint: tintOf(a.name), size: formatSize(a.size), meta: a.kind === "text" ? plural(a.lines, "line") : undefined, why: a.kind === "refused" ? a.reason : undefined, pasted: (a.kind === "text" && a.pasted) || undefined, thumb: thumbs.get(a) })),
-        blocked: card ? undefined : blockedBy(list, readsPdf(b), readsImages(b)),
+        blocked: card ? undefined : attachmentProblem(b, list),
         comments: comments.map((c) => ({ id: c.id, path: c.path, start: c.start.line, text: c.text })),
         answering: card, picked: b.picked(),
         stashes: b.draft.stashes().map((d, i) => ({ i, text: d.text, files: d.attachments.length || undefined })),
@@ -354,7 +365,7 @@ function answer(b: Box, it: Interaction, text: string, files: Attachment[]): Pro
     if (it.kind === "permission") return respond(id, it.id, { kind: "permission", choice: "no", feedback: text || undefined });
     if (it.kind === "plan") return respond(id, it.id, { kind: "plan", approved: false, feedback: text || undefined });
     if (it.kind !== "question") return Promise.resolve(false);
-    const blocked = blockedBy(files, true, readsImages(b));
+    const blocked = blockedBy(files, true, modelOfBox(b)?.supportsImages !== false);
     if (blocked) return toast(blocked, "warn"), Promise.resolve(false);
     return respond(id, it.id, { kind: "question", answers: [...b.picked(), ...(text ? [text] : [])], ...(files.length ? toWire(files) : {}) } as InteractionResponse);
 }
@@ -375,6 +386,12 @@ export function moveOn(b: Box, at: ReturnType<Box["draft"]["capture"]>, to: stri
 }
 
 export type Sent = "sent" | "kept" | "command";
+export function clearSubmitted(b: Box, at: ReturnType<Box["draft"]["capture"]>, keep = false) {
+    if (b.session) b.draft.clearSent(at, keep);
+    else b.draft.clearHome(at, keep);
+    b.setRev((n) => n + 1);
+}
+
 /** Sends what's in the box: to the card up (`ask`, the one on screen), else the session (or a new one from Home). */
 export async function submit(session: string | undefined, o: { text?: string; opposite?: boolean; ask?: string; draft?: string } = {}): Promise<{ how: Sent; id?: string; home?: true }> {
     const b = boxFor(session);
@@ -407,19 +424,13 @@ export async function submit(session: string | undefined, o: { text?: string; op
     const comments = session && !card && takesComments(text) ? [...reviewComments.list(session)] : [];
     if (b.sending() || !(text.trim() || attachments.length || comments.length || (card && b.picked().length))) return { how: "kept" };
     if (card && attachments.length && !card.attach) return toast("This answer can't take files", "warn"), { how: "kept" };
-    const blocked = card ? undefined : blockedBy(attachments, readsPdf(b), readsImages(b));
+    const blocked = card ? undefined : attachmentProblem(b, attachments);
     if (blocked) return toast(blocked, "warn"), { how: "kept" };
     const busy = Boolean(b.state()?.busy);
     const message = withComments(text, comments);
     b.setSending(true);
     if (card) b.answering(at.key);
-    const clear = (keep = false) => {
-        b.draft.clearSent(at, keep);
-        // A new session's box stays here as it's sent, and Home may have been elsewhere meanwhile: its draft was read
-        // back, so it isn't the one captured, though it's still what was sent.
-        if (!session) b.draft.edit(at.key, (d) => (d.text === text ? { text: "", attachments: keep ? d.attachments : d.attachments.filter((a) => !attachments.includes(a)) } : d));
-        b.setRev((n) => n + 1);
-    };
+    const clear = (keep = false) => clearSubmitted(b, at, keep);
     let made: string | undefined;
     try {
         if (!session && trusting.on) {

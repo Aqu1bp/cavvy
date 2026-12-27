@@ -1,5 +1,6 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
+import { inPhone, thoughtMs } from "./steering";
 import { median } from "./fixture";
 
 type Fixture = { port: number; token: string; id: string };
@@ -23,7 +24,36 @@ function probe() {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     const rows: Row[] = [], waiting = new Map<number, () => void>();
     let ready = false, last = 0, now: { text: string; at: number; busy?: boolean; done?: boolean } | undefined;
+    const picker: number[] = [];
+    // Older cores answer a call. Newer ones update the open menu.
+    let queries = 0, final: { id: number; at: number; rev?: number } | undefined;
+    const option = (items: any[]) => {
+        if (!final || !items.some((x) => x.name === "team guide.md")) return;
+        native.store("mention", JSON.stringify({ queries, fileMs: Date.now() - final.at }));
+        final = undefined;
+    };
+    const done = native.done;
+    native.done = (id: number, ok: boolean, json: string) => {
+        if (ok && id === final?.id && final.rev === undefined) option(JSON.parse(json));
+        done(id, ok, json);
+    };
     phone.call = (id: number, name: string, json: string) => {
+        // Picking is synchronous, including the views the core passes to Swift.
+        if (name === "complete" || name.startsWith("complete:")) {
+            const p = JSON.parse(json);
+            queries++;
+            if (p.text === "@guide" && p.cursor === 6) final = { id, rev: p.rev, at: Date.now() };
+        }
+        if (name === "models.pick") {
+            const at = Date.now();
+            const result = call(id, name, json);
+            picker.push(Date.now() - at);
+            native.store("picker", JSON.stringify(picker));
+            // After the last timed tap, supply the same small PDF used in
+            // the Mac test through the normal file picker action.
+            if (picker.length === 7) call(0, "attach", JSON.stringify({ name: "brief.pdf", type: "application/pdf", data: "JVBERi0xLjQKJSVFT0Y=" }));
+            return result;
+        }
         if (name === "find") now = { text: JSON.parse(json).text.trim(), at: Date.now() };
         return call(id, name, json);
     };
@@ -37,6 +67,10 @@ function probe() {
     const turn = (done: () => void) => { waiting.set(--last, done); native.ask(last, "open", '{"url":"http://["}'); };
     native.emit = (view: string, json: string) => {
         emit(view, json);
+        if (final?.rev !== undefined && json.includes('"picks"')) {
+            const menu = JSON.parse(json);
+            if (menu.rev === final.rev) option(menu.picks);
+        }
         if (!ready) {
             const v = JSON.parse(json);
             ready = v?.rows?.length === 300 && v.archived === 300;
@@ -72,7 +106,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})();`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})();${inPhone}`);
     return path;
 }
 
@@ -99,7 +133,16 @@ async function status(path: string) {
 async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
+        const files = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-mention.json`)).json()));
+        console.log("iPhone", side, "file suggestion", files);
+        const picks: number[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-picker.json`)).json()));
+        if (picks.some((times) => times.length < 7)) throw new Error(`${side}: missing model selections`);
+        // Omit the first tap and the extra check after reopening the menu.
+        const times = picks.flatMap((r) => r.slice(1, 7));
+        console.log("iPhone", side, "model selection", { ...median(times.map((pickMs) => ({ pickMs }))), runs: times.length });
         const rounds: Row[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}.json`)).json()));
+        const thoughts = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-stream.json`)).json()));
+        console.log("iPhone", side, "100 turns, mean ms per thought", thoughts.map(thoughtMs));
         if (side === "after" && rounds.some((r) => !r.some((x) => x.word === "expanded"))) throw new Error("The phone did not show all 40 hits");
         for (const word of ["auth", "saffron"]) {
             // Each launch's first search is apart: it's the one that loads.

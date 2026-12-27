@@ -1,5 +1,6 @@
 // Who drafted a commit message, pull request text or branch name, as Generate's and Suggest's tooltips name it.
 import { expect, test } from "bun:test";
+import { defaultRef, pickerGroups } from "../gui/src/lib/model-catalog";
 import { readFileSync } from "fs";
 
 function load(groups: { provider: string; providerName: string; models: { ref: string; id: string; name?: string }[] }[]) {
@@ -21,4 +22,18 @@ test("a model whose name doesn't say whose it is is named with its provider", ()
     expect(draftedBy("mock:mock-haiku")).toBe("Mock Haiku");
     expect(draftedBy("mock:other")).toBe("Mock (other)");
     expect(draftedBy("gone:some-model")).toBe("some-model");
+});
+
+test("a missing provider falls back to Automatic once the list arrives, while typed ids stay valid", () => {
+    const groups = [{ provider: "mock", providerName: "Mock", billing: "local" as const, status: "ok" as const, models: [
+        { ref: "mock:auto", name: "Auto", id: "auto", provider: "mock" },
+        { ref: "mock:old", name: "Old", id: "old", provider: "mock", deprecated: true },
+    ] }];
+    const settings = { model: "gone:old", autoModel: "mock:auto" };
+    expect(defaultRef(settings, [])).toBe(settings.model);
+    expect(defaultRef(settings, groups)).toBe(settings.autoModel);
+    expect(defaultRef({ autoModel: "mock:auto" }, groups)).toBe("mock:auto");
+    expect(defaultRef({ ...settings, model: "mock:typed" }, groups)).toBe("mock:typed");
+    expect(pickerGroups(groups, "mock:old")[0]!.models).toHaveLength(2);
+    expect(pickerGroups(groups, "mock:auto")[0]!.models).toHaveLength(1);
 });

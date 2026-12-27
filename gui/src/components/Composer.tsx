@@ -5,11 +5,14 @@ import type { CommandInfo, FollowUpMode, PermissionModeId } from "@shared/protoc
 import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, pickStart, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
-import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
+import { composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
 import { keymap, matchKey, shortcut, shortcutHint, withShortcut } from "../state/keybindings";
 import { eventStrokes } from "../lib/keystrokes";
 import type { MatchResult } from "../../../src/keybindings/core";
-import { ModelPicker, refLabel, type CompareOption } from "./ModelPicker";
+import { comparison } from "../state/comparison";
+import { comparisonAttachmentProblem, enoughModels, type CompareOption } from "../lib/comparison";
+import { defaultRef, listedModel } from "../lib/model-catalog";
+import { ModelPicker } from "./ModelPicker";
 import { startRun } from "./RunSheet";
 import { ModePicker, nextMode } from "./ModePicker";
 import { keysHere, usePane } from "../state/split";
@@ -131,7 +134,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** A command or a shell line doesn't take them: they wait for the next message. */
     const holdsComments = () => !takesComments(text());
     /** Compare is only available on Home in a Git project. */
-    const runPicks = () => (!p.sessionId && p.compare?.available ? comparePicks() : undefined);
+    const runPicks = () => (!p.sessionId && p.compare ? comparison.picks() : undefined);
+    const runProblem = createMemo(() => runPicks() && comparison.problem(p.compare!));
     /** The text runs past the box's modest height (composer.css), so it scrolls: the expand button shows. */
     const [overflows, setOverflows] = createSignal(false);
     /** Opened large (the expand button or its key) until it's closed, sent, or another draft is shown. */
@@ -387,7 +391,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const card = answering();
         if (card && attachments().length && !card.attach) return toast("This answer can't take files", "warn");
         const picks = runPicks();
-        if (picks && (picks.length < 2 || !app.homeCwd)) return toast(picks.length < 2 ? "Pick 2–4 models" : "Choose a project folder first", "warn");
+        if (runProblem()) return toast(runProblem()!, "warn");
         setSending(true);
         const submitted = draft.capture();
         const { attachments: atts } = submitted.draft;
@@ -432,12 +436,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         }
         if (ok) {
             if (ran) {
-                composerStorage.remember(submitted.key, t);
-                setComparePicks(undefined);
+                comparison.sent(submitted.key, picks!, t);
                 pickStart(ran.path, undefined);
             }
             collapseSent();
-            draft.clearSent(submitted, ok === "command");
+            if (ran) draft.clearHome(submitted);
+            else draft.clearSent(submitted, ok === "command");
             if (ok === "command" && t.trim() && !atts.length) {
                 if (!wasDeleted(submitted.key)) composerStorage.remember(submitted.key, t);
             }
@@ -624,17 +628,16 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
      * The model a new session starts on: the saved default, or what's picked with none (Automatic) when there's none or
      * it names a provider that was removed or turned off. A session's own comes from it.
      */
-    const savedRef = () => {
-        const ref = settings().model;
-        const listed = modelsFor(p.sessionId);
-        return ref && (!listed.length || !refLabel(ref, listed).unavailable) ? ref : (settings().autoModel ?? ref);
-    };
-    const model = () => st()?.model ?? modelsFor(p.sessionId).flatMap((g) => g.models).find((m) => m.ref === savedRef());
-    // Run members are validated separately by the server; the default model is irrelevant.
+    const savedRef = () => defaultRef(settings(), modelsFor(p.sessionId));
+    const model = createMemo(() => st()?.model ?? listedModel(savedRef(), modelsFor(p.sessionId)));
+    // A comparison checks the selected models instead of the default.
     const readsPdf = () => Boolean(runPicks()) || model()?.supportsPdf !== false;
-    // Unknown isn't text-only: only a model known to take no images is refused them.
-    const readsImages = () => Boolean(runPicks()) || model()?.supportsImages !== false;
-    const blocked = createMemo(() => blockedBy(attachments(), readsPdf(), readsImages()));
+    const blocked = createMemo(() => {
+        const files = attachments();
+        if (!files.length) return;
+        const refs = runPicks();
+        return refs ? comparisonAttachmentProblem(files, refs, modelsFor(undefined)) : blockedBy(files, readsPdf(), model()?.supportsImages !== false);
+    });
 
     /** A queued message back into the box, out of the queue. */
     // By the message's id, so a queue that moved on meanwhile doesn't lose a different one. Edited, it
@@ -936,14 +939,14 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         when={canStop(st()) && !hasContent()}
                         fallback={
                             <button
-                                class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
-                                disabled={connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
+                                class={`send-btn ${runPicks() && enoughModels(runPicks()!) ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
+                                disabled={connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runProblem())}
                                 onClick={(e) => void submit(busy() && isMod(e))}
-                                title={connFor(onId()) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
+                                title={connFor(onId()) !== "open" ? "Not connected" : runPicks() ? (runProblem() ?? "Each model gets a new worktree") : busy() ? undefined : withShortcut("Send", "chat:submit")}
                                 aria-description={connFor(onId()) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
                                 aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : answering() ? answering()!.send : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
                             >
-                                <Show when={(runPicks()?.length ?? 0) >= 2}><span>Send to {runPicks()!.length} models</span></Show>
+                                <Show when={runPicks() && enoughModels(runPicks()!)}><span>Send to {runPicks()!.length} models</span></Show>
                                 {/* Answering the card that's up: a plain send, not a steer or a queue. */}
                                 <Show when={busy() && !answering()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.2} /> : <ArrowUp size={16} stroke-width={2.2} />}>
                                     {shown() === "steer" ? <CornerDownRight size={16} stroke-width={2.2} /> : <ListEnd size={16} stroke-width={2.2} />}

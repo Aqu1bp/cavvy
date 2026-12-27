@@ -111,9 +111,12 @@ search() {
         -test-timeouts-enabled YES -default-test-execution-time-allowance 300 || failed=1
     echo "Reading search timings ($side $n)"
     data=$(xcrun simctl get_app_container "$phone" dev.cavvy.prototype data)
-    # Engine.swift names each stored key's file in base64: "bench".
+    # Engine.swift names each stored key's file in base64: "picker" and "bench".
+    cp "$data/Library/Application Support/core/bWVudGlvbg==" "$tmp/$side-$n-mention.json"
+    cp "$data/Library/Application Support/core/cGlja2Vy" "$tmp/$side-$n-picker.json"
     cp "$data/Library/Application Support/core/YmVuY2g=" "$tmp/$side-$n.json"
     fixture status "$tmp/$side-$n.json"
+    cp "$data/Library/Application Support/core/c3RyZWFt" "$tmp/$side-$n-stream.json"
     return "$failed"
 }
 

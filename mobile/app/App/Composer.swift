@@ -48,6 +48,9 @@ struct Composer: View {
             if !picks.isEmpty { menu }
             if let problem = choices.error.string { Text(problem).font(.ui(13)).foregroundStyle(p.warn) }
             if !box.attachments.list.isEmpty || !box.comments.list.isEmpty || box.blocked.exists { attached }
+            if let reason = v.compareBlocked.string, reason != v.several.string {
+                Text(reason).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18).padding(.top, 8)
+            }
             HStack(alignment: .center, spacing: 4) {
                 if !full { plus }
                 TextField(hint, text: $text, selection: $spot, prompt: Text(hint).foregroundStyle(p.fg3), axis: .vertical).font(.ui(17)).foregroundStyle(p.fg).lineLimit(1...7).focused($typing).tint(p.accent)
@@ -59,7 +62,7 @@ struct Composer: View {
                 HStack(spacing: 2) {
                     plus
                     if !carded {
-                        Button { store.sheet("models", at) } label: { HStack(spacing: 6) { AgentMark(agent: v.model.provider.str, size: 15); if !(busy && ready && !carded && box.other.exists) { Text(v.several.int.map { "\($0) models" } ?? v.model.name.str).foregroundStyle(p.fg) } }.chip() }.accessibilityLabel(v.several.int.map { "\($0) models" } ?? v.model.name.str).opacity(nowhere ? 0 : 1).disabled(nowhere)
+                        Button { store.sheet("models", at) } label: { HStack(spacing: 6) { AgentMark(agent: v.model.provider.str, size: 15); if !(busy && ready && !carded && box.other.exists) { Text(v.several.string ?? v.model.name.str).foregroundStyle(p.fg) } }.chip() }.accessibilityLabel(v.several.string ?? v.model.name.str).opacity(nowhere ? 0 : 1).disabled(nowhere)
                         modes.opacity(nowhere ? 0 : 1).disabled(nowhere)
                     }
                     Spacer(minLength: 0)
@@ -232,6 +235,7 @@ struct Composer: View {
         if !carded, box.blocked.string == nil { sent?() }
         if id != nil { typing = false }
     }
+    private var canSend: Bool { ready && !nowhere && !v.compareBlocked.exists && !(v.several.exists && box.blocked.exists) }
     @ViewBuilder private var send: some View {
         if box.sending.bool { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(p.fg).shine().frame(width: 52, height: 42).accessibilityLabel("Sending") }
         else if busy, !carded, ready {
@@ -240,7 +244,7 @@ struct Composer: View {
         } else if v.stops.bool, !ready {
             Button { store.act("interrupt", at) } label: { RoundedRectangle(cornerRadius: 3.5).fill(p.fg).frame(width: 13, height: 13).frame(width: 40, height: 40).background(p.fill, in: .circle) }.accessibilityLabel("Stop").sensoryFeedback(.impact, trigger: busy)
         } else {
-            Button { submit() } label: { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(ready && !nowhere ? p.inkFg : p.fg3).frame(width: 40, height: 40).background(ready && !nowhere ? p.ink : p.fill, in: .circle) }.disabled(!ready || nowhere).accessibilityLabel(box.answering.send.string ?? "Send")
+            Button { submit() } label: { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(canSend ? p.inkFg : p.fg3).frame(width: 40, height: 40).background(canSend ? p.ink : p.fill, in: .circle) }.disabled(!canSend).accessibilityLabel(box.answering.send.string ?? "Send")
         }
     }
 }

@@ -4,7 +4,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
 import { sessionTitle } from "../../../../gui/src/components/Header";
-import { modelName, refLabel } from "../../../../gui/src/components/ModelPicker";
+import { listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { MODES } from "../../../../gui/src/components/ModePicker";
 import { stepsTrayShown } from "../../../../gui/src/components/StepsTray";
 import { goalStatus } from "../../../../gui/src/components/GoalTab";
@@ -18,7 +18,7 @@ import { signInCardFor, signInPressed } from "../../../../gui/src/lib/card-keys"
 import { contextView } from "../../../../gui/src/lib/context";
 import { effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../../../../gui/src/lib/effort";
 import { duration, plural } from "../../../../gui/src/lib/format";
-import { heldTurns, liveLine, type LiveLineState, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
+import { liveLine, type LiveLineState, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
 import { listedSchedules } from "../../../../gui/src/lib/notices";
 import { stepsLine } from "../../../../gui/src/lib/plan-chat";
 import { queueRow } from "../../../../gui/src/lib/queue";
@@ -37,6 +37,7 @@ import { pace } from "../pace";
 import { diffOf, itemRows, liveStep, runRows, saidLive, todos, words, type Row, type Where } from "../rows";
 import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
 import { outsideWords } from "../outside";
+import { watchTurns } from "../turns";
 import { view } from "../view";
 import { cutOff } from "../hub";
 import { unsentOf } from "../unsent";
@@ -85,7 +86,7 @@ export function cardOf(session: string, it: Interaction, count: number): Record<
 export function modelView(session: string | undefined, state: SessionState | undefined, saved?: string, savedEffort = app.settings.effort) {
     const listed = modelsFor(session);
     const ref = state?.model?.ref ?? saved;
-    const m = state?.model ?? listed.flatMap((g) => g.models).find((x) => x.ref === ref);
+    const m = state?.model ?? listedModel(ref, listed);
     const effort = effortOn(m, state?.effort ?? savedEffort);
     const gone = state?.model?.unavailable || (!m && ref && listed.length > 0 && refLabel(ref, listed).unavailable);
     return {
@@ -103,6 +104,7 @@ const liveWork = (s: SessionState, agents: NonNullable<ReturnType<typeof handleF
 view<{ id: string }>("session", (p) => {
     const id = p.id;
     const h = createMemo(() => handleFor(id));
+    const tracked = watchTurns(h);
     const row = createMemo(() => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id));
     // A notification can arrive before even the saved rows. Once the machine is
     // known, read the saved chat just as for a tap, including while offline.
@@ -168,7 +170,7 @@ view<{ id: string }>("session", (p) => {
         const gap = handle.view.gap;
         return {
             ...base, unsent: unsentOf(id) && { text: unsentOf(id)!.text, maybe: Boolean(unsentOf(id)!.maybe) || undefined }, updating: (!base.problem && late()) || undefined, cwd: s.cwd, folder: short(s.cwd), branch: s.branch, worksIn: works && workingBranch(works), busy: s.busy || undefined, stops: canStop(s) || undefined,
-            turns: turns.map((t) => t.id), held: [...heldTurns(turns)], earlier: handle.view.earlier || undefined, gap: gap && { after: gap.after, label: plural(gap.count, "later turn") }, more: (gap && gap.count) || undefined,
+            turns: [...tracked()!.positions().keys()], held: [...tracked()!.held()], earlier: handle.view.earlier || undefined, gap: gap && { after: gap.after, label: plural(gap.count, "later turn") }, more: (gap && gap.count) || undefined,
             // Work that isn't a turn (a compaction, one while idle): said at the end, as a turn's would be.
             live: s.busy && !fromBefore(id) && specialActivity(s.activity?.label) && !turns.some((t) => t.status === "running") ? liveLine({ blocks: [], activity: s.activity, interactions: [], showThinking: false }) : undefined,
             card: first && cardOf(id, first, s.interactions.length),

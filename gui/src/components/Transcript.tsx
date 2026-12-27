@@ -9,8 +9,8 @@ import { prefs } from "../state/prefs";
 import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, transcriptPositions, TURN_PAGE as PAGE, type ScrollAnchor, type TranscriptPosition } from "../lib/transcript-scroll";
 import { turnAt } from "../lib/find";
 import { FOLLOW_ROOM, ROOM_KEPT, ROOM_WRITTEN_MS, roomFor, roomLeft } from "../lib/follow";
-import { GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity } from "../lib/live-line";
-import { isLive } from "../lib/tool-words";
+import { GLIDE_MAX, glideFrom, liveLine, specialActivity } from "../lib/live-line";
+import { createSteering } from "../state/steering";
 import { BuiltFromEnd, DrawnAgain, revealing, wordsFlowing } from "../lib/reveal";
 import { onStep } from "../lib/stream-clock";
 import { observeWorkRendering } from "../lib/work-rendering";
@@ -1417,13 +1417,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         }
     };
 
-    /** Finished turns a steer carried on, while the chain still runs: they stay open until it ends. */
-    const held = createMemo(() => heldTurns(turns()));
-    /** A call still under way in one of them: its row says what it is, so the live line under the last turn doesn't again. */
-    const heldLive = createMemo(() => {
-        const ids = held();
-        return ids.size > 0 && turns().some((t) => ids.has(t.id) && t.blocks.some((b) => b.t === "tool" && isLive(b)));
-    });
+    const { held, rowsLive: heldLive } = createSteering(turns);
     const running = () => Boolean(p.handle.view.state.busy && turns().at(-1)?.status === "running");
 
     const forkFrom = (t: Turn) => {

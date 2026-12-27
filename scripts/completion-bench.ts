@@ -70,10 +70,12 @@ async function phoneTrace(m: Machine, keys: string[], pause: number) {
         await p.run("activate", { id });
         await until(() => p.views.get("session")?.cwd);
         const done = Promise.withResolvers<void>();
+        let slash: { rev: number; resolve: () => void } | undefined;
         if (!legacy) {
             const set = p.views.set.bind(p.views);
             p.views.set = (key, v) => {
                 if (key === "menu" && v.rev === keys.length && v.picks[0]?.name === "auth0.ts") done.resolve();
+                if (key === "menu" && slash && v.rev === slash.rev && v.picks?.length) slash.resolve();
                 return set(key, v);
             };
             p.tell("open", "menu", "completions", JSON.stringify({ id, draft: id }));
@@ -97,10 +99,13 @@ async function phoneTrace(m: Machine, keys: string[], pause: number) {
                 const rows = await p.run("complete", { id, ...input });
                 if (!rows.length) throw Error("Missing commands");
             } else {
+                const next = Promise.withResolvers<void>();
+                slash = { rev, resolve: next.resolve };
+                const timeout = setTimeout(() => next.reject(new Error("Missing commands")), 5000);
                 p.tell("close", "menu");
                 p.tell("open", "menu", "completions", JSON.stringify({ id, draft: id }));
                 p.tell("call", 0, "complete:menu", JSON.stringify(input));
-                await until(() => p.views.get("menu")?.rev === rev && p.views.get("menu")?.picks.length);
+                try { await next.promise; } finally { clearTimeout(timeout); }
             }
             slashMs.push(Math.round(performance.now() - t));
             await Bun.sleep(400);

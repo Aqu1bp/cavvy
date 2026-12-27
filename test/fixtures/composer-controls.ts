@@ -1,4 +1,6 @@
 // Exercise Composer's actual reactive markup and handlers with a small in-memory renderer.
+import * as catalog from "../../gui/src/lib/model-catalog";
+import { createComparison, enoughModels, comparisonAttachmentProblem } from "../../gui/src/lib/comparison";
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { transformSync } from "../../gui/node_modules/@babel/core/lib/index.js";
@@ -55,7 +57,13 @@ const source = readFileSync(new URL("../../gui/src/state/completions.ts", import
 const compiled = transformSync(source, { filename: "Composer.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
 const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;").replace("export function Composer", "function Composer");
 const [session, setSession] = solid.createSignal<string | undefined>("a");
-const [comparePicks, setComparePicks] = solid.createSignal<string[]>();
+const available = ["a", "b", "text"].map((id) => ({ provider: "mock", id, ref: `mock:${id}`, name: id, supportsImages: id !== "text" }));
+const comparison = createComparison(() => "home", () => [{ provider: "mock", models: available }] as any, () => {});
+const comparePicks = comparison.picks;
+function setComparePicks(refs?: string[]) {
+    comparison.enable(Boolean(refs), refs?.[0]);
+    for (const ref of refs?.slice(1) ?? []) comparison.toggle(ref);
+}
 const runs: { request: RunRequest; response: ReturnType<typeof Promise.withResolvers<{ results: RunResult[] }>> }[] = [];
 const runSheet = createRunSheet({
     start: (request) => { const response = Promise.withResolvers<{ results: RunResult[] }>(); runs.push({ request, response }); return response.promise; },
@@ -97,12 +105,12 @@ const sent: { text: string; followUp?: string }[] = [];
 const sentAttachments: unknown[][] = [];
 const calls: { method: string; params: any }[] = [];
 const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
-const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [] };
+const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [{ provider: "mock", models: available }] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
 const [composerAdd, setComposerAdd] = solid.createSignal<any>();
 const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, completionEdit, completionToken, createCompletions, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
-    comparePicks, setComparePicks, startRun: runSheet.startRun,
+    ...catalog, comparison, enoughModels, comparisonAttachmentProblem, startRun: runSheet.startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
     aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
     createLifetimeGuard: () => (fn: any) => fn, wasDeleted: () => false, showSending: () => () => undefined,
@@ -478,6 +486,14 @@ setSession(undefined);
     input("");
 }
 const models = ["mock:a", "mock:b"];
+for (const picks of [[], models.slice(0, 1)]) {
+    setComparePicks(picks);
+    input("Wait for another model");
+    key("Enter");
+    assert.equal(ta.props.value, "Wait for another model");
+    assert.equal(runs.length, 0);
+    assert.equal(sends, sessionSends);
+}
 const success: RunResult = { ok: true, model: models[0]!, modelName: "A", sessionId: "run-a", branch: "run-a", path: "/workspace/run-a" };
 const failure: RunResult = { ok: false, model: models[1]!, modelName: "B", error: "Unavailable" };
 for (const results of [[failure, failure], [success, success], [success, failure]]) {
@@ -521,6 +537,26 @@ await Bun.sleep(0);
 assert.equal(ta.props.value, "Newer Home draft", "late run completion preserves the textarea");
 assert.equal(persisted().draft("home"), "Newer Home draft", "late run completion preserves storage");
 assert.equal(persisted().history("home").at(-1), "Pending comparison");
+// A known mismatch stops every model. Change the selection and resend the same draft.
+setComparePicks(["mock:a", "mock:text"]);
+const beforeImage = runs.length;
+input("Compare these screenshots");
+ta.props.onPaste({ clipboardData: { files: [{ name: "image.png" }], getData: () => "" }, preventDefault: noop });
+await Bun.sleep(0);
+key("Enter");
+assert.equal(runs.length, beforeImage);
+assert.equal(sends, sessionSends);
+assert.equal(ta.props.value, "Compare these screenshots");
+assert.deepEqual(comparePicks(), ["mock:a", "mock:text"]);
+comparison.toggle("mock:text");
+comparison.toggle("mock:b");
+key("Enter");
+assert.equal(runs.length, beforeImage + 1);
+assert.deepEqual(runs.at(-1)!.request.attachments.map((a) => a.name), ["image.png"]);
+runs.at(-1)!.response.resolve({ results: [success, success] });
+await Bun.sleep(0);
+runSheet.close();
+await Bun.sleep(0);
 const list = { scrollTop: 20, getBoundingClientRect: () => ({ top: 100, bottom: 200 }) };
 revealMenuOption(list as any, { getBoundingClientRect: () => ({ top: 190, bottom: 220 }) } as any);
 assert.equal(list.scrollTop, 40);
