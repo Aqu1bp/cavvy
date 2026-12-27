@@ -4,6 +4,7 @@
 // (Contents/MacOS/cavvy, where the Tauri app kept it); run from the repo (`bun run desktop:dev`), it's the TypeScript
 // source with `bun`, so server changes need no rebuild.
 
+import { canOpenExternal } from "../../src/util/web-url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -341,7 +342,7 @@ function createWindow() {
     });
     // The GUI never navigates away from itself, nor opens windows: links go to the system browser.
     win.webContents.setWindowOpenHandler(({ url }) => {
-        if (/^(https?:|mailto:)/i.test(url)) void shell.openExternal(url);
+        if (canOpenExternal(url)) void shell.openExternal(url);
         return { action: "deny" };
     });
     win.webContents.on("will-navigate", (e, url) => {
@@ -558,7 +559,7 @@ function bridge() {
     });
     ipcMain.on("focus_window", (e) => fromGui(e) && raiseWindow());
     ipcMain.handle("open_external", (e, url: string) => {
-        if (fromGui(e) && typeof url === "string" && /^(https?:|mailto:)/i.test(url)) return shell.openExternal(url);
+        if (fromGui(e) && canOpenExternal(url)) return shell.openExternal(url);
     });
     ipcMain.handle("reveal_path", (e, path: string) => {
         if (fromGui(e) && typeof path === "string" && existsSync(path)) shell.showItemInFolder(path);

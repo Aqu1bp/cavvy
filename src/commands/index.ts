@@ -88,7 +88,7 @@ import type { McpServerInfo } from "../mcp/info";
 import { mayStart } from "../mcp/manager";
 import { ACTIONS, CONTEXTS, KEYBINDINGS_DOCS } from "../keybindings/core";
 import { ensureKeybindingsFile } from "../keybindings/file";
-import { isWebUrl } from "../mcp/oauth";
+import { openInBrowser } from "../util/open-browser";
 import { stoppedMonitorNote } from "../tools/monitor";
 import { onServer } from "../servers/role";
 
@@ -1603,18 +1603,6 @@ function offered(s: { tools: unknown[]; resources?: unknown[]; templates?: unkno
     if (res) parts.push(n(res, "resource"));
     if (s.prompts?.length) parts.push(n(s.prompts.length, "prompt"));
     return parts.join(" · ");
-}
-
-/** Open a link in the user's browser; the link is printed too, for when this can't. */
-export function openInBrowser(url: string) {
-    if (!isWebUrl(url)) return;
-    // Not cmd /c start: cmd would take the URL's & as a command separator.
-    const argv = process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler", url] : ["xdg-open", url];
-    try {
-        Bun.spawn(argv, { stdout: "ignore", stderr: "ignore", stdin: "ignore", env: childEnv() }).exited.catch(() => undefined);
-    } catch {
-        // printed above
-    }
 }
 
 async function mcpCommand(app: App, args: string) {
