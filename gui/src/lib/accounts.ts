@@ -1,6 +1,7 @@
+import { validAccountName } from "../../../src/providers/account-names";
 import type { AccountInfo, AgentInstanceInfo, ProviderInfo } from "@shared/protocol";
 
-export const nameError = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}$/.test(name) && name === name.trim() && !name.includes("..") ? undefined : "Use 1–64 plain characters, starting with a letter or number, without '..'.";
+export const nameError = (name: string) => validAccountName(name) ? undefined : "Use 1–64 plain characters, starting with a letter or number, without '..'.";
 /** The CLIs report plans in lower case ("max", "plus"). */
 export const planLabel = (plan?: string) => plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : undefined;
 /** What's wrong with an account, if anything: signed in says nothing. */

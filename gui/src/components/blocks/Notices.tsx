@@ -1,3 +1,5 @@
+import { currentLimitAccount } from "../../lib/account-pick";
+import { baseCli } from "../../../../src/backends/cli-id";
 // A notice, drawn as what it is (#426): the UI explains, not words. An account switch is one centred line between
 // turns; a CLI's compaction is a rule across the column; info is one quiet line (a CLI's logo as its icon); a warning
 // is an amber pill with its title, what the CLI said folded under it; an error is a red card with one short sentence
@@ -264,13 +266,13 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     const [accounts, setAccounts] = createSignal<AccountInfo[]>([]);
     const [switching, setSwitching] = createSignal(false);
     const [toggling, setToggling] = createSignal(false);
-    const current = () => p.state && (p.state.accounts?.[p.provider] ?? "default") === p.accountId && p.state.model?.provider === p.provider;
+    const current = () => currentLimitAccount(p.state, p.provider, p.accountId);
     // A memo: it reads the clock, and what follows should run when its answer changes, not at each tick.
     const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));
     // The CLI's accounts as the app lists them, once it has (a named instance, codex@work, has its CLI's): one added or
     // signed in while the card is up (Settings) is offered too.
     // (JSON.stringify gives undefined for a list not there yet.)
-    const listed = createMemo(() => JSON.stringify(app.providers.find((x) => x.id === p.provider.split("@")[0])?.agentCli?.accounts?.map((a) => [a.id, a.name, a.signedIn])));
+    const listed = createMemo(() => JSON.stringify(app.providers.find((x) => x.id === baseCli(p.provider))?.agentCli?.accounts?.map((a) => [a.id, a.name, a.signedIn])));
     // Asked each time the card has something to offer, and when those accounts change (as the plan meter asks once a
     // limit is reached): only a signed-in account helps. A window that has just loaded asks once it has them.
     createEffect(

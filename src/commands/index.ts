@@ -580,7 +580,7 @@ async function accountCommand(app: App, args: string) {
     const parts = args.trim().split(/\s+/).filter(Boolean);
     const providers = ["claude-code", "codex"];
     if (parts.length) {
-        const provider = providers.includes(parts[0]!) ? parts.shift()! : app.model?.provider;
+        const provider = providers.includes(parts[0]!) ? parts.shift()! : baseCli(app.model?.provider);
         if (!provider || !providers.includes(provider) || parts.length > 1) throw new Error("Use /account [claude-code|codex] [account-id].");
         if (parts.length) return app.setAccount(provider, parts[0]!);
         return pickAccount(app, [provider]);

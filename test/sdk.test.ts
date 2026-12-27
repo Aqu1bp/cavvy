@@ -486,6 +486,7 @@ describe("errors", () => {
         const cwd = project();
         const first = (o: any) => query({ prompt: "x", options: { cwd, ...o } }).next();
         await expect(first({ model: "not-a-ref" })).rejects.toThrow(CavvySdkError);
+        await expect(first({ model: "mock:" })).rejects.toThrow(/Invalid model/);
         await expect(first({ model: "nosuch:model" })).rejects.toThrow(/Invalid model/);
         await expect(first({ model: MODEL, resume: "zzzzzz" })).rejects.toThrow(/No session matching/);
         await expect(first({ model: MODEL, permissionMode: "yolo" })).rejects.toThrow(/permissionMode/);

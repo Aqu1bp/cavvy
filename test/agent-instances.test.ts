@@ -9,7 +9,7 @@ const { cliEnv } = await import("../src/providers/agent-env");
 const { agentCli, baseCli } = await import("../src/backends/defs");
 const { clientFor, listAllModels, resolveModelInfo } = await import("../src/providers/models");
 const { findCli, extraArgs } = await import("../src/backends/cli");
-const { addAccount, defaultAccount, setDefaultAccount } = await import("../src/providers/accounts");
+const { accountPlace, addAccount, defaultAccount, setDefaultAccount } = await import("../src/providers/accounts");
 const { getKey } = await import("../src/auth/credentials");
 const { secretEnvId } = await import("../src/providers/agent-env");
 
@@ -65,6 +65,38 @@ test("its CLI is started with its own variables, on the account chosen for the C
     setDefaultAccount("claude-code", a.id);
     expect(defaultAccount(id)).toBe("work");
     expect(cliEnv(id, "work").CLAUDE_CONFIG_DIR).toBe(cliEnv("claude-code", "work").CLAUDE_CONFIG_DIR);
+});
+
+test("switching from an instance parks and restores each native thread at its own place", async () => {
+    const { Session } = await import("../src/agent/session");
+    const cli = "claude-code";
+    const one = await addInstance(cli, { name: "One" });
+    const two = await addInstance(cli, { name: "Two" });
+    const other = addAccount(cli, { id: "studio", name: "Studio", folder: join(iso.home, "studio") }, [dir]);
+    const session = Session.create(dir, { persist: false });
+    try {
+        setDefaultAccount(one, other.id);
+        expect(defaultAccount(cli)).toBe(other.id);
+        expect(defaultAccount(two)).toBe(other.id);
+        expect(session.accountId(one)).toBe("default");
+        const own = [cli, one, two];
+        const ids = () => own.map((provider) => session.backends.get(provider)?.id);
+        const initial = own.map((_, i) => `original-${i}`);
+        own.forEach((provider, i) => session.setBackendSession(provider, initial[i]!, 2, accountPlace(provider)));
+        session.setBackendSession("codex", "elsewhere", 1);
+        expect(session.setAccount(two, other.id)).toBe(true);
+        expect(ids()).toEqual([undefined, undefined, undefined]);
+        expect(session.parkedBackends().map((p) => p.session.id)).toEqual(initial);
+        session.setBackendSession(one, "other-one", 3, accountPlace(one, other.id));
+        expect(session.setAccount(cli, "default")).toBe(true);
+        expect(ids()).toEqual(initial);
+        expect(session.setAccount(one, other.id)).toBe(true);
+        expect(ids()).toEqual([undefined, "other-one", undefined]);
+        expect(session.backends.get("codex")?.id).toBe("elsewhere");
+    } finally {
+        session.release();
+        setDefaultAccount(cli, "default");
+    }
 });
 
 test("listed without a CLI process until asked, then with its own setup; its own models after", async () => {

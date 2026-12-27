@@ -1,3 +1,4 @@
+import { currentLimitAccount } from "../../../gui/src/lib/account-pick";
 // A turn (or a sub-agent's work) as rows for Swift to draw, each by its `id`: what the window's transcript shows and
 // says, by its own functions. A row that's closed carries nothing of what it opens to; a step opens in a panel of its
 // own (views/step.ts), so what's read around it never moves.
@@ -412,7 +413,7 @@ function noticeRow(w: Where, b: NoticeBlock, d: number): Row[] {
             const resume = latest && w.state?.schedules?.length ? waitingResume(b, w.lastTurn, w.state.schedules) : undefined;
             const p = errorParts(b, now(), Boolean(resume));
             const l = b.limit;
-            const account = l && (w.state?.accounts?.[l.provider] ?? "default") === l.accountId && w.state?.model?.provider === l.provider;
+            const account = l && currentLimitAccount(w.state, l.provider, l.accountId);
             const live = Boolean(latest && account && (l!.resetsAt === undefined || l!.resetsAt > now()));
             return [{
                 k: "error", id: b.id, title: plainOf(p.title), text: p.body && plainOf(p.body), mono: (p.body && !b.title) || undefined, copy: l ? undefined : b.text, limit: l ? true : undefined,
