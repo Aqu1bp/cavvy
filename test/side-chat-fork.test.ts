@@ -149,6 +149,17 @@ describe("a side chat on Claude Code", () => {
         await until(() => s.rt.idle);
     });
 
+    test("is told what the session waits for the user to allow", async () => {
+        const s = await claudeSession({ FAKE_SCENARIO: "bash" }, { running: true });
+        await until(() => s.rt.asks.length);
+        process.env.FAKE_SCENARIO = "answer";
+        await ask(s, "why is it not moving?");
+        expect(promptWith("why is it not moving?")).toMatch(/stopped until the user answers it there\.\nWaiting for the user there, not run or done yet:\n- permission: .*npm test.*\nWhat's said here/);
+        expect(s.rt.asks.length).toBe(1);
+        s.rt.interrupt();
+        await until(() => s.rt.idle);
+    });
+
     test("doesn't show what Claude Code says the session left behind: that still runs there", async () => {
         const s = await claudeSession();
         process.env.FAKE_STALE_TASK = "2";
@@ -232,15 +243,15 @@ describe("a side chat on Claude Code", () => {
 describe("what a copy is told of its session", () => {
     const told = forkReminder;
     test("its open calls and background work, a line each, long lists cut", () => {
-        const text = told({ state: "working", calls: ["Bash(a\nb)"], background: Array.from({ length: 23 }, (_, i) => `shell: job ${i}`) });
+        const text = told({ state: "working", calls: ["Bash(a\nb)"], asks: [], background: Array.from({ length: 23 }, (_, i) => `shell: job ${i}`) });
         expect(text).toContain("it's working on a turn.\nRunning there now:\n- Bash(a b)\nRunning there in the background:\n- shell: job 0\n");
         expect(text).toContain("- shell: job 19\n- and 3 more\n");
         expect(text).not.toContain("job 20");
     });
     test("that it waits for the user, or is over", () => {
-        expect(told({ state: "waiting", calls: [], background: [] })).toContain("waiting for the user to answer it there");
-        expect(told({ state: "idle", calls: [], background: [] })).toContain("its last turn is over, and nothing is running.");
-        expect(told({ state: "idle", calls: [], background: ["shell: dev"] })).toContain("what it left running in the background goes on.\nRunning there in the background:\n- shell: dev");
-        expect(sinceReminder({ state: "waiting", calls: ["Bash(x) (waiting for the user's answer)"], background: [] }, false)).toEndWith("waiting for the user to answer it there.\nRunning there now:\n- Bash(x) (waiting for the user's answer)");
+        expect(told({ state: "waiting", calls: [], asks: ["permission: Bash(x)"], background: [] })).toContain("stopped until the user answers it there.\nWaiting for the user there, not run or done yet:\n- permission: Bash(x)\n");
+        expect(told({ state: "idle", calls: [], asks: [], background: [] })).toContain("its last turn is over, and nothing is running.");
+        expect(told({ state: "idle", calls: [], asks: [], background: ["shell: dev"] })).toContain("what it left running in the background goes on.\nRunning there in the background:\n- shell: dev");
+        expect(sinceReminder({ state: "idle", calls: [], asks: [], background: [] }, false)).toEndWith("its last turn is over, and nothing is running.");
     });
 });

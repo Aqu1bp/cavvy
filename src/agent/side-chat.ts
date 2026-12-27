@@ -30,8 +30,10 @@ export interface SideChatOrigin {
 /** What Cavvy sees a session doing: its state in words, and what runs in it, a line each. */
 export interface ParentNow {
     state: "working" | "waiting" | "idle";
-    /** Its open tool calls. */
+    /** The tool calls it's running. */
     calls: readonly string[];
+    /** What it waits for the user to allow or answer. */
+    asks: readonly string[];
     /** What it runs in the background. */
     background: readonly string[];
 }
@@ -88,11 +90,11 @@ function described(now: ParentNow): string {
         now.state === "working"
             ? "it's working on a turn."
             : now.state === "waiting"
-              ? "it's in the middle of a turn, waiting for the user to answer it there."
+              ? "it's in the middle of a turn, stopped until the user answers it there."
               : now.background.length
                 ? "its last turn is over, and what it left running in the background goes on."
                 : "its last turn is over, and nothing is running.";
-    return `${state}${listed("Running there now:", now.calls)}${listed("Running there in the background:", now.background)}`;
+    return `${state}${listed("Waiting for the user there, not run or done yet:", now.asks)}${listed("Running there now:", now.calls)}${listed("Running there in the background:", now.background)}`;
 }
 
 /** What the side chat's model is told with its first question: of the conversation it's given, or that there's none yet. */

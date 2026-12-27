@@ -550,6 +550,23 @@ export function suggestionAfter(r: SuggestionRecord | undefined, a: SuggestionAc
     }
 }
 
+/** What a card asks the user, in a few words, for the agent of a side chat (Runtime.doingNow). */
+function askedFor(i: Interaction): string {
+    switch (i.kind) {
+        case "permission":
+        case "confirm":
+            return `permission: ${i.title}`;
+        case "question":
+            return `question: ${i.question}`;
+        case "plan":
+            return "its plan, to approve";
+        case "secret":
+            return `secret: ${i.name}`;
+        case "signin":
+            return `sign-in${i.name ? `: ${i.name}` : ""}`;
+    }
+}
+
 /** What goes beside a message, from several places. */
 const joined = (...parts: (string | undefined)[]) => parts.filter(Boolean).join("\n\n") || undefined;
 
@@ -1083,8 +1100,10 @@ export class Runtime {
         const { interactions, backgroundTasks } = this.view.state;
         const blocks = this.busy ? (this.view.turns.at(-1)?.blocks ?? []) : [];
         return {
-            state: interactions.length ? "waiting" : this.busy ? "working" : "idle",
-            calls: blocks.flatMap((b) => (b.t === "tool" && (b.status === "running" || b.status === "awaiting") ? [b.status === "awaiting" ? `${b.title} (waiting for the user's answer)` : b.title] : [])),
+            // Not every card holds up a turn: a sign-in's left up, a question it goes on beside.
+            state: !this.busy ? "idle" : interactions.some((i) => !(i.kind === "question" && i.nonblocking)) ? "waiting" : "working",
+            calls: blocks.flatMap((b) => (b.t === "tool" && b.status === "running" ? [b.title] : [])),
+            asks: interactions.map(askedFor),
             background: (backgroundTasks ?? []).filter((t) => t.status === "running").map((t) => `${t.kind === "agent" ? "sub-agent" : t.kind === "other" ? "task" : t.kind}: ${t.label}`),
         };
     }
