@@ -90,6 +90,16 @@ boot() {
     echo "Configuring the test iPhone"
     xcrun simctl spawn "$phone" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
 }
+# Verify registration separately from XCTest launch. The first launch of
+# each test must still be by XCTest, with no warm-up or saved timings.
+check_core() {
+    local installed
+    installed=$(xcrun simctl get_app_container "$phone" dev.cavvy.prototype app)
+    if ! cmp -s "$tmp/$1/Script/core.js" "$installed/Script/core.js"; then
+        echo "The simulator doesn't have the $1 build" >&2
+        return 1
+    fi
+}
 search() {
     local side=$1 n=$2 data failed=0
     resources
@@ -106,11 +116,36 @@ search() {
     if [ "$side-$n" != before-1 ]; then
         quiet "Removing the previous install" xcrun simctl uninstall "$phone" dev.cavvy.prototype
     fi
+    local app="$tmp/$side/build/Build/Products/Release-iphonesimulator/Cavvy.app"
+    quiet "Installing the Release app ($side $n)" xcrun simctl install "$phone" "$app"
+    check_core "$side"
+    data=$(xcrun simctl get_app_container "$phone" dev.cavvy.prototype data)
+    if [ -e "$data/Library/Application Support/core" ]; then
+        echo "The test iPhone still has saved data" >&2
+        return 1
+    fi
     quiet "Search ($side $n)" xcodebuild test-without-building -xctestrun "${runs[0]}" \
         -destination "platform=iOS Simulator,id=$phone" -parallel-testing-enabled NO \
         -test-timeouts-enabled YES -default-test-execution-time-allowance 300 || failed=1
+    if [ "$failed" -ne 0 ]; then
+        # Keep the private log local. A launch failure can leave later
+        # tests passing and just one timings file missing.
+        awk '
+            /Test Case .* passed / { passed++ }
+            /Test Case .* failed / { failed++ }
+            /does not have a process ID/ { noPid=1 }
+            /crashed|crash report/ { crash=1 }
+            END { print "XCTest passed", passed+0, "failed", failed+0, "missing PID", noPid+0, "crash mentioned", crash+0 }
+        ' "$tmp/log" >&2
+    fi
+    check_core "$side"
     echo "Reading search timings ($side $n)"
     data=$(xcrun simctl get_app_container "$phone" dev.cavvy.prototype data)
+    local jump="$data/Library/Application Support/core/anVtcA=="
+    if [ -f "$jump" ]; then
+        echo "Find after tapping the message (ms)"
+        grep -Eo '(tapped|sent|closed|reply|error|looking|complete|incomplete|another|main|left)=[0-9]+' "$jump" || true
+    fi
     # Engine.swift names each stored key's file in base64: "picker" and "bench".
     cp "$data/Library/Application Support/core/cGx1Z2lucw==" "$tmp/$side-$n-plugins.json"
     cp "$data/Library/Application Support/core/cHJvdmlkZXI=" "$tmp/$side-$n-provider.json"

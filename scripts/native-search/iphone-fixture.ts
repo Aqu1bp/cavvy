@@ -84,6 +84,34 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     let project: { at: number; rev?: number; busy?: boolean } | undefined;
     let projectMeasured = false;
     let branchReads = 0;
+    // The partial count can mean either a request in flight or a failed
+    // one. Record only stages and elapsed time for the tapped search hit.
+    // Keep tracing through the first edit. A second lookup could put
+    // the partial count back after we already saw a complete answer.
+    const trace: string[] = [];
+    let inside: string | undefined;
+    let tapped: number | undefined, pending: { socket: number; id: number } | undefined;
+    const mark = (stage: string) => {
+        if (tapped === undefined || trace.length >= 24) return;
+        trace.push(stage + "=" + (Date.now() - tapped));
+        native.store("jump", trace.join(" "));
+    };
+    const receive = phone.socket;
+    phone.socket = (socket: number, event: string, data: string) => {
+        if (pending && socket === pending.socket) {
+            if (event === "close") {
+                pending = undefined;
+                mark("closed");
+            } else if (event === "message" && data.includes('"id"')) {
+                const message = JSON.parse(data);
+                if (message.id === pending.id) {
+                    pending = undefined;
+                    mark(message.error ? "error" : "reply");
+                }
+            }
+        }
+        return receive(socket, event, data);
+    };
     const send = native.wsSend;
     native.wsSend = (socket: number, json: string) => {
         const list = branches(json);
@@ -98,6 +126,10 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
                 shown = { socket, id: call.params.id };
                 call.params.last = 1;
                 return send(socket, JSON.stringify(call));
+            }
+            if (tapped !== undefined && call.method === "session.find" && call.params.query === "saffron") {
+                pending = { socket, id: call.id };
+                mark("sent");
             }
             if (call.method === "session.find" && call.params.query === "on") return void setTimeout(() => void observed.then(() => send(socket, json)), 5000);
         }
@@ -150,11 +182,18 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
         if (name === "changes.ask") commitAt = Date.now();
         if (name === "inside") {
             const text = JSON.parse(json || "{}").text;
+            if (text !== "saffron") tapped = undefined;
             if (text === "on") findAt = Date.now();
             if (text === "on " && findAt !== undefined) {
                 seenMs = Date.now() - findAt;
                 sawLocal();
             }
+        }
+        if (name === "find.open") {
+            trace.length = 0;
+            inside = undefined;
+            tapped = Date.now();
+            mark("tapped");
         }
         if (name === "find") now = { text: JSON.parse(json).text.trim(), at: Date.now() };
         return call(id, name, json);
@@ -170,6 +209,17 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     native.emit = (view: string, json: string) => {
         if (view === listView) changed?.((t) => json.includes(t));
         emit(view, json);
+        if (tapped !== undefined && (view === inside || json.includes('"text":"saffron"'))) {
+            const v = JSON.parse(json);
+            if (v.on && v.text === "saffron") {
+                if (inside && view !== inside) mark("another");
+                inside = view;
+                mark(v.busy ? "looking" : v.label === "1 of 1" ? "complete" : "incomplete");
+                // A main-thread round trip after emit. The UI test separately
+                // checks what the screen actually says.
+                if (v.label === "1 of 1") turn(() => mark("main"));
+            } else if (view === inside) mark("left");
+        }
         if (catalog && view === catalog.view && catalog.at) {
             const page = JSON.parse(json);
             if (page.search?.text === "needle" && page.sections?.length === 1 && page.sections[0].rows.length === 1 && page.sections[0].rows[0].label === "Item 199") {

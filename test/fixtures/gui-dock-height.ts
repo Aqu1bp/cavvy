@@ -7,6 +7,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer } from "../helpers/gui-render";
+import { createLiveLine } from "../../gui/src/lib/live-line";
 
 const between = (path: string, from: string, to: string) => {
     const source = readFileSync(new URL(path, import.meta.url), "utf8");
@@ -58,11 +59,11 @@ test("a sub-agent's view measures its dock for the window too, so a floating dif
     const observed: { cb: () => void; targets: any[] }[] = [];
     const windowDock: number[] = [];
     const source = readFileSync(new URL("../../gui/src/components/Agents.tsx", import.meta.url), "utf8");
-    // Every imported name gets a stand-in; the view's own helpers stay real.
+    // The view reads the accessor returned by createLiveLine even after the agent finishes.
     const imported = [...source.matchAll(/^import (?:type )?\{([^}]*)\}/gm)].flatMap((m) => m[1]!.split(",").map((n) => n.trim().replace(/^type /, "").split(" as ").pop()!).filter(Boolean));
     const stubs = Object.fromEntries(imported.filter((n) => !(n in solid)).map((n) => [n, () => null]));
     const AgentView = component(source.replace(/^import [\s\S]*?;\n/gm, "").replace(/^export /gm, ""), "AgentView", {
-        ...stubs,
+        ...stubs, createLiveLine,
         groupBlocks: () => [], duration: () => "1s", now: () => 0, clock: () => "", plural: () => "", sessionTitle: () => "Session",
         paneDock: (_key: object, h?: number) => windowDock.push(h ?? 0),
         ResizeObserver: class {

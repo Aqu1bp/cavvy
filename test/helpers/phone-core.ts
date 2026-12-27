@@ -2,7 +2,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { createContext, runInContext } from "vm";
+import { createContext, runInContext, type Context } from "vm";
 import type { ModelInfo } from "../../src/providers/types";
 import type { SessionLists } from "../../src/server/protocol";
 import { isolate } from "./isolate";
@@ -111,24 +111,45 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     /** In wire order. Count the first list only once, with its upgrade. */
     const requests: string[] = [];
     const calls = new Map<number, { yes: (v: any) => void; no: (e: Error) => void }>();
-    let n = 0, over = false;
-    const tell = (method: string, ...args: unknown[]) => over || runInContext(`phone.${method}(${args.map((a) => JSON.stringify(a)).join(",")})`, ctx);
+    // Match Engine.swift. Even an unref'd timeout keeps its callback (and
+    // therefore this phone's VM) alive until the deadline or cancellation.
+    const timers = new Map<number, ReturnType<typeof setTimeout>>();
+    function clearTimer(id: number) {
+        const timer = timers.get(id);
+        if (timer) clearTimeout(timer);
+        timers.delete(id);
+    }
+    let n = 0;
+    let ctx: Context | undefined;
+    const tell = (method: string, ...args: unknown[]) => !ctx || runInContext(`phone.${method}(${args.map((a) => JSON.stringify(a)).join(",")})`, ctx);
     const phone = {
         sockets, views, storage, kept, lists, requests, connects: 0, received: () => ({ list: 0, window: 0 }), away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
         lanes: () => [...sockets.values()].filter((x) => x.lane),
         windowOpen: (ready: () => void) => ready(),
-        timer: (fire: () => void, ms: number) => void setTimeout(fire, ms).unref(),
+        timers,
+        allowTimer: (_ms: number) => true,
         /** Time passes only on this phone. Its timers and the server's clock keep running as usual. */
-        idle() { runInContext("Date.now = ((now) => () => now() + 20_000)(Date.now)", ctx); },
+        idle() { if (ctx) runInContext("Date.now = ((now) => () => now() + 20_000)(Date.now)", ctx); },
         run: (name: string, p: object) => new Promise<any>((yes, no) => (calls.set(++n, { yes, no }), tell("call", n, name, JSON.stringify(p)))),
         drop() { for (const x of sockets.values()) x.ws.close(); },
         /** The app is ended: nothing of it runs any more. */
-        end() { over = true; phone.drop(); },
+        end() {
+            ctx = undefined;
+            for (const id of timers.keys()) clearTimer(id);
+            phone.drop();
+        },
     };
     const native = {
         log: () => {},
-        timer: (id: number, ms: number) => phone.timer(() => tell("fire", id), ms),
-        clearTimer: () => {},
+        timer(id: number, ms: number) {
+            clearTimer(id);
+            if (!ctx || !phone.allowTimer(ms)) return;
+            timers.set(id, setTimeout(() => {
+                timers.delete(id);
+                tell("fire", id);
+            }, ms).unref());
+        },
+        clearTimer,
         wsOpen(id: number, url: string, protocols: string) {
             const offered = JSON.parse(protocols) as string[];
             if (url.includes("?first=")) requests.push("sessions.lists");
@@ -198,7 +219,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
             } else answer(op !== "machines", { message: "no" });
         },
     };
-    const ctx = createContext({ native, boot: { storage: { ...storage }, name: "Phone", locale: "en-US", background: o.background } });
+    ctx = createContext({ native, boot: { storage: { ...storage }, name: "Phone", locale: "en-US", background: o.background } });
     runInContext(m.script, ctx);
     tell("start");
     tell("open", "list", "sessions", "{}");

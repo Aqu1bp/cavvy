@@ -30,8 +30,7 @@ test("connecting the phone never tries to mount a desktop sidebar", async () => 
 
 // Allow frames, but never fire the timer for the rest of the list.
 function holdRemainder() {
-    const run = phone.timer;
-    phone.timer = (fire, ms) => { if (ms < 100) run(fire, ms); };
+    phone.allowTimer = (ms) => ms < 100;
 }
 function chatErrors() {
     const errors: string[] = [];
@@ -169,11 +168,11 @@ test("the first screen survives a drop and the rest comes on the next socket", a
 
 test("a live change followed by silence can't leave Archived waiting for the rest of the list", async () => {
     phone = startPhone(machine);
-    const timer = phone.timer;
+    const allow = phone.allowTimer;
     // Hold only the request for remaining rows. The connection check must run.
-    phone.timer = (fire, ms) => { if (ms < 100 || ms > 750) timer(fire, ms); };
+    phone.allowTimer = (ms) => ms < 100 || ms > 750;
     await until(() => list()?.machines[0]?.up && list().rows.length);
-    phone.timer = timer;
+    phone.allowTimer = allow;
     const watch = [...phone.sockets.values()].find((s) => s.watch)!;
     const receive = watch.ws.onmessage!.bind(watch.ws);
     watch.ws.onmessage = (ev) => {
@@ -262,12 +261,12 @@ test("a notification whose session isn't listed gets an error after the complete
 
 test("an unreachable machine without saved rows isn't an empty history, and can be refreshed immediately", async () => {
     phone = startPhone(machine, { away: true });
-    const timer = phone.timer;
+    const allow = phone.allowTimer;
     holdRemainder();
     await until(() => list()?.machines[0]?.note === "Offline");
     expect(list().rows).toHaveLength(0);
     expect(list().loaded).toBe(false);
-    phone.timer = timer;
+    phone.allowTimer = allow;
     phone.away = false;
     await phone.run("refresh", {});
     await until(() => list()?.rows.length && list().loaded);
