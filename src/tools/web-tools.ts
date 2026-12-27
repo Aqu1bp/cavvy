@@ -1,3 +1,5 @@
+import type { Settings } from "../config/settings";
+import type { ProviderClient } from "../providers/types";
 import type { Tool } from "./types";
 import { htmlToMarkdown, decodeEntities } from "../util/html";
 import { truncateMiddle } from "../util/files";
@@ -150,6 +152,19 @@ export const WebFetchTool: Tool<{ url: string; prompt?: string }> = {
 
 // ---------------------------------------------------------------------------
 // Web search backends (used when the model provider has no native search).
+
+/** Only one search implementation is offered on a request. Use the endpoint the client is connected to. */
+export function searchMode(settings: Settings, client?: ProviderClient) {
+    const choice = settings.webSearch ?? "auto";
+    if (choice === "off") return "off";
+    return client?.supportsWebSearch && (choice === "auto" || choice === "anthropic") ? "native" : "tool";
+}
+
+export async function runWebSearch(settings: Settings, query: string, signal: AbortSignal) {
+    const backend = await availableSearchBackend(settings.webSearch);
+    if (!backend) throw new Error("Web search is turned off (settings.webSearch = off)");
+    return formatHits(query, await searchWeb(query, backend, signal));
+}
 
 export type SearchBackend = "brave" | "tavily" | "duckduckgo";
 

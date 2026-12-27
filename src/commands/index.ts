@@ -15,6 +15,7 @@ import { renderMarkdown } from "../ui/markdown";
 import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
 import { localFolderOf } from "../config/shared-local";
 import { EFFORT_LEVELS, NOTIFICATION_MODES, notificationMode, notifyAfterMs, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
+import { WEB_SEARCH_ORDER } from "../config/web-search";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
 import { modeStyle } from "../ui/mode-style";
 import { modeAllowed, nextMode, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
@@ -1432,7 +1433,7 @@ async function configCommand(app: App) {
                 detail: s.autoCompact === false || s.idleCompaction === false ? theme.muted("off") : s.idleCompaction === "always" ? theme.success("after 5 min too") : theme.success("after an hour"),
                 description: "summarize a long conversation before its prompt cache expires (needs auto-compact)",
             },
-            { label: "Web search backend", value: "webSearch", detail: s.webSearch ?? "auto", description: "auto · anthropic · brave · tavily · duckduckgo · off" },
+            { label: "Web search backend", value: "webSearch", detail: s.webSearch ?? "auto", description: WEB_SEARCH_ORDER.join(" · ") },
             { label: "Notifications", value: "notifications", detail: notificationMode(s), description: `auto · terminal · bell · system · off (prompts, turns over ${notifyAfterMs(s) / 1000}s)` },
             { label: "Messages sent while working", value: "followUpBehavior", detail: s.followUpBehavior === "queue" ? "queue" : "steer", description: "steer joins the turn at its next step · queue waits for it to end (tab does the other)" },
             { label: "Default permission mode", value: "defaultMode", detail: modeStyle[s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default")].label, description: "mode at startup" },
@@ -1464,10 +1465,9 @@ async function configCommand(app: App) {
                 break;
             }
             case "webSearch": {
-                const order = ["auto", "anthropic", "brave", "tavily", "duckduckgo", "off"] as const;
+                const order = WEB_SEARCH_ORDER;
                 const next = order[(order.indexOf(s.webSearch ?? "auto") + 1) % order.length]!;
                 save((x) => (x.webSearch = next));
-                if (app.agent) app.agent.options.nativeWebSearch = app.tools().every((t) => t.name !== "WebSearch") && next !== "off";
                 break;
             }
             case "notifications": {

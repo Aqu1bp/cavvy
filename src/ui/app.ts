@@ -58,14 +58,14 @@ import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
 import { toolPath } from "../permissions/rules";
 import { McpManager } from "../mcp/manager";
-import { BUILTIN_TOOLS, offered } from "../tools/index";
+import { builtinsFor } from "../tools/index";
 import type { Tool, ToolDisplay, ToolState, TodoItem } from "../tools/types";
 import { isShellTool } from "../tools/types";
 import { killAllShells, runShell, childEnv } from "../tools/bash";
-import { availableSearchBackend, formatHits, searchWeb } from "../tools/web-tools";
+import { runWebSearch } from "../tools/web-tools";
 import { clientFor, listAllModels, cachedListings, resolveModelInfo, type ProviderListing } from "../providers/models";
 import { bindModel, initialModel, resolveTarget, startupNotice } from "../providers/model-choice";
-import { getProvider, resolveBaseUrl } from "../providers/registry";
+import { getProvider } from "../providers/registry";
 import { accountNeeded, modelIdentity, SessionAccounts } from "../agent/session-account";
 import { catalogNote, removedAccountNote } from "../providers/accounts";
 import { assistantText, modelRef, parseModelRef, textOf, type ImagePart, type Message, type ModelInfo, type ProviderClient, type TextPart, type ToolCallPart, type UserContent } from "../providers/types";
@@ -777,7 +777,6 @@ export class App {
         if (!this.agent) this.makeAgent();
         else {
             this.agent.setModel(info, client);
-            this.agent.options.nativeWebSearch = this.nativeSearch();
             if (prev) this.agent.noteModelChange(modelRef(prev), info);
         }
         await leaving;
@@ -829,13 +828,6 @@ export class App {
         this.renderLive();
     }
 
-    private nativeSearch(): boolean {
-        if (!this.model) return false;
-        const def = getProvider(this.model.provider);
-        const pref = this.settings.webSearch ?? "auto";
-        return def?.kind === "anthropic" && /^https:\/\/api\.anthropic\.com$/.test(resolveBaseUrl(def)) && (pref === "auto" || pref === "anthropic");
-    }
-
     private updateHelpers() {
         this.classifier.setComplete(this.client ? (system, prompt, signal, opts) => this.complete(system, prompt, signal, opts) : undefined);
     }
@@ -848,8 +840,7 @@ export class App {
     }
 
     tools(): Tool<any>[] {
-        const native = this.nativeSearch();
-        const builtin = BUILTIN_TOOLS.filter((t) => !(native && t.name === "WebSearch") && !(t.name === "WebSearch" && this.settings.webSearch === "off") && offered(t, this.settings));
+        const builtin = builtinsFor(this.settings, this.client);
         const skill = skillTool(this.skills);
         return [...builtin, ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_READ_TOOLS, ...(this.toolState.servers ? SERVER_TOOLS : []), ...this.mcp.tools()];
     }
@@ -871,7 +862,6 @@ export class App {
             tools: () => this.tools(),
             mode: { get: () => this.mode, set: (m) => this.setMode(m, { fromAgent: true }) },
             toolState: this.toolState,
-            nativeWebSearch: this.nativeSearch(),
             listings: () => this.listings,
             maxTurns: this.init.maxTurns,
             appendSystemPrompt: this.init.appendSystemPrompt,
@@ -902,11 +892,7 @@ export class App {
             helpers: {
                 complete: (s, p, sig) => this.complete(s, p, sig),
                 sample: sessionSampler(this),
-                webSearch: async (query, signal) => {
-                    const backend = await availableSearchBackend(this.settings.webSearch);
-                    if (!backend) throw new Error("Web search is turned off (settings.webSearch = off)");
-                    return formatHits(query, await searchWeb(query, backend, signal));
-                },
+                webSearch: (query, signal) => runWebSearch(this.settings, query, signal),
                 resolveModel: resolveTarget,
             },
         });

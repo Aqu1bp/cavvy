@@ -34,6 +34,7 @@ on:
       - gui/src/components/InteractionDock.tsx
       - gui/src/components/ModePicker.tsx
       - gui/src/components/Settings.tsx
+      - src/config/web-search.ts
       - gui/src/components/PlanDialogs.tsx
       - gui/src/lib/approval.ts
       - gui/src/lib/permission-modes.ts

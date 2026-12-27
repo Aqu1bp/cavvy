@@ -45,6 +45,7 @@ import type { Sampler, Tool, ToolContext, ToolDisplay, ToolResult, ToolState, Ui
 import { formatWakes, wakeDisplay, type Wake } from "./wakes";
 import { ComputerSession } from "../computer/session";
 import { isComputerTool, isReadOnly, isShellTool } from "../tools/types";
+import { searchMode, WebSearchTool } from "../tools/web-tools";
 import { coerceInput, validateInput, EXPLORE_TOOLS, toSchema } from "../tools/index";
 import { answeredQuestion } from "../tools/meta-tools";
 import { isReadOnlyCommand, notReadOnly } from "../permissions/bash-safety";
@@ -382,8 +383,8 @@ export interface AgentOptions {
      * the run doesn't trust, whose prompt was frozen with the project's memory files in it.
      */
     systemPrompt?: string;
-    /** Use the provider's server-side web search when available. */
-    nativeWebSearch?: boolean;
+    /** A sub-agent can inherit native search only if its tool list and its parent permit it. */
+    inheritNativeSearch?: boolean;
     /**
      * Sub-agents: what the developer asked the parent for. The child's own
      * session holds only the task the parent wrote, which authorizes nothing.
@@ -789,6 +790,11 @@ export class Agent {
         return base ? `${base}\n\n${append}` : append;
     }
 
+    private nativeSearch(settings: Settings) {
+        if (this.o.isSubagent && !this.o.inheritNativeSearch) return false;
+        return Boolean(this.o.helpers?.webSearch) && searchMode(settings, this.client) === "native" && this.o.checker.allowsNativeSearch(this.o.mode.get());
+    }
+
     private toolSchemas() {
         return this.tools.map(toSchema);
     }
@@ -823,7 +829,7 @@ export class Agent {
             fastMode: this.fastMode(),
             showThinking: s.showThinking,
             signal,
-            webSearch: this.o.nativeWebSearch,
+            webSearch: this.nativeSearch(s),
             // The tools and instructions are the same in each session (and sub-agent of a type) in the project: cached once for all of them.
             cacheSystem: true,
             cacheKey: this.session.meta.id,
@@ -4490,6 +4496,9 @@ export class Agent {
 
         const exclude = new Set(["Task", "TaskStatus", "Monitor", "ListModels", "TodoWrite", "AskUserQuestion", "RequestSecret", "RequestSignIn", "ExitPlanMode", ...SERVER_TOOL_NAMES, ...CRON_TOOL_NAMES, ...SESSION_TOOL_NAMES, ...SUGGEST_TOOL_NAMES, ...NOTE_TOOL_NAMES, ...THEME_TOOL_NAMES]);
         let tools = this.tools.filter((t) => !exclude.has(t.name));
+        // Run native search through the very same allow/deny lists. Its name stands in only for this check.
+        const native = model.provider === this.model.provider && this.nativeSearch(this.o.settings());
+        if (native) tools.push(WebSearchTool);
         // Its own servers' tools (their names never match a configured server's: startAgentServers refuses those).
         if (servers?.tools.length) tools = [...tools, ...servers.tools];
         if (def.readOnly) tools = tools.filter((t) => EXPLORE_TOOLS.has(t.name) || (t.category === "mcp" && t.readOnly === true));
@@ -4503,6 +4512,13 @@ export class Agent {
             const deny = def.disallowedTools;
             tools = tools.filter((t) => !deny.includes(t.name) && !deny.some((d) => mcpToolMatches(d, t.name)));
         }
+
+        // A task's tools are otherwise fixed at launch. A change of setting can take search away,
+        // never give a delegated task a new search tool.
+        const search = tools.includes(WebSearchTool);
+        const withoutSearch = search ? tools.filter((t) => t !== WebSearchTool) : tools;
+        const childTools = !search || native ? withoutSearch
+            : () => searchMode(this.o.settings(), this.client) === "tool" ? tools : withoutSearch;
 
         // What goes in its system prompt besides its own: the skills it preloads, its memory, its servers' instructions.
         const extra: string[] = [];
@@ -4572,7 +4588,7 @@ export class Agent {
             session,
             model,
             client,
-            tools,
+            tools: childTools,
             isSubagent: true,
             systemPrompt: undefined,
             settings: () => {
@@ -4600,7 +4616,7 @@ export class Agent {
             maxTurns,
             // Claude Code and Codex use their own system prompts: this goes on top.
             appendSystemPrompt: backend ? [BACKEND_SUBAGENT, own, checkout, def.readOnly ? BACKEND_READ_ONLY : ""].filter(Boolean).join("\n\n") : undefined,
-            nativeWebSearch: this.o.nativeWebSearch && model.provider === this.model.provider,
+            inheritNativeSearch: native && search,
             toolState: {
                 cwd,
                 projectRoot,

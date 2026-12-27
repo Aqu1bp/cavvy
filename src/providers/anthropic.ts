@@ -52,6 +52,10 @@ export class AnthropicProvider implements ProviderClient {
     private client: Anthropic;
     private official: boolean;
 
+    get supportsWebSearch() {
+        return this.official;
+    }
+
     constructor(
         private def: ProviderDef,
         apiKey: string,
