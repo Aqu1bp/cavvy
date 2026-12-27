@@ -2,6 +2,7 @@
 // list is in flight, then restore the sidebar and bring the machine back.
 export async function checkMachines(ws: WebSocket) {
     const send = ws.send;
+    const overridden = Object.hasOwn(ws, "send");
     const emit = (data: unknown) => ws.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(data) }));
     const wait = async (ready: () => unknown) => {
         for (let i = 0; i < 500; i++) {
@@ -36,6 +37,7 @@ export async function checkMachines(ws: WebSocket) {
         await wait(() => !row());
         emit({ event: { type: "servers.changed", count: 0 } });
     } finally {
-        ws.send = send;
+        if (overridden) ws.send = send;
+        else Reflect.deleteProperty(ws, "send");
     }
 }

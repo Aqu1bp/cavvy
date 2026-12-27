@@ -1,6 +1,7 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
 import { medianUpdate, updateTitles } from "./rows";
+import { publishReply } from "./publish";
 import { approvalEvent } from "./approval";
 import { inPhone, thoughtMs } from "./steering";
 import { median } from "./fixture";
@@ -23,7 +24,7 @@ function pair(fixture: Fixture) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -65,6 +66,8 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent) {
     };
     const send = native.wsSend;
     native.wsSend = (socket: number, json: string) => {
+        const answer = preview(json);
+        if (answer) return void setTimeout(() => phone.socket(socket, "message", answer), 0);
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
             const call = JSON.parse(json);
             if (call.method === "session.open") {
@@ -198,7 +201,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply});${inPhone}`);
     return path;
 }
 

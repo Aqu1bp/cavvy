@@ -1,25 +1,23 @@
 // Committing, pushing, branches and pull requests: the window's dialogs (CommitDialog, PublishDialog, GitBranches) as pages.
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
-import type { GitPrListInfo, GitPublishInfo } from "@shared/protocol";
+import type { GitPrListInfo } from "@shared/protocol";
 import { afterGit, folderAt, openPrSession, prNumber, projectAt, prRef, syncWords } from "../../../../gui/src/components/GitBranches";
-import { publishError, remoteAt } from "../../../../gui/src/components/PublishDialog";
+import { createPublishForm, remoteAt, syncWords as counts } from "../../../../gui/src/lib/publish-form";
 import { commitKey, createCommitForm } from "../../../../gui/src/lib/commit-form";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
 import { newSession, openProject } from "../../../../gui/src/state/actions";
 import { commitActions } from "../../../../gui/src/state/git-commit";
 import { activate, app, handleFor, homeKey, homeOn, machineFor, machineOf, rpc, setHomeDirect, toast } from "../../../../gui/src/state/app";
-import { commitUnavailable, refreshGitChanges } from "../../../../gui/src/state/changes";
+import { publishActions } from "../../../../gui/src/state/git-publish";
 import { commitRequest, setCommitRequest, setGitDialog } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { asked, page, tried, type PageRow } from "../page";
 import { short } from "../paths";
-import { openExternal } from "../platform";
 import { homeAgain } from "./home";
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const first = (e: unknown) => text(e).split("\n")[0]!.slice(0, 200);
 let nextCommit = 0;
 page<{ id: string; paths?: string[] }>("commit", ({ id, paths }) => {
     const form = createCommitForm(commitActions);
@@ -74,88 +72,54 @@ page<{ id: string; paths?: string[] }>("commit", ({ id, paths }) => {
     });
 });
 
+let nextPublish = 0;
 page<{ id: string }>("publish", ({ id }) => {
-    const [title, setTitle] = createSignal("");
-    const [body, setBody] = createSignal("");
-    const [base, setBase] = createSignal("");
-    const [draft, setDraft] = createSignal(false);
-    const [sure, setSure] = createSignal(false);
-    const [busy, setBusy] = createSignal<"push" | "pr" | "text">();
-    const [error, setError] = createSignal<{ text?: string; raw?: string }>();
-    const [note, setNote] = createSignal<string>();
-    const info = asked<GitPublishInfo>(async () => {
-        const v = await rpc.call("session.gitPublishInfo", { id });
-        setTitle(v.title), setBody(v.body), setBase(v.base ?? "");
-        return v;
-    });
-    const baseOr = () => base().trim() || info.get()?.base || "";
-    const blocked = () => commitUnavailable(handleFor(id))?.replace(/committing/g, "publishing").replace("Git runs the repository's hooks", "Git transports can run configured programs");
-    const open = () => info.get()?.pr?.state === "open" || info.get()?.pr?.state === "draft";
-    const prs = () => { const v = info.get(); return Boolean(v?.gh) && !(v?.base && v.base === v.target) && !open(); };
-    const publish = async (action: "push" | "pr") => {
-        const v = info.get();
-        if (!v || busy()) return;
-        setBusy(action);
-        setError(undefined);
-        try {
-            const r = await rpc.call("session.gitPublish", { id, fingerprint: v.fingerprint, action, confirmProtected: sure(), base: baseOr(), title: title(), body: body(), draft: draft() });
-            refreshGitChanges();
-            const pr = r.pr;
-            toast(pr && r.created ? `Created PR #${pr.number}` : pr ? `Pushed ${v.remote}/${v.target} · PR #${pr.number}` : `Pushed ${v.remote}/${v.target}`, "success", pr ? { label: "Open", run: () => void openExternal(pr.url) } : undefined);
-            return { close: 1 };
-        } catch (e) {
-            const code = (e as { code?: string }).code;
-            if (code === "sign_in") info.set({ ...v, gh: false, ghSignedOut: true });
-            else setError(publishError(text(e), code));
-        } finally {
-            setBusy(undefined);
-        }
-    };
+    const form = createPublishForm(publishActions);
+    const { view, title, body, base, draft, confirmed, pending, busy, error, blocked, prs, generating, drafted, genError } = form;
+    void form.open(id);
+    onCleanup(() => void form.open());
+    const seq = ++nextPublish;
+    const action = (name: string) => `publish.${name}:${seq}`;
+    const [titleAck, ackTitle] = createSignal(0);
+    const [bodyAck, ackBody] = createSignal(0);
     act({
-        "publish.title": (p) => void setTitle(p.text), "publish.body": (p) => void setBody(p.text), "publish.base": (p) => void setBase(p.text), "publish.draft": (p) => void setDraft(p.on), "publish.sure": (p) => void setSure(p.on),
-        "publish.go": (p) => publish(p.action),
-        async "publish.generate"() {
-            setBusy("text");
-            setNote(undefined);
-            try {
-                const r = await rpc.call("session.gitPrText", { id, base: baseOr() || undefined });
-                setTitle(r.title), setBody(r.body);
-            } catch (e) {
-                setNote(first(e));
-            } finally {
-                setBusy(undefined);
-            }
-        },
-        "publish.signIn": () => void rpc.call("session.askSignIn", { id, target: "gh" }).then((r) => r === "signed-in" && toast("Signed in to GitHub", "success"), (e) => toast(text(e), "error")),
+        [action("title")]: (p) => batch(() => { form.setTitle(p.text); ackTitle(p.edit ?? 0); }),
+        [action("body")]: (p) => batch(() => { form.setBody(p.text); ackBody(p.edit ?? 0); }),
+        [action("base")]: (p) => form.setBase(p.text),
+        [action("draft")]: (p) => void form.setDraft(p.on),
+        [action("sure")]: (p) => void form.setConfirmed(p.on),
+        [action("go")]: async (p) => { if ((await form.publish(p.action))?.current()) return { close: 1 }; },
+        [action("generate")]: form.generate,
+        [action("undo")]: form.undoDraft,
+        [action("signIn")]: () => void form.signIn(),
     });
     return () => {
-        const v = info.get();
-        const why = info.error();
-        if (!v) return { title: "Push", sections: [], loading: !why, error: why && `Can't push: ${/^[A-Z][a-z]/.test(why) ? why[0]!.toLowerCase() + why.slice(1) : why}` };
-        const ready = !busy() && !blocked() && (!v.protected || sure());
+        const v = view();
+        if (!v) return { title: "Push", sections: [], loading: form.loading(), error: error()?.text };
         return {
             title: prs() ? "Push or open a pull request" : "Push",
             sections: [
                 { rows: [
                     { k: "row", id: "branch", label: "Push", value: v.branch, mono: "value" }, { k: "row", id: "to", label: "To", value: `${v.remote}/${v.target}`, detail: remoteAt(v.destination), mono: "value" },
-                    (!v.hasUpstream && v.ahead == null) || (v.ahead != null && v.behind != null) ? { k: "row", id: "commits", label: "Commits", value: !v.hasUpstream && v.ahead == null ? "New branch" : [v.ahead ? `${v.ahead} to push` : "", v.behind ? `${v.behind} behind` : ""].filter(Boolean).join(", ") || "Up to date" } : undefined,
+                    (!v.hasUpstream && v.ahead == null) || (v.ahead != null && v.behind != null) ? { k: "row", id: "commits", label: "Commits", value: !v.hasUpstream && v.ahead == null ? "New branch" : counts(v.ahead ?? 0, v.behind ?? 0) } : undefined,
                     v.pr && { k: "row", id: "pr", label: `#${v.pr.number} ${v.pr.title}`, value: v.pr.state, do: ["open", { url: v.pr.url }] },
                 ] },
                 { rows: [
-                    v.protected && { k: "toggle", id: "sure", label: "Push to this protected branch", on: sure(), do: ["publish.sure"] },
+                    v.protected && { k: "toggle", id: "sure", label: "Push to this protected branch", on: confirmed(), off: busy(), do: [action("sure")] },
                     v.prError ? { k: "note", id: "prerror", tone: "warning", label: `PR state unavailable: ${v.prError}` } : undefined, blocked() ? { k: "note", id: "blocked", tone: "warning", label: blocked() } : undefined,
                     error()?.text ? { k: "note", id: "error", tone: "danger", label: error()!.text } : undefined, error()?.raw ? { k: "code", id: "raw", value: error()!.raw } : undefined,
-                    !v.gh && { k: "note", id: "gh", label: v.ghSignedOut ? "Pull requests need GitHub." : "Pull requests need the GitHub CLI." }, v.ghSignedOut && { k: "button", id: "signin", label: "Sign in to GitHub", do: ["publish.signIn"], closes: true }, !v.gh && v.compareUrl && { k: "button", id: "compare", label: "Compare on GitHub", do: ["open", { url: v.compareUrl }] },
+                    !v.gh && { k: "note", id: "gh", label: v.ghSignedOut ? "Pull requests need GitHub." : "Pull requests need the GitHub CLI." }, v.ghSignedOut && { k: "button", id: "signin", label: "Sign in to GitHub", off: busy(), do: [action("signIn")], closes: true }, !v.gh && v.compareUrl && { k: "button", id: "compare", label: "Compare on GitHub", do: ["open", { url: v.compareUrl }] },
                 ] },
-                prs() && { title: "Pull request", foot: note(), rows: [
-                    { k: "field", id: "title", value: title(), placeholder: "Title", draft: true, do: ["publish.title"] }, { k: "field", id: "body", value: body(), placeholder: "Description", lines: 6, draft: true, do: ["publish.body"] },
-                    { k: "button", id: "generate", icon: "sparkles", label: busy() === "text" ? "Generating…" : "Generate", busy: busy() === "text", do: ["publish.generate"] },
+                prs() && { title: "Pull request", foot: genError(), rows: [
+                    { k: "field", id: "title", value: title(), ack: titleAck(), off: busy(), placeholder: "Title", draft: true, do: [action("title")] }, { k: "field", id: "body", value: body(), ack: bodyAck(), off: busy(), placeholder: "Description", lines: 6, draft: true, do: [action("body")] },
+                    { k: "button", id: "generate", icon: "sparkles", label: generating() ? "Generating…" : "Generate", busy: generating(), off: busy(), do: [action("generate")] },
+                    drafted() && { k: "button", id: "undo", label: "Undo", icon: "arrow.uturn.backward", off: busy() || generating(), do: [action("undo")] },
                 ] },
-                prs() && { rows: [{ k: "field", id: "base", label: "Base branch", mono: true, value: base(), placeholder: v.base ?? "main", draft: true, do: ["publish.base"] }, { k: "toggle", id: "draft", label: "Draft", on: draft(), do: ["publish.draft"] }] },
+                prs() && { rows: [{ k: "field", id: "base", label: "Base branch", mono: true, value: base(), off: busy(), placeholder: v.base ?? "main", draft: true, do: [action("base")] }, { k: "toggle", id: "draft", label: "Draft", on: draft(), off: busy(), do: [action("draft")] }] },
             ],
             buttons: [
-                prs() && { k: "button", id: "pr", label: "Open pull request", tone: "accent", busy: busy() === "pr", off: !ready || !title().trim() || !baseOr(), do: ["publish.go", { action: "pr" }] },
-                { k: "button", id: "push", label: busy() === "push" ? "Pushing…" : "Push", tone: prs() ? undefined : "accent", busy: busy() === "push", off: !ready, do: ["publish.go", { action: "push" }] },
+                prs() && { k: "button", id: "pr", label: "Open pull request", tone: "accent", busy: pending() === "pr", off: !form.canPublish("pr"), do: [action("go"), { action: "pr" }] },
+                { k: "button", id: "push", label: pending() === "push" ? "Pushing…" : "Push", tone: prs() ? undefined : "accent", busy: pending() === "push", off: !form.canPublish("push"), do: [action("go"), { action: "push" }] },
             ],
         };
     };
