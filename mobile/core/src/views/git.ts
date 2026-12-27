@@ -1,16 +1,17 @@
 // Committing, pushing, branches and pull requests: the window's dialogs (CommitDialog, PublishDialog, GitBranches) as pages.
 
-import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
-import type { GitChangesInfo, GitFileDiff, GitPrListInfo, GitPublishInfo } from "@shared/protocol";
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
+import type { GitPrListInfo, GitPublishInfo } from "@shared/protocol";
 import { afterGit, folderAt, openPrSession, prNumber, projectAt, prRef, syncWords } from "../../../../gui/src/components/GitBranches";
 import { publishError, remoteAt } from "../../../../gui/src/components/PublishDialog";
+import { commitKey, createCommitForm } from "../../../../gui/src/lib/commit-form";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
 import { newSession, openProject } from "../../../../gui/src/state/actions";
-import { gitCommit, gitCommitMessage } from "../../../../gui/src/state/git-commit";
+import { commitActions } from "../../../../gui/src/state/git-commit";
 import { activate, app, handleFor, homeKey, homeOn, machineFor, machineOf, rpc, setHomeDirect, toast } from "../../../../gui/src/state/app";
 import { commitUnavailable, refreshGitChanges } from "../../../../gui/src/state/changes";
-import { setCommitRequest, setGitDialog } from "../../../../gui/src/state/ui";
+import { commitRequest, setCommitRequest, setGitDialog } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { asked, page, tried, type PageRow } from "../page";
 import { short } from "../paths";
@@ -19,86 +20,58 @@ import { homeAgain } from "./home";
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const first = (e: unknown) => text(e).split("\n")[0]!.slice(0, 200);
-const keyOf = (f: GitFileDiff) => f.pathToken ?? f.path;
-
+let nextCommit = 0;
 page<{ id: string; paths?: string[] }>("commit", ({ id, paths }) => {
-    const [message, setMessage] = createSignal("");
-    const [picked, setPicked] = createSignal<ReadonlySet<string>>(new Set());
-    const [busy, setBusy] = createSignal<"commit" | "message" | "name">();
-    const [error, setError] = createSignal<string>();
-    const [note, setNote] = createSignal<string>();
-    const [toNew, setToNew] = createSignal(false);
-    const [name, setName] = createSignal("");
-    const can = (f: GitFileDiff) => f.kind !== "folder" && f.kind !== "repo";
-    const changes = asked<GitChangesInfo>(async () => {
-        const v = await rpc.call("session.gitChanges", { id, scope: "uncommitted" });
-        setPicked(new Set(v.files.filter((f) => can(f) && (paths?.includes(keyOf(f)) ?? true)).map(keyOf)));
-        return v;
-    });
-    const files = () => (changes.get()?.files ?? []).filter((f) => can(f) && (paths?.includes(keyOf(f)) ?? true));
-    const chosen = () => {
-        const l = files().filter((f) => picked().has(keyOf(f)));
-        return { paths: l.filter((f) => !f.pathToken).map((f) => f.path), tokens: l.flatMap((f) => (f.pathToken ? [f.pathToken] : [])) };
-    };
-    const main = () => { const v = changes.get(); return v?.defaultBase?.replace(/^origin\//, "") ?? (["main", "master"].includes(v?.head?.branch ?? "") ? v?.head?.branch : undefined); };
-    const warning = () => { const h = changes.get()?.head; return !changes.get() ? undefined : !h?.branch ? "This commit won't be on a branch." : h.branch === main() ? "This is the default branch." : undefined; };
-    const blocked = () => commitUnavailable(handleFor(id));
-    const work = async (what: "commit" | "message" | "name", f: () => Promise<unknown>) => {
-        if (busy()) return;
-        setBusy(what);
-        setNote(undefined);
-        try {
-            return await f();
-        } catch (e) {
-            if (what === "commit") setError(text(e));
-            else setNote(first(e));
-        } finally {
-            setBusy(undefined);
-        }
-    };
+    const form = createCommitForm(commitActions);
+    const { view, message, picked, files, blocked, warning, branching, generating, committing, naming } = form;
+    // Keep a preflight snapshot in the core. Only the request's id and paths cross to Swift.
+    const request = commitRequest();
+    void form.open(request?.id === id ? request : { id, paths });
+    onCleanup(() => void form.open());
+    const [messageAck, ackMessage] = createSignal(0);
+    const [nameAck, ackName] = createSignal(0);
+    const seq = ++nextCommit;
+    const action = (s: string) => `commit.${s}:${seq}`;
     act({
-        "commit.message": (p) => void setMessage(p.text),
-        "commit.file": (p) => void setPicked((s) => { const n = new Set(s); if (!n.delete(p.key)) n.add(p.key); return n; }),
-        "commit.all": (p) => void setPicked(new Set(p.on ? files().map(keyOf) : [])),
-        "commit.toNew": (p) => (setToNew(p.on), p.on && !name() ? calls.name() : undefined),
-        "commit.name": (p) => void setName(p.text),
-        "commit.suggest": () => calls.name(),
-        "commit.generate": () => work("message", async () => { const c = chosen(); setMessage((await gitCommitMessage(id, c.paths, c.tokens)).message); }),
-        "commit.go": () =>
-            work("commit", async () => {
-                setError(undefined);
-                const h = changes.get()?.head;
-                const c = chosen();
-                await gitCommit(id, c.paths, message(), h?.branchToken ? { branchToken: h.branchToken, detached: false } : h?.branch ? { branch: h.branch, detached: false } : { sha: h?.sha, detached: true }, c.tokens, warning() && toNew() ? name().trim() : undefined);
+        [action("message")]: (p) => batch(() => { form.edit(p.text); ackMessage(p.edit ?? 0); }),
+        [action("file")]: (p) => form.choose(p.key),
+        [action("toNew")]: (p) => form.branch(p.on),
+        [action("name")]: (p) => batch(() => { form.editName(p.text); ackName(p.edit ?? 0); }),
+        [action("suggest")]: form.suggestName,
+        [action("generate")]: form.generate,
+        [action("undo")]: form.undo,
+        [action("go")]: async () => {
+            if (await form.commit() && commitRequest() === request) {
                 setCommitRequest(undefined);
                 return { close: 1 };
-            }),
-    });
-    const calls = {
-        name: () => {
-            const h = handleFor(id);
-            const about = message().split("\n")[0]!.trim() || h?.view.state.title || h?.view.turns.find((t) => t.prompt)?.prompt?.text || "";
-            if (!about.trim()) return void setNote("Write a commit message first.");
-            return work("name", async () => void setName((await rpc.call("session.gitBranchName", { id, text: about })).branch));
+            }
         },
-    };
-    return () => {
-        const v = changes.get();
-        const l = files();
-        return {
-            title: "Commit", sub: v?.head?.branch, loading: !v && !changes.error(), error: changes.error() ?? (v && !v.repo ? (v.reason ?? "This folder is not a Git repository.") : undefined),
-            sections: [
-                { title: "Message", foot: note(), rows: [{ k: "field", id: "message", value: message(), placeholder: "What changed", lines: 4, draft: true, do: ["commit.message"] }, { k: "button", id: "generate", label: busy() === "message" ? "Generating…" : "Generate", icon: "sparkles", busy: busy() === "message", off: !picked().size, do: ["commit.generate"] }] },
-                { rows: [
-                    blocked() ? { k: "note", id: "blocked", label: blocked(), tone: "warning" } : undefined, error() ? { k: "note", id: "error", label: error(), tone: "danger", mono: true } : undefined,
-                    warning() ? { k: "toggle", id: "new", label: "Commit to a new branch", detail: toNew() ? undefined : warning(), on: toNew(), do: ["commit.toNew"] } : undefined,
-                    warning() && toNew() ? { k: "field", id: "name", mono: true, value: name(), placeholder: busy() === "name" ? "Suggesting…" : "Branch name", draft: true, do: ["commit.name"] } : undefined,
-                ] },
-                { title: `${picked().size} of ${plural(l.length, "file")}`, rows: l.map((f): PageRow => { const cut = f.path.lastIndexOf("/"); return { k: "row", id: keyOf(f), label: f.path.slice(cut + 1), detail: cut > 0 ? f.path.slice(0, cut) : undefined, mono: true, add: f.added, del: f.removed, on: picked().has(keyOf(f)), do: ["commit.file", { key: keyOf(f) }] }; }) },
-            ],
-            buttons: [{ k: "button", id: "go", label: busy() === "commit" ? "Committing…" : `Commit ${plural(picked().size, "file")}`, tone: "accent", busy: busy() === "commit", off: Boolean(blocked()) || !picked().size || !message().trim() || (Boolean(warning()) && toNew() && !name().trim()), do: ["commit.go"] }],
-        };
-    };
+    });
+    const rows = createMemo(() => files().map((f): PageRow => {
+        const cut = f.path.lastIndexOf("/");
+        const key = commitKey(f);
+        return { k: "row", id: key, label: f.path.slice(cut + 1), detail: cut > 0 ? f.path.slice(0, cut) : undefined,
+            mono: true, add: f.added, del: f.removed, on: picked().has(key), off: committing() || undefined, do: [action("file"), { key }] };
+    }));
+    return () => ({
+        title: "Commit", sub: view()?.head?.branch, loading: form.loading(), error: !view()?.repo ? form.error() : undefined,
+        sections: [
+            { title: "Message", foot: form.genError(), rows: [
+                { k: "field", id: "message", value: message(), ack: messageAck(), placeholder: "What changed", lines: 4, draft: true, off: committing(), do: [action("message")] },
+                { k: "button", id: "generate", label: generating() ? "Generating…" : "Generate", icon: "sparkles", busy: generating(), off: !form.ready() || committing(), do: [action("generate")] },
+                form.before() !== undefined && !generating() && { k: "button", id: "undo", label: "Undo", icon: "arrow.uturn.backward", off: committing(), do: [action("undo")] },
+            ] },
+            { foot: form.nameNote()?.error, rows: [
+                blocked() ? { k: "note", id: "blocked", label: blocked(), tone: "warning" } : undefined,
+                view()?.repo && form.error() ? { k: "note", id: "error", label: form.error(), tone: "danger", mono: true } : undefined,
+                warning() && { k: "toggle", id: "new", label: "Commit to a new branch", detail: branching() ? undefined : warning(), on: branching(), off: committing(), do: [action("toNew")] },
+                branching() && { k: "field", id: "name", mono: true, value: form.newName(), ack: nameAck(), placeholder: naming() ? "Suggesting…" : "Branch name", draft: true, off: committing(), do: [action("name")] },
+                branching() && { k: "button", id: "suggest", label: naming() ? "Suggesting…" : "Suggest", icon: "sparkles", busy: naming(), off: committing(), do: [action("suggest")] },
+            ] },
+            { title: `${picked().size} of ${plural(files().length, "file")}`, rows: rows() },
+        ],
+        buttons: [{ k: "button", id: "go", label: committing() ? "Committing…" : `Commit ${plural(picked().size, "file")}`, tone: "accent", busy: committing(), off: !form.canSubmit(), do: [action("go")] }],
+    });
 });
 
 page<{ id: string }>("publish", ({ id }) => {

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
+import { commitKey, createCommitForm } from "../gui/src/lib/commit-form";
 
 // Exercise the dialog's event handlers without a browser DOM. Signals and JSX
 // are reduced to values and nodes; the component and commit callback are real.
@@ -32,27 +33,22 @@ async function mountDialog(branch: string | undefined, o: { paths?: string[]; ev
     const request: { id: string; paths?: string[] } = { id: "session", ...(o.every ? {} : { paths: o.paths ?? ["selected.txt"] }) };
     let activeRequest: typeof request | undefined = request;
     const dependencies = {
-        createSignal: (initial: unknown) => {
-            let value = initial;
-            return [() => value, (next: unknown) => {
-                value = typeof next === "function" ? next(value) : next;
-            }];
-        },
         createEffect: (effect: () => unknown) => effects.push(effect),
         on: (read: () => unknown, effect: (value: unknown) => unknown) => () => effect(read()),
         For: "For",
         Show: "Show",
         app: { activeId: request.id },
-        handleFor: () => ({}),
-        rpc: { call: async () => ({ repo: true, head: { branch, sha }, files: o.files ?? [{ path: "selected.txt" }] }) },
-        gitCommit: async (...args: unknown[]) => {
-            calls.push(args);
+        key: commitKey,
+        createCommitForm,
+        commitActions: {
+            read: async () => ({ repo: true, head: { branch, sha }, files: o.files ?? [{ path: "selected.txt" }] }),
+            commit: async (...args: unknown[]) => { calls.push(args); },
+            generate: async () => {
+                if (o.generated === undefined) throw new Error("Generating was not clicked");
+                return { message: `${o.generated} ${++drafts}`, model: "small" };
+            },
+            blocked: () => undefined,
         },
-        gitCommitMessage: async () => {
-            if (o.generated === undefined) throw new Error("Generating was not clicked");
-            return { message: `${o.generated} ${++drafts}`, model: "small" };
-        },
-        commitUnavailable: () => undefined,
         commitRequest: () => activeRequest,
         setCommitRequest: (value: typeof activeRequest) => {
             activeRequest = value;
@@ -90,8 +86,7 @@ for (const branch of ["main", undefined]) {
         const d = await mountDialog(branch);
         const tree = d.tree();
         find(tree, (n) => n.tag === "textarea")!.props.onInput({ currentTarget: { value: "feat: selected file" } });
-        find(tree, (n) => n.tag === "button" && n.props.class === "btn btn-primary")!.props.onClick();
-        await Promise.resolve();
+        await find(tree, (n) => n.tag === "button" && n.props.class === "btn btn-primary")!.props.onClick();
         expect(d.calls).toEqual([[d.request.id, d.request.paths, "feat: selected file", branch ? { branch, detached: false } : { sha: d.sha, detached: true }, []]]);
         expect(d.activeRequest).toBeUndefined();
     });
@@ -156,4 +151,22 @@ test("opened without a list of files (Commit in This session), it offers the unc
     find(tree, (n) => n.tag === "button" && n.props.class === "btn btn-primary")!.props.onClick();
     await Promise.resolve();
     expect(d.calls).toEqual([[d.request.id, ["a.txt", "b.txt"], "feat: both", { branch: "main", detached: false }, []]]);
+});
+
+test("a draft made for an earlier message or selection never replaces what is in the dialog", async () => {
+    for (const change of ["edit", "files"]) {
+        const d = await mountDialog("feature", { every: true, files: [{ path: "a" }, { path: "b" }], generated: "Draft" });
+        const tree = d.tree();
+        const type = (value: string) => find(tree, (n) => n.tag === "textarea")!.props.onInput({ currentTarget: { value } });
+        type("Mine");
+        find(tree, (n) => n.tag === "button" && n.children.flat(Infinity).includes("Generate message"))!.props.onClick();
+        if (change === "edit") type("Newer");
+        else {
+            const row = find(tree, (n) => n.tag === "For")!.children.flat(Infinity)[0] as (f: unknown) => Node;
+            find(row({ path: "b" }), (n) => n.tag === "input")!.props.onChange({ currentTarget: { checked: false } });
+        }
+        await Promise.resolve();
+        await find(tree, (n) => n.tag === "button" && n.props.class === "btn btn-primary")!.props.onClick();
+        expect(d.calls[0]?.slice(1, 3)).toEqual(change === "edit" ? [["a", "b"], "Newer"] : [["a"], "Mine"]);
+    }
 });

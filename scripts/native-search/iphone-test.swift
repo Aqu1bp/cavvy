@@ -2,6 +2,43 @@ import XCTest
 
 /// Search as a person uses it: the button, the keyboard, what's on screen, a tap on a result.
 final class SearchTest: XCTestCase {
+    @MainActor func testCommitDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let chat = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
+        XCTAssert(chat.waitForExistence(timeout: 60))
+        chat.tap()
+        let panels = app.buttons["Panels"].firstMatch
+        XCTAssert(panels.waitForExistence(timeout: 20))
+        panels.tap()
+        let changes = app.buttons["Changes"].firstMatch
+        XCTAssert(changes.waitForExistence(timeout: 10))
+        changes.tap()
+        let commit = app.buttons["Commit"].firstMatch
+        XCTAssert(commit.waitForExistence(timeout: 20))
+        XCTAssertTrue(commit.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        commit.tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
+        XCTAssert(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("My message" + XCUIKeyboardKey.delete.rawValue + "e")
+        XCTAssertEqual(field.value as? String, "My message")
+        let generate = app.buttons["Generate"].firstMatch
+        XCTAssert(generate.waitForExistence(timeout: 10))
+        generate.tap()
+        let changed = NSPredicate(format: "value != %@ AND value != nil", "My message")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: field)], timeout: 20), .completed)
+        if "@BUILD@" == "after" {
+            let undo = app.buttons["Undo"].firstMatch
+            XCTAssert(undo.waitForExistence(timeout: 10), "No Undo for the old message")
+            undo.tap()
+            let restored = NSPredicate(format: "value == %@", "My message")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: field)], timeout: 10), .completed)
+        }
+    }
+
     @MainActor func testCompareModels() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -32,6 +32,8 @@ export interface PageRow {
     secret?: boolean;
     lines?: number;
     draft?: boolean;
+    /** Last edit applied to a draft field that the core can replace (Generate, Undo). */
+    ack?: number;
     pct?: number;
     add?: number;
     del?: number;
