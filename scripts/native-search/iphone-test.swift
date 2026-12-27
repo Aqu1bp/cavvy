@@ -2,6 +2,68 @@ import XCTest
 
 /// Search as a person uses it: the button, the keyboard, what's on screen, a tap on a result.
 final class SearchTest: XCTestCase {
+    @MainActor func testCompareModels() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let start = app.buttons["New session"].firstMatch
+        XCTAssert(start.waitForExistence(timeout: 60))
+        start.tap()
+        let model = app.buttons["Mock Opus"].firstMatch
+        XCTAssert(model.waitForExistence(timeout: 30))
+        // The vertical SwiftUI text field can appear as either kind of input.
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
+        XCTAssert(field.waitForExistence(timeout: 5), "No prompt field")
+        field.tap()
+        field.typeText("@guide")
+        let file = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "team guide.md")).firstMatch
+        XCTAssert(file.waitForExistence(timeout: 10), "Missing file suggestion")
+        file.tap()
+        field.typeText("Compare")
+        let prompt = #"@"team guide.md" Compare"#
+        XCTAssertEqual(field.value as? String, prompt)
+        model.tap()
+        let many = app.buttons["Pick several models"].firstMatch
+        XCTAssert(many.waitForExistence(timeout: 10), "No comparison in a Git project")
+        many.tap()
+        let second = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mock Sonnet")).firstMatch
+        XCTAssert(second.waitForExistence(timeout: 5), "No second model")
+        // An odd number of taps leaves the second model selected.
+        for _ in 0..<7 { second.tap() }
+        let back = app.buttons["Back"].firstMatch
+        XCTAssert(back.waitForExistence(timeout: 5))
+        back.tap()
+        let chip = app.buttons["2 models"].firstMatch
+        if "@BUILD@" == "before" && !chip.waitForExistence(timeout: 2) {
+            // Before comparison opened straight to the list, Back returned to the effort sheet.
+            let summary = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Mock Opus", "Mock Sonnet")).firstMatch
+            XCTAssert(summary.waitForExistence(timeout: 5), "Expected both selected model names")
+            return
+        }
+        XCTAssert(chip.waitForExistence(timeout: 5), "Missing comparison chip")
+        let send = app.buttons["Send"].firstMatch
+        XCTAssert(send.waitForExistence(timeout: 5))
+        let remove = app.buttons["Remove brief.pdf"].firstMatch
+        XCTAssert(remove.waitForExistence(timeout: 10), "No PDF attached")
+        if "@BUILD@" == "after" {
+            let problem = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Mock Opus can't read PDFs")).firstMatch
+            XCTAssert(problem.waitForExistence(timeout: 5), "Missing incompatible model and file type")
+            XCTAssertFalse(send.isEnabled, "An incompatible PDF lets a comparison start")
+        }
+        remove.tap()
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        if "@BUILD@" == "after" {
+            chip.tap()
+            XCTAssert(second.waitForExistence(timeout: 5))
+            second.tap()
+            back.tap()
+            XCTAssert(app.buttons["Pick 2–4 models"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertFalse(send.isEnabled, "One selection lets you start a comparison")
+            XCTAssertEqual(field.value as? String, prompt)
+        }
+    }
+
     @MainActor func testSearch() {
         continueAfterFailure = false
         // The previous build may show the wrong title first, or raw Markdown. Its searches still have to finish.
@@ -66,7 +128,32 @@ final class SearchTest: XCTestCase {
             XCTAssert(opened.waitForExistence(timeout: 10), "The tapped message isn't on screen")
             XCTAssert(count.exists, "The conversation lost the match while displaying the message")
         }
-        // The timings are written a moment after the last search.
-        sleep(1)
+        // Three visible matches and one in the previous turn. The test
+        // server's answer is delayed for this query on both builds.
+        let inside = app.textFields["Find in conversation"].firstMatch
+        XCTAssert(inside.waitForExistence(timeout: 15), "No conversation Find field")
+        inside.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        inside.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "on")
+        if !previous {
+            XCTAssert(app.staticTexts["3 of 3+"].firstMatch.waitForExistence(timeout: 5), "Local matches hidden")
+        }
+        let last = app.staticTexts["4 of 4"].firstMatch
+        XCTAssert(last.waitForExistence(timeout: 15), "Missing earlier match")
+        app.buttons["Previous match"].firstMatch.tap()
+        XCTAssert(app.staticTexts["3 of 4"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Next match"].firstMatch.tap()
+        XCTAssert(last.waitForExistence(timeout: 5))
+
+        // Closing Find starts the same stream of replies in each private test build.
+        let close = app.buttons["Close"].firstMatch
+        XCTAssert(close.waitForExistence(timeout: 10), "Missing Find close button")
+        close.tap()
+        let detail = app.staticTexts.matching(has("Checking the test report")).firstMatch
+        if previous {
+            let either = NSCompoundPredicate(orPredicateWithSubpredicates: [has("Working"), has("Checking the test report")])
+            XCTAssert(app.staticTexts.matching(either).firstMatch.waitForExistence(timeout: 30), "No status after steering")
+        } else {
+            XCTAssert(detail.waitForExistence(timeout: 30), "Steering hid the activity")
+        }
     }
 }

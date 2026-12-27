@@ -313,3 +313,59 @@ test("Previous still reaches every match while a folded or earlier turn is being
         pending.resolve();
     }
 }, 20_000);
+
+for (const fail of [false, true]) test(`Next can return to a discarded page while the refresh ${fail ? "has failed" : "is pending"}`, async () => {
+    const id = machine.older[0]!;
+    phone = startPhone(machine);
+    await until(() => phone.views.get("list")?.rows.length);
+    for (const name of ["session", "inside"]) phone.tell("open", name, name, JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => phone.views.get("session")?.turns?.length);
+    const socket = [...phone.sockets].find(([, w]) => !w.watch && !w.lane)![0];
+    const turn = (index: number) => ({
+        id: "t" + index, pos: { seg: 0, index }, prompt: { text: "green" }, blocks: [], status: "done",
+    });
+    const match = (index: number) => ({ turnId: "t" + index, part: "prompt", n: 0, pos: { seg: 0, index } });
+    const pages: number[] = [];
+    const handle = machine.engine.handle;
+    const pending = Promise.withResolvers<void>();
+    let refresh = false;
+    machine.engine.handle = async (c, name, raw) => {
+        const r = raw as { before: string; through?: { index: number } };
+        if (name === "session.turns") {
+            const i = r.through?.index ?? -1;
+            pages.push(i);
+            return { turns: [turn(i)], earlier: i, skipped: 99 - i } as never;
+        }
+        if (name !== "session.find") return handle.call(machine.engine, c, name, raw);
+        if (r.before === "t40") {
+            refresh = true;
+            await pending.promise;
+            throw Error("offline");
+        }
+        return { matches: (r.before === "t70" ? [10, 40] : [10, 40, 70]).map(match) } as never;
+    };
+    try {
+        phone.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id,
+            seq: 30_000, ops: [{ op: "reset", turns: [turn(100)], earlier: 100 }] } }));
+        await until(() => phone.views.get("session")?.turns?.[0] === "t100");
+        const inside = () => phone.views.get("inside");
+        await phone.run("inside", { id, text: "green" });
+        await until(() => inside().label === "4 of 4");
+        await phone.run("inside.step", { by: -1 });
+        await until(() => inside().at?.turn === "t70" && inside().label === "3 of 4");
+        await phone.run("inside.step", { by: -1 });
+        await until(() => inside().at?.turn === "t40" && refresh);
+        if (fail) {
+            pending.resolve();
+            await until(() => !inside().busy);
+        }
+        expect(inside().label).toBe("2 of 4+");
+        await phone.run("inside.step", { by: 1 });
+        await until(() => inside().at?.turn === "t70");
+        expect(pages).toEqual([70, 40, 70]);
+    } finally {
+        pending.resolve();
+        machine.engine.handle = handle;
+    }
+});

@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from "os";
 import { join } from "path";
 import { createContext, runInContext } from "vm";
+import type { ModelInfo } from "../../src/providers/types";
 import type { SessionLists } from "../../src/server/protocol";
 import { isolate } from "./isolate";
 import { buildCore } from "../../mobile/core/build";
@@ -19,7 +20,7 @@ export async function until<T>(f: () => T, ms = 5000): Promise<NonNullable<T>> {
 }
 
 /** A machine with one live session, whose project has a picture (shot.png). */
-export async function startMachine(history?: { older: number; archived: number; conversations?: string[][]; titles?: string[] }, { keepOpen = false, staticDir }: { keepOpen?: boolean; staticDir?: string } = {}) {
+export async function startMachine(history?: { older: number; archived: number; conversations?: string[][]; titles?: string[] }, { keepOpen = false, staticDir, models, project }: { keepOpen?: boolean; staticDir?: string; models?: () => ModelInfo[]; project?: (cwd: string) => void } = {}) {
     const iso = isolate();
     const { startServer } = await import("../../src/server/server");
     const { loadIroh } = await import("../../src/link/native");
@@ -32,6 +33,7 @@ export async function startMachine(history?: { older: number; archived: number; 
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "cavvy-phone-core-")));
     const cwd = join(dir, "project");
     mkdirSync(cwd);
+    project?.(cwd);
     const older: string[] = [], archived: string[] = [];
     if (history) {
         const { Session } = await import("../../src/agent/session");
@@ -55,7 +57,8 @@ export async function startMachine(history?: { older: number; archived: number; 
         }
         writeFileSync(join(iso.home, "gui.json"), JSON.stringify({ archived }));
     }
-    const s = await startServer({ staticDir, phones: { local: true }, listModels: async () => [] });
+    const { getProvider } = await import("../../src/providers/registry");
+    const s = await startServer({ staticDir, phones: { local: true }, listModels: async () => models ? [{ provider: getProvider("mock")!, status: "ok", models: models() }] : [] });
     // Let in as a phone is, for the sign-in one has.
     const iroh = loadIroh();
     const b = iroh.Endpoint.builder();

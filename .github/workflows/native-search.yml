@@ -6,7 +6,33 @@ on:
     paths:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
+      - gui/src/components/FindBar.tsx
+      - gui/src/state/conversation-find.ts
+      - gui/src/state/find-session.ts
+      - gui/src/lib/find.ts
+      - gui/src/lib/find-text.ts
+      - gui/src/lib/find-highlight.ts
+      - gui/src/components/Transcript.tsx
+      - gui/src/state/steering.ts
+      - gui/src/lib/live-line.ts
+      - mobile/core/src/turns.ts
+      - mobile/core/src/views/session.ts
+      - mobile/core/src/views/turn.ts
       - gui/src/components/CommandPalette.tsx
+      - gui/src/components/ComposerMenu.tsx
+      - gui/src/lib/completions.ts
+      - gui/src/state/completions.ts
+      - mobile/core/src/views/completions.ts
+      - gui/src/components/ModelPicker.tsx
+      - gui/src/components/Composer.tsx
+      - gui/src/lib/model-catalog.ts
+      - gui/src/lib/comparison.ts
+      - gui/src/lib/composer-draft.ts
+      - gui/src/state/comparison.ts
+      - mobile/core/src/compare.ts
+      - mobile/core/src/composer.ts
+      - mobile/core/src/views/models.ts
+      - mobile/app/App/Composer.swift
       - gui/src/lib/palette-order.ts
       - gui/src/lib/plain-snippet.ts
       - gui/src/lib/search.ts
@@ -70,8 +96,28 @@ jobs:
             echo "Testing $side"
             repo="$GITHUB_WORKSPACE"
             if [[ "$side" == base ]]; then repo="$RUNNER_TEMP/base"; fi
-            bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop"
+            bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop" "$side"
           done
+      - name: Compare streaming work when the conversation changes
+        if: matrix.client == 'Mac'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- gui/src/components/{Transcript,TurnView}.tsx gui/src/state/steering.ts gui/src/lib/live-line.ts; then
+            exit 0
+          fi
+          bun run perf:bench --only stream --runs 2 --seconds 10 \
+            --app "$GITHUB_WORKSPACE/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app" \
+            --compare "$RUNNER_TEMP/base/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app"
+          # A VM may not expose the hardware counters. Report both rounds,
+          # including the processor time and focus state for each phase.
+          bun --no-env-file -e '
+            for (const side of ["old", "new"]) for (const n of [1,2]) {
+              const result = await Bun.file(`desktop-electron/bench-results/bench-stream-pb-${side}-${n}.json`).json();
+              if (result.error) throw Error("The stream benchmark failed");
+              for (const [phase, p] of Object.entries(result.phases)) {
+                console.log(side, n, phase, { mips: p.appMips, cpu: p.appTotal, focus: p.gate?.focus });
+                if (p.invalid) throw Error("Invalid stream sample");
+              }
+            }'
       - name: Prepare the iPhone and local search server
         if: matrix.client == 'iPhone'
         timeout-minutes: 5

@@ -1266,6 +1266,15 @@ export interface RunMember {
 /** How a provider is paid for: the user's plan (Claude Code, Codex), on this machine, or per token through a key. */
 export type Billing = "plan" | "local" | "api";
 
+export const MIN_MODELS = 2;
+export const MAX_MODELS = 4;
+
+/** Check the same known capabilities before sending a comparison and before starting any worktrees. */
+export function comparisonMediaProblem(model: Pick<ModelSummary, "name" | "supportsImages" | "supportsPdf">, images: boolean, pdf: boolean) {
+    if (pdf && model.supportsPdf === false) return `${model.name} can't read PDFs. Remove the PDF or pick another model.`;
+    if (images && model.supportsImages === false) return `${model.name} can't read images. Remove the image or pick another model.`;
+}
+
 /** The same prompt to 2-4 models, each in a new worktree of `path`'s repository from its HEAD. */
 export interface StartRunParams {
     path: string;

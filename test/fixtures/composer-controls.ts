@@ -1,4 +1,6 @@
 // Exercise Composer's actual reactive markup and handlers with a small in-memory renderer.
+import * as catalog from "../../gui/src/lib/model-catalog";
+import { createComparison, enoughModels, comparisonAttachmentProblem } from "../../gui/src/lib/comparison";
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { transformSync } from "../../gui/node_modules/@babel/core/lib/index.js";
@@ -7,7 +9,8 @@ import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { createComposerDraft } from "../../gui/src/lib/composer-draft";
 import { composerStorage, createComposerStorage } from "../../gui/src/lib/drafts";
 import { composingKey, revealMenuOption } from "../../gui/src/lib/composer-menu";
-import { argsHint, matchSkills, skillToken, textPieces } from "../../gui/src/lib/commands";
+import { completionEdit, completionToken, createCompletions } from "../../gui/src/lib/completions";
+import { argsHint, textPieces } from "../../gui/src/lib/commands";
 import { createRunSheet, type RunRequest } from "../../gui/src/lib/run-sheet";
 import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../gui/src/lib/queue";
 import { canStop } from "../../gui/src/lib/session-status";
@@ -50,11 +53,17 @@ const renderer = {
 };
 const sourceOf = (name: string) => readFileSync(new URL(`../../gui/src/components/${name}.tsx`, import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
 /** With its menu, which the app loads when one first opens. */
-const source = sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
+const source = readFileSync(new URL("../../gui/src/state/completions.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace("export function", "function") + sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
 const compiled = transformSync(source, { filename: "Composer.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
 const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;").replace("export function Composer", "function Composer");
 const [session, setSession] = solid.createSignal<string | undefined>("a");
-const [comparePicks, setComparePicks] = solid.createSignal<string[]>();
+const available = ["a", "b", "text"].map((id) => ({ provider: "mock", id, ref: `mock:${id}`, name: id, supportsImages: id !== "text" }));
+const comparison = createComparison(() => "home", () => [{ provider: "mock", models: available }] as any, () => {});
+const comparePicks = comparison.picks;
+function setComparePicks(refs?: string[]) {
+    comparison.enable(Boolean(refs), refs?.[0]);
+    for (const ref of refs?.slice(1) ?? []) comparison.toggle(ref);
+}
 const runs: { request: RunRequest; response: ReturnType<typeof Promise.withResolvers<{ results: RunResult[] }>> }[] = [];
 const runSheet = createRunSheet({
     start: (request) => { const response = Promise.withResolvers<{ results: RunResult[] }>(); runs.push({ request, response }); return response.promise; },
@@ -96,12 +105,12 @@ const sent: { text: string; followUp?: string }[] = [];
 const sentAttachments: unknown[][] = [];
 const calls: { method: string; params: any }[] = [];
 const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
-const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [] };
+const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [{ provider: "mock", models: available }] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
 const [composerAdd, setComposerAdd] = solid.createSignal<any>();
-const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
-    comparePicks, setComparePicks, startRun: runSheet.startRun,
+const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, completionEdit, completionToken, createCompletions, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
+    ...catalog, comparison, enoughModels, comparisonAttachmentProblem, startRun: runSheet.startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
     aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
     createLifetimeGuard: () => (fn: any) => fn, wasDeleted: () => false, showSending: () => () => undefined,
@@ -120,7 +129,7 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
     // Home's "Starts from".
     homeStartsFrom: () => startsFrom, pickStart: (_cwd: string, _on: string | undefined, ref?: string) => { startsFrom = ref; },
-    rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
+    rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "suggestions.find") return []; if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
     window: { innerHeight: 800, matchMedia: () => ({ matches: narrow }) },
     document: { get activeElement() { return focused; }, querySelector: () => modal ? {} : undefined, documentElement: { getBoundingClientRect: () => ({ top: 0, bottom: 800 }) } },
     requestAnimationFrame: (fn: () => void) => { frames.push(fn); return frames.length; }, cancelAnimationFrame: noop,
@@ -462,7 +471,7 @@ setSession(undefined);
     const before = calls.length;
     input("@READ");
     await Bun.sleep(80);
-    assert.deepEqual(calls.slice(before).map((c) => [c.method, c.params]), [["fs.mentions", { cwd: "/workspace", query: "READ" }]]);
+    assert.deepEqual(calls.slice(before).map((c) => [c.method, c.params]), [["fs.mentions", { cwd: "/workspace", query: "READ" }], ["suggestions.find", { cwd: "/workspace", query: "READ" }]]);
     // Over the session's own connection: its machine's files, when it's another machine's.
     assert.ok(askedFor.length > 0, "fs.mentions asked over rpcFor");
     // Each over the connection of the session on screen, sessions' and Home's alike.
@@ -477,6 +486,14 @@ setSession(undefined);
     input("");
 }
 const models = ["mock:a", "mock:b"];
+for (const picks of [[], models.slice(0, 1)]) {
+    setComparePicks(picks);
+    input("Wait for another model");
+    key("Enter");
+    assert.equal(ta.props.value, "Wait for another model");
+    assert.equal(runs.length, 0);
+    assert.equal(sends, sessionSends);
+}
 const success: RunResult = { ok: true, model: models[0]!, modelName: "A", sessionId: "run-a", branch: "run-a", path: "/workspace/run-a" };
 const failure: RunResult = { ok: false, model: models[1]!, modelName: "B", error: "Unavailable" };
 for (const results of [[failure, failure], [success, success], [success, failure]]) {
@@ -520,6 +537,26 @@ await Bun.sleep(0);
 assert.equal(ta.props.value, "Newer Home draft", "late run completion preserves the textarea");
 assert.equal(persisted().draft("home"), "Newer Home draft", "late run completion preserves storage");
 assert.equal(persisted().history("home").at(-1), "Pending comparison");
+// A known mismatch stops every model. Change the selection and resend the same draft.
+setComparePicks(["mock:a", "mock:text"]);
+const beforeImage = runs.length;
+input("Compare these screenshots");
+ta.props.onPaste({ clipboardData: { files: [{ name: "image.png" }], getData: () => "" }, preventDefault: noop });
+await Bun.sleep(0);
+key("Enter");
+assert.equal(runs.length, beforeImage);
+assert.equal(sends, sessionSends);
+assert.equal(ta.props.value, "Compare these screenshots");
+assert.deepEqual(comparePicks(), ["mock:a", "mock:text"]);
+comparison.toggle("mock:text");
+comparison.toggle("mock:b");
+key("Enter");
+assert.equal(runs.length, beforeImage + 1);
+assert.deepEqual(runs.at(-1)!.request.attachments.map((a) => a.name), ["image.png"]);
+runs.at(-1)!.response.resolve({ results: [success, success] });
+await Bun.sleep(0);
+runSheet.close();
+await Bun.sleep(0);
 const list = { scrollTop: 20, getBoundingClientRect: () => ({ top: 100, bottom: 200 }) };
 revealMenuOption(list as any, { getBoundingClientRect: () => ({ top: 190, bottom: 220 }) } as any);
 assert.equal(list.scrollTop, 40);
@@ -646,6 +683,35 @@ assert.equal(list.scrollTop, 20);
     assert.equal(ta.props.value, "queued one\nhalf a prompt", "the prompt as it was, with the handed-back message");
     input("");
 }
+// Mid-sentence, a file selection advances past the separator. Enter sends
+// the resulting message instead of taking the very same file again.
+setSession("files");
+tick();
+input("see @fo please");
+ta.selectionStart = ta.selectionEnd = "see @fo".length;
+ta.props.onClick();
+await Bun.sleep(85);
+replies.at(-1)!.resolve(["foo.ts"]);
+await Bun.sleep(0);
+key("Enter");
+tick();
+assert.equal(ta.props.value, "see @foo.ts please");
+assert.equal(ta.selectionStart, "see @foo.ts ".length);
+await Bun.sleep(85);
+assert.equal(ta.props["aria-expanded"], false);
+key("Enter");
+await Bun.sleep(0);
+assert.equal(sent.at(-1)!.text, "see @foo.ts please");
+// A path already in a draft doesn't open a menu as the session changes.
+input("see @foo.ts");
+const lookupCount = replies.length;
+setSession("another");
+setSession("files");
+tick();
+assert.equal(ta.props.value, "see @foo.ts");
+await Bun.sleep(85);
+assert.equal(replies.length, lookupCount);
+input("");
 // Home switches folders without replacing its draft or waiting for commands.list.
 setSession(undefined);
 holdCommands = true;

@@ -61,3 +61,12 @@ test("a long single part stays in order and earlier results count toward the sha
     expect(list[0]).toEqual(before);
     expect(list.at(-1)).toEqual({ turnId: "one", part: "prompt", n: 4998 });
 });
+
+test("a jump within a gap puts earlier matches before the new page", () => {
+    const pos = (index: number) => ({ seg: 1, index });
+    const turns = [7, 9].map((n) => ({ ...turn("t" + n, "apple"), pos: pos(n) }));
+    const there = [5, 6, 7, 8].map((n) => ({ turnId: "t" + n, part: "prompt", n: 0, gap: true as const, pos: pos(n) }));
+    const all = allMatches(turns, "apple", there, "t7");
+    expect(all.map((m) => m.turnId)).toEqual(["t5", "t6", "t7", "t8", "t9"]);
+    expect(all.filter((m) => "gap" in m && m.gap).map((m) => m.turnId)).toEqual(["t8"]);
+});

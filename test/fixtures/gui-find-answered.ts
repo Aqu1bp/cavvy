@@ -21,8 +21,8 @@ let cleared = 0;
 const FindBar = componentCode("FindBar", {
     createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, node, Show: "Show",
     ChevronUp: "i", ChevronDown: "i", X: "i",
-    createConversationFind, clearPaint() {}, paintMatches() {}, revealInBoxes() {}, textRanges: () => [],
-    FAR: "data-far", findFocus: () => 0, findQuery, setFindOpen() {}, setFindQuery, setFindReveal: (r?: { turnId: string }) => reveals.push(r?.turnId),
+    createConversationFind,
+    BAR_ROOM: 104, findFocus: () => 0, findQuery, setFindOpen() {}, setFindQuery, setFindReveal: (r?: { turnId: string }) => reveals.push(r?.turnId),
     requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
 });
 createRoot(() => FindBar({
@@ -58,6 +58,22 @@ try {
 
     const turn = (id: string, folded = false): Turn => ({ id, blocks: [], status: "done", prompt: { text: "green" }, ...(folded ? { folded: true } : {}) });
     const match = (turnId: string) => ({ turnId, part: "prompt", n: 0 });
+    {
+        const [query, type] = createSignal("gr");
+        let reads = 0;
+        const history = Array.from({ length: 50 }, (_, i) => ({
+            ...turn(String(i)), get folded(): undefined { reads++; return undefined; },
+        }));
+        const f = createRoot(() => createConversationFind({
+            turns: () => history, earlier: () => 0, query, gap: () => undefined,
+            anchor: () => undefined, clearAnchor() {}, elsewhere: async () => [], reveal() {},
+        }));
+        assert.equal(f.matches().length, 50);
+        assert.equal(reads, 50, "one membership check per turn for both counts");
+        for (const q of ["gre", "green", "greenery"]) type(q);
+        assert.equal(f.matches().length, 0);
+        assert.equal(reads, 50, "typing does not rescan fold status");
+    }
     for (const gap of [false, true]) for (const step of [false, true]) {
         const answer = Promise.withResolvers<SessionFindMatch[]>();
         const first = turn("a"), second = turn("b"), last = turn("c", true);
@@ -100,6 +116,27 @@ try {
         assert.equal(f.label(), "1 of 4+", "a failed refresh keeps the known matches");
         setLoaded((ts) => ts.slice(0, -1));
         assert.equal(f.label(), "1 of 3+", "a failed refresh must not freeze the local count");
+    }
+
+    // A second account change can amend an old notice after another turn was added.
+    {
+        const { createStore } = await import("../../gui/node_modules/solid-js/store/dist/store.js");
+        const [history, setHistory] = createStore<Turn[]>([
+            { id: "switch", startedAt: 1, status: "done", blocks: [{ t: "notice", id: "sw", level: "info", text: "Switch", account: { provider: "test", name: "violet", cli: "Test", how: "native" } }] },
+            { id: "next", startedAt: 2, status: "done", blocks: [] },
+        ]);
+        const count = createRoot((dispose: () => void) => ({
+            dispose,
+            ...createConversationFind({
+                turns: () => history, query: () => "violet", earlier: () => 0, gap: () => undefined,
+                anchor: () => undefined, clearAnchor() {}, elsewhere: async () => [], reveal() {},
+            }),
+        }));
+        assert.equal(count.matches().length, 1);
+        setHistory(0, "blocks", 0, { account: { provider: "test", name: "olive", cli: "Test", how: "native" } });
+        await new Promise((r) => setTimeout(r, 350));
+        assert.equal(count.matches().length, 0, "a merged notice no longer matches");
+        count.dispose();
     }
 } catch (e) {
     console.error(e);

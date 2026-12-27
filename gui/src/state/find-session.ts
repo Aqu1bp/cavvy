@@ -1,6 +1,6 @@
 import type { SessionFindMatch, Turn } from "@shared/protocol";
 import { turnAt } from "../lib/find";
-import { fillGap, loadEarlier, loadTurn, rpc, type SessionHandle } from "./app";
+import { fillGap, handleVersion, loadEarlier, loadTurn, rpc, type SessionHandle } from "./app";
 import type { FindSource } from "./conversation-find";
 
 // A screenful from the match. Also pass count so older servers do not start
@@ -13,6 +13,7 @@ const page = (h: SessionHandle, { seg, index }: Position) => loadEarlier(h, { th
  * Loading those pages can leave a gap between the match and the latest turns. */
 export function sessionFind(handle: () => SessionHandle | undefined) {
     const turns = () => handle()?.view.turns ?? [];
+    const generation = () => { handleVersion(); return handle()?.turnGeneration ?? 0; };
     const earlier = () => handle()?.view.earlier ?? 0;
     const gap = () => {
         const after = handle()?.view.gap?.after;
@@ -66,5 +67,5 @@ export function sessionFind(handle: () => SessionHandle | undefined) {
             if (t && handle() === h && selected()) show(t);
         })();
     }
-    return { turns, earlier, gap, elsewhere, target, bring };
+    return { turns, generation, earlier, gap, elsewhere, target, bring };
 }

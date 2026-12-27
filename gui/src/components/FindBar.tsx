@@ -1,13 +1,12 @@
 import { createEffect, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import { ChevronDown, ChevronUp, X } from "lucide-solid";
 import type { SessionFindMatch } from "@shared/protocol";
-import { clearPaint, paintMatches, revealInBoxes, textRanges, type FindMatch } from "../lib/find";
+import type { FindMatch } from "../lib/find";
+import type { highlightMatches } from "../lib/find-highlight";
+import { reportError } from "../state/app";
 import { createConversationFind, type FindSource } from "../state/conversation-find";
-import { buildAgain, FAR } from "../lib/transcript-scroll";
+import { BAR_ROOM } from "../lib/transcript-scroll";
 import { findFocus, findQuery, setFindOpen, setFindQuery, setFindReveal } from "../state/ui";
-
-/** The top of the view the bar covers: the title bar's row (52px) and the find pill under it (58px down, 38px tall), with a little air. */
-export const BAR_ROOM = 104;
 
 /** Find in the conversation: "3 of 12", Enter / Shift+Enter to step, Esc to close. */
 export function FindBar(p: Omit<FindSource, "query"> & {
@@ -25,7 +24,8 @@ export function FindBar(p: Omit<FindSource, "query"> & {
     let input: HTMLInputElement | undefined;
     const [text, setText] = createSignal(findQuery());
     let typing: ReturnType<typeof setTimeout> | undefined;
-    let current: Range | undefined;
+    let highlights: ReturnType<typeof highlightMatches> | undefined;
+    let visible: FindMatch | undefined;
     let shownMatch: FindMatch | undefined;
 
     const onInput = (v: string) => {
@@ -37,56 +37,23 @@ export function FindBar(p: Omit<FindSource, "query"> & {
     createEffect(on(findQuery, (q) => q !== untrack(text) && setText(q), { defer: true }));
     createEffect(on(findFocus, () => requestAnimationFrame(() => (input?.focus(), input?.select()))));
 
-    const repaint = () => {
-        const col = p.col();
-        if (!col || !findQuery()) return clearPaint();
-        paintMatches(textRanges(col, findQuery()), current);
-    };
-
-    /** The match on the page, scrolled to when it's out of sight. */
-    const focusMatch = (m: FindMatch, scroll: boolean) => {
-        const col = p.col();
-        const scroller = p.scroller();
-        if (!col || !scroller) return;
-        const turn = col.querySelector(`[data-turn="${CSS.escape(m.turnId)}"]`);
-        // Its content let go of while it was far (Transcript): built again first, to find the match in.
-        buildAgain(turn);
-        // A part can be more than one element: a prompt's text, then the review comments sent with it.
-        const parts = [...(turn?.querySelectorAll<HTMLElement>(`[data-find="${CSS.escape(m.part)}"]`) ?? [])];
-        const el = parts[0] ?? turn;
-        if (!el) return;
-        // Drawn now, if it was skipped far from the view, so the boxes it scrolls in are measured.
-        turn?.removeAttribute(FAR);
-        const ranges = parts.length ? parts.flatMap((part) => textRanges(part, findQuery())) : textRanges(el, findQuery());
-        current = ranges[Math.min(m.n, ranges.length - 1)];
-        repaint();
-        if (!scroll) return;
-        // Inside a box that scrolls on its own first, then the transcript.
-        if (current) revealInBoxes(current, scroller);
-        const box = (current ?? el).getBoundingClientRect();
-        const view = scroller.getBoundingClientRect();
-        const dock = p.dock();
-        // Below the bar, above the composer.
-        if (box.top >= view.top + BAR_ROOM && box.bottom <= view.bottom - dock - 24) { p.onNavigate?.(); return; }
-        // With its prompt when the turn fits that far, else a third of the way down.
-        const top = turn?.getBoundingClientRect().top ?? box.top;
-        scroller.scrollTop += box.bottom - top < view.height - dock - BAR_ROOM - 48 ? top - view.top - BAR_ROOM : box.top - view.top - (view.height - dock) / 3;
-        p.onNavigate?.();
-    };
-
     const showMatch = (m: FindMatch | undefined) => {
         shownMatch = m;
+        visible = undefined;
         if (!m) {
-            current = undefined;
             setFindReveal(undefined);
-            return repaint();
+            return highlights?.show();
         }
         setFindReveal({ turnId: m.turnId, part: m.part });
         const reveal = () => {
             if (shownMatch !== m) return;
             p.show(m.turnId);
             // Once the page and the rows opened for it are drawn.
-            requestAnimationFrame(() => requestAnimationFrame(() => shownMatch === m && focusMatch(m, true)));
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (shownMatch !== m) return;
+                visible = m;
+                highlights?.show(m);
+            }));
         };
         p.bring(m, reveal, () => shownMatch === m);
     };
@@ -102,28 +69,32 @@ export function FindBar(p: Omit<FindSource, "query"> & {
         const from = first ? (order.get(first.dataset.turn!) ?? 0) : p.turns().length;
         // Those the window hasn't: the gap's just after the turn before it, the rest before them all.
         const gapAt = order.get(p.gap()?.after ?? "");
-        const at = (m: FindMatch & { gap?: true }) => order.get(m.turnId) ?? (m.gap && gapAt !== undefined ? gapAt + 0.5 : -1);
+        const at = (m: FindMatch) => order.get(m.turnId) ?? (m.gap && gapAt !== undefined ? gapAt + 0.5 : -1);
         const k = ms.findIndex((m) => at(m) >= from);
         return k >= 0 ? k : ms.length - 1;
     };
 
     const { matches, step, label } = createConversationFind({
-        query: findQuery, turns: p.turns, earlier: p.earlier, gap: p.gap,
+        query: findQuery, turns: p.turns, generation: p.generation, earlier: p.earlier, gap: p.gap,
         elsewhere: p.elsewhere, anchor: p.anchor, clearAnchor: p.clearAnchor,
         fromView, reveal: showMatch, warm: true,
     });
 
-    // Streamed text, a row opened or a code block highlighted: the marks follow.
+    // Input and counting start synchronously. Load the code for highlighting
+    // in parallel and paint only the request still visible when it arrives.
     onMount(() => {
         const col = p.col();
         if (!col) return;
-        let t: ReturnType<typeof setTimeout> | undefined;
-        const mo = new MutationObserver(() => {
-            clearTimeout(t);
-            t = setTimeout(() => (shownMatch ? focusMatch(shownMatch, false) : repaint()), 200);
+        let closed = false;
+        void import("../lib/find-highlight").then(({ highlightMatches }) => {
+            if (closed) return;
+            highlights = highlightMatches(col, findQuery, p);
+            highlights.show(visible);
+        }).catch((e) => { if (!closed) reportError(e); });
+        onCleanup(() => {
+            closed = true;
+            highlights?.dispose();
         });
-        mo.observe(col, { childList: true, subtree: true, characterData: true });
-        onCleanup(() => (mo.disconnect(), clearTimeout(t)));
     });
 
     const close = () => setFindOpen(false);
@@ -132,7 +103,6 @@ export function FindBar(p: Omit<FindSource, "query"> & {
         // A jump still waiting for the server's answer goes with the bar: the next one opened isn't taken there.
         if (untrack(p.anchor)) p.clearAnchor();
         shownMatch = undefined;
-        clearPaint();
         setFindReveal(undefined);
     });
 

@@ -9,7 +9,7 @@ import { awayKey, chooseEffort, chooseModel, defaultsOf, linkOn, listsOn, loadMa
 import { cardOf, keyOf as rowKey, startedFrom, together, togetherCalls } from "../../../gui/src/state/suggested";
 import { setFolderPickerOpen } from "../../../gui/src/state/ui";
 import { plural } from "../../../gui/src/lib/format";
-import { modelName } from "../../../gui/src/components/ModelPicker";
+import { modelName } from "../../../gui/src/lib/model-catalog";
 import { effortLevels, effortOf, takesEffort } from "../../../gui/src/lib/effort";
 import { machineOfKey } from "./hub";
 import { peerName } from "./whose";

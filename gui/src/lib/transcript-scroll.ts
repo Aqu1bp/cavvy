@@ -1,3 +1,6 @@
+/** The top of the view the bar covers: the title bar's row (52px) and the find pill under it (58px down, 38px tall), with a little air. */
+export const BAR_ROOM = 104;
+
 export const TURN_PAGE = 40;
 /**
  * A session opening at its end mounts its last turns first, about two screens of them, and the rest of what it shows

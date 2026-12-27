@@ -2,6 +2,8 @@
 // the server read it in anew: its turn ids numbered anew, an old one another turn's). Each time it comes with its last
 // turns, as fit its first screens, not every turn the window had: the place read comes back with them (loadEarlierTo).
 import assert from "node:assert/strict";
+import { createRoot } from "../../gui/node_modules/solid-js/dist/solid.js";
+import { createConversationFind } from "../../gui/src/state/conversation-find";
 import { Socket } from "../helpers/gui-socket";
 
 Object.assign(globalThis, {
@@ -33,6 +35,10 @@ class ServerSocket extends Socket {
             const all = turnsOf(params.id);
             const from = Math.max(0, all.length - (params.last ?? all.length));
             reply({ seq: 0, state: { id: params.id, cwd: "/project", busy: false, interactions: [] }, turns: all.slice(from), agents: [], ...(from ? { earlier: from } : {}) });
+        } else if (method === "session.find") {
+            const all = turnsOf(params.id);
+            const before = all.findIndex((t) => t.id === params.before);
+            reply({ matches: params.query === "prompt" ? all.slice(0, before).map((t) => ({ turnId: t.id, part: "prompt", pos: t.pos, n: 0 })) : [] });
         } else if (method === "session.turns") {
             pages.push(params);
             const all = turnsOf(params.id);
@@ -81,6 +87,21 @@ try {
     assert.equal(h.view.turns.length, 130);
     assert.equal(h.view.earlier, 0);
 
+    // A runtime can reuse the old turn id for another prompt. Find must
+    // keep the actual match and move on from it after reconnecting.
+    let revealed: string | undefined, end!: () => void;
+    const found = createRoot((dispose: () => void) => {
+        end = dispose;
+        return createConversationFind({
+            ...sessionFind(() => h), query: () => "prompt", anchor: () => undefined,
+            clearAnchor() {}, reveal(m) { revealed = m?.turnId; },
+        });
+    });
+    found.step(-79);
+    const selectedPrompt = () => h.view.turns.find((t) => t.id === found.matches()[found.cur()]?.turnId)?.prompt?.text;
+    assert.equal(selectedPrompt(), "prompt 50");
+    numbering = 0;
+
     // The connection drops and comes back: the session comes again with its last turns, as fit its first screens, not
     // the 130 the window had (after Find had them all, that was the whole session again on each reconnect).
     Socket.instances.at(-1)!.close();
@@ -93,10 +114,21 @@ try {
     assert.equal(h.view.turns.length, 100);
     assert.equal(h.view.earlier, 30);
 
+    assert.equal(selectedPrompt(), "prompt 50", "a reused id is a different match");
+    assert.equal(revealed, "long-50");
+    found.step(1);
+    assert.equal(selectedPrompt(), "prompt 51");
+    found.step(-36);
+    assert.equal(revealed, "long-15");
+    numbering = 2;
+
     // Reloaded by the server (a failed delete closed it): the same.
     server!.message({ event: { type: "session.reload", sessionId: "long" } });
     await settle();
     assert.equal(opens.filter((o) => o.id === "long").length, 3);
+    assert.equal(revealed, "long-17", "the earlier match returns under its new id");
+    assert.equal(found.cur(), 15);
+    end();
     assert.deepEqual(lastOpen(), { id: "long", last: OPEN_TURNS, budget: OPEN_BYTES, fold: true });
 
     // Read back up to its first again ("Show earlier"), and the place read is up there.

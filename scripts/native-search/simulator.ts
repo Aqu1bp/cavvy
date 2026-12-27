@@ -2,10 +2,13 @@
 // The shell waits for the atomic rename, then stops this process during cleanup.
 import { renameSync, writeFileSync } from "node:fs";
 import { startMachine } from "../../test/helpers/phone-core";
-import { history } from "./fixture";
+import { initProject } from "./project";
+import { pagedHistory } from "./fixture";
 
 const file = process.argv[2]!;
-const machine = await startMachine(history);
+const machine = await startMachine(pagedHistory, { project: initProject, models: () =>
+    ["Opus", "Sonnet", "Haiku"].map((name) => ({ provider: "mock", id: "mock-" + name.toLowerCase(), name: "Mock " + name })),
+});
 try {
     const { port, token, id } = machine;
     writeFileSync(file + ".tmp", JSON.stringify({ port, token, id }), { mode: 0o600 });

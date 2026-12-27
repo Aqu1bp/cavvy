@@ -2,16 +2,18 @@
 // sheet. The window offers it on its own machine alone; every machine here is another one, so it's asked of that one.
 
 import type { Rpc } from "../../../gui/src/lib/rpc";
-import { blockedBy, toWire } from "../../../gui/src/lib/attachments";
+import { toWire } from "../../../gui/src/lib/attachments";
 import { basename } from "../../../gui/src/lib/format";
 import { branchName } from "../../../gui/src/lib/home-project";
 import { modelName, runModelName } from "../../../gui/src/lib/model-name";
 import { createRunSheet } from "../../../gui/src/lib/run-sheet";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
-import { activate, app, clearHomeChoice, homeOn, homeShownMode, homeSettings, homeStartsFrom, linkedMachine, modelsFor, refreshSessions, rpcFor, startPicked, toast } from "../../../gui/src/state/app";
-import { comparePicks, setComparePicks } from "../../../gui/src/state/ui";
+import { activate, app, clearHomeChoice, connFor, homeOn, homeShownMode, homeSettings, homeStartsFrom, linkedMachine, modelsFor, refreshSessions, rpcFor, startPicked, toast } from "../../../gui/src/state/app";
+import { comparison } from "../../../gui/src/state/comparison";
+import { comparisonAttachmentProblem } from "../../../gui/src/lib/comparison";
+import { homeComparison } from "./views/home";
 import { act } from "./act";
-import { boxFor, misplaced, typed } from "./composer";
+import { boxFor, clearSubmitted, misplaced, typed } from "./composer";
 import { page, type PageRow } from "./page";
 
 let link: Rpc | undefined;
@@ -26,7 +28,7 @@ createRoot(() => createEffect(on(() => run.sheet()?.phase.kind, () => void setHi
 export const runOpen = () => Boolean(run.sheet()) && !hidden();
 export const closeRun = () => (run.sheet()?.phase.kind === "starting" ? void setHidden(true) : run.close());
 
-export async function sendToSeveral(text: string | undefined, draft?: string): Promise<{ how: "sent" | "kept" }> {
+export async function sendToSeveral(picks: string[], text: string | undefined, draft?: string): Promise<{ how: "sent" | "kept" }> {
     const b = boxFor(undefined);
     const why = misplaced(b, draft);
     if (why) return typed(undefined, text ?? "", undefined, draft), toast(why), { how: "kept" };
@@ -34,14 +36,18 @@ export async function sendToSeveral(text: string | undefined, draft?: string): P
     if (text !== undefined && text !== b.draft.text()) b.draft.setText(text);
     // One is still starting: that's what's shown.
     if (run.sheet()) return setHidden(false), { how: "kept" };
+    if (connFor(undefined) !== "open") return toast("Not connected"), { how: "kept" };
     const at = b.draft.capture();
-    const models = modelsFor(undefined).flatMap((g) => g.models).filter((m) => comparePicks()!.includes(m.ref));
-    const blocked = blockedBy(at.draft.attachments, models.every((m) => m.supportsPdf !== false), models.every((m) => m.supportsImages !== false));
+    const blocked = comparison.problem(homeComparison()) ?? comparisonAttachmentProblem(at.draft.attachments, picks, modelsFor(undefined));
     if (blocked) return toast(blocked, "warn"), { how: "kept" };
     link = rpcFor(undefined);
     const path = app.homeCwd!, where = homeOn(), start = startPicked(path, where);
-    const ok = await run.startRun({ path, from: homeStartsFrom(), models: comparePicks()!, text: at.draft.text, attachments: [...at.draft.attachments], mode: homeShownMode() ?? homeSettings().defaultMode ?? "acceptEdits" });
-    if (ok) b.draft.clearSent(at, false), b.setRev((n) => n + 1), setComparePicks(undefined), clearHomeChoice(path, where, { start });
+    const ok = await run.startRun({ path, from: homeStartsFrom(), models: picks, text: at.draft.text, attachments: [...at.draft.attachments], mode: homeShownMode() ?? homeSettings().defaultMode ?? "acceptEdits" });
+    if (ok) {
+        comparison.sent(at.key, picks, at.draft.text);
+        clearSubmitted(b, at);
+        clearHomeChoice(path, where, { start });
+    }
     return { how: ok ? "sent" : "kept" };
 }
 
