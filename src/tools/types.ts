@@ -1,3 +1,4 @@
+import type { ToolCategory } from "../permissions/approval-info";
 import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced, ThemeReport } from "../server/protocol";
 import type { SecretStore } from "../agent/secrets";
@@ -31,7 +32,7 @@ export type ConfirmRequest = Omit<ConfirmInteraction, "kind" | "id" | "toolId">;
 export type Sampler = (system: string, prompt: string, signal: AbortSignal, maxTokens?: number) => Promise<{ text: string; model: string; stopReason?: string }>;
 export type JsonSchema = Record<string, unknown>;
 
-export type ToolCategory = "read" | "edit" | "execute" | "network" | "meta" | "mcp";
+export type { ToolCategory } from "../permissions/approval-info";
 
 export interface ToolDisplay {
     /** One-line result summary shown under the call, e.g. "Read 120 lines". */
@@ -51,6 +52,8 @@ export interface ToolResult {
     content: string;
     images?: ImagePart[];
     isError?: boolean;
+    /** A CLI can report the same error for a refusal and for Stop. Set only on an answered call. */
+    declined?: boolean;
     display?: ToolDisplay;
 }
 

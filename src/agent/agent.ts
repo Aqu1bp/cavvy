@@ -35,6 +35,7 @@ import { claudePluginDirs, loadsPluginsNatively, withoutPluginHooks } from "../p
 import type { ApprovedMcpServers } from "../mcp/manager";
 import type { PermissionMode } from "../permissions/modes";
 import { MODE_INFO } from "../permissions/modes";
+import { toolRefusal } from "../permissions/outcome";
 import type { Decision } from "../permissions/checker";
 import { PermissionChecker } from "../permissions/checker";
 import { oneOff } from "./helper-requests";
@@ -2266,12 +2267,12 @@ export class Agent {
     }
 
     /** Session-level news from a backend: its background tasks, a notice outside any turn. */
-    private sessionEvent(e: SessionEvent, hostAccount: string, provider: string, thread?: string) {
+    private sessionEvent(e: SessionEvent, hostAccount: string, provider: string, thread?: string, refused?: Set<string>) {
         // Disposed: the session is let go, or another took its place (the TUI's /new rebinds the background list
         // first), and what its CLI reports now (its tasks stopping with the process, say) is no longer this one's.
         if (this.disposed) return;
         if (e.type === "notice") return this.emit(e);
-        if (e.type === "event") return this.emitFromBackend(e.event, provider, hostAccount, thread);
+        if (e.type === "event") return this.emitFromBackend(e.event, provider, hostAccount, thread, refused);
         // The account its process signed in with, as the backend says; else the one the reporting turn ran on.
         // Never the session's selection now: an old process can report new work after a switch.
         const key = `${e.task.provider}\0${e.task.id}`;
@@ -2720,6 +2721,9 @@ export class Agent {
         let thread: string | undefined;
         const asker = () => ({ provider, name, ...(thread ? { thread } : {}) });
         const inTurn = () => !over();
+        // The CLI supplies its own error text, sometimes the same one for Stop.
+        // Match only explicit refusals to this host's calls, including background ones.
+        let refused: Set<string> | undefined;
         const session: SessionHost = {
             ...this.backendHooks(sessionSignal),
             mode: () => this.o.mode.get(),
@@ -2731,7 +2735,11 @@ export class Agent {
                 // saying it no longer matters (req.signal: its sub-agent's turn ended), withdraws it.
                 // A request the backend withdraws (req.signal) withdraws its prompt too.
                 const own = req.background ? this.lifetime.signal : sessionSignal();
-                const a = await this.backendPermission(req, req.signal ? AbortSignal.any([own, req.signal]) : own, (...said) => this.noteAsked(askedCall(asker(), ...said), inTurn));
+                const waiting = req.signal ? AbortSignal.any([own, req.signal]) : own;
+                const a = await this.backendPermission(req, waiting, (...said) => {
+                    if (req.callId && !waiting.aborted) (refused ??= new Set()).add(req.callId);
+                    this.noteAsked(askedCall(asker(), ...said), inTurn);
+                });
                 // A no to one of the backend's own sub-agents stops that one (the backend says so to it), not this turn;
                 // nor does one the backend withdrew (it no longer waits for it). Nor is it a no at all when the turn
                 // was stopped while it waited (Stop, or the app quitting): nobody answered, and the turn ends as
@@ -2797,7 +2805,7 @@ export class Agent {
                 this.session.setBackendSession(provider, id, this.session.messageCount, place, this.adoptedUnsent?.provider === provider ? this.adoptedUnsent.text : undefined, canFork);
             },
             limits: (limits, partial, full) => this.emitFromBackend({ type: "limits", limits, partial, ...(full ? { full } : {}) }, provider, hostAccount),
-            emitSession: (e) => this.sessionEvent(e, hostAccount, provider, thread),
+            emitSession: (e) => this.sessionEvent(e, hostAccount, provider, thread, refused),
             // Not once disposed: a wake its backend reports late (its label was still being read) isn't the session's
             // that took its place (the TUI's /new keeps the same host).
             onWake: (w) => {
@@ -2813,7 +2821,7 @@ export class Agent {
                     this.noteAsked(askedQuestions(asker(), [{ question: q.question, options: q.options, answers: answers?.map(redact) }]), inTurn);
                     return answers;
                 }),
-            emit: (e) => this.emitFromBackend(e, provider, hostAccount, thread),
+            emit: (e) => this.emitFromBackend(e, provider, hostAccount, thread, refused),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);
                 if (this.queuedEarly) listener();
@@ -3350,7 +3358,7 @@ export class Agent {
      * and rendering. Their output is redacted here, as Cavvy's own tools
      * redact theirs (keys in a file the backend read, say).
      */
-    private emitFromBackend(e: AgentEvent, provider: string, hostAccount: string, thread?: string) {
+    private emitFromBackend(e: AgentEvent, provider: string, hostAccount: string, thread?: string, refused?: Set<string>) {
         // The event itself only names the CLI (and a clear has no name).
         // Check the exact instance, account and native thread of the source.
         if (e.type === "goal") {
@@ -3360,7 +3368,7 @@ export class Agent {
         if (e.type === "text" || e.type === "thinking" || e.type === "tool_call_start" || e.type === "tool_start") this.modelTookPrompt = true;
         // Tools' results go back to the model in its next request: the cache is read from about now.
         if (e.type === "tool_end") this.backendRequestAt = Date.now();
-        e = redactBackendEvent(e);
+        e = shownBackendEvent(e, refused);
         this.noteServedCall(e, this.servedMain);
         // The CLI's own to-do list (Claude Code's TodoWrite, Antigravity's steps): the session's steps, as Cavvy's own TodoWrite's are.
         if (e.type === "tool_end" && e.call.name === "TodoWrite" && !e.result.isError) {
@@ -3775,8 +3783,8 @@ export class Agent {
         if (answer.allow) return { allow: true };
         const fb = answer.feedback?.trim();
         if (!answer.unanswered) declined?.(declinedCall(tool.name, title, input), fb, req.reason);
-        if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
-        return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
+        if (fb) return { allow: false, message: toolRefusal(redact(fb)), stop: false, fromUser: true };
+        return { allow: false, message: toolRefusal(), stop: true };
     }
 
     /**
@@ -3925,7 +3933,7 @@ export class Agent {
         preview = oneLineSummary(preview);
         const ask = {
             // A call the backend gave only part of: nothing to allow for the session, or always.
-            ...(req.incomplete ? { ...decision, grant: undefined } : this.o.checker.withGrant(tool, input, decision, cwd)),
+            ...(req.incomplete ? { ...decision, grant: undefined, offerAcceptEdits: false } : this.o.checker.withGrant(tool, input, decision, cwd)),
             behavior: "ask" as const,
             reason: decision.behavior === "ask" ? (decision.reason ?? req.reason) : req.reason,
             suggestions: req.incomplete ? [] : (decision.suggestions ?? (command ? workingBashRules(command) : tool.category === "mcp" ? [tool.name] : undefined)),
@@ -3950,8 +3958,8 @@ export class Agent {
         const fb = answer.feedback?.trim();
         // With what it said it's for: the access Codex asks for is named there alone.
         if (!answer.unanswered) declined?.(declinedCall(tool.name, title, input), fb, req.reason);
-        if (fb) return { allow: false, message: `The user declined this tool call and said:\n${redact(fb)}`, stop: false, fromUser: true };
-        return { allow: false, message: "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", stop: true };
+        if (fb) return { allow: false, message: toolRefusal(redact(fb)), stop: false, fromUser: true };
+        return { allow: false, message: toolRefusal(), stop: true };
     }
 
     // -----------------------------------------------------------------------
@@ -4231,10 +4239,10 @@ export class Agent {
         // One of the session's own model is in the history with its result.
         if (served && !answer.unanswered) this.servedDeclined?.(declinedCall(tool.name, title, input), fb);
         if (fb) {
-            return { result: this.errorResult(call, `The user declined this tool call and said:\n${fb}`, undefined, quiet) };
+            return { result: this.errorResult(call, toolRefusal(fb), undefined, quiet) };
         }
         return {
-            result: this.errorResult(call, "The user declined this tool call. Stop and wait for the user to tell you how to proceed; don't retry it.", undefined, quiet),
+            result: this.errorResult(call, toolRefusal(), undefined, quiet),
             stop: true,
         };
     }
@@ -4830,15 +4838,18 @@ function redactResult(r: ToolResult): ToolResult {
 }
 
 /**
- * A backend's event with its output redacted, as Cavvy's own tools
- * redact theirs (keys in a file the backend read, say): its sub-agents'
- * tool output and what they say too.
+ * Mark the call the user declined and redact output, including sub-agents'
+ * tool output and what they say. Leave the backend's own result untouched.
  */
-function redactBackendEvent(e: AgentEvent): AgentEvent {
+function shownBackendEvent(e: AgentEvent, refused?: Set<string>): AgentEvent {
     if (e.type === "activity") return { ...e, text: e.text === undefined ? undefined : redact(e.text) };
     if (e.type === "tool_progress") return { ...e, text: redact(e.text) };
-    if (e.type === "tool_end") return { ...e, result: redactResult(e.result) };
-    if (e.type === "subagent") return { ...e, event: e.event.type === "text" ? { ...e.event, text: redact(e.event.text) } : redactBackendEvent(e.event) };
+    if (e.type === "tool_end") {
+        const result = redactResult(e.result);
+        if (refused?.delete(e.call.id) && result.isError) result.declined = true;
+        return { ...e, result };
+    }
+    if (e.type === "subagent") return { ...e, event: e.event.type === "text" ? { ...e.event, text: redact(e.event.text) } : shownBackendEvent(e.event, refused) };
     return e;
 }
 

@@ -4,6 +4,7 @@
 // and the strip itself showing and going (StepsTray.tsx, compiled with Solid).
 
 import { describe, expect, test } from "bun:test";
+import { planParts } from "../src/transcript/plan";
 import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
@@ -254,4 +255,13 @@ describe("the Steps strip (StepsTray.tsx, real Solid reactivity in an in-memory 
         expect(s.drawn()).toBe(false);
         s.dispose();
     });
+});
+
+test("a pending plan moves only a leading heading into the approval card title", () => {
+    for (const heading of ["#", "##", "###"]) {
+        expect(planParts(`\n${heading}   Plan: Add **SSO** \n\n1. Go\n2. Test`)).toEqual({ title: "Plan: Add **SSO**", body: "1. Go\n2. Test" });
+    }
+    for (const body of ["", "# Only the title", "Intro\n# Later\nMore", "#### Part\nNext"]) {
+        expect(planParts(body)).toEqual({ title: undefined, body });
+    }
 });

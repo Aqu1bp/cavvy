@@ -7,6 +7,8 @@ import { sessionTitle } from "../../../../gui/src/state/session-row";
 import { listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { permissionModes } from "../../../../gui/src/lib/permission-modes";
 import { goalStatus, nextText, resumeText } from "../../../../gui/src/lib/session-progress";
+import { PLAN_APPROVALS } from "../../../../src/permissions/plan";
+import { planParts } from "../../../../src/transcript/plan";
 import { agentProvider, agentStep } from "../../../../gui/src/lib/agent-marks";
 import { approvalContent } from "../../../../gui/src/lib/approval";
 import { agentRows, backgroundOf, commandRows, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopAllOf, stopTarget, workSection, type Placed, type WorkRow } from "../../../../gui/src/lib/background";
@@ -70,8 +72,8 @@ export function cardOf(session: string, it: Interaction, count: number): Record<
         case "question":
             return { ...card, title: it.question, multi: it.multi || undefined, options: it.options.map((o) => ({ label: o.label, detail: o.description })), sub: !it.options.length ? "Type your answer below" : it.multi ? "Pick any, or add your own below" : "Pick one, or type your own below" };
         case "plan": {
-            const m = /^\s*#{1,3}\s+(.+)\n+/.exec(it.plan);
-            return { ...card, title: "Go ahead with this plan?", sub: "Nothing has been changed yet", plan: m?.[1]!.trim(), md: words({ session }, m ? it.plan.slice(m[0].length) : it.plan), tool: it.toolId ?? it.id };
+            const { title, body } = planParts(it.plan);
+            return { ...card, title: "Go ahead with this plan?", sub: "Nothing has been changed yet", plan: title, md: words({ session }, body), tool: it.toolId ?? it.id, choices: PLAN_APPROVALS };
         }
         case "secret": return { ...card, title: it.name, sub: "Only its shell commands see the value", text: it.purpose };
         case "confirm": return { ...card, title: `${it.title}?`, facts: it.facts, commands: it.commands, yes: it.yes, other: it.other, no: it.no };

@@ -6,6 +6,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "f
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 import { API, count, mode, switchKit, until, type SwitchApp } from "./helpers/switch-app";
+import type { AgentEvent } from "../src/agent/agent";
 import { backendModel, type BackendResult, type BackendTurn, type SessionHost } from "../src/backends/types";
 import type { Message, UserMessage } from "../src/providers/types";
 
@@ -524,6 +525,65 @@ describe("asked after the turn ended", () => {
             };
             await s.send("map the data");
             expect(s.rt.session.messages.map((m) => askedText(m) ?? text(m))).toEqual(["map the data", s.SAID, "a-1 ok."]);
+        }), 30_000);
+
+    test("a background call can finish after the turn, with either a refusal or a withdrawal", () =>
+        using(async (s) => {
+            s.on("a");
+            s.a.during = async (t) => {
+                const call = { type: "tool_call" as const, id: "background", name: "Task", input: { description: "Write examples", run_in_background: true } };
+                t.sink.emit({ type: "tool_start", call, title: "Task" });
+                t.sink.emit({ type: "tool_end", call, result: { content: "Started in the background" }, durationMs: 1 });
+            };
+            await s.send("start a background task");
+            const host = s.a.host();
+            const send = (event: AgentEvent) =>
+                host.emitSession!({ type: "event", event: { type: "subagent", parentId: "background", label: "Write examples", event } });
+            for (const id of ["no", "withdrawn"]) {
+                const call = { type: "tool_call" as const, id, name: "Write", input: { file_path: id, content: "demo" } };
+                const control = new AbortController();
+                send({ type: "tool_start", call, title: "Write" });
+                const answer = host.permission({ toolName: call.name, input: call.input, callId: id, ownMode: true, background: true, signal: control.signal });
+                await until(() => s.open().length === 1);
+                if (id === "no") s.rt.respond(s.open()[0].id, { kind: "permission", choice: "no" });
+                else control.abort();
+                expect((await answer).allow).toBe(false);
+                send({ type: "tool_end", call, result: { content: "Call cancelled", isError: true }, durationMs: 1 });
+            }
+            const agent = s.rt.snapshot().agents.find((a) => a.id === "background")!;
+            expect(agent.blocks.flatMap((b) => b.t === "tool" ? [[b.id, b.status]] : [])).toEqual([["no", "denied"], ["withdrawn", "error"]]);
+        }), 30_000);
+
+    test("a CLI's tool error keeps a denial only on the call the user declined, including after reopening", () =>
+        using(async (s) => {
+            // The runtime logs CLI steps separately from the messages it keeps for an API model.
+            s.rt.model = backendModel("claude-code", "x");
+            s.rt.agent!.setModel(s.rt.model, s.a as never);
+            const content = "The user doesn't want to proceed with this tool use.";
+            s.a.during = async (t) => {
+                const call = (id: string) => ({ type: "tool_call" as const, id, name: "Write", input: { file_path: id, content: "demo" } });
+                const a = call("refused"), b = call("stopped");
+                for (const c of [a, b]) t.sink.emit({ type: "tool_start", call: c, title: "Write" });
+                const answer = t.session.permission({ toolName: a.name, input: a.input, callId: a.id, ownMode: true });
+                await until(() => s.open().length === 1);
+                s.rt.respond(s.open()[0].id, { kind: "permission", choice: "no", feedback: "Keep the old file" });
+                expect((await answer).allow).toBe(false);
+                for (const c of [b, a]) t.sink.emit({ type: "tool_end", call: c, result: { content, isError: true }, durationMs: 1 });
+            };
+            await s.send("test the two calls");
+            const statuses = (rt: typeof s.rt) => rt.snapshot().turns.flatMap((t) => t.blocks.flatMap((b) => b.t === "tool" ? [[b.id, b.status]] : []));
+            const expected = [["refused", "denied"], ["stopped", "error"]];
+            expect(statuses(s.rt)).toEqual(expected);
+            const id = s.rt.id;
+            await s.engine.stop();
+            const reopened = new Engine({ listModels: async () => [] });
+            try {
+                const rt = reopened.openSession(id);
+                await rt.ready;
+                expect(statuses(rt)).toEqual(expected);
+            } finally {
+                await reopened.stop();
+            }
         }), 30_000);
 
     test("a move the user declined: the next model is told where it was going too", () =>

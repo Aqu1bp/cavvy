@@ -40,6 +40,19 @@ function setup(mode: PermissionMode, settings: any = {}, sandbox?: "seatbelt") {
     return { ask, asked, ws, checker: (agent as any).o.checker as InstanceType<typeof PermissionChecker> };
 }
 
+test("a CLI that supplies only part of a write cannot offer to allow all later edits", async () => {
+    const { ask, asked, ws } = setup("default");
+    const input = { file_path: join(ws, "note.txt"), content: "Only the beginning" };
+    expect(await ask({ toolName: "Write", input, incomplete: true })).toMatchObject({ allow: true });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].decision.offerAcceptEdits).toBeFalsy();
+    expect(asked[0].decision.grant).toBeUndefined();
+    expect(asked[0].decision.suggestions).toEqual([]);
+    await ask({ toolName: "Write", input });
+    expect(asked).toHaveLength(2);
+    expect(asked[1].decision.offerAcceptEdits).toBe(true);
+});
+
 const python = { toolName: "Bash", input: { command: "cd /tmp && python3 - <<'EOF'\nprint(1)\nEOF" } };
 
 describe("bypass: what an agent CLI still asks about runs, with no card", () => {

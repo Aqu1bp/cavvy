@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "path";
 import { homedir } from "os";
 import { isInside } from "../util/files";
 import { RpcError } from "./rpc-error";
-import { planTitle } from "./plan-title";
+import { planTitle } from "../transcript/plan";
 
 const HEADING = /^#{1,6}\s+/;
 /** A heading that names a part of the plan, not what it's for (Antigravity's plans often start with "Goal Description"). */

@@ -34,7 +34,7 @@ const hidden = (text: string) => {
 const request = (name: string, category: string, input: any, more: any = {}) => ({ tool: { name, category }, input, title: `${name}(${JSON.stringify(input)})`, decision: { behavior: "ask", ...more.decision }, ...more.req });
 
 test("a plan to approve", async () => {
-    const { app, text } = testApp(() => "manual");
+    const { app, text } = testApp((dialog) => dialog.list.items.find((item: { label: string }) => item.label.includes("manually approve edits"))?.value);
     expect(await app.approvePlan(`# Plan\n\nCall the API with ${KEY}`)).toEqual({ approved: true, mode: "default" });
     hidden(text());
 });
