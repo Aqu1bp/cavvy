@@ -7,6 +7,16 @@ on:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
       - gui/src/components/CommandPalette.tsx
+      - gui/src/components/ModelPicker.tsx
+      - gui/src/components/Composer.tsx
+      - gui/src/lib/model-catalog.ts
+      - gui/src/lib/comparison.ts
+      - gui/src/lib/composer-draft.ts
+      - gui/src/state/comparison.ts
+      - mobile/core/src/compare.ts
+      - mobile/core/src/composer.ts
+      - mobile/core/src/views/models.ts
+      - mobile/app/App/Composer.swift
       - gui/src/lib/palette-order.ts
       - gui/src/lib/plain-snippet.ts
       - gui/src/lib/search.ts
@@ -70,7 +80,7 @@ jobs:
             echo "Testing $side"
             repo="$GITHUB_WORKSPACE"
             if [[ "$side" == base ]]; then repo="$RUNNER_TEMP/base"; fi
-            bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop"
+            bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop" "$side"
           done
       - name: Prepare the iPhone and local search server
         if: matrix.client == 'iPhone'

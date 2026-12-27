@@ -5,13 +5,16 @@ import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { desktop, history, median } from "./native-search/fixture";
+import { initProject } from "./native-search/project";
+import { compareModels, desktop, history, median } from "./native-search/fixture";
 import { chromeFixture } from "../test/helpers/chrome";
 import { startMachine, startPhone, until } from "../test/helpers/phone-core";
 
-const { values } = parseArgs({ options: { dist: { type: "string" }, core: { type: "string" }, runs: { type: "string", default: "9" } } });
+const { values } = parseArgs({ options: { models: { type: "string" }, dist: { type: "string" }, core: { type: "string" }, runs: { type: "string", default: "9" } } });
 const runs = Number(values.runs);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("Check --runs");
+const count = Number(values.models ?? 0);
+if (values.models !== undefined && (!Number.isSafeInteger(count) || count < 2)) throw new Error("Use --models 2 or more");
 const chrome = [process.env.CAVVY_TEST_CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome"].find((p) => p && existsSync(p));
 if (!chrome) throw new Error("Set CAVVY_TEST_CHROME to Chrome's executable");
 
@@ -62,24 +65,58 @@ async function mobile(machine: Awaited<ReturnType<typeof startMachine>>) {
     }
 }
 
+async function phonePicker(machine: Awaited<ReturnType<typeof startMachine>>) {
+    const phone = startPhone(machine);
+    try {
+        phone.tell("open", "home", "home", "{}");
+        phone.tell("open", "box", "box", "{}");
+        await phone.run("start.on", { on: "Mac" });
+        await until(() => phone.views.get("home")?.git && !phone.views.get("home").asking);
+        phone.tell("open", "models", "models", "{}");
+        const models = () => phone.views.get("models");
+        await until(() => models()?.groups[0]?.models?.length === count);
+        await phone.run("models.several", { on: true });
+        const pick = () => phone.run("models.pick", { ref: "mock:mock-sonnet" });
+        const rows = [];
+        for (let i = 0; i <= runs; i++) {
+            const t = performance.now();
+            await pick();
+            if (models().picks.length !== 2) throw new Error("Expected two picks");
+            await pick();
+            if (models().picks.length !== 1) throw new Error("Expected one pick");
+            if (i) rows.push({ pairMs: performance.now() - t });
+        }
+        return median(rows);
+    } finally {
+        phone.end();
+    }
+}
+
 const root = mkdtempSync(join(tmpdir(), "search-bench-"));
 try {
     const staticDir = join(root, "dist");
     cpSync(resolve(values.dist ?? "gui/dist"), staticDir, { recursive: true });
     const index = join(staticDir, "index.html");
     await Bun.write(index, (await Bun.file(index).text()).replace("</body>", '<script src="./bench.js"></script></body>'));
-    await Bun.write(join(staticDir, "bench.js"), `(${desktop})(${runs})`);
-    const machine = await startMachine(history, { staticDir });
+    const script = count ? `(${compareModels})(${runs}, ${!values.dist}).then(rows => finish("ok", JSON.stringify({ rows })), e => finish("error", String(e)));
+        function finish(status, message) { const el = document.createElement("div"); el.id = "result"; el.dataset.status = status; el.textContent = message; document.body.appendChild(el); }` : `(${desktop})(${runs})`;
+    await Bun.write(join(staticDir, "bench.js"), script);
+    const machine = await startMachine(history, { staticDir, ...(count ? { project: initProject, models: () =>
+        Array.from({ length: count }, (_, i) => {
+            const name = ["Opus", "Sonnet"][i] ?? "Model " + i;
+            return { provider: "mock", id: "mock-" + name.toLowerCase(), name: "Mock " + name };
+        }),
+    } : {}) });
     try {
         if (values.core) machine.script = await Bun.file(values.core).text();
-        console.log("Phone", await mobile(machine));
+        console.log("Phone", await (count ? phonePicker(machine) : mobile(machine)));
         const profile = join(root, "chrome");
         const browser = Bun.spawn([chrome, "--headless", "--no-first-run", "--disable-background-networking", "--window-size=1200,800", `--user-data-dir=${profile}`, "--remote-debugging-port=0"], { stdout: "ignore", stderr: "ignore" });
         try {
             const r = await chromeFixture(browser, profile, machine.loginUrl(), { startupMs: 30000, fixtureMs: 30000 });
             if (r.status !== "ok") throw new Error(r.message);
             const { rows, firstBurstMs, openShown, distinct, calls } = JSON.parse(r.message);
-            console.log("Desktop", { ...median(rows), firstBurstMs, openShown, distinct, calls });
+            console.log("Desktop", count ? median(rows) : { ...median(rows), firstBurstMs, openShown, distinct, calls });
         } finally {
             browser.kill();
             await browser.exited;

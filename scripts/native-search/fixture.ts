@@ -76,3 +76,54 @@ export async function desktop(runs: number) {
     }
     document.body.append(result);
 }
+
+// After opening a search hit, return Home and check the visible Send button
+// with one, zero and two models. The measured pair adds and removes a model.
+export async function compareModels(runs: number, proposed: boolean) {
+    const wait = async (selector: string, ready: (b: HTMLButtonElement) => boolean = () => true) => {
+        for (let i = 0; i < 500; i++) {
+            const b = document.querySelector<HTMLButtonElement>(selector);
+            if (b && ready(b)) return b;
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error(`Missing or inactive control: ${selector}`);
+    };
+    (await wait('.nav-row[title^="New session"]')).click();
+    const trigger = await wait(".home .bar-btn.model", (b) => !!b.textContent?.includes("Opus"));
+    const text = document.querySelector<HTMLTextAreaElement>(".home textarea")!;
+    text.value = "Compare";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    trigger.click();
+    const toggle = await wait('button[aria-label="Compare models"]', (b) => !b.disabled);
+    const option = (name: string) => wait(`.mp-item-main[title^="Mock ${name}"]`);
+    const opus = await option("Opus"), sonnet = await option("Sonnet");
+    const send = await wait(".home .send-btn");
+    toggle.click();
+    if (!send.disabled) throw new Error("One pick allowed a comparison");
+    opus.click();
+    if (!send.disabled) throw new Error("Zero picks allowed a send");
+    opus.click();
+    const rows = [];
+    for (let i = 0; i <= runs; i++) {
+        const t = performance.now();
+        sonnet.click();
+        if (send.disabled || !trigger.textContent?.includes("2 models")) throw new Error("Two picks did not enable comparison");
+        sonnet.click();
+        if (!send.disabled || text.value !== "Compare") throw new Error("Lost the comparison or its draft");
+        if (i) rows.push({ pairMs: performance.now() - t });
+    }
+    sonnet.click();
+    trigger.click();
+    // The mock provider uses a format that cannot carry PDFs. Paste a
+    // document as a person would and check the warning and the draft.
+    const data = new DataTransfer();
+    data.items.add(new File(["%PDF-1.4\n%%EOF"], "brief.pdf", { type: "application/pdf" }));
+    text.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data }));
+    const remove = await wait('button[aria-label="Remove brief.pdf"]');
+    if (proposed && (!send.disabled || !document.querySelector(".atts-note")?.textContent?.includes("Mock Opus can't read PDFs"))) {
+        throw new Error("Comparison failed to explain an unsupported attachment");
+    }
+    remove.click();
+    if (send.disabled || text.value !== "Compare" || !trigger.textContent?.includes("2 models")) throw new Error("Removing the file lost the comparison");
+    return rows;
+}

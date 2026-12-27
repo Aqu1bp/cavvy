@@ -13,7 +13,10 @@ import { openProject, trustAndContinue } from "../../../../gui/src/state/actions
 import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, modelsFor, pickStart, providersFor, rpcFor, setHomeDirect, setHomeInspected, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
 import { serverTouched } from "../../../../gui/src/state/servers";
-import { comparePicks, terminalActions } from "../../../../gui/src/state/ui";
+import { comparison } from "../../../../gui/src/state/comparison";
+import { defaultRef } from "../../../../gui/src/lib/model-catalog";
+import { compareLabel, compareOption } from "../../../../gui/src/lib/comparison";
+import { terminalActions } from "../../../../gui/src/state/ui";
 import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
 import { act } from "../act";
 import { going, trusting } from "../composer";
@@ -25,6 +28,11 @@ import { modelView, modeView } from "./session";
 import { machineRows, nameOn } from "./sessions";
 
 const [info, setInfo] = createSignal<{ key: string; info?: ProjectInfo; error?: string }>();
+export function homeComparison() {
+    const cwd = app.homeCwd;
+    const result = cwd && info()?.key === homeKey(cwd, homeOn()) ? info() : undefined;
+    return compareOption(cwd, result && Boolean(result.info?.git), result?.error ? "Couldn't check this folder" : undefined);
+}
 const [round, setRound] = createSignal(0);
 /** The folder whose trust was answered, until it's been looked at again. */
 const [answered, setAnswered] = createSignal<string>();
@@ -83,6 +91,7 @@ view("home", () => {
         if (i) git = Boolean(p?.git);
         const settings = homeSettings();
         const models = modelsFor(undefined);
+        const picks = comparison.picks();
         const none = Boolean(here && a && models.length && !models.some((g) => g.models.length));
         const trust = !here || (a && answered() === homeKey(a.cwd, a.on)) ? undefined : p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
         return {
@@ -90,9 +99,9 @@ view("home", () => {
             cwd: a?.cwd, project: a && basename(homeProject() || a.cwd), folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git) || undefined, asking: !i || undefined, branch: p?.branch,
             own: homeOwnWorktree() || undefined, start: startName(p), ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
             projects: recentProjects(homeProjects()).map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === homeProject() || undefined })),
-            model: { ...modelView(undefined, undefined, settings.model, settings.effort), fast: settings.fastMode || undefined }, mode: homeShownMode() ? modeView(homeShownMode()!, Boolean(settings.allowBypass)) : modeView(settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass)),
+            model: { ...modelView(undefined, undefined, defaultRef(settings, models), settings.effort), fast: settings.fastMode || undefined }, mode: homeShownMode() ? modeView(homeShownMode()!, Boolean(settings.allowBypass)) : modeView(settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass)),
             connect: none ? providersFor(undefined).filter((x) => x.agentCli?.installed && !x.configured).map((x) => ({ id: x.id, name: x.name, plan: x.agentCli!.plan })) : undefined,
-            several: comparePicks()?.length || undefined,
+            several: picks && compareLabel(picks), compareBlocked: picks && comparison.problem(homeComparison()),
         };
     };
 });
