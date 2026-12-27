@@ -46,6 +46,13 @@ describe("textPieces", () => {
         expect(marked("($pdf) and\n$pdf: again")).toEqual(["skill:$pdf", "skill:$pdf"]);
     });
 
+    test("a skill in quoted code stays plain, with offsets preserved after it", () => {
+        const review = '<review_comment file="app.ts" lines="4">\n📎 use $pdf\n\n```diff\n+ use $my-plugin:report\n```\n</review_comment>';
+        const text = review + "\nNext $my-plugin:report and $pdf.";
+        expect(marked(text)).toEqual(["skill:$pdf", "skill:$my-plugin:report", "skill:$pdf"]);
+        expect(textPieces(text, cmds).map((x) => x.text).join("")).toBe(text);
+    });
+
     test("only what will run: unknown names, paths, prices, shell variables and half-typed names stay plain", () => {
         for (const t of ["/revie", "/reviewer", "/Users/me/app.ts fails", "//review", "a /review", "costs $5", "echo $HOME", "$pdfx", "a$pdf", "$review", "/pdf.md"]) expect(marked(t)).toEqual([]);
         expect(marked("/pdf")).toEqual(["command:/pdf"]);

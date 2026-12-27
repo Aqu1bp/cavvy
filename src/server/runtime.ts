@@ -40,8 +40,9 @@ import { backgroundWork, canAnswerOneOff, GoalController, goalClearedNotice, lim
 import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
 import { Session, type TurnNotice } from "../agent/session";
 import { buildSystemPrompt } from "../agent/system-prompt";
-import { INIT_PROMPT, reviewPrompt } from "../commands/index";
-import { asWords, expandCommand, pluginCommandFor, slashCommand } from "../commands/custom";
+import { INIT_PROMPT, reviewPrompt, sessionCommand } from "../agent/commands";
+import { asWords, slashCommand } from "../agent/command-text";
+import { expandCommand, pluginCommandFor } from "../agent/custom-commands";
 import { addPermissionRule, loadScopeChecked, notifyAfterMs, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
 import { canEnterMode, MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
@@ -443,9 +444,6 @@ function isCommand(q: Queued): boolean {
 function reportsAgent(name: string, isError: boolean | undefined): boolean {
     return name === "Task" || (name === "Skill" && !isError);
 }
-
-/** The slash commands the server runs itself (the GUI runs the others). */
-const SERVER_COMMANDS = new Set(["compact", "init", "review", "loop", "schedules", "goal", "trust", "btw"]);
 
 /** A session title as it's stored: one line, 120 characters at most ("" if there's nothing left). */
 export function cleanTitle(title: string): string {
@@ -5083,25 +5081,27 @@ export class Runtime {
         const trimmed = text.trim();
         if (!trimmed && !attachments?.length) return { queued: false };
         // These answer here and send nothing to the model, so what's attached would be lost: the message stays in the box.
-        const bare = literal || !attachments?.length ? undefined : trimmed.match(/^\/(compact|loop|schedules|trust|btw)(?=\s|$)/i)?.[1]?.toLowerCase();
-        if (bare) throw new RpcError(`/${bare} doesn't take attachments. Send them in a message of their own.`, "no_attachments");
+        const command = literal ? undefined : slashCommand(trimmed);
+        const builtIn = command && sessionCommand(command.name);
+        if (attachments?.length && builtIn?.noAttachments) {
+            throw new RpcError(`/${builtIn.name} doesn't take attachments. Send them in a message of their own.`, "no_attachments");
+        }
         // A mistyped command isn't sent to the model; the GUI offers to send it as a message.
         const unknown = literal ? undefined : this.unknownCommand(text);
         if (unknown) throw new RpcError(`Unknown command /${unknown}`, "unknown_command");
         // /goal answers at once, even mid-turn; only a new goal waits its turn in the queue, with what's attached.
-        const goal = literal ? undefined : trimmed.match(/^\/goal(?:\s+([\s\S]*))?$/i);
+        const goal = command?.name === "goal" ? command : undefined;
         if (goal && this.nativeGoals()) {
-            if (attachments?.length && parseGoalCommand(goal[1] ?? "").kind !== "set") throw new RpcError("Only /goal <condition> takes attachments.");
-            if (this.nativeGoalCommand(trimmed, goal[1] ?? "")) return { queued: false };
-        } else if (goal && !(this.busy && parseGoalCommand(goal[1] ?? "").kind === "set")) {
-            await this.goalCommand(goal[1] ?? "", attachments);
+            if (attachments?.length && parseGoalCommand(goal.args).kind !== "set") throw new RpcError("Only /goal <condition> takes attachments.");
+            if (this.nativeGoalCommand(trimmed, goal.args)) return { queued: false };
+        } else if (goal && !(this.busy && parseGoalCommand(goal.args).kind === "set")) {
+            await this.goalCommand(goal.args, attachments);
             return { queued: false };
         }
         // /btw asks in the side chat, at once, even mid-turn: nothing of it comes here. Without a question, there's
         // nothing to open one with: a window shows the side chat's tab, which asks for one.
-        const btw = literal || this.side ? undefined : trimmed.match(/^\/btw(?:\s+([\s\S]*))?$/i);
-        if (btw) {
-            if (btw[1]?.trim()) await this.engine.openSideChat(this, btw[1]);
+        if (!this.side && command?.name === "btw") {
+            if (command.args) await this.engine.openSideChat(this, command.args);
             return { queued: false };
         }
         if (this.busy) {
@@ -5135,7 +5135,7 @@ export class Runtime {
     /** The /name a message starts with when it names no command this server or the project has. */
     unknownCommand(text: string): string | undefined {
         const c = slashCommand(text);
-        if (!c || SERVER_COMMANDS.has(c.name) || this.ws.commands.some((x) => x.name === c.name) || pluginCommandFor(this.ws.commands, c.name) || this.ws.freshSkills().some((s) => s.userInvocable && s.name === c.name)) return undefined;
+        if (!c || sessionCommand(c.name) || this.ws.commands.some((x) => x.name === c.name) || pluginCommandFor(this.ws.commands, c.name) || this.ws.freshSkills().some((s) => s.userInvocable && s.name === c.name)) return undefined;
         // An MCP server's prompt.
         if (c.name.startsWith("mcp__") && this.ws.mcp.promptCommands().some((p) => p.command === c.name)) return undefined;
         // One the session's agent CLI runs itself (Claude Code's /code-review, a skill).
@@ -5159,10 +5159,10 @@ export class Runtime {
         if (literal) return this.startTurn(isAgentBackend(this.client) ? asWords(text) : text, { display: text, attachments, admitted });
         const trimmed = text.trim();
         if (trimmed.startsWith("!") && !attachments?.length) return this.runUserShell(trimmed.slice(1).trim());
-        if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
-            const [, name = "", args = ""] = trimmed.match(/^\/(\S+)\s*([\s\S]*)$/) ?? [];
-            const cmd = name.toLowerCase();
-            if (cmd === "compact") return void (await this.compact(args.trim() || undefined));
+        const command = slashCommand(trimmed);
+        if (command) {
+            const { name: cmd, args } = command;
+            if (cmd === "compact") return void (await this.compact(args || undefined));
             if (cmd === "loop") {
                 const r = this.schedules.loop(args);
                 return this.notice(r.text, r.level ?? "info");
@@ -5174,22 +5174,22 @@ export class Runtime {
             if (cmd === "goal") return this.nativeGoals() ? this.startTurn(trimmed, { display: trimmed, kind: "command", attachments }) : this.goalCommand(args, attachments);
             if (cmd === "trust") return this.trustCommand();
             if (cmd === "init") return this.startTurn(INIT_PROMPT, { display: "/init", kind: "command", attachments });
-            if (cmd === "review") return this.startTurn(reviewPrompt(args.trim()), { display: `/review${args.trim() ? ` ${args.trim()}` : ""}`, kind: "command", attachments });
+            if (cmd === "review") return this.startTurn(reviewPrompt(args), { display: `/review${args ? ` ${args}` : ""}`, kind: "command", attachments });
             const skill = this.ws.skills.find((s) => s.userInvocable && s.name === cmd);
             const provider = this.agent?.model.provider;
             // A bare name finds a plugin's command only when nothing else has it: a command, a skill, or one of the agent CLI's own.
             const custom = this.ws.commands.find((c) => c.name === cmd) ?? (skill || this.engine.cliCommands(provider, this.ws.cwd)?.has(cmd) ? undefined : pluginCommandFor(this.ws.commands, cmd));
             // Claude Code loads the plugins itself, so it runs their commands (by full name) with its own handling.
-            if (custom?.source === "plugin" && runsPluginCommand(provider, custom.name, this.engine.cliCommands(provider, this.ws.cwd))) return this.startTurn(`/${custom.name}${args.trim() ? ` ${args.trim()}` : ""}`, { display: trimmed, attachments });
-            if (custom) return this.startTurn(expandCommand(custom.body, args.trim()), { display: trimmed, kind: "command", attachments });
-            const about = skill && `${skill.description}${args.trim() ? `: ${args.trim()}` : ""}`;
+            if (custom?.source === "plugin" && runsPluginCommand(provider, custom.name, this.engine.cliCommands(provider, this.ws.cwd))) return this.startTurn(`/${custom.name}${args ? ` ${args}` : ""}`, { display: trimmed, attachments });
+            if (custom) return this.startTurn(expandCommand(custom.body, args), { display: trimmed, kind: "command", attachments });
+            const about = skill && `${skill.description}${args ? `: ${args}` : ""}`;
             // Claude Code and Codex run skills themselves, with their own handling (allowed-tools and the rest): they're sent the
             // /name, as a CLI with skills of its own is one it has of that name.
             if (skill && cliRunsSkill(provider, cmd, this.engine.cliCommands(provider, this.ws.cwd))) return this.startTurn(trimmed, { attachments, about });
             if (skill) {
-                const body = formatSkill(skill, args.trim());
+                const body = formatSkill(skill, args);
                 if (body === undefined) return this.notice(`The ${skill.name} skill is gone: ${skill.file} can't be read.`, "error");
-                return this.startTurn(body, { display: trimmed, kind: "command", attachments, mentionsIn: args.trim(), about });
+                return this.startTurn(body, { display: trimmed, kind: "command", attachments, mentionsIn: args, about });
             }
             if (cmd.startsWith("mcp__") && this.ws.mcp.promptCommands().some((p) => p.command === cmd)) return this.runMcpPrompt(cmd, args, trimmed, attachments);
         }

@@ -51,7 +51,7 @@ import { parseRule, pathPattern } from "../permissions/rules";
 import { APP_NAME, APP_TITLE, cavvyHome, paths } from "../config/paths";
 import { currentMcpName, homeAliases } from "../config/legacy";
 import { redact } from "../util/redact";
-import { cliCommandNames } from "../commands/custom";
+import { cliCommandNames } from "../agent/command-text";
 import { formatSkill } from "../agent/skills";
 import { CLAUDE_PREFIX, claudeNames, claudePrompt, forClaudeCode, skillFolder } from "./native-skills";
 import { CLAUDE_CLI, JsonLinesProcess, cliMessage, cliStatusString, commandTitle, extraArgs, requireCli, runCli, stopTiming } from "./cli";

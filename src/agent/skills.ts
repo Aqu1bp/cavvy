@@ -21,9 +21,9 @@ import { closeSync, openSync, readdirSync, readSync, statSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, join } from "path";
 import { cavvyHome, paths } from "../config/paths";
-import { expandCommand } from "../commands/custom";
+import { expandCommand } from "./custom-commands";
 import { loadPlugins } from "../plugins/loader";
-import { withoutReviewQuotes } from "../util/review-quotes";
+import { skillReferences } from "./command-text";
 
 export interface Skill {
     name: string;
@@ -242,13 +242,7 @@ export function skillMentions(text: string, skills: readonly Skill[]): Skill[] {
 
 /** The names `text` mentions as $name, lowercased, in order. */
 export function mentionNames(text: string): string[] {
-    const out: string[] = [];
-    for (const m of withoutReviewQuotes(text).matchAll(/(^|[\s(])\$([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=[\s.,;:!?)]|$)/g)) {
-        const raw = m[2]!.replace(/:+$/, "");
-        // $HOME and $5 are a shell variable and a price.
-        if (/[a-z]/.test(raw)) out.push(raw.toLowerCase());
-    }
-    return out;
+    return Array.from(skillReferences(text), (s) => s.name);
 }
 
 /** `text` with each $name that could be a skill's in backticks, so it's read as words ($HOME, $1 and $12.50 can't be: left as they are). */

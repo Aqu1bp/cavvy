@@ -75,7 +75,9 @@ import { findCli } from "../backends/cli";
 import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
 import { isAgentBackend } from "../backends/types";
 import { commandList, commandRefusesImages, openInBrowser, runCommand, type Command } from "../commands/index";
-import { loadCustomCommands, slashCommand, type CustomCommand } from "../commands/custom";
+import { loadCustomCommands, type CustomCommand } from "../agent/custom-commands";
+import { slashCommand, slashDraft } from "../agent/command-text";
+import { completionToken, insertName, mentionOf, rankNames, withResources } from "../agent/completion";
 import { sessionCompactAt } from "../backends/compact-at";
 import { loadSkills, skillMentions, withSkills, type Skill } from "../agent/skills";
 import { cliRunsSkills } from "../backends/native-skills";
@@ -2612,13 +2614,13 @@ export class App {
     // -----------------------------------------------------------------------
     // Completion menu
 
-    private completions(): { items: { label: string; description?: string; insert: string; start: number; end: number; run?: boolean }[] } | undefined {
+    private completions(): { items: { label: string; description?: string; insert: string; start: number; end: number; at?: number; run?: boolean }[] } | undefined {
         if (this.dialogs.length || this.inputMode !== "prompt") return undefined;
         const e = this.editor;
         if (this.menuHiddenFor === e.text) return undefined;
-        const tok = e.tokenAtCursor();
-        if (e.text.startsWith("/") && tok.start === 0 && !e.text.includes(" ")) {
-            const q = e.text.slice(1).toLowerCase();
+        const tok = completionToken(e.text, e.cursor, false);
+        if (!tok) return undefined;
+        if (tok.kind === "slash") {
             // The CLI's own commands too, once it has listed them, as the desktop app's menu has (Codex's are skills: in $).
             const listed = commandList(this);
             const taken = new Set(listed.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
@@ -2627,43 +2629,41 @@ export class App {
                 provider && baseCli(provider) !== "codex" && this.cliCommands?.provider === provider
                     ? [...this.cliCommands.names].filter((n) => !taken.has(n)).map((n) => ({ name: n, description: `${getProvider(provider)?.name ?? provider}'s own command` }))
                     : [];
-            const items = [...listed, ...own]
-                .filter((c) => c.name.startsWith(q) || (q.length > 1 && c.name.includes(q)) || c.aliases?.some((a) => a.startsWith(q)))
-                .sort((a, b) => Number(!a.name.startsWith(q)) - Number(!b.name.startsWith(q)) || a.name.localeCompare(b.name))
-                .slice(0, 8)
+            const items = rankNames([...listed, ...own], tok.query, 8)
                 .map((c) => ({ label: "/" + c.name + (c.args ? " " + theme.subtle(c.args) : ""), description: c.description, insert: "/" + c.name + (c.args ? " " : ""), start: 0, end: e.text.length, run: !c.args }));
             if (items.length === 1 && items[0]!.insert.trim() === e.text.trim()) return { items: [] };
             if (this.menuIndex >= items.length) this.menuIndex = 0;
             return { items };
         }
-        if (/^\$[a-zA-Z0-9:_-]*$/.test(tok.text) && !/[A-Z]/.test(tok.text)) {
-            const q = tok.text.slice(1);
+        const q = tok.query;
+        const edit = (name: string, folder = false) => ({ start: tok.start, end: tok.end, ...insertName(name, tok, e.text, folder) });
+        if (tok.kind === "skill") {
             // Codex's own skills too, once it has listed them.
             const cli = this.cliCommands && baseCli(this.cliCommands.provider) === "codex" && baseCli(this.model?.provider) === "codex" ? [...this.cliCommands.names].filter((n) => !this.skills.some((s) => s.name === n)).map((n) => ({ name: n, description: "Codex's own skill", userInvocable: true })) : [];
-            const found = [...this.skills, ...cli]
-                .filter((s) => s.userInvocable && (s.name.startsWith(q) || (q.length > 1 && s.name.includes(q))))
-                .sort((a, b) => Number(!a.name.startsWith(q)) - Number(!b.name.startsWith(q)) || a.name.localeCompare(b.name))
-                .slice(0, 8);
+            const found = rankNames([...this.skills.filter((s) => s.userInvocable), ...cli], q, 8);
             if (found.length === 1 && found[0]!.name === q) return { items: [] };
             if (this.menuIndex >= found.length) this.menuIndex = 0;
-            return { items: found.map((s) => ({ label: "$" + s.name, description: s.description, insert: `$${s.name} `, start: tok.start, end: e.cursor })) };
+            return { items: found.map((s) => ({ label: "$" + s.name, description: s.description, ...edit("$" + s.name) })) };
         }
-        if (tok.text.startsWith("@") && tok.text.length >= 1) {
-            const q = tok.text.slice(1).replace(/^"/, "");
-            // MCP resources first when the query names a server ("github:"), else after a few files.
-            const resources = searchResources(this.mcp.resourceList(), q, 8).map((r) => ({ label: `@${r.server}:${r.uri}`, description: r.title ?? (r.name !== r.uri ? r.name : r.description), insert: `@${r.mention} `, start: tok.start, end: e.cursor }));
-            const files = this.files.search(q, 8).map((p) => ({ label: "@" + p, insert: "@" + (p.includes(" ") ? `"${p}"` : p) + (p.endsWith("/") ? "" : " "), start: tok.start, end: e.cursor }));
-            const items = (q.includes(":") ? [...resources, ...files] : [...files.slice(0, Math.max(4, 8 - resources.length)), ...resources]).slice(0, 8);
-            if (this.menuIndex >= items.length) this.menuIndex = 0;
-            return { items };
-        }
-        return undefined;
+        const resources = searchResources(this.mcp.resourceList(), q, 8).map((r) => ({
+            label: `@${r.server}:${r.uri}`, description: r.title ?? (r.name !== r.uri ? r.name : r.description), ...edit("@" + r.mention),
+        }));
+        const files = this.files.search(q, 8).map((p) => ({ label: "@" + p, ...edit(mentionOf(p), p.endsWith("/")) }));
+        const items = withResources(q, files, resources, 8);
+        if (this.menuIndex >= items.length) this.menuIndex = 0;
+        return { items };
     }
 
     private applyCompletion(menu: NonNullable<ReturnType<App["completions"]>>, enter: boolean) {
         const item = menu.items[this.menuIndex] ?? menu.items[0];
         if (!item) return;
         this.editor.replaceRange(item.start, item.end, item.insert);
+        if (item.at !== undefined) {
+            // Move by the separator or closing quote, using the editor's own character boundaries.
+            const end = item.start + item.insert.length;
+            if (item.at < end) this.editor.left();
+            if (item.at > end) this.editor.right();
+        }
         this.menuIndex = 0;
         if (enter && item.run) void this.submit();
     }
@@ -2727,7 +2727,7 @@ export class App {
         const draft: Draft = typeof input === "string" ? { text: input, attachments: new Map() } : input;
         const text = plainText(draft.text);
         if (this.switching) await this.switching.catch(() => undefined);
-        if (text.startsWith("/") && !text.startsWith("//")) {
+        if (slashDraft(text)) {
             const handled = await runCommand(this, text, draft);
             if (handled) return;
         }
@@ -3180,7 +3180,7 @@ export class App {
         if (e.text && prefix) e.set(prefix + e.text);
         this.inputMode = "prompt";
         // A command being typed would take them as its arguments: they wait in history (↑) instead.
-        const command = isCommand(e.value());
+        const command = slashDraft(e.value());
         if (command) for (const d of back) e.pushHistory(d.text, d);
         else e.restore(back, true);
         this.notice(`Not taken before the stop, so not sent: back ${command ? "in history (↑)" : "in the prompt"}.`, "info");
@@ -3214,7 +3214,7 @@ export class App {
         const prefix = this.inputMode === "bash" ? "!" : this.inputMode === "memory" ? "#" : "";
         const draft = e.text ? prefix + e.text : "";
         // A long paste shows as a placeholder; what it holds decides whether the draft is a command.
-        if (draft && (isCommand(plainText(last.text)) || isCommand(prefix + e.value()))) {
+        if (draft && (slashDraft(plainText(last.text)) || slashDraft(prefix + e.value()))) {
             this.takeBackBlockedAt = Date.now();
             this.flash = { text: "Clear the prompt to take back the queued command · Esc again to interrupt", until: this.takeBackBlockedAt + 3000 };
             return this.renderLive();
@@ -3251,7 +3251,7 @@ export class App {
         // keeps showing what's in it as it was (a long paste stays a placeholder) unless it's one.
         const draft = e.text ? e.capture() : undefined;
         const all = [...queued, ...(draft ? [draft] : [])];
-        const commands = all.length > 1 ? all.filter((d) => isCommand(plainText(d.text))) : [];
+        const commands = all.length > 1 ? all.filter((d) => slashDraft(plainText(d.text))) : [];
         if (!commands.length) e.restore(queued);
         else {
             for (const c of commands) e.pushHistory(plainText(c.text), c);
@@ -3622,12 +3622,7 @@ const otherFollowUp = (m: FollowUp): FollowUp => (m === "steer" ? "queue" : "ste
 
 /** One the running turn can take: not a command (it runs after), and without images (they get a turn of their own). */
 function steers(d: Draft): boolean {
-    return !isCommand(plainText(d.text)) && !imagesIn(d.text, d.attachments).length;
-}
-
-/** A slash command, as submitting reads it (`//` is plain text). */
-function isCommand(text: string): boolean {
-    return text.startsWith("/") && !text.startsWith("//");
+    return !slashDraft(plainText(d.text)) && !imagesIn(d.text, d.attachments).length;
 }
 
 function shortcutHelp(cols: number, keys: TuiKeybindings): string[] {
