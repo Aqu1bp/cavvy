@@ -181,3 +181,60 @@ test("a CLI account change also covers its named instances but keeps their threa
     expect(a.accounts.take()?.ref).toBe("codex@other");
     expect(a.accounts.waiting).toBe(false);
 });
+
+test("a sign-in after a stopped turn resumes work once, unless the user already went on", async () => {
+    const { app, a } = testApp();
+    const waits: ((done: boolean) => void)[] = [];
+    const woken: string[] = [];
+    a.toolState.wakes.push = (w: { key: string }) => woken.push(w.key);
+    a.signIns.ask = async (req: { account: string }, then: (done: boolean) => void) => {
+        expect(req.account).toBe("work");
+        waits.push(then);
+        return "later";
+    };
+    const run = app.agent!.run.bind(app.agent!);
+    async function stopped() {
+        app.agent!.run = async () => {
+            app.agent!.signedOutStop = { target: "claude", account: "work", advice: "Sign in first" };
+            return "error";
+        };
+        await app.startTurn("Do the work");
+        app.agent!.run = run;
+        expect(waits).toHaveLength(1);
+        return waits.shift()!;
+    }
+    try {
+        const first = await stopped();
+        await app.startTurn("An update from a watch", { kind: "wake" });
+        first(true);
+        expect(woken).toEqual(["sign-in-carry:claude"]);
+        const second = await stopped();
+        await app.startTurn("I did that myself. Continue here.");
+        second(true);
+        expect(woken).toEqual(["sign-in-carry:claude"]);
+        const third = await stopped();
+        a.dropSignIns();
+        third(true);
+        expect(woken).toEqual(["sign-in-carry:claude"]);
+    } finally {
+        a.signIns.dispose();
+        app.session.release();
+    }
+});
+
+test("a sign-in that finishes opening after a session switch can't show its old error", async () => {
+    const { app, a, text } = testApp();
+    let finish!: (result: string) => void;
+    a.signIns.ask = () => new Promise<string>((resolve) => (finish = resolve));
+    app.agent!.run = async () => {
+        app.agent!.signedOutStop = { target: "claude", account: "", advice: "Old turn advice" };
+        return "error";
+    };
+    await app.startTurn("Start");
+    expect(finish).toBeFunction();
+    a.dropSignIns();
+    finish("cannot");
+    await Bun.sleep(0);
+    expect(text()).not.toContain("Old turn advice");
+    app.session.release();
+});

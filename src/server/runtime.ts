@@ -46,11 +46,11 @@ import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt, sessionCommand } from "../agent/commands";
 import { asWords, slashCommand } from "../agent/command-text";
 import { expandCommand, pluginCommandFor } from "../agent/custom-commands";
-import { addPermissionRule, loadScopeChecked, notifyAfterMs, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
+import { addPermissionRule, loadScopeChecked, notifyAfterMs, saveSignInRecipe, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
 import { canEnterMode, MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
-import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
+import { signInRecipes } from "../agent/sign-in-recipes";
 import { SessionSignIns, signInAction, signInAsks, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
 import { SERVER_TOOL_NAMES, SERVER_TOOLS, servedServerName } from "../tools/server-tools";
 import type { ConfirmRequest } from "../tools/types";
@@ -4284,32 +4284,9 @@ export class Runtime {
         }
     }
 
-    /** Turns the user sent that have ended as they should, since the session was opened. */
-    private turnsDone = 0;
-
     /** A sign-in one of Cavvy's own features needs for this session: the same card, with no tool call behind it. */
     askSignIn(req: SignInRequest, then?: (signedIn: boolean) => void): Promise<"signed-in" | "later" | "cannot"> {
         return this.signIns.ask(req, then);
-    }
-
-    /**
-     * The turn stopped because something isn't signed in (the session's own CLI, gcloud for Vertex): its card, and
-     * once it's signed in (there, or later) the agent is told to carry on. Where there's nothing to show, the way
-     * to do it by hand is said after all. `unasked`: the turn ended as usual, but a command in it said something
-     * isn't signed in and the agent didn't ask; nothing is shown for one the user has already put off.
-     */
-    private offerSignIn(out: { target: string; account: string; advice: string }, unasked = false) {
-        const name = findRecipe(out.target, signInRecipes(this.settings().signIns))?.name ?? out.target;
-        // Dismissed instead: nothing to carry on with, and the user knows.
-        const why = unasked ? "Something you ran earlier needed it" : "A turn of yours stopped because it wasn't signed in";
-        // A turn that has worked since: the user went on by themselves, and there's nothing left to carry on with.
-        const worked = this.turnsDone;
-        const carryOn = (signedIn: boolean) => signedIn && (unasked || this.turnsDone === worked) && this.toolState.wakes?.push({ source: "sign-in", key: `sign-in-carry:${out.target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
-        void this.signIns.ask({ targets: [{ target: out.target }], account: out.account || undefined }, carryOn, { unlessListed: unasked }).then((r) => {
-            if (this.closed) return;
-            if (r === "signed-in") carryOn(true);
-            else if (r === "cannot" && out.advice) this.notice(out.advice, "warn");
-        });
     }
 
     /** What a sign-in card's "Open in terminal" types into the new terminal: the command it shows, for the user to run. */
@@ -4331,8 +4308,9 @@ export class Runtime {
         windowForwards: () => this.engine.away,
         wakes: () => this.toolState.wakes,
         watchers: () => this.toolState.watchers,
+        warn: (message) => this.notice(message, "warn"),
         save: (recipe) => {
-            updateSettings("user", this.ws.cwd, (s) => { s.signIns = [...(Array.isArray(s.signIns) ? s.signIns : []).filter((r) => (r as { id?: unknown })?.id !== recipe.id), recipe]; });
+            saveSignInRecipe(this.ws.cwd, recipe);
             // Read again, so the next request in this session (or any other that's open) finds it.
             this.engine.reloadSettings();
         },
@@ -5132,11 +5110,8 @@ export class Runtime {
         };
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
         if (!(this.goal.active && this.goal.view()?.state !== "paused")) notify();
-        if (reason === "done" && opts.kind !== "wake") this.turnsDone++;
         if (reason && !this.closed) this.schedules.turnEnded(reason, agent.limitStop);
-        if (reason === "error" && agent.signedOutStop && !this.closed) this.offerSignIn(agent.signedOutStop);
-        // A command in the turn said something isn't signed in, and the agent didn't ask: the user is asked all the same.
-        else if (reason === "done" && agent.signedOutUnasked && !this.closed) this.offerSignIn({ target: agent.signedOutUnasked.target, account: "", advice: "" }, true);
+        this.signIns.turnEnded(reason, opts.kind, agent);
         const queued = Boolean(this.nextQueued());
         if (ac.signal.aborted) void this.goal.afterTurn("aborted", index, Boolean(opts.goal));
         // What was queued goes first. If none of it is a turn (a !command, /compact), the goal takes this turn's end after it.

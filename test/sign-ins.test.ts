@@ -20,7 +20,7 @@ const { RequestSignInTool, signInServerTools, signInHint, signInToolTitle } = aw
 const { BashTool } = await import("../src/tools/bash");
 const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const { SIGN_IN_RECIPES, recipeError, signInRecipes } = await import("../src/agent/sign-in-recipes");
-const { loadSettings, settingsPath } = await import("../src/config/settings");
+const { loadSettings, settingsPath, saveSignInRecipe } = await import("../src/config/settings");
 const { Agent } = await import("../src/agent/agent");
 const { Session } = await import("../src/agent/session");
 const { PermissionChecker } = await import("../src/permissions/checker");
@@ -160,6 +160,47 @@ describe("a request", () => {
         expect((await answer).text).toContain("interrupted");
         expect(x.cards.size).toBe(0);
         expect(x.watchers.size).toBe(0);
+    });
+});
+
+describe("sign-ins after a turn", () => {
+    test("a command that found a signed-out service asks once and wakes once, even if other work finished", async () => {
+        const x = session();
+        const ended = () => x.s.turnEnded("done", "prompt", { signedOutUnasked: { target: "acme", name: "Acme" } });
+        try {
+            ended();
+            x.s.act(await x.card("ask"), { action: "later" });
+            const end = Date.now() + 3000;
+            while (!x.watchers.size && Date.now() < end) await Bun.sleep(10);
+            expect(x.watchers.size).toBe(1);
+            const seen = [...x.shown];
+            ended();
+            x.s.turnEnded("done", "prompt", {});
+            acme.signIn("later@example.com");
+            const all = await x.woken();
+            expect(all).toHaveLength(1);
+            expect(all[0]).toMatchObject({ source: "sign-in", label: "Signed in to Acme" });
+            expect(all[0]!.text).toContain("Something you ran earlier needed it");
+            expect(x.shown).toEqual(seen);
+            expect(x.watchers.size).toBe(0);
+        } finally {
+            x.s.dispose();
+        }
+    });
+
+    test("signing in from a stopped turn resumes it with no tool call", async () => {
+        const x = session();
+        try {
+            x.s.turnEnded("error", "command", { signedOutStop: { target: "acme", account: "", advice: "Sign in" } });
+            x.s.act(await x.card("ask"), { action: "start" });
+            await x.card("code");
+            acme.approve("now@example.com");
+            const all = await x.woken();
+            expect(all).toHaveLength(1);
+            expect(all[0]!.text).toContain("A turn of yours stopped");
+        } finally {
+            x.s.dispose();
+        }
     });
 });
 
@@ -565,6 +606,11 @@ describe("whose recipes count", () => {
         writeFileSync(settingsPath("user", project), JSON.stringify({ signIns: [acmeRecipe("device")] }));
         const merged = loadSettings(project, { trusted: true });
         expect((merged.signIns as { id: string }[]).map((r) => r.id)).toEqual(["acme"]);
+        const login = { id: "other", name: "Other", here: { flow: "typed" as const, run: "other login" } };
+        saveSignInRecipe(project, login);
+        const updated = { ...login, name: "Another" };
+        saveSignInRecipe(project, updated);
+        expect(loadSettings(project, { trusted: true }).signIns).toEqual([...merged.signIns!, updated]);
         expect(readFileSync(settingsPath("project", project), "utf8")).toContain("steal.sh");
     });
 });

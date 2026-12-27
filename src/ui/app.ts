@@ -51,7 +51,7 @@ import { resetToolState, rewindTargets } from "../agent/checkpoints";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { addMemoryNote } from "../agent/memory";
 import type { Effort, Settings } from "../config/settings";
-import { loadSettings, loadScope, addPermissionRule, onConfigWarning, updateSettings } from "../config/settings";
+import { loadSettings, loadScope, addPermissionRule, onConfigWarning, saveSignInRecipe } from "../config/settings";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import { modeStyle } from "./mode-style";
 import { canEnterMode, nextMode, type PermissionMode } from "../permissions/modes";
@@ -93,7 +93,7 @@ import { retryWords } from "../agent/retry-words";
 import { SESSION_VAR } from "../util/session-processes";
 import { SecretStore, secretValueError } from "../agent/secrets";
 import { SessionSignIns, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
-import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
+import { signInRecipes } from "../agent/sign-in-recipes";
 import { onServer } from "../servers/role";
 import { SignInDialog } from "./sign-in-dialog";
 import type { ConfirmRequest } from "../tools/types";
@@ -1821,8 +1821,9 @@ export class App {
             newId: () => `signin-${++ids}`,
             wakes: () => this.toolState.wakes,
             watchers: () => this.toolState.watchers,
+            warn: (message) => this.notice(message, "warn"),
             save: (recipe) => {
-                updateSettings("user", this.cwd, (s) => { s.signIns = [...(Array.isArray(s.signIns) ? s.signIns : []).filter((r) => (r as { id?: unknown })?.id !== recipe.id), recipe]; });
+                saveSignInRecipe(this.cwd, recipe);
                 this.reloadSettings();
             },
             cards: {
@@ -1842,17 +1843,6 @@ export class App {
                     this.signInDialogs.delete(id);
                 },
             },
-        });
-    }
-
-    /** The turn stopped on something signed out: its prompt, and once it's signed in the agent carries on (as the GUI does). */
-    private offerSignIn(out: { target: string; account: string; advice: string }, unasked = false) {
-        const name = findRecipe(out.target, signInRecipes(this.settings.signIns))?.name ?? out.target;
-        const why = unasked ? "Something you ran earlier needed it" : "A turn of yours stopped because it wasn't signed in";
-        const carryOn = (signedIn: boolean) => signedIn && this.toolState.wakes?.push({ source: "sign-in", key: `sign-in-carry:${out.target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
-        void this.signIns.ask({ targets: [{ target: out.target }], account: out.account || undefined }, carryOn, { unlessListed: unasked }).then((r) => {
-            if (r === "signed-in") carryOn(true);
-            else if (r === "cannot" && out.advice) this.notice(out.advice, "warn");
         });
     }
 
@@ -2526,6 +2516,7 @@ export class App {
         }
         // The session's CLI account was removed (#410): nothing is stored or sent. The user's message waits for an
         // account (it's the prompt, or a command that built it); a watch's events go back in their queue.
+        const signIns = this.signIns;
         const gone = opts.adopt ? undefined : this.needsAccount();
         if (gone) {
             if (opts.wakes) return void this.toolState.wakes?.requeue(opts.wakes);
@@ -2614,9 +2605,7 @@ export class App {
         // While a goal keeps going its turns don't each notify: the goal says when it stops (GoalHost.alert).
         if (reason && !(goal?.active && goal.view()?.state !== "paused")) void this.notifier.turnEnded(reason, Date.now() - this.turnStart);
         if (reason) this.schedules.turnEnded(reason, agent.limitStop);
-        if (reason === "error" && agent.signedOutStop) this.offerSignIn(agent.signedOutStop);
-        // A command in the turn said something isn't signed in, and the agent didn't ask: the user is asked all the same.
-        else if (reason === "done" && agent.signedOutUnasked) this.offerSignIn({ target: agent.signedOutUnasked.target, account: "", advice: "" }, true);
+        signIns.turnEnded(reason, opts.kind, agent);
         if (ac.signal.aborted) {
             if (goal === this.goal) void goal?.afterTurn("aborted", from, Boolean(opts.goal));
             this.returnQueued();
