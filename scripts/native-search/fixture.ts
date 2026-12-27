@@ -168,5 +168,27 @@ export async function compareModels(runs: number, proposed: boolean, worktree?: 
     }
     remove.click();
     if (send.disabled || text.value !== prompt || !trigger.textContent?.includes("2 models")) throw new Error("Removing the file lost the comparison");
+
+    // Outside the timed samples, check the first opening of the sheet. Nothing is sent to a model.
+    const write = WebSocket.prototype.send;
+    let asked = 0;
+    WebSocket.prototype.send = function (message) {
+        if (typeof message !== "string" || !message.includes('"runs.start"')) return write.call(this, message);
+        const { id, method, params } = JSON.parse(message);
+        if (method !== "runs.start") return write.call(this, message);
+        if (++asked !== 1 || params.models.length !== 2 || params.text !== prompt || params.confirmPaid) throw new Error("Unexpected comparison");
+        const data = JSON.stringify({ id, error: { code: "confirm_paid", message: "Confirm this comparison" } });
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    try {
+        send.click();
+        await wait(".run-body", (body) => !!body.textContent?.includes("Confirm this comparison"));
+        const cancel = await wait(".dlg-foot button", (b) => b.textContent?.trim() === "Cancel");
+        cancel.click();
+        await wait(".home .send-btn", (b) => !b.disabled && !document.querySelector(".run-body"));
+        if (asked !== 1 || text.value !== prompt || !trigger.textContent?.includes("2 models")) throw new Error("Cancelling lost the comparison");
+    } finally {
+        WebSocket.prototype.send = write;
+    }
     return rows;
 }

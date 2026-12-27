@@ -146,6 +146,9 @@ on:
       - gui/src/state/completions.ts
       - mobile/core/src/views/completions.ts
       - gui/src/components/ModelPicker.tsx
+      - gui/src/components/RunSheetSlot.tsx
+      - gui/src/components/RunSheet.tsx
+      - gui/src/lib/run-sheet.ts
       - gui/src/components/Composer.tsx
       - gui/src/lib/model-catalog.ts
       - gui/src/lib/comparison.ts
