@@ -1,14 +1,14 @@
-// One turn of a session, as rows: laid out as the window's TurnView lays it out (gui/src/components/TurnView.tsx), by
-// the same functions. Each turn is a view of its own, so a word streamed into the last one sends that turn alone.
+// Each turn has its own view of the shared layout. A word in the live turn sends only that turn.
 
 import { createComputed, createMemo, on } from "solid-js";
 import type { Block, TextBlock, ToolBlock, Turn, TurnPlace } from "@shared/protocol";
-import type { Item } from "../../../../gui/src/components/blocks/Activity";
-import { changesOf, END_TEXT, FILES_SHOWN, reviewable, stoppedText } from "../../../../gui/src/components/TurnView";
+import type { Item } from "../../../../gui/src/lib/activity";
+import { END_TEXT, sameLog, stoppedText, turnItems, wakeNotice, workLog } from "../../../../gui/src/lib/turn-layout";
+import { changesOf, FILES_SHOWN, reviewable } from "../../../../gui/src/state/turn-changes";
 import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, shortPrompt } from "../../../../gui/src/lib/format";
-import { liveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
-import { hasErrorCard, leadingNotices, onlyLimit, quietWake } from "../../../../gui/src/lib/notices";
+import { createLiveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
+import { hasErrorCard, onlyLimit, quietWake } from "../../../../gui/src/lib/notices";
 import { commandLead } from "../../../../gui/src/lib/commands";
 import { sentTags } from "../../../../gui/src/lib/tags";
 import { linesLabel, splitComments } from "../../../../gui/src/lib/review-comments";
@@ -18,7 +18,7 @@ import { handleFor, loadTurn } from "../../../../gui/src/state/app";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { isOpen, setOpen } from "../folds";
 import { pace } from "../pace";
-import { here, itemRows, liveStep, peerRow, runRows, saidLive, turnItems, type Row, type Where } from "../rows";
+import { here, itemRows, liveStep, peerRow, runRows, saidLive, type Row, type Where } from "../rows";
 import { homeIn } from "../paths";
 import { asides } from "../composer";
 import { fromBefore } from "../saved";
@@ -130,12 +130,16 @@ view<{ session: string; turn: string }>("turn", (p) => {
     const items = createMemo((): Item[] => {
         const t = turn();
         if (!t) return [];
-        return turnItems(t, last());
+        // Find and Swift use one prompt id per turn, even when a wake is folded into its work.
+        return turnItems(t, last(), wakeNotice(t.prompt, t.id + ":prompt"));
     });
     const segs = createMemo(() => workSegments(items()));
     // (Kept from before, it may be long over: said again once its machine has answered.)
     const live = createMemo(() => running() && last() && state().busy && !fromBefore(session));
-    const line = createMemo(() => (live() ? liveLine({ blocks: turn()!.blocks, activity: state().activity, interactions: state().interactions, showThinking: prefs.showThinking, cwd: state().cwd, home: homeIn(state().cwd), rowsLive: turns()?.rowsLive() }) : undefined));
+    const line = createLiveLine(() => live() ? turn()!.blocks : undefined, () => ({
+        activity: state().activity, interactions: state().interactions, showThinking: prefs.showThinking,
+        cwd: state().cwd, home: homeIn(state().cwd), rowsLive: turns()?.rowsLive(),
+    }));
     const key = workKey(p.turn);
     // Its reader is up in it as it ends: what they read stays where it is.
     createComputed(on(foldable, (now, was) => { if (was === false && now && readingUp.has(session)) setOpen(session, key, true); }));
@@ -153,35 +157,48 @@ view<{ session: string; turn: string }>("turn", (p) => {
     const writing = createMemo(() => (live() && state().activity?.label === "Writing" ? lastText() : undefined));
     const paced = pace((id) => turn()?.blocks.find((b): b is TextBlock => b.id === id && b.t === "text")?.text ?? "", (id) => writing() === id);
 
-    const where = (): Where => {
-        const t = turn()!;
-        const end = t.blocks.at(-1);
-        return {
-            session, state: state(), agents: h()!.view.agents, hideLive: live(), lastTurn: h()!.view.turns.at(-1)?.blocks,
-            writing: writing(), paced: (id) => paced(id, live()),
-            thought: line()?.kind === "think" && end?.t === "thinking" && end.durationMs === undefined ? end.id : undefined,
-        };
-    };
+    const thought = createMemo(() => {
+        const end = turn()?.blocks.at(-1);
+        return line()?.kind === "think" && end?.t === "thinking" && end.durationMs === undefined ? end.id : undefined;
+    });
+    const where = (): Where => ({
+        session, state: state(), agents: h()!.view.agents, hideLive: live(), lastTurn: h()!.view.turns.at(-1)?.blocks,
+        writing: writing(), paced: (id) => paced(id, live()), thought: thought(),
+    });
+    const log = createMemo(() => workLog(segs()), undefined, { equals: sameLog });
+    const opened = () => !foldable() || isOpen(session, key, prefs.expandActivity);
+    // The live line and the reply can change on every chunk. Neither changes the summaries of finished tools.
+    const runs = createMemo(() => {
+        if (!log().inside.length || !opened()) return;
+        try {
+            const w = where(), depth = foldable() ? 1 : 0;
+            return { rows: segs().map((s) => s.kind === "work" ? runRows(w, s.items, depth) : undefined) };
+        } catch (error) {
+            // Let the view keep its last complete turn. Old rows no longer belong to the same indices.
+            return { error };
+        }
+    });
 
     return () => {
         const t = turn();
         if (!h() || !t) return { gone: true };
         const w = where();
-        const all = segs();
-        const over = foldable();
-        const work = all.some((s) => s.kind === "work");
-        const open = !over || isOpen(session, key, prefs.expandActivity);
+        const all = segs(), layout = log(), groups = runs();
+        if (groups && "error" in groups) throw groups.error;
+        const over = foldable(), open = opened();
         if (t.folded && open && over) queueMicrotask(() => void loadTurn(h(), t.id));
         const rows: Row[] = [];
-        const put = (s: (typeof all)[number], d: number) => rows.push(...(s.kind === "work" ? runRows(w, s.items, d) : itemRows(w, s.item, d)));
-        const lead = work ? leadingNotices(all) : 0;
-        const end = all.findLastIndex((s) => s.kind === "work") + 1;
-        for (let i = 0; i < lead; i++) put(all[i]!, 0);
-        if (over && work) rows.push({ k: "worked", id: key, label: workedLabel(t.startedAt, t.endedAt) ?? "Work log", open: open || undefined, here: here(session, key) });
-        // The work first, then what isn't (a plan's card, a notice): where it stands with the work folded too.
-        const inside = (i: number) => over && work && i < end && (all[i]!.kind === "work" || (all[i] as { interim?: boolean }).interim);
-        if (over && work && open) for (let i = lead; i < end; i++) if (inside(i)) put(all[i]!, 1);
-        for (let i = lead; i < all.length; i++) if (!inside(i) && (open || all[i]!.kind !== "work")) put(all[i]!, 0);
+        const put = (i: number, d: number) => {
+            const s = all[i]!;
+            if (s.kind === "work") rows.push(...(groups?.rows[i] ?? []));
+            else rows.push(...itemRows(w, s.item, d));
+        };
+        for (let i = 0; i < layout.lead; i++) put(i, 0);
+        if (over && layout.inside.length) {
+            rows.push({ k: "worked", id: key, label: workedLabel(t.startedAt, t.endedAt) ?? "Work log", open: open || undefined, here: here(session, key) });
+            if (open) for (const i of layout.inside) put(i, 1);
+            for (const i of layout.outside) put(i, 0);
+        } else for (const i of layout.all) put(i, 0);
         const c = changes();
         const card = c && changesCard(c, t, state().cwd, state().branch);
         if (card) rows.push(card);

@@ -18,7 +18,7 @@ import { signInCardFor, signInPressed } from "../../../../gui/src/lib/card-keys"
 import { contextView } from "../../../../gui/src/lib/context";
 import { effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../../../../gui/src/lib/effort";
 import { duration, plural } from "../../../../gui/src/lib/format";
-import { liveLine, type LiveLineState, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
+import { createLiveLine, liveLine, type LiveLineState, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
 import { listedSchedules } from "../../../../gui/src/lib/notices";
 import { stepsLine } from "../../../../gui/src/lib/plan-chat";
 import { queueRow } from "../../../../gui/src/lib/queue";
@@ -35,7 +35,7 @@ import { boxView } from "../composer";
 import { short } from "../paths";
 import { pace } from "../pace";
 import { diffOf, itemRows, liveStep, runRows, saidLive, todos, words, type Row, type Where } from "../rows";
-import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
+import { groupBlocks } from "../../../../gui/src/lib/activity";
 import { outsideWords } from "../outside";
 import { watchTurns } from "../turns";
 import { view } from "../view";
@@ -233,6 +233,10 @@ view<{ id: string; agent: string }>("agent", (p) => {
     let asked = false;
     const run = createMemo(() => handleFor(p.id)?.view.agents.find((x) => x.id === p.agent));
     const busy = createMemo(() => run()?.status === "running");
+    const activeLine = createLiveLine(() => busy() ? run()?.blocks ?? [] : undefined, () => {
+        const cwd = handleFor(p.id)?.view.state.cwd;
+        return { interactions: [], showThinking: prefs.showThinking, cwd, home: cwd && homeIn(cwd) };
+    });
     // Being written while nothing has come after it: once a step has, all of it is shown.
     const last = createMemo(() => {
         const end = busy() ? run()?.blocks?.at(-1) : undefined;
@@ -254,7 +258,7 @@ view<{ id: string; agent: string }>("agent", (p) => {
         // What it handed back, unless that's the words it ended on (a hook's note can come after them).
         const spoke = a.blocks?.findLast((b) => b.t !== "notice");
         if (report && !(spoke?.t === "text" && spoke.id !== a.turnAfter && spoke.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
-        const now = a.status === "waiting" ? { key: "wait", kind: "wait", label: "Waiting for you" } : live ? liveLine({ blocks: a.blocks ?? [], activity: undefined, interactions: [], showThinking: prefs.showThinking, cwd: h.view.state.cwd, home: homeIn(h.view.state.cwd) }) : undefined;
+        const now = a.status === "waiting" ? { key: "wait", kind: "wait", label: "Waiting for you" } : activeLine();
         const thought = ended?.t === "thinking" && ended.durationMs === undefined ? ended.id : undefined;
         if (now && !("toolId" in now && saidLive(rows, now.toolId as string))) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: "toolId" in now || now.kind === "think" ? liveStep(now as LiveLineState, a.blocks ?? [], thought) : undefined });
         const took = duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt));

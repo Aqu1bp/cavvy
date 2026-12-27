@@ -6,6 +6,8 @@ import { all, component, node, renderer, text, type Node } from "../helpers/gui-
 import { boundary } from "../helpers/render-boundary";
 import * as format from "../../gui/src/lib/format";
 import * as toolWords from "../../gui/src/lib/tool-words";
+import * as layout from "../../gui/src/lib/turn-layout";
+import * as calls from "../../gui/src/lib/activity";
 import * as liveLine from "../../gui/src/lib/live-line";
 import * as runSummary from "../../gui/src/lib/run-summary";
 import * as notices from "../../gui/src/lib/notices";
@@ -22,6 +24,9 @@ import { applyOp } from "../../src/server/timeline";
 const source = (file: string) => readFileSync(new URL(`../../gui/src/components/${file}.tsx`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
 // An optional historical source makes the same workload measurable before the fix.
 const activity = process.env.ACTIVITY_BEFORE ? readFileSync(process.env.ACTIVITY_BEFORE, "utf8").replace(/^import [\s\S]*?;\n/gm, "") : source("blocks/Activity");
+const shared = (file: string) => readFileSync(new URL("../../gui/src/" + file + ".ts", import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
+const turnLayout = shared("lib/turn-layout");
+const turnSource = shared("state/turn-changes") + "\n" + source("TurnView");
 // A call that streams progress and stays in its group (commands and edits get cards of their own).
 const tool = (id: string, status = "running"): any => ({ t: "tool", id, name: "Monitor", title: "Monitor", input: { description: `watch ${id}` }, status, startedAt: 1000 });
 const command = (id: string, status = "running"): any => ({ t: "tool", id, name: "Bash", title: "Bash", input: { command: `echo ${id}` }, status, startedAt: 1000 });
@@ -47,7 +52,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     const stops: [string, string[]][] = [];
     const icon = () => { icons++; return node("icon"); };
     const scope = {
-        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...agentMarks, ...turnPlaces, ...cards, backgroundOf, app: {}, RenderBoundary: boundary(), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
+        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
         // The session the rows are in: its background tasks, and Stop on one (recorded).
         handleFor: () => ({ view }), loadTurn: (_h: unknown, id: string) => { turnLoads.push(id); return Promise.resolve(); }, stopBackground: (id: string, ids: string[]) => { stops.push([id, ids]); }, now: clock, motionMs: () => 0, prefs: { expandActivity: expanded, showThinking: true }, findReveal: reveal,
         CodeBlock: (p: any) => { const n = node("code"); solid.createRenderEffect(() => n.text = p.code); return n; },
@@ -60,9 +65,10 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     };
     // One copy of the module, as the app has: its components share its state (the command cards' folds).
     // The live line opens a running command into the rows' block and folds (a historical source may have neither).
-    const { ActivityGroup, CardFoldsProvider, groupBlocks, Thinking, LiveCommandBody, useCardFolds, WorkRun } = component(`${activity}\nconst moduleExports = { ActivityGroup, CardFoldsProvider, groupBlocks, Thinking, LiveCommandBody: typeof LiveCommandBody === "undefined" ? undefined : LiveCommandBody, useCardFolds: typeof useCardFolds === "undefined" ? undefined : useCardFolds, WorkRun: typeof WorkRun === "undefined" ? (p) => p.children : WorkRun };`, "moduleExports", scope);
+    const { ActivityGroup, CardFoldsProvider, groupBlocks, Thinking, LiveCommandBody, useCardFolds, WorkRun } = component(`${activity}\nconst moduleExports = { ActivityGroup, CardFoldsProvider, groupBlocks, Thinking, LiveCommandBody: typeof LiveCommandBody === "undefined" ? undefined : LiveCommandBody, useCardFolds: typeof useCardFolds === "undefined" ? undefined : useCardFolds, WorkRun: typeof WorkRun === "undefined" ? (p) => p.children : WorkRun };`, "moduleExports", process.env.ACTIVITY_BEFORE ? scope : { ...scope, ...calls });
     const { LiveLine, motionMs } = component(`${source("LiveLine")}\nconst both = { LiveLine, motionMs };`, "both", { ...scope, LiveCommandBody, useCardFolds });
-    const TurnView = component(source("TurnView"), "TurnView", { ...scope, ActivityGroup, Thinking, WorkRun, LiveLine, motionMs, groupBlocks: (b: any) => { groups++; return groupBlocks(b); } });
+    const turnItems = component(turnLayout, "turnItems", { ...notices, groupBlocks: (b: any) => { groups++; return groupBlocks(b); } });
+    const TurnView = component(turnSource, "TurnView", { ...scope, ActivityGroup, Thinking, WorkRun, LiveLine, motionMs, turnItems });
     /** Draws the turn again, as a session's transcript does when it's opened (in `session`'s folds, when given). */
     const mount = (session?: string) => {
         const root = node("root");
@@ -103,6 +109,18 @@ test("a run of steps is one line that says what it did, and opens into its rows;
         expect(find("a")).toBeDefined();
         expect(text(h.root)).not.toContain("Couldn't render");
     } finally { h.dispose(); }
+});
+
+test("a closed work log updates the separate failure and decline counts", () => {
+    const h = setup([tool("a", "error"), tool("b", "denied")], false);
+    try {
+        const flags = () => all(closedRuns(h.root)[0]!).filter((n) => has(n, "tools-flag")).map((n) => [n.props.title, text(n)]);
+        expect(flags()).toEqual([["1 call failed", "1"], ["1 call declined", "1"]]);
+        h.op({ op: "block.patch", blockId: "b", patch: { status: "error" } });
+        expect(flags()).toEqual([["2 calls failed", "2"]]);
+    } finally {
+        h.dispose();
+    }
 });
 
 test("a call under way is the live line's; done, it's a row of its own, the same through next calls, details and find", () => {
@@ -268,13 +286,35 @@ test("agent membership and thinking lookahead stay linear", () => {
     } finally { h.dispose(); }
 });
 
+test("a new thought redraws the live line without checking finished calls again", async () => {
+    let checks = 0;
+    const earlier = { ...tool("a"), get status() { checks++; return "ok"; } };
+    const h = setup([earlier, tool("b", "ok"), { t: "thinking", id: "now", text: "First" }], false);
+    try {
+        const line = () => text(liveLineOf(h.root)!);
+        expect(line()).toContain("First");
+        const before = checks;
+        expect(before).toBeGreaterThan(0);
+        h.op({ op: "append", blockId: "now", field: "text", text: "\nSecond" });
+        expect(line()).toContain("Second");
+        expect(checks).toBe(before);
+        // Allow each displayed state its minimum time on screen.
+        await Bun.sleep(liveLine.DWELL_MS + 10);
+        h.op({ op: "block.patch", blockId: "b", patch: { status: "running" } });
+        expect(line()).toContain("Starting monitor");
+        await Bun.sleep(liveLine.DWELL_MS + 10);
+        h.op({ op: "block.patch", blockId: "b", patch: { status: "ok" } });
+        expect(line()).toContain("Second");
+    } finally { h.dispose(); }
+});
+
 test("thinking lookahead stays linear", () => {
     const n = 2000;
     let accesses = 0;
     const blocks = new Proxy([tool("a"), ...Array.from({ length: n }, (_, i) => ({ t: "thinking", id: `t${i}`, text: "thought" })), tool("b")], {
         get(target, key, receiver) { if (/^\d+$/.test(String(key))) accesses++; return Reflect.get(target, key, receiver); },
     });
-    const group = component(activity, "groupBlocks", { ...cards });
+    const group = process.env.ACTIVITY_BEFORE ? component(activity, "groupBlocks", { ...cards }) : calls.groupBlocks;
     const result = group(blocks);
     expect(result).toHaveLength(1);
     expect(result[0].steps).toHaveLength(n + 2);

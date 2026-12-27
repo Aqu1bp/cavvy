@@ -3,10 +3,11 @@
 
 import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import type { Block, Turn } from "@shared/protocol";
-import { groupBlocks } from "../../../../gui/src/components/blocks/Activity";
+import { groupBlocks } from "../../../../gui/src/lib/activity";
+import { turnItems, workLog } from "../../../../gui/src/lib/turn-layout";
 import { workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
 import { handleFor, loadTurn } from "../../../../gui/src/state/app";
-import { itemRows, opened, runRows, turnItems, workRows, type Where } from "../rows";
+import { itemRows, opened, runRows, workRows, type Where } from "../rows";
 import { view } from "../view";
 
 function where(session: string, blocks: readonly Block[]): Where | undefined {
@@ -70,7 +71,9 @@ view<{ session: string; turn?: string; agent?: string; run?: string }>("worked",
         }
         const t = turn();
         if (!t) return null;
-        const end = all.findLastIndex((s) => s.kind === "work") + 1;
-        return { title: workedLabel(t.startedAt, t.endedAt) ?? "Work log", loading: loading() || undefined, failed: failed() ? "Couldn't load all of it." : undefined, rows: all.slice(0, end).flatMap((s) => (s.kind === "work" ? workRows(w, s.items) : s.interim ? itemRows(w, s.item) : [])) };
+        return { title: workedLabel(t.startedAt, t.endedAt) ?? "Work log", loading: loading() || undefined, failed: failed() ? "Couldn't load all of it." : undefined, rows: workLog(all).inside.flatMap((i) => {
+            const s = all[i]!;
+            return s.kind === "work" ? workRows(w, s.items) : itemRows(w, s.item);
+        }) };
     };
 });

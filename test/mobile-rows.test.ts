@@ -1,5 +1,5 @@
-// What a turn's work is on the phone: one line for each stretch of it, whose steps open in a panel. Built as the phone's
-// core is, as the window's functions it uses are beside components.
+// What a turn's work is on the phone: one line for each stretch of it, whose steps open in a panel.
+// Exercise the shared layout through the same bundle as the app.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -19,10 +19,11 @@ beforeAll(async () => {
     const entry = join(dir, "entry.ts");
     const from = (p: string) => JSON.stringify(join(root, p));
     writeFileSync(entry, `import ${from("mobile/core/src/shims.ts")};
-import { groupBlocks } from ${from("gui/src/components/blocks/Activity.tsx")};
+import { groupBlocks } from ${from("gui/src/lib/activity.ts")};
+import { turnItems } from ${from("gui/src/lib/turn-layout.ts")};
 import { setPrefs } from ${from("gui/src/state/prefs.ts")};
 import { setOpen } from ${from("mobile/core/src/folds.ts")};
-import { opened, runRows, turnItems, workRows } from ${from("mobile/core/src/rows.ts")};
+import { opened, runRows, workRows } from ${from("mobile/core/src/rows.ts")};
 import { tagged } from ${from("mobile/core/src/views/turn.ts")};
 globalThis.taggedOf = (json) => JSON.stringify(tagged(...JSON.parse(json)));
 globalThis.rowsOf = (json) => {

@@ -369,3 +369,38 @@ for (const fail of [false, true]) test(`Next can return to a discarded page whil
         machine.engine.handle = handle;
     }
 });
+
+test("Find opens a wake folded under work and highlights just the selected turn's line", async () => {
+    const id = machine.older[0]!;
+    phone = startPhone(machine);
+    await until(() => phone.views.get("list")?.rows.length);
+    for (const name of ["session", "inside"]) phone.tell("open", name, name, JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => phone.views.get("session")?.turns?.length);
+    const socket = [...phone.sockets].find(([, w]) => !w.watch && !w.lane)![0];
+    const turns = ["a", "b"].map((turn) => ({
+        id: turn, status: "done", prompt: { wake: true, text: "Review ready " + turn },
+        blocks: [
+            { id: "file-" + turn, t: "tool", name: "Read", title: "Read", status: "ok" },
+            { id: "answer-" + turn, t: "text", text: "Done" },
+        ],
+    }));
+    phone.tell("socket", socket, "message", JSON.stringify({
+        event: { type: "session.ops", sessionId: id, seq: 35_000, ops: [{ op: "reset", turns }] },
+    }));
+    await until(() => phone.views.get("session")?.turns?.[1] === "b");
+    const rows = (key: string) => phone.views.get(key).rows;
+    for (const turn of ["a", "b"]) {
+        phone.tell("open", turn, "turn", JSON.stringify({ session: id, turn }));
+        expect(rows(turn)[0]).toMatchObject({ k: "worked" });
+    }
+    await phone.run("inside", { id, text: "review ready" });
+    for (const turn of ["b", "a"]) {
+        if (turn === "a") await phone.run("inside.step", { by: -1 });
+        const { at } = phone.views.get("inside");
+        expect(at.turn).toBe(turn);
+        expect(rows(turn)[0].open).toBe(true);
+        expect(rows(turn).find((r: any) => r.id === at.row)).toMatchObject({ k: "info", text: "Review ready " + turn });
+        expect([...rows("a"), ...rows("b")].filter((r) => r.id === at.row)).toHaveLength(1);
+    }
+});

@@ -5,6 +5,7 @@
 // turn folds away and what it says then ("Worked for 2m 5s"), the glide's arithmetic, and the
 // pace at which rows that land together come in.
 
+import { createMemo } from "solid-js";
 import type { Block, Interaction, ThinkingBlock, ToolBlock, Turn } from "@shared/protocol";
 import { sleepSeconds, tildify, turnDuration } from "./format";
 import { firstStep, liveCommand } from "./command-row";
@@ -164,12 +165,47 @@ function toolState(t: ToolBlock, where: Where): LiveLineState {
     return { ...base, label: runningVerb(t), detail: arg, mono: !t.agent && !WORDS.has(t.name), steps: t.status === "running" && t.name !== "Task" && t.name !== "Agent" && !t.agent ? t : undefined, title: whole };
 }
 
+/** First awaiting input, otherwise the latest running call, then one still arriving or queued. */
+function currentTool(blocks: Block[]): ToolBlock | undefined {
+    let current: ToolBlock | undefined;
+    for (const block of blocks) {
+        if (block.t !== "tool" || !isLive(block)) continue;
+        if (block.status === "awaiting") return block;
+        if (block.status === "running" || current?.status !== "running") current = block;
+    }
+    return current;
+}
+
+/** A thought or command can keep changing while the same call stays current.
+ * Only a change to the list or a tool status should require another scan. */
+export function createLiveLine(blocks: () => Block[] | undefined, context: () => Omit<LiveInput, "blocks">) {
+    const tool = createMemo(() => {
+        const list = blocks();
+        return list && currentTool(list);
+    });
+    // Let the view handle a bad tool input. A memo that throws can stay
+    // stale and miss the correction, even when the view handles its error.
+    const line = createMemo(() => {
+        try {
+            const list = blocks();
+            return list && liveLine({ blocks: list, ...context() }, tool);
+        } catch (error) {
+            return { error };
+        }
+    });
+    return () => {
+        const current = line();
+        if (current && "error" in current) throw current.error;
+        return current;
+    };
+}
+
 /**
  * What the running turn's live line says, or nothing while the answer streams (its caret says it's working).
  * In order: a request waiting for the user; a special state (a retry, a compaction, a wait on background work);
  * the call under way (one waiting for approval first); the thought being written; else the session's activity.
  */
-export function liveLine(o: LiveInput): LiveLineState | undefined {
+export function liveLine(o: LiveInput, selected?: () => ToolBlock | undefined): LiveLineState | undefined {
     const pending = o.interactions[0];
     if (pending && !(pending.kind === "question" && pending.nonblocking)) {
         const w = waitLabel(pending, o);
@@ -186,11 +222,7 @@ export function liveLine(o: LiveInput): LiveLineState | undefined {
     const last = o.blocks.at(-1);
     // A command the user ran ("!ls") has its own card, running.
     if (last?.t === "shell" && last.running) return undefined;
-    const tools = o.blocks.filter((b): b is ToolBlock => b.t === "tool" && isLive(b));
-    const asking = tools.find((t) => t.status === "awaiting");
-    if (asking) return toolState(asking, o);
-    // The latest call under way: running before one still arriving or waiting for it.
-    const current = tools.findLast((t) => t.status === "running") ?? tools.at(-1);
+    const current = selected ? selected() : currentTool(o.blocks);
     if (current) return toolState(current, o);
     if (last?.t === "text" && a?.label === "Writing") return undefined;
     if (last?.t === "thinking" && last.durationMs === undefined && (!a || a.label === "Thinking")) {

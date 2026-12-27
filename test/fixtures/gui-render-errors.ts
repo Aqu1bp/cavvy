@@ -5,6 +5,8 @@ import { all, component, node, renderer, text, noSplit, singlePane, noTerminal }
 import { boundary } from "../helpers/render-boundary";
 import { rawRenderText, renderDetails } from "../../gui/src/lib/render-error";
 import * as format from "../../gui/src/lib/format";
+import * as activity from "../../gui/src/lib/activity";
+import * as layout from "../../gui/src/lib/turn-layout";
 import * as toolWords from "../../gui/src/lib/tool-words";
 import * as liveLine from "../../gui/src/lib/live-line";
 import * as runSummary from "../../gui/src/lib/run-summary";
@@ -87,10 +89,9 @@ for (const kind of ["Markdown", "CodeBlock", "DiffView", "ToolRow", "ToolDetails
         const Widget = component(source(file), kind, {
             RenderBoundary: boundary(undefined, (error) => errors.push(error)),
             MarkdownRenderer: class { segments() { throw Error("bad markdown"); } },
-            ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...cards, now: () => 0, prefs: {}, findReveal: () => undefined, motionMs: () => 0,
+            ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...cards, ...activity, ...layout, now: () => 0, prefs: {}, findReveal: () => undefined, motionMs: () => 0,
             ...Object.fromEntries(["Wrench", "Bot", "FileText", "ChevronRight", "CopyButton"].map((name) => [name, () => node(name)])),
             onMount() {}, highlight: async () => undefined, highlighted: () => undefined, linesOf, createReveal, DrawnAgain, BuiltFromEnd, onStep, offStep, paint() {}, oneSided,
-            groupBlocks: () => { throw Error("bad turn"); },
         });
         const View = component('export function View() { return <><Widget {...props} /><button>still usable</button></>; }', "View", { Widget, props: props[kind] });
         const root = node("root");

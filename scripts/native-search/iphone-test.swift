@@ -220,5 +220,6 @@ final class SearchTest: XCTestCase {
         } else {
             XCTAssert(detail.waitForExistence(timeout: 30), "Steering hid the activity")
         }
+        XCTAssert(app.buttons.matching(has("Read 200 files")).firstMatch.waitForExistence(timeout: 10), "Missing tool summary")
     }
 }

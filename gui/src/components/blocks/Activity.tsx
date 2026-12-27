@@ -33,12 +33,12 @@ import {
     SquareTerminal,
     Wrench,
     X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
-import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
-import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
+import type { AgentRun, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
+import { duration, plural, sleepSeconds, stripAnsi } from "../../lib/format";
 import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "../../lib/tool-words";
 import { commandCut, commandLabel, commandMeta, exitCode, firstLine, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../../lib/command-row";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
-import { short, summarize } from "../../lib/run-summary";
+import { summarize } from "../../lib/run-summary";
 import { backgroundOf } from "../../lib/background";
 import { agentProvider, agentStep } from "../../lib/agent-marks";
 import { now } from "../../lib/clock";
@@ -54,58 +54,12 @@ import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
-import { answersOf, cardOf, EDIT_TOOLS, type Card } from "../../lib/cards";
+import { agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
+import { answersOf, type Card } from "../../lib/cards";
 import { Answers } from "./Answers";
 
 /** A task the agent suggested, as a card: loaded with the first one (its styles too). */
 const SuggestCard = lazy(() => import("./SuggestCard"));
-
-export type Item =
-    | { kind: "block"; block: Block }
-    | { kind: "activity"; id: string; tools: ToolBlock[]; steps: (ToolBlock | ThinkingBlock)[]; card?: Card };
-
-/** A call shown as its own card rather than a line in a group: an edit (its diff), a command (its output), or a plan (PlanCard). */
-
-/**
- * Fold runs of tool calls (and the thinking between them) into activity groups.
- * Edits, commands and plans stand on their own, as cards, between the groups.
- */
-export function groupBlocks(blocks: Block[]): Item[] {
-    const out: Item[] = [];
-    let group: Extract<Item, { kind: "activity" }> | undefined;
-    // One reverse pass avoids slicing/scanning the remaining turn for every thought.
-    const nextKind: (Block["t"] | undefined)[] = new Array(blocks.length);
-    let next: Block["t"] | undefined;
-    for (let i = blocks.length - 1; i >= 0; i--) {
-        nextKind[i] = next;
-        if (blocks[i]!.t !== "thinking") next = blocks[i]!.t;
-    }
-    blocks.forEach((b, i) => {
-        if (b.t === "tool") {
-            const card = cardOf(b);
-            if (card) {
-                out.push({ kind: "activity", id: `g-${b.id}`, tools: [b], steps: [b], card });
-                group = undefined;
-                return;
-            }
-            if (!group) out.push((group = { kind: "activity", id: `g-${b.id}`, tools: [], steps: [] }));
-            group.tools.push(b);
-            group.steps.push(b);
-            return;
-        }
-        if (b.t === "thinking") {
-            // Thinking between two tool calls belongs to the work, not the reply.
-            if (group && nextKind[i] === "tool") {
-                group.steps.push(b);
-                return;
-            }
-        }
-        group = undefined;
-        out.push({ kind: "block", block: b });
-    });
-    return out;
-}
-
 
 // ---------------------------------------------------------------------------
 // Icons and summaries (the words are lib/tool-words.ts's)
@@ -151,17 +105,6 @@ function Inline(p: { text: string }) {
 // ---------------------------------------------------------------------------
 // A run of work in a turn: everything between two things the model said.
 
-/** One finished call, said as itself: what a command is for, the file an edit changed, else its verb and what it acted on. */
-export function oneCall(t: ToolBlock): string {
-    if (t.status === "denied" || t.status === "error" || t.agent) return summarize([t]);
-    if (t.name === "Bash") return commandDescription(t) ?? summarize([t]);
-    const path = String(t.input?.file_path ?? t.input?.notebook_path ?? "");
-    if (path && EDIT_TOOLS.has(t.name)) return `${t.name === "Write" && t.diff?.status === "added" ? "Created" : "Edited"} ${short(path)}`;
-    const { verb, arg } = toolLabel(t);
-    // A search for tools is that and no more here: which ones is a list of other steps' names.
-    return arg && t.name !== "ToolSearch" ? `${verb} ${arg}` : verb;
-}
-
 /**
  * A run of a turn's work (`items`: its steps and the thoughts between them), as one line: what its finished steps
  * came to, what they added and removed, and a chevron. It opens into `children`, the steps' own rows, in a card;
@@ -170,7 +113,7 @@ export function oneCall(t: ToolBlock): string {
  */
 export function WorkRun(p: { items: Item[]; /** The turn's live line says what's under way: calls still running aren't rows. */ hideLive?: boolean; children: JSX.Element }) {
     const folds = useContext(CardFoldsContext);
-    const tools = createMemo(() => p.items.flatMap((it) => (it.kind === "activity" && it.card !== "plan" ? it.tools : [])));
+    const tools = createMemo(() => toolsInRun(p.items));
     const done = createMemo(() => tools().filter((t) => !isLive(t)));
     const key = () => `run:${tools()[0]?.id ?? ""}`;
     // A call under way with no live line to say so (a turn a steered message ended keeps the calls that began in
@@ -183,17 +126,15 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
     // Find's match in one of its steps, or in a thought among them, opens it.
     createEffect(on(findReveal, (r) => r && p.items.some((it) => (it.kind === "activity" ? it.steps.some((b) => b.id === r.part) : it.block.id === r.part)) && folds.set(key(), true)));
     const title = createMemo(() => (done().length === 1 ? oneCall(done()[0]!) : summarize(done())));
-    const stats = createMemo(() => done().reduce((a, t) => (t.diff && t.status === "ok" ? { added: a.added + t.diff.added, removed: a.removed + t.diff.removed } : a), { added: 0, removed: 0 }));
-    const failed = createMemo(() => done().filter((t) => t.status === "error").length);
-    const denied = createMemo(() => done().filter((t) => t.status === "denied").length);
+    const stats = createMemo(() => runStats(done()));
     // The line, once a step is done. The rows, while it's open; and before any step is done, whatever there is to
     // show (a thought, a call with no live line), with no card around it. One place for the rows either way, so a
     // row drawn before its run had a line is the same row after.
     // Sub-agents alone have their own line ("2 sub-agents · 1 working · 1 done"): no second one over it.
-    const onlyAgents = createMemo(() => tools().length > 0 && tools().every((t) => t.agent) && p.items.every((it) => it.kind === "activity"));
+    const onlyAgents = createMemo(() => agentsOnly(p.items, tools()));
     const lined = createMemo(() => done().length > 0 && !onlyAgents());
     // What its calls looked at (an image read, a screenshot): at the line's far right, the viewer a click away.
-    const looked = createMemo(() => done().flatMap((t) => (t.imageKeys ?? []).map((_, index) => ({ tool: t, index }))).slice(0, 3));
+    const looked = createMemo(() => runImages(done()));
     /** Its one step is an image read, and the image is all there is to see: the line opens the viewer, not a card. */
     const pictured = createMemo(() => {
         const only = done().length === 1 && tools().length === 1 && !p.items.some((it) => it.kind !== "activity") ? done()[0]! : undefined;
@@ -208,19 +149,7 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
                             <Inline text={title()} />
                         </span>
                         <Stat added={stats().added} removed={stats().removed} />
-                        <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                        <Show when={failed()}>
-                            <span class="tools-flag" data-tone="amber" title={`${plural(failed(), "call")} failed`}>
-                                <AlertTriangle size={12} />
-                                {failed()}
-                            </span>
-                        </Show>
-                        <Show when={denied()}>
-                            <span class="tools-flag" title={`${plural(denied(), "call")} declined`}>
-                                <Ban size={12} />
-                                {denied()}
-                            </span>
-                        </Show>
+                        <RunFlags done={done()} stats={stats()} />
                         <Show when={unshown() && !open()}>
                             <span class="tools-flag run-live" title={`${plural(unshown(), "call")} running`}>
                                 <Spinner size={12} class="tone-accent" />
@@ -238,6 +167,27 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
                 <div class={lined() ? "tools-list run-rows" : "run-bare"}>{p.children}</div>
             </Show>
         </div>
+    );
+}
+
+function RunFlags(p: { done: ToolBlock[]; stats: ReturnType<typeof runStats>; group?: boolean }) {
+    const Declined = p.group ? X : Ban;
+    return (
+        <>
+            <Show when={groupDiagnostics(p.done)}>{(r) => <DiagnosticsChip report={r()} />}</Show>
+            <Show when={p.stats.failed}>
+                <span class={p.group ? "wflag err" : "tools-flag"} data-tone={p.group ? undefined : "amber"} title={`${plural(p.stats.failed, "call")} failed`}>
+                    <AlertTriangle size={12} />
+                    {p.stats.failed}
+                </span>
+            </Show>
+            <Show when={p.stats.denied}>
+                <span class={p.group ? "wflag warn" : "tools-flag"} title={`${plural(p.stats.denied, "call")} declined`}>
+                    <Declined size={12} />
+                    {p.stats.denied}
+                </span>
+            </Show>
+        </>
     );
 }
 
@@ -366,11 +316,16 @@ export function Thinking(p: { block: ThinkingBlock; live: boolean }) {
     );
 }
 
-/** A run of calls in a turn's work: a row per step (icon, verb, what, and what it came to), and its sub-agents. */
-function StepRows(p: GroupProps) {
+function groupAgents(p: GroupProps) {
     const agentIds = createMemo(() => new Set(p.tools.filter((t) => t.agent).map((t) => t.id)));
     const runs = createMemo(() => (p.agents ?? []).filter((a) => agentIds().has(a.id)));
     const runIds = createMemo(() => new Set(runs().map((a) => a.id)));
+    return { runs, runIds };
+}
+
+/** A run of calls in a turn's work: a row per step (icon, verb, what, and what it came to), and its sub-agents. */
+function StepRows(p: GroupProps) {
+    const { runs, runIds } = groupAgents(p);
     // A sub-agent with a run is a row in the sub-agents' card; a call still under way is the live line's.
     const shown = createMemo(() => p.steps.filter((b) => b.t === "thinking" || (!runIds().has(b.id) && !(p.hideLive && isLive(b)))));
     const repeats = createMemo(() => sameInARow(shown()));
@@ -389,9 +344,7 @@ function StepRows(p: GroupProps) {
 function ActivityGroupContent(p: GroupProps) {
     const [open, setOpen] = createSignal(prefs.expandActivity);
     createEffect(on(findReveal, (r) => r && p.tools.some((t) => t.id === r.part) && setOpen(true)));
-    const agentIds = createMemo(() => new Set(p.tools.filter((t) => t.agent).map((t) => t.id)));
-    const runs = createMemo(() => (p.agents ?? []).filter((a) => agentIds().has(a.id)));
-    const runIds = createMemo(() => new Set(runs().map((a) => a.id)));
+    const { runs, runIds } = groupAgents(p);
     const plain = createMemo(() => p.tools.filter((t) => !runIds().has(t.id)));
     const plainIds = createMemo(() => new Set(plain().map((t) => t.id)));
     // Membership depends on structure, never on progress or elapsed time.
@@ -402,19 +355,7 @@ function ActivityGroupContent(p: GroupProps) {
         return p.turnRunning && p.keepTail !== false && last && plainIds().has(last.id) ? last : undefined;
     });
     const done = createMemo(() => plain().filter((t) => !isLive(t) && t !== tail()));
-    const stats = createMemo(() => {
-        let added = 0;
-        let removed = 0;
-        for (const t of done()) {
-            if (t.diff && t.status === "ok") {
-                added += t.diff.added;
-                removed += t.diff.removed;
-            }
-        }
-        return { added, removed };
-    });
-    const failed = createMemo(() => done().filter((t) => t.status === "error").length);
-    const denied = createMemo(() => done().filter((t) => t.status === "denied").length);
+    const stats = createMemo(() => runStats(done()));
     const single = createMemo(() => done().length === 1 && !steps().some((b) => b.t === "thinking"));
     const agentRow = { t: "agents" as const };
     const current = (b: ToolBlock | ThinkingBlock) => b.t === "tool" && (isLive(b) || b === tail());
@@ -447,17 +388,7 @@ function ActivityGroupContent(p: GroupProps) {
                                 <Counts added={stats().added} removed={stats().removed} />
                             </span>
                         </Show>
-                        <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                        <Show when={failed()}>
-                            <span class="wflag err" title={`${plural(failed(), "call")} failed`}>
-                                <AlertTriangle size={12} /> {failed()}
-                            </span>
-                        </Show>
-                        <Show when={denied()}>
-                            <span class="wflag warn" title={`${plural(denied(), "call")} declined`}>
-                                <X size={12} /> {denied()}
-                            </span>
-                        </Show>
+                        <RunFlags done={done()} stats={stats()} group />
                     </Show>
                 </button>
             </Show>
@@ -481,31 +412,8 @@ function ActivityGroupContent(p: GroupProps) {
     );
 }
 
-export const AGENT_STATUS: Record<AgentRun["status"], string> = {
-    running: "Working",
-    waiting: "Needs your approval",
-    done: "Done",
-    failed: "Failed",
-    stopped: "Stopped",
-};
-
-export const agentLive = (a: AgentRun) => a.status === "running" || a.status === "waiting";
-
 export function agentElapsed(a: AgentRun): string {
     return duration(Math.max(0, (a.endedAt ?? (agentLive(a) ? now() : a.startedAt)) - a.startedAt)).replace(/^(\d+)ms$/, "0s");
-}
-
-/** One line of what a sub-agent is up to (its step in a few words: agentStep), or what it found. */
-export function agentLine(a: AgentRun): string {
-    if (a.status === "waiting") return AGENT_STATUS.waiting;
-    if (agentLive(a)) return agentStep(a)?.text ?? "Working";
-    const report = a.report
-        ?.replace(/```[\s\S]*?```/g, " ")
-        .replace(/[*_`>#]/g, "")
-        .split("\n")
-        .map((l) => l.trim())
-        .find(Boolean);
-    return report ?? AGENT_STATUS[a.status];
 }
 
 /** A row like a call's ("Ran 2 sub-agents", then what's worth knowing and how long), opening into a row per agent that
@@ -600,23 +508,6 @@ function StatusIcon(p: { tool: ToolBlock }) {
     );
 }
 
-/** A result without the verb its row already says: "8 lines", not "Read 8 lines". */
-export function resultOf(summary: string | undefined): string | undefined {
-    return summary?.replace(/^(?:Read|Found|Listed|Fetched|Wrote|Matched) (?=\d)/, "");
-}
-
-const FILE_TOOLS = new Set(["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"]);
-
-/** The file a call read or changed, and the line to open it at, while there's a file to open. */
-export function toolFile(t: ToolBlock): { path: string; line?: number } | undefined {
-    if (!FILE_TOOLS.has(t.name) || t.agent || t.status === "error" || t.status === "denied") return undefined;
-    const i = t.input ?? {};
-    const path = i.file_path ?? i.notebook_path;
-    if (typeof path !== "string" || !path) return undefined;
-    const offset = t.name === "Read" && typeof i.offset === "number" && i.offset >= 1 ? Math.floor(i.offset) : undefined;
-    return { path, line: offset ?? firstChangedLine(t.diff) };
-}
-
 /** A small "Open in editor" button for a row. */
 export function OpenFileButton(p: { path: string; line?: number }) {
     return (
@@ -645,14 +536,6 @@ export function ToolRow(p: ToolRowProps) {
 
 /** A call's state as the design's rows name it (data-state). */
 export const STATE_OF: Partial<Record<ToolBlock["status"], string>> = { ok: "done", error: "failed", denied: "declined" };
-
-const CODE_TOOLS = new Set(["Bash", "Grep", "Glob", "Skill", "ToolSearch"]);
-/** What follows a row's verb: a file's path (its folder quiet, its name plain), code (a command, a pattern), or words. */
-export function targetKind(t: ToolBlock): "path" | "code" | "plain" {
-    const k = toolKind(t.name);
-    if (FILE_TOOLS.has(k)) return "path";
-    return CODE_TOOLS.has(k) || /^mcp__(?!cavvy__)/.test(t.name) ? "code" : "plain";
-}
 
 /** A file's path as the design writes it: the folder quiet, the name plain. */
 export function Path(p: { path: string }) {
@@ -800,9 +683,6 @@ function ToolRowContent(p: ToolRowProps) {
         </div>
     );
 }
-
-/** The name an image a call brought goes by: its file's, else "Image". */
-export const imageName = (t: ToolBlock) => toolLabel(t).arg?.split("/").pop() || "Image";
 
 /** The viewer on the images a call's result brought, at `index`: each as it comes in. */
 function viewToolImages(sessionId: string | undefined, t: ToolBlock, index: number, from: Element) {
@@ -1068,21 +948,6 @@ export function useCardFolds(): CardFolds {
  * The last line a command printed: the latest of its live output, or of its output once it failed,
  * passing over the exit code the tool adds at the end ("Exit code: 1"), which the row already says.
  */
-/** Words a line that says why a command failed has; a failure's last line without them (a file's closing "}") says nothing. */
-const SAYS_WHY = /\berror\b|\bfailed\b|\bfatal\b|not found|no such|denied|\bcannot\b|can't|\bunable\b|exception|traceback|refused|\binvalid\b|^usage:/i;
-
-/** Its last line; with `why`, the last that says why it failed, if one does. */
-export function lastLine(text: string | undefined, why = false): string | undefined {
-    if (!text) return undefined;
-    // Only the end is wanted: don't clean a long output to read one line of it.
-    const lines = stripAnsi(text.slice(-4096)).split(/\r\n|\r|\n/);
-    for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i]!.trim();
-        if (line && !/^Exit code:? -?\d+\b/.test(line) && (!why || SAYS_WHY.test(line))) return line;
-    }
-    return undefined;
-}
-
 /**
  * A command, as a quiet row: what it's for (Claude Code's description), or the command itself, shortened, when it
  * has none (Codex). On the right, in columns shared with the rows around it, what it came to: a test run's tally,
@@ -1371,24 +1236,6 @@ function Output(p: { tool: ToolBlock; bare?: boolean }) {
             </Show>
         </Show>
     );
-}
-
-type DiagnosticReport = NonNullable<ToolBlock["diagnostics"]>;
-
-export function diagnosticCounts(r: DiagnosticReport) {
-    return {
-        errors: r.files.reduce((a, f) => a + f.newErrors, 0),
-        warnings: r.files.reduce((a, f) => a + f.newWarnings, 0),
-        fixed: r.files.reduce((a, f) => a + f.fixed, 0),
-    };
-}
-
-/** A group's word from the language server: each file as its latest report in the group left it. */
-export function groupDiagnostics(tools: ToolBlock[]): DiagnosticReport | undefined {
-    const last = new Map<string, DiagnosticReport["files"][number]>();
-    for (const t of tools) for (const f of t.diagnostics?.files ?? []) last.set(f.path, f);
-    const files = [...last.values()];
-    return files.length ? { files, omitted: files.reduce((a, f) => a + f.total - f.items.length, 0) } : undefined;
 }
 
 /** On the row: what the language server found after the edit, at a glance. */
