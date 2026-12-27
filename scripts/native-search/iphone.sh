@@ -114,6 +114,7 @@ search() {
     # Engine.swift names each stored key's file in base64: "bench".
     cp "$data/Library/Application Support/core/YmVuY2g=" "$tmp/$side-$n.json"
     fixture status "$tmp/$side-$n.json"
+    cp "$data/Library/Application Support/core/c3RyZWFt" "$tmp/$side-$n-stream.json"
     return "$failed"
 }
 

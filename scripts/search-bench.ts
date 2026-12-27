@@ -1,15 +1,17 @@
 // After bun run gui:build, run bun --no-env-file scripts/search-bench.ts
 // Pass --dist <old gui/dist> --core <old core.js> to compare with a previous build.
+// Add --steer to time the same stream of thoughts after the result opens.
 // Timings end at DOM updates and views emitted to Swift, before native drawing.
 import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { desktop, history, median } from "./native-search/fixture";
+import { inPhone, inWindow, thoughtMs } from "./native-search/steering";
 import { chromeFixture } from "../test/helpers/chrome";
 import { startMachine, startPhone, until } from "../test/helpers/phone-core";
 
-const { values } = parseArgs({ options: { dist: { type: "string" }, core: { type: "string" }, runs: { type: "string", default: "9" } } });
+const { values } = parseArgs({ options: { steer: { type: "boolean" }, dist: { type: "string" }, core: { type: "string" }, runs: { type: "string", default: "9" } } });
 const runs = Number(values.runs);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("Check --runs");
 const chrome = [process.env.CAVVY_TEST_CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome"].find((p) => p && existsSync(p));
@@ -56,7 +58,16 @@ async function mobile(machine: Awaited<ReturnType<typeof startMachine>>) {
         await phone.run("find.open", { id, seg, index, role, machine: on, cwd, query: "saffron" });
         phone.tell("open", "inside", "inside", JSON.stringify({ id }));
         await until(() => phone.views.get("inside")?.label === "1 of 1");
-        return { ...median(rows), firstBurstMs, openShown: shown() - before };
+        const result = { ...median(rows), firstBurstMs, openShown: shown() - before };
+        if (!values.steer) return result;
+        phone.tell("open", "session", "session", JSON.stringify({ id }));
+        await phone.run("inside", {});
+        const turns = await until(() => phone.views.get("session")?.turns?.length === 100 && phone.views.get("session").turns);
+        for (const turn of turns) phone.tell("open", turn, "turn", JSON.stringify({ session: id, turn }));
+        const ms = await until(() => phone.storage.stream);
+        await until(() => phone.views.get("session")?.held?.length);
+        const label = phone.views.get("reply").rows.find((r: any) => r.k === "live")?.label;
+        return { ...result, thoughtMs: thoughtMs(JSON.parse(ms)), label };
     } finally {
         phone.end();
     }
@@ -68,18 +79,19 @@ try {
     cpSync(resolve(values.dist ?? "gui/dist"), staticDir, { recursive: true });
     const index = join(staticDir, "index.html");
     await Bun.write(index, (await Bun.file(index).text()).replace("</body>", '<script src="./bench.js"></script></body>'));
-    await Bun.write(join(staticDir, "bench.js"), `(${desktop})(${runs})`);
+    await Bun.write(join(staticDir, "bench.js"), `(${desktop})(${runs}, ${values.steer ? inWindow : "undefined"})`);
     const machine = await startMachine(history, { staticDir });
     try {
         if (values.core) machine.script = await Bun.file(values.core).text();
+        if (values.steer) machine.script += inPhone;
         console.log("Phone", await mobile(machine));
         const profile = join(root, "chrome");
         const browser = Bun.spawn([chrome, "--headless", "--no-first-run", "--disable-background-networking", "--window-size=1200,800", `--user-data-dir=${profile}`, "--remote-debugging-port=0"], { stdout: "ignore", stderr: "ignore" });
         try {
             const r = await chromeFixture(browser, profile, machine.loginUrl(), { startupMs: 30000, fixtureMs: 30000 });
             if (r.status !== "ok") throw new Error(r.message);
-            const { rows, firstBurstMs, openShown, distinct, calls } = JSON.parse(r.message);
-            console.log("Desktop", { ...median(rows), firstBurstMs, openShown, distinct, calls });
+            const { rows, firstBurstMs, openShown, distinct, calls, times } = JSON.parse(r.message);
+            console.log("Desktop", { ...median(rows), firstBurstMs, openShown, distinct, calls, ...(values.steer && { thoughtMs: thoughtMs(times) }) });
         } finally {
             browser.kill();
             await browser.exited;

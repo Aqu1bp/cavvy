@@ -1,5 +1,6 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
+import { inPhone, thoughtMs } from "./steering";
 import { median } from "./fixture";
 
 type Fixture = { port: number; token: string; id: string };
@@ -72,7 +73,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})();`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})();${inPhone}`);
     return path;
 }
 
@@ -100,6 +101,8 @@ async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
         const rounds: Row[][] = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}.json`)).json()));
+        const times = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-stream.json`)).json()));
+        console.log("iPhone", side, "100 turns, mean ms per thought", times.map(thoughtMs));
         if (side === "after" && rounds.some((r) => !r.some((x) => x.word === "expanded"))) throw new Error("The phone did not show all 40 hits");
         for (const word of ["auth", "saffron"]) {
             // Each launch's first search is apart: it's the one that loads.

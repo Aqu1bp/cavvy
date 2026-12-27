@@ -11,13 +11,18 @@ export function median(rows: Sample[]) {
 }
 
 // Runs inside the packaged Mac window or a private copy of the built GUI.
-export async function desktop(runs: number) {
+export async function desktop(runs: number, stream?: (ws: WebSocket, id: string) => Promise<number[]>) {
     const shown: string[] = [];
     let calls = 0;
+    let openedSession: { ws: WebSocket; id: string } | undefined;
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (data) {
         if (typeof data === "string" && data.includes('"method"')) calls++;
-        if (typeof data === "string" && data.includes('"session.shown"')) shown.push(JSON.stringify(JSON.parse(data).params));
+        if (typeof data === "string" && data.includes('"session.shown"')) {
+            const { params } = JSON.parse(data);
+            shown.push(JSON.stringify(params));
+            if (params.id) openedSession = { ws: this, id: params.id };
+        }
         send.call(this, data);
     };
     const result = document.createElement("div");
@@ -68,11 +73,14 @@ export async function desktop(runs: number) {
         await wait(() => document.querySelector(".transcript")?.textContent?.includes("saffron"));
         await wait(() => document.body.innerText.includes("1 of 1"));
         const opened = shown.slice(before);
-        result.textContent = JSON.stringify({ rows, firstBurstMs, openShown: opened.length, distinct: new Set(opened).size, calls: calls - startCalls });
+        const counts = { rows, firstBurstMs, openShown: opened.length, distinct: new Set(opened).size, calls: calls - startCalls };
+        const times = stream && openedSession ? await stream(openedSession.ws, openedSession.id) : undefined;
+        result.textContent = JSON.stringify({ ...counts, times });
         result.dataset.status = "ok";
     } catch (error) {
         result.textContent = String(error);
         result.dataset.status = "failed";
     }
+    WebSocket.prototype.send = send;
     document.body.append(result);
 }
