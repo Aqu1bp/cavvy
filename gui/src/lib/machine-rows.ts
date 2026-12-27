@@ -1,4 +1,4 @@
-// The rules of the one list of every machine's sessions (components/OtherMachines.tsx): which sessions of other
+// The rules of the one list of every machine's sessions (state/other-machines.ts): which sessions of other
 // machines are listed beside the window's own, and where what a row offers is sent.
 
 import { RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, type MachineOverview, type SessionSummary } from "@shared/protocol";

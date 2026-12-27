@@ -65,6 +65,13 @@ export const isElectron = electron !== undefined;
 /** The phone's app (mobile/), whose sessions are all another machine's. A constant: the window's build leaves out what's only for it. */
 export const isPhone = false;
 
+// The window loads these screens with their state on first use. The phone
+// provides the same actions without loading any desktop views.
+export const serversUi = () => import("../components/Servers");
+export const setupUi = () => import("../components/Setup");
+export const themeEvents = () => import("../components/ThemeBackdrop");
+
+
 export const MACHINE_KEY = "cavvy.machine";
 /**
  * The server this window works on (lib/machines.ts); undefined: this computer. Only the desktop app's windows can

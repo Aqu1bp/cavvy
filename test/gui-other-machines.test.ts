@@ -1,4 +1,4 @@
-// Every machine's sessions in the window's one list (gui/src/components/OtherMachines.tsx, lib/machine-rows.ts):
+// Every machine's sessions in the window's one list (gui/src/state/other-machines.ts, lib/machine-rows.ts):
 // which sessions of other machines are listed beside the window's own, where what a row offers is sent, how
 // projects on different machines are kept apart, and that all of it is part of the servers code, loaded only when
 // there are servers.
@@ -91,9 +91,10 @@ test("nothing of other machines is loaded or asked for unless this Cavvy has ser
     // Only through the servers code, which is fetched when asked for.
     for (const f of ["state/app.ts", "state/actions.ts", "components/Sidebar.tsx", "lib/rpc.ts", "lib/session-order.ts"]) {
         // Named in a comment at most: never brought in.
-        expect(/from "[^"]*(OtherMachines|machine-rows)"/.test(read(f))).toBe(false);
+        expect(/from "[^"]*(OtherMachines|other-machines|machine-rows)"/.test(read(f))).toBe(false);
     }
     const others = read("components/OtherMachines.tsx");
+    expect(others).toContain("joined: freeRail");
     // It watches the rail's own children only: not everything that changes inside the sidebar while a reply streams.
     expect(others).toContain("seenRail.observe(rail, { childList: true });");
     expect(others).not.toContain("subtree");
@@ -125,7 +126,7 @@ test("a machine's sessions joining the list is said once, so they show though th
     // The sidebar lets a change through while the rail is free, and the servers code frees it for a join.
     const sidebar = readFileSync(new URL("../gui/src/components/Sidebar.tsx", import.meta.url), "utf8");
     expect(sidebar).toMatch(/const held = \(\) => \(\(hovered\(\) \|\| railSelection\(\)\.ids\.length > 0\) && !manualLayout\(\) && !railFree\(\)\)/);
-    expect(readFileSync(new URL("../gui/src/components/OtherMachines.tsx", import.meta.url), "utf8")).toContain("if (now.joins) freeRail();");
+    expect(readFileSync(new URL("../gui/src/state/other-machines.ts", import.meta.url), "utf8")).toContain("if (now.joins) sidebar?.joined();");
 });
 
 test("a long server name is cut in a row, so the project after it still shows", () => {

@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkCommit } from "./commit";
+import { checkMachines } from "./machines";
 import { inSidebar, medianUpdate } from "./rows";
 import { inWindow, thoughtMs } from "./steering";
 import { CdpClient, CdpError } from "../../src/browser/cdp";
@@ -68,7 +69,7 @@ try {
     await waitForHistory(client);
     console.log("Sample sessions visible, starting Mac search");
     const response = await client.send("Runtime.evaluate", {
-        expression: `(${desktop})(25, ${inWindow}, ${inSidebar}).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
+        expression: `(${desktop})(25, ${inWindow}, ${inSidebar}, ${checkMachines}).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
         awaitPromise: true, returnByValue: true,
     }, undefined, 60000);
     const result = response.result?.value;

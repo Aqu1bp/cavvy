@@ -10,9 +10,6 @@ import { activeTheme, prefs } from "./prefs";
 import { addThemeEntry, afterFade, applyTheme, listKnown, localThemes, setThemeEntries, shown, themeName, whenDrawn } from "./theme";
 import { setSettingsTab } from "./ui";
 
-/** The scene behind the window, loaded with these (App.tsx's lazy): one fetch for a theme's code, not two. */
-export { ThemeBackdrop as default } from "../components/ThemeBackdrop";
-
 /**
  * This computer's Cavvy, which keeps its themes and its agents' theme tools: the window's own connection, or in a
  * window on a server its other one, to here (lib/machines.ts home). Themes are per device, whatever server the

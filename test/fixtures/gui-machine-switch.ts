@@ -99,7 +99,7 @@ try {
     await settle();
     await activate("l1");
     await settle();
-    // Box's session in the list, as the servers code puts it there (components/OtherMachines.tsx, which a script can't
+    // Box's session in the list, as the servers code puts it there (state/other-machines.ts, which a script can't
     // load: it's the page's own, Solid's JSX).
     upsertSession(summary("b1", { status: "running", live: true, machine: "box" }) as never);
     await settle();
