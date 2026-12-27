@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderMarkdown } from "../gui/src/lib/markdown";
+import type { ToolBlock, Turn } from "../src/server/protocol";
 import { createFindText } from "../src/transcript/find-text";
 import { readReferences } from "../src/transcript/characters";
 
@@ -84,4 +85,21 @@ test("two readers can search the same Markdown with independent decoders and cac
     expect(calls).toBe(1);
     expect(a.plain("Plain")).toBe("Plain\n");
     expect(calls).toBe(1);
+});
+
+test("Find counts the result as displayed, without repeated verbs, commit subjects or hidden browser output", () => {
+    const { findParts, findMatches } = createFindText(readReferences);
+    const call = (id: string, name: string, rest: Partial<ToolBlock>): ToolBlock => ({ t: "tool", id, name, title: name, status: "ok", input: {}, ...rest });
+    const turn = { id: "t", status: "done", blocks: [
+        call("r", "Read", { title: "Read(log)", summary: "Read 7 lines" }),
+        call("c", "GitCommit", { input: { message: "Keep this\n\nBody" }, summary: "abc123 Keep this" }),
+        call("b", "mcp__cavvy__browser_act", { input: { action: "click" }, summary: "Clicked hidden copy" }),
+        call("f", "Read", { title: "Read(missing)", status: "error" }),
+        call("d", "Read", { title: "Read(private)", status: "denied", summary: "unseen" }),
+    ] } as Turn;
+    expect(findParts(turn).map((p) => p.text)).toEqual(["Read log 7 lines", "Commit Keep this abc123", "Click", "Read missing Failed", "Read private Declined"]);
+    expect(findMatches([turn], "Keep this")).toHaveLength(1);
+    expect(findMatches([turn], "read")).toHaveLength(3);
+    expect(findMatches([turn], "hidden")).toEqual([]);
+    expect(findMatches([turn], "failed").map((m) => m.part)).toEqual(["f"]);
 });

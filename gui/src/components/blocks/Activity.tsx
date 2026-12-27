@@ -1,3 +1,4 @@
+import { stepText } from "../../../../src/transcript/steps";
 import { RenderBoundary } from "../ui/ErrorBoundary";
 // Tool calls, the way the transcript shows them: a run of calls is one quiet
 // line that says what it did ("Read 3 files and searched twice", "Run the test
@@ -35,7 +36,7 @@ import {
     X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
 import type { AgentRun, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, plural, sleepSeconds, stripAnsi } from "../../lib/format";
-import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "../../../../src/transcript/tool-words";
+import { commandDescription, editFailure, isLive, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel, askedOf } from "../../../../src/transcript/tool-words";
 import { commandCut, commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../../src/transcript/command-row";
 import { firstLine, highlightShell, type ShellToken } from "../../lib/shell-highlight";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
@@ -55,7 +56,7 @@ import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
-import { agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
+import { agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
 import { answersOf, type Card } from "../../../../src/transcript/cards";
 import { Answers } from "./Answers";
 
@@ -290,7 +291,7 @@ export function Thinking(p: { block: ThinkingBlock; live: boolean }) {
     const fetch = () => {
         if (p.block.omitted && folds.sessionId) void loadBlock(folds.sessionId, p.block.id);
     };
-    const label = () => (p.live ? "Thinking" : p.block.durationMs && p.block.durationMs >= 1500 ? `Thought for ${duration(p.block.durationMs)}` : "Thought briefly");
+    const label = () => p.live ? "Thinking" : thoughtFor(p.block);
     const preview = () => p.block.text.trim().split("\n").filter(Boolean).slice(-2).join(" ");
     return (
         <Show when={prefs.showThinking || p.live}>
@@ -581,18 +582,7 @@ function ToolRowContent(p: ToolRowProps) {
     const ms = () => (p.also?.length ? all().reduce((n, t) => n + (t.durationMs ?? 0), 0) : p.tool.durationMs);
     const target = () => `tool-target tool-arg ${p.activity ? "warg" : ""}`;
     const skip = () => p.tool.status === "streaming" || undefined;
-    const meta = () => {
-        const t = p.tool;
-        // Counted calls each have their own result: they're in its details.
-        if (p.also?.length) return undefined;
-        if (t.status === "denied") return "Declined";
-        if (t.diff && t.status === "ok") return undefined;
-        if (t.status === "error") return t.summary?.trim() || "Failed";
-        if (resultEchoes(t)) return undefined;
-        // A commit's result is its hash and its subject: the row has the subject already.
-        if (t.name === "GitCommit" && label().arg && t.summary?.endsWith(` ${label().arg}`)) return t.summary.slice(0, -label().arg!.length - 1);
-        return resultOf(t.summary);
-    };
+    const meta = () => p.also?.length ? undefined : toolResultLabel(p.tool, label().arg);
     const toggle = (e: Event) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget as Element) : setOpen(!open()));
     return (
         <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool st-${p.tool.status} ${found() ? "found" : ""}`} data-open={open() || undefined} data-state={STATE_OF[p.tool.status] ?? "running"} data-find={p.tool.id}>
@@ -803,12 +793,11 @@ function EditCardContent(p: { tool: ToolBlock }) {
     const label = createMemo(() => toolLabel(t()));
     const live = () => isLive(t());
     const ok = () => t().status === "ok";
-    const meta = () => (t().status === "denied" || (t().diff && ok()) ? undefined : t().summary);
+    const meta = () => t().status === "denied" ? undefined : toolResultLabel(t(), undefined, "edit");
     // Refused before it changed anything (not read first, old text not found): the row says Failed, and why under it,
     // as a failed command's does; what it would have written isn't worth opening.
     const refused = () => t().status === "error" && !t().diff;
-    // Its first sentence, in a reader's words: the rest is advice to the model ("It must match the file exactly…").
-    const why = createMemo(() => (refused() ? (t().output ?? "").trim().split(/(?<=\.)\s/)[0]?.replace(/^old_string( and new_string are)?/, (_, both) => (both ? "The old and new text are" : "The text to replace")) || undefined : undefined));
+    const why = createMemo(() => refused() ? editFailure(t().output) : undefined);
     const input = () => (t().diff || refused() ? undefined : Object.keys(t().input ?? {}).length ? JSON.stringify(t().input, null, 2) : undefined);
     const showOutput = () => !refused() && (!t().diff || t().status === "error") && Boolean(t().output?.trim());
     const hasBody = () => Boolean(t().diff || t().diagnostics || input() || showOutput());
@@ -1305,7 +1294,7 @@ function Todos(p: { todos: TodoEntry[] }) {
                 {(t) => (
                     <li class={t.status}>
                         <span class="todo-box" />
-                        <span>{t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content}</span>
+                        <span>{stepText(t)}</span>
                     </li>
                 )}
             </For>

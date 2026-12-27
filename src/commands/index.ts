@@ -2155,7 +2155,8 @@ const BUILTIN: Command[] = [
     { name: "todos", description: "Show the current todo list", whileBusy: true, run: (app) => {
             const todos = app.toolState.todos.map((t) => ({ ...t }));
             if (!todos.length) return app.notice("No todos.");
-            app.print((cols) => ["", heading("Todos"), ...renderTodos(todos, cols)]);
+            const working = app.agentBusy;
+            app.print((cols) => ["", heading("Todos"), ...renderTodos(todos, cols, working)]);
         } },
     { name: "bashes", aliases: ["monitors"], description: "List and stop background shells and monitors", run: bashesCommand },
     { ...sessionEntry(sessionCommands.loop), whileBusy: true, run: (app, args) => loopCommand(app, args) },

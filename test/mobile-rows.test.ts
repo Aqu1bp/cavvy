@@ -123,3 +123,15 @@ test("a sent command's name is marked, with what it tags; words that start with 
     expect(tagged("/autocompact 300k", [], true)).toEqual({ text: "/autocompact 300k", tags: [[0, 12]] });
     expect(tagged("/tmp is full")).toEqual({ text: "/tmp is full" });
 });
+
+test("work rows show one commit subject, one read verb and a useful failure", () => {
+    const row = (tool: object) => of([call("word", tool)]).steps[0]!;
+    const message = "Keep this";
+    expect(row({ name: "GitCommit", input: { message }, summary: "abc123 Keep this" })).toMatchObject({ arg: message, meta: "abc123" });
+    expect(row({ name: "Read", title: "Read(log)", summary: "Read 7 lines" })).toMatchObject({ verb: "Read", meta: "7 lines" });
+    expect(row({ name: "Read", status: "error" }).meta).toBe("Failed");
+    expect(row({ name: "Read", status: "denied" }).meta).toBe("Declined");
+    expect(row({ name: "Edit", status: "error", output: "old_string was not found. More advice." })).toMatchObject({
+        meta: "Failed", tail: "The text to replace was not found.",
+    });
+});
