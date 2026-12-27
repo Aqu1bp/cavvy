@@ -12,6 +12,12 @@ on:
       - gui/src/lib/find.ts
       - gui/src/lib/find-text.ts
       - gui/src/lib/find-highlight.ts
+      - gui/src/components/Sidebar.tsx
+      - gui/src/state/session-row.ts
+      - gui/src/lib/session-order.ts
+      - gui/src/lib/session-status.ts
+      - mobile/core/src/standing.ts
+      - mobile/core/src/views/sessions.ts
       - gui/src/components/Transcript.tsx
       - gui/src/state/steering.ts
       - gui/src/lib/live-line.ts
@@ -117,6 +123,23 @@ jobs:
                 console.log(side, n, phase, { mips: p.appMips, cpu: p.appTotal, focus: p.gate?.focus });
                 if (p.invalid) throw Error("Invalid stream sample");
               }
+            }'
+      - name: Compare startup when the session list changes
+        if: matrix.client == 'Mac'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- gui/src/components/Sidebar.tsx gui/src/state/session-row.ts gui/src/lib/{session-order,session-status}.ts; then
+            exit 0
+          fi
+          bun run perf:bench --only startup --runs 2 \
+            --app "$GITHUB_WORKSPACE/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app" \
+            --compare "$RUNNER_TEMP/base/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app"
+          bun --no-env-file -e '
+            for (const side of ["old", "new"]) for (const n of [1,2]) {
+              const result = await Bun.file(`desktop-electron/bench-results/bench-startup-pb-${side}-${n}.json`).json();
+              if (result.error || !result.launches?.length || result.launches.some(l => !Number.isFinite(l.interactive))) {
+                throw Error("Incomplete startup sample");
+              }
+              console.log(side, n, "ms to composer", result.launches.map(l => l.interactive));
             }'
       - name: Prepare the iPhone and local search server
         if: matrix.client == 'iPhone'

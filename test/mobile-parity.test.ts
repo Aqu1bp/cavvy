@@ -47,7 +47,6 @@ test("phone and shared state acquire no new desktop view dependencies", () => {
         "components/RowExtras (from mobile/core/src/actions.ts)",
         "components/ScheduleTab (from mobile/core/src/views/session.ts)",
         "components/Setup (from gui/src/state/app.ts)",
-        "components/Sidebar (from mobile/core/src/views/sessions.ts)",
         "components/StepsTray (from mobile/core/src/views/session.ts)",
         "components/ThemeBackdrop (from gui/src/state/theme-events.ts)",
         "components/TurnView (from mobile/core/src/views/turn.ts)",

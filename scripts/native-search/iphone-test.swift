@@ -72,6 +72,7 @@ final class SearchTest: XCTestCase {
         app.launch()
         func has(_ text: String) -> NSPredicate { NSPredicate(format: "label CONTAINS %@", text) }
         XCTAssert(app.descendants(matching: .any).matching(has("Audit the homepage")).firstMatch.waitForExistence(timeout: 60), "No sessions in the list")
+        XCTAssert(app.descendants(matching: .any).matching(has("List update 9")).firstMatch.waitForExistence(timeout: 15), "The session list did not update")
         app.buttons["Search"].firstMatch.tap()
         let field = app.textFields.firstMatch, found = app.scrollViews.descendants(matching: .any)
         XCTAssert(field.waitForExistence(timeout: 10), "No search field")
