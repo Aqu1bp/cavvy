@@ -10,16 +10,28 @@ import { freeRail } from "./ui";
 
 export const activeSummary = (id: string) => app.sessions.find((s) => s.id === id);
 
-function setUntil(ids: readonly string[], until: (id: string) => number | undefined) {
+// Two choices of "Tomorrow" have the same time. Keep the choice itself
+// locally so Undo can tell them apart, even when a list refresh replaces a row.
+interface Snooze { at: number }
+const accepted = new Map<string, Snooze>();
+
+function currentSnooze(id: string) {
+    const at = activeSummary(id)?.snoozedUntil;
+    if (at === undefined) return;
+    const choice = accepted.get(id);
+    return choice?.at === at ? choice : { at };
+}
+
+function setUntil(ids: readonly string[], until: (id: string) => Snooze | undefined) {
     batch(() => {
         freeRail();
-        for (const id of ids) setApp("sessions", (s) => s.id === id, "snoozedUntil", until(id));
+        for (const id of ids) setApp("sessions", (s) => s.id === id, "snoozedUntil", until(id)?.at);
     });
 }
 
 interface SnoozeChange {
-    before: number | undefined;
-    sent?: Promise<number | undefined>;
+    before: Snooze | undefined;
+    sent?: Promise<Snooze | undefined>;
     error?: unknown;
 }
 const pendingSnoozes = new Map<string, SnoozeChange>();
@@ -27,11 +39,13 @@ const pendingSnoozes = new Map<string, SnoozeChange>();
 /** The rows move immediately, even those still waiting for a free worker.
  * A newer choice replaces a queued one. For a write already sent, wait for
  * its result so Undo and rollback use the last time the server accepted. */
-async function changeSnooze(ids: readonly string[], until: (id: string) => number | undefined) {
+async function changeSnooze(ids: readonly string[], until: (id: string) => Snooze | undefined) {
+    const now = Date.now();
+    for (const [id, choice] of accepted) if (choice.at <= now) accepted.delete(id);
     const changes = new Map<string, SnoozeChange>();
     for (const id of ids) {
         const previous = pendingSnoozes.get(id);
-        const change = previous ? { before: previous.before, sent: previous.sent } : { before: activeSummary(id)?.snoozedUntil };
+        const change = previous ? { before: previous.before, sent: previous.sent } : { before: currentSnooze(id) };
         changes.set(id, change);
         pendingSnoozes.set(id, change);
     }
@@ -44,9 +58,13 @@ async function changeSnooze(ids: readonly string[], until: (id: string) => numbe
             change.before = await change.sent;
             if (!current(id)) return;
         }
-        const at = until(id);
-        const send = rpc.call("session.snooze", { id, until: at ?? null });
-        change.sent = send.then(() => at, (error) => {
+        const choice = until(id);
+        const send = rpc.call("session.snooze", { id, until: choice?.at ?? null });
+        change.sent = send.then(() => {
+            if (choice) accepted.set(id, choice);
+            else accepted.delete(id);
+            return choice;
+        }, (error) => {
             change.error = error;
             return change.before;
         });
@@ -64,7 +82,8 @@ async function changeSnooze(ids: readonly string[], until: (id: string) => numbe
 
 /** Snoozed until `at`; the toast's Undo puts back what each was before (awake, or snoozed until another time). */
 export async function snoozeSessions(ids: readonly string[], at: number) {
-    const r = await changeSnooze(ids, () => at);
+    const choice = { at };
+    const r = await changeSnooze(ids, () => choice);
     if (r.failed.length) reportError(r.error);
     if (!r.done.length) return;
     unselect(r.done);
@@ -75,10 +94,10 @@ export async function snoozeSessions(ids: readonly string[], at: number) {
             // One whose old time has passed meanwhile is just woken.
             const was = (id: string) => {
                 const t = r.before(id);
-                return t !== undefined && t > Date.now() ? t : undefined;
+                return t && t.at > Date.now() ? t : undefined;
             };
             // An older Undo must leave any newer snooze or wake alone.
-            const back = await changeSnooze(left.filter((id) => activeSummary(id)?.snoozedUntil === at), was);
+            const back = await changeSnooze(left.filter((id) => !pendingSnoozes.has(id) && currentSnooze(id) === choice), was);
             if (back.failed.length) {
                 // Retry only the sessions whose Undo has not succeeded yet.
                 left = back.failed;
