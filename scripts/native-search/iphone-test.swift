@@ -2,11 +2,7 @@ import XCTest
 
 /// Search as a person uses it: the button, the keyboard, what's on screen, a tap on a result.
 final class SearchTest: XCTestCase {
-    @MainActor func testCommitDraft() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launch()
-        defer { app.terminate() }
+    @MainActor private func openChanges(_ app: XCUIApplication) {
         let chat = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
         XCTAssert(chat.waitForExistence(timeout: 60))
         chat.tap()
@@ -16,6 +12,14 @@ final class SearchTest: XCTestCase {
         let changes = app.buttons["Changes"].firstMatch
         XCTAssert(changes.waitForExistence(timeout: 10))
         changes.tap()
+    }
+
+    @MainActor func testCommitDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openChanges(app)
         let commit = app.buttons["Commit"].firstMatch
         XCTAssert(commit.waitForExistence(timeout: 20))
         XCTAssertTrue(commit.wait(for: \.isEnabled, toEqual: true, timeout: 10))
@@ -158,6 +162,37 @@ final class SearchTest: XCTestCase {
         // Never submit the form or run a setup script.
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssert(new.waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testPublishPreview() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openChanges(app)
+        let push = app.buttons["Push"].firstMatch
+        XCTAssert(push.waitForExistence(timeout: 20))
+        XCTAssert(push.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        push.tap()
+        let submit = app.buttons["Open pull request"].firstMatch
+        XCTAssert(submit.waitForExistence(timeout: 15))
+        XCTAssertFalse(submit.isEnabled, "The protected branch needs confirmation")
+        let title = app.textFields.matching(NSPredicate(format: "value == %@", "Review notes")).firstMatch
+        XCTAssert(title.waitForExistence(timeout: 10))
+        let generate = app.buttons["Generate"].firstMatch
+        XCTAssert(generate.waitForExistence(timeout: 10))
+        if !generate.isHittable { app.swipeUp() }
+        generate.tap()
+        let draft = app.textFields.matching(NSPredicate(format: "value == %@", "Generated title")).firstMatch
+        XCTAssert(draft.waitForExistence(timeout: 10))
+        if "@BUILD@" == "after" {
+            let undo = app.buttons["Undo"].firstMatch
+            XCTAssert(undo.waitForExistence(timeout: 10))
+            if !undo.isHittable { app.swipeUp() }
+            undo.tap()
+            XCTAssert(title.waitForExistence(timeout: 10))
+        }
+        XCTAssertFalse(submit.isEnabled)
     }
 
     @MainActor func testSearch() {
