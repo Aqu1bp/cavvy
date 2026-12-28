@@ -27,7 +27,7 @@ import type { McpAsker } from "../mcp/elicitation";
 import { formatBytes } from "../util/files";
 import { loadImageFile, prepareImage, type NamedImage, type Prepared, type PrepareOptions } from "../agent/prompt-images";
 import { planPaste, readClipboardImage } from "./images";
-import { sessionAgent, sessionAsker } from "../agent/session-agent";
+import { sessionAgent, sessionAsker, setSessionMode } from "../agent/session-agent";
 import { completeSession, type CompletionOptions } from "../agent/helper-requests";
 import type { Agent, Admitted, AgentEvent, PermissionRequest, PermissionResponse, TurnEndReason } from "../agent/agent";
 import { describeTask, endedText, leaveDelegated, leaveShells, SessionBackground } from "../agent/background";
@@ -53,7 +53,7 @@ import type { Effort, Settings } from "../config/settings";
 import { loadSettings, loadScope, onConfigWarning, saveSignInRecipe } from "../config/settings";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import { modeStyle } from "./mode-style";
-import { canEnterMode, nextMode, type PermissionMode } from "../permissions/modes";
+import { nextMode, type PermissionMode } from "../permissions/modes";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
 import { PLAN_APPROVALS, type PlanMode } from "../permissions/plan";
@@ -864,13 +864,10 @@ export class App {
 
     /** Returns false when the mode change was refused. */
     setMode(m: PermissionMode, opts: { fromAgent?: boolean } = {}): boolean {
-        if (!canEnterMode(this.mode, m, () => this.bypassAllowed())) {
+        if (!setSessionMode(this, m, opts.fromAgent)) {
             this.notice("Bypass mode is off for this session. Start with --dangerously-skip-permissions (or set permissions.allowBypass in user settings) to enable it.", "error");
             return false;
         }
-        const from = this.mode;
-        this.mode = m;
-        if (!opts.fromAgent && this.agent) this.agent.noteModeChange(from, m);
         this.renderLive();
         return true;
     }

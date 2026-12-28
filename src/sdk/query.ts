@@ -3,13 +3,10 @@
 // next(), so importing the SDK costs almost nothing.
 
 import type { SDKMessage } from "./messages";
-import type { PermissionMode } from "../permissions/modes";
+import { PERMISSION_MODES, type PermissionMode } from "../permissions/mode-list";
 import type { QueryParams } from "./types";
 import type { RunControl } from "./runner";
 import { CavvySdkError } from "./errors";
-
-// As in permissions/modes.ts, which this light module doesn't load.
-const MODES: readonly PermissionMode[] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 
 export interface Query extends AsyncGenerator<SDKMessage, void, undefined> {
     /** Stop the running turn. Its result has subtype "error_aborted"; a streaming query goes on to the next message. */
@@ -139,7 +136,7 @@ class QueryImpl implements Query {
     }
 
     async setPermissionMode(mode: PermissionMode) {
-        if (!MODES.includes(mode)) throw new CavvySdkError(`Unknown permission mode "${mode}". Use one of: ${MODES.join(", ")}.`);
+        if (!PERMISSION_MODES.includes(mode)) throw new CavvySdkError(`Unknown permission mode "${mode}". Use one of: ${PERMISSION_MODES.join(", ")}.`);
         if (this.control) this.control.setPermissionMode(mode);
         else this.mode = mode;
     }

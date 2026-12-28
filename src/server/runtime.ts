@@ -26,7 +26,7 @@ import { turnDuration } from "../util/duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join } from "path";
 import { sharedLocal } from "../config/shared-local";
-import { sessionAgent, sessionAsker } from "../agent/session-agent";
+import { sessionAgent, sessionAsker, setSessionMode } from "../agent/session-agent";
 import { completeSession, type CompletionOptions } from "../agent/helper-requests";
 import { type Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
@@ -46,7 +46,7 @@ import { INIT_PROMPT, reviewPrompt, sessionCommand } from "../agent/commands";
 import { asWords, slashCommand } from "../agent/command-text";
 import { expandCommand, pluginCommandFor } from "../agent/custom-commands";
 import { loadScopeChecked, notifyAfterMs, saveSignInRecipe, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
-import { canEnterMode, MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
 import { signInRecipes } from "../agent/sign-in-recipes";
@@ -1439,11 +1439,6 @@ export class Runtime {
         return this.engine.bypassAllowed(this.ws.cwd);
     }
 
-    /** The model has heard from this session: a switch now is news to it. Before, it's where the session starts. */
-    private get conversationStarted(): boolean {
-        return this.session.messageCount > 0 || Boolean(this.agent?.busy) || (this.agent?.delegatedTasks ?? []).some((t) => t.status === "running");
-    }
-
     private initialState(): SessionState {
         // Where the session's latest work is: read once the view is up, after the worktrees its old calls made (backfillMade).
         if (!this.ws.absent) queueMicrotask(() => void this.backfillMade().finally(() => (void this.claimMade(), this.updateWorkedIn())));
@@ -2402,7 +2397,6 @@ export class Runtime {
     private readonly models = new SessionModels(this, {
         closed: () => this.closed,
         absent: () => this.ws.absent,
-        started: () => this.conversationStarted,
         makeAgent: () => this.makeAgent(),
         clearServedModel: () => {
             this.servedModel = undefined;
@@ -2664,19 +2658,12 @@ export class Runtime {
 
     /** Returns false when the change was refused. */
     setMode(m: PermissionMode, opts: { fromAgent?: boolean } = {}): boolean {
-        if (!canEnterMode(this.mode, m, () => this.bypassAllowed())) {
+        const from = this.mode;
+        if (!setSessionMode(this, m, opts.fromAgent)) {
             this.notice("Bypass mode is off. Start the GUI with --dangerously-skip-permissions, or set permissions.allowBypass in your user settings, to enable it.", "error");
             return false;
         }
-        const from = this.mode;
-        this.mode = m;
         if (m === "plan" && from !== "plan") this.modeBeforePlan = from;
-        if (!opts.fromAgent && this.agent && from !== m) {
-            // Before the first prompt only plan mode is news: the model has to know it may only plan. Any other
-            // mode is where the session starts, so a note still queued (of plan mode, or one a rewind to the start kept) goes.
-            if (!this.conversationStarted) this.agent.dropStateNote("mode");
-            if (this.conversationStarted || m === "plan") this.agent.noteModeChange(from, m);
-        }
         this.setState({ mode: m, bypassAllowed: this.bypassAllowed() });
         this.recordState();
         return true;

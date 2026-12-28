@@ -736,6 +736,20 @@ export class Agent {
         return true;
     }
 
+    /** A choice before the first request is where the session starts. A running
+     * agent can already have work in flight before it records its first message. */
+    get conversationStarted(): boolean {
+        return this.session.messageCount > 0 || this.busy || this.delegatedTasks.some((t) => t.status === "running");
+    }
+
+    /** A user choice, as distinct from restoring the mode after a rewind or
+     * telling a reopened conversation what happened while it was closed. */
+    modeChosen(from: PermissionMode, to: PermissionMode) {
+        if (from === to) return;
+        if (this.conversationStarted) this.noteModeChange(from, to);
+        else this.dropStateNote("mode");
+    }
+
     /** Take back a note of where the mode or model is that hasn't been sent. */
     dropStateNote(kind: StateKind) {
         this.pendingReminders = this.pendingReminders.filter((r) => r.kind !== kind);
@@ -949,6 +963,10 @@ export class Agent {
         const lost = this.o.isSubagent || keepNotes ? [] : (this.state.background?.takeLost() ?? []);
         // With the kill switch off (liveSessions), only written stopped, as before: the agent isn't told.
         if (lost.length && this.liveSessions) this.addReminder(lostNote(lost));
+        // An agent CLI starts in its own Plan mode. For a model using
+        // Cavvy's tools, explain it once with the first prompt. The user
+        // may have picked the mode before choosing this provider.
+        if (!this.o.isSubagent && !this.session.messageCount && !isAgentBackend(this.client) && this.o.mode.get() === "plan") this.noteModeNow();
         for (const r of keepNotes ? [] : this.pendingReminders.splice(0)) parts.push(reminder(r.text));
         // Codex's edits are checked too: what came after their wait goes with this prompt (after a /goal, with the next).
         const late = keepNotes ? undefined : this.lateDiagnostics();

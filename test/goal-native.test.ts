@@ -152,6 +152,23 @@ describe("Claude Code", () => {
         expect(g).toHaveLength(3);
     });
 
+    test("a CLI starting in Plan receives the mode itself and no second instruction in the prompt", async () => {
+        const a = await makeAgent("claude-code");
+        a.setMode("plan");
+        a.agent.modeChosen("bypassPermissions", "plan");
+        a.agent.addReminder("Keep this convention.");
+        expect(await a.run("/goal the tests pass")).toBe("done");
+        const argv: string[] = fakeLog(LOG).find((l: any) => l.argv)?.argv ?? [];
+        expect(argv).toContain("--permission-mode");
+        expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("plan");
+        expect(await a.run("go on")).toBe("done");
+        const sent = received().filter((m) => m.type === "user").map((m) => m.message.content.map((c: any) => c.text ?? "").join("\n"));
+        expect(sent[0]).toBe("/goal the tests pass");
+        expect(sent[1]).toContain("Keep this convention.");
+        expect(sent[1]).not.toContain("Plan mode is now active.");
+        expect(sent[1]).not.toContain("ExitPlanMode");
+    });
+
     test("/goal stays the whole prompt: Cavvy's notes wait, and an earlier conversation goes beside it", async () => {
         const session = Session.create(cwd, { persist: false });
         session.push({ role: "user", content: [{ type: "text", text: "the API is in src/api" }] });
