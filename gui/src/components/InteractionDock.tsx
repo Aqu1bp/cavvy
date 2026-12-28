@@ -6,13 +6,13 @@
 // themselves, so an Enter meant for the input can't approve anything; the
 // number keys and Esc work when you're not typing.
 
-import { createEffect, createResource, createUniqueId, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createUniqueId, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, Eye, EyeOff } from "lucide-solid";
 import type { ConfirmInteraction, Interaction, PermissionInteraction, PlanInteraction, QuestionInteraction, SecretInteraction, SignInInteraction } from "@shared/protocol";
 import { openAgents, respond } from "../state/actions";
 import { handleFor, rpc } from "../state/app";
 import { agentProvider } from "../lib/agent-marks";
-import { approvalChoices, approvalQuestion } from "../lib/approval";
+import { approvalContent } from "../lib/approval";
 import { cardsKey, typingIn } from "../lib/card-keys";
 import { AgentMark } from "./ui/AgentMark";
 import { columnHeight, setPlanDialog, settingsTab } from "../state/ui";
@@ -166,8 +166,7 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
         const a = p.it.agentId ? h?.view.agents.find((x) => x.id === p.it.agentId) : undefined;
         return a && agentProvider(a, h?.view.state.model?.provider, h?.view.agents);
     };
-    // Its task, without the model's id after it ("(anthropic:claude-…)"): its mark says whose it is.
-    const asker = () => p.it.agentLabel?.replace(/ \([^()\s]+:[^()\s]+\)$/, "");
+    const content = createMemo(() => approvalContent(p.it));
     const [busy, setBusy] = createSignal(false);
     const answer = async (choice: PermissionInteraction["options"][number]["id"], feedback?: string): Promise<boolean> => {
         if (busy()) return false;
@@ -183,10 +182,8 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
         if (!box) return;
         onCleanup(box.offer({ id: p.it.id, placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false, answer: (text) => answer("no", text || undefined) }));
     });
-    const choices = () => approvalChoices(p.it.options);
-    const question = () => approvalQuestion(p.it);
     useKeys((k) => {
-        const opt = choices().keys[Number(k) - 1];
+        const opt = content().choices.keys[Number(k) - 1];
         if (opt) {
             void answer(opt.id);
             return true;
@@ -213,9 +210,9 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
             <Head
                 title={
                     <>
-                        {question().before}
-                        <Show when={question().code}>
-                            <code>{question().code}</code>
+                        {content().before}
+                        <Show when={content().code}>
+                            <code>{content().code}</code>
                         </Show>
                         ?
                     </>
@@ -234,76 +231,47 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
                         )}
                     </Show>
                 }
-                note={p.it.classifierReason ? `Auto mode asked because: ${p.it.classifierReason}` : undefined}
+                note={content().note}
                 sub={
-                    p.it.where && !p.it.agentLabel ? (
-                        <span class="truncate">{p.it.where}</span>
+                    content().sub ? (
+                        <span class="truncate">{content().sub}</span>
                     ) : p.it.agentLabel ? (
                         <>
                             <AgentMark provider={askerProvider()} size={12} /> Requested by sub-agent ·{" "}
-                            <Show when={p.it.agentId} fallback={asker()}>
+                            <Show when={p.it.agentId} fallback={content().asker}>
                                 <button class="link-btn" tabIndex={-1} title="See its work so far" onClick={() => openAgents(p.it.agentId)}>
-                                    {asker()}
+                                    {content().asker}
                                 </button>
                             </Show>
                         </>
                     ) : undefined
                 }
             />
-            <Show when={p.it.plain}>
+            <Show when={content().plain}>
                 <p class="dock-line selectable">
-                    <span class="dock-line-label">{p.it.plainLabel ?? "AI summary"}:</span> {p.it.plain}
+                    <span class="dock-line-label">{content().plainLabel}:</span> {content().plain}
                 </p>
             </Show>
             <Show when={p.it.dangerous}>
                 <p class="dock-warn selectable">
-                    <AlertTriangle size={13} /> {p.it.reason ?? "This action looks potentially destructive."}
+                    <AlertTriangle size={13} /> {content().danger}
                 </p>
             </Show>
-            <Show when={p.it.command !== undefined}>
-                <Show when={!question().inline}>
-                    <pre class="dock-code">{p.it.command}</pre>
-                </Show>
-                {/* Not a shell command's: those are the agent's own words for it, and the command is right there. */}
-                <Show when={p.it.description && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
-                    <p class="dock-line selectable">{p.it.description}</p>
-                </Show>
-                <Show when={p.it.hosts?.length}>
-                    <p class="dock-line selectable">Sandboxed, with network access to {p.it.hosts!.join(", ")}</p>
-                </Show>
-                <Show when={p.it.secrets?.length}>
-                    <p class="dock-line selectable">
-                        It gets <code>{p.it.secrets!.map((n) => `$${n}`).join(", ")}</code> in its environment.
-                    </p>
-                </Show>
-            </Show>
-            <Show when={p.it.diff}>
-                <div class="tool-card dock-diff">
-                    <DiffView diff={p.it.diff!} maxLines={40} class="inline" />
-                </div>
-            </Show>
-            <Show when={!p.it.diff && p.it.path && !question().inline}>
-                <pre class="dock-code">{p.it.path}</pre>
-            </Show>
-            <Show when={p.it.url}>
-                <pre class="dock-code">{p.it.url}</pre>
-                <Show when={p.it.description}>
-                    <p class="dock-line selectable">{p.it.description}</p>
-                </Show>
-            </Show>
-            <Show when={p.it.json}>
-                <p class="dock-line selectable">{p.it.title}</p>
-                <pre class="dock-code">{p.it.json}</pre>
-            </Show>
-            {/* Nothing more to show: what it does in words, or, for a tool no heading names, its call. */}
-            <Show when={!p.it.command && !p.it.diff && !p.it.path && !p.it.url && !p.it.json && (p.it.description || p.it.heading === "Use a tool")}>
-                <p class="dock-line selectable">{p.it.description ?? p.it.title}</p>
-            </Show>
-            <Show when={!p.it.dangerous && p.it.reason && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
-                <p class="dock-line selectable">{p.it.reason}</p>
-            </Show>
+            {/* Another request replaces the entire list, including the request being
+                read. Keep its expanded diff and command scroller mounted. */}
+            <For each={content().details.map((d) => d.kind)}>
+                {(kind, i) => {
+                    if (kind === "diff") return <div class="tool-card dock-diff"><DiffView diff={p.it.diff!} maxLines={40} class="inline" /></div>;
+                    const part = () => {
+                        const d = content().details[i()];
+                        return d?.kind !== "diff" ? d : undefined;
+                    };
+                    if (kind === "line") return <p class="dock-line selectable">{part()?.text}<Show when={part()?.code}><code>{part()?.code}</code></Show>{part()?.after}</p>;
+                    return <pre class="dock-code">{part()?.text}</pre>;
+                }}
+            </For>
             <div class="dock-actions">
-                <For each={choices().row}>{Choice}</For>
+                <For each={content().choices.row}>{Choice}</For>
             </div>
         </>
     );

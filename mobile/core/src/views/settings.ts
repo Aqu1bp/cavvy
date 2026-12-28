@@ -2,7 +2,7 @@
 // as the window's Settings has it (gui/src/components/Settings.tsx).
 
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
-import { MODE_LABELS, type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
+import { type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
 import { modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { EFFORTS } from "../../../../gui/src/lib/effort";
 import { savedEffort } from "../../../../gui/src/lib/saved-effort";
@@ -10,7 +10,7 @@ import { ago } from "../../../../gui/src/lib/format";
 import { connOn, linkFor, machineReady, reportError, restoredFrom, rpc } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
 import { setDeletedOpen } from "../../../../gui/src/state/ui";
-import { MODES } from "../../../../gui/src/components/ModePicker";
+import { enabledModes } from "../../../../gui/src/lib/permission-modes";
 import { act } from "../act";
 import { machineList } from "../hub";
 import { asked, page, type Page, type PageRow } from "../page";
@@ -139,7 +139,7 @@ page<{ key: string }>("defaults", ({ key }) => {
                     rows: [
                         { k: "pick", id: "model", label: "Model", value: v.model ?? "", options: modelOptions(all, v.model, "Automatic"), do: ["defaults.set", { name: "model" }] },
                         { k: "pick", id: "effort", label: "Reasoning effort", value: effort.value ?? "", options: [{ id: "", label: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent" || effort.persistent).map((e) => ({ id: e.id as string, label: e.label }))], do: ["defaults.set", { name: "effort" }] },
-                        { k: "pick", id: "mode", label: "Permission mode", value: v.defaultMode ?? "default", options: MODES.filter((m) => m !== "bypassPermissions" || v.allowBypass).map((m) => ({ id: m, label: MODE_LABELS[m].label })), do: ["defaults.set", { name: "defaultMode" }] },
+                        { k: "pick", id: "mode", label: "Permission mode", value: v.defaultMode ?? "default", options: enabledModes(v.allowBypass).map((m) => ({ id: m.id, label: m.name })), do: ["defaults.set", { name: "defaultMode" }] },
                     ],
                 },
                 {

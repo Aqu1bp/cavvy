@@ -3,7 +3,7 @@
 
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { IMPLEMENT_MODES, type ImplementMode, type ImplementPlanResult, type PlanInfo, type RewindPlanInfo } from "@shared/protocol";
-import { MODE_CHOICES } from "../../../../gui/src/components/PlanDialogs";
+import { MODE_CHOICES } from "../../../../gui/src/lib/permission-modes";
 import { errorOf, type FormError } from "../../../../gui/src/components/WorktreeDialogs";
 import { basename, plural } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";

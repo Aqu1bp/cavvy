@@ -4,7 +4,7 @@
 
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Infinity as InfinityIcon, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
-import { MODE_LABELS, type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
+import { type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
@@ -32,7 +32,8 @@ import type { Rpc } from "../lib/rpc";
 import { createUpdateAction } from "./UpdateAction";
 import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
-import { ModeIcon, MODES } from "./ModePicker";
+import { ModeIcon } from "./ModePicker";
+import { enabledModes } from "../lib/permission-modes";
 import { modelName, refLabel } from "../lib/model-catalog";
 import { EFFORTS } from "../lib/effort";
 import { savedEffort } from "../lib/saved-effort";
@@ -325,7 +326,7 @@ function General() {
                         width={SEL_W}
                         value={s().defaultMode ?? "default"}
                         onChange={(v) => void update({ defaultMode: v as PermissionModeId })}
-                        options={MODES.filter((m) => m !== "bypassPermissions" || s().allowBypass).map((m) => ({ value: m, label: MODE_LABELS[m].label, icon: <ModeIcon mode={m} size={14} /> }))}
+                        options={enabledModes(s().allowBypass).map((m) => ({ value: m.id, label: m.name, icon: <ModeIcon mode={m.id} size={14} /> }))}
                     />
                 </Row>
                 {/* Every level: it's where new sessions start, whatever their model. */}

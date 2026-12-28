@@ -6,6 +6,15 @@ on:
     paths:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
+      - gui/src/components/InteractionDock.tsx
+      - gui/src/components/ModePicker.tsx
+      - gui/src/components/Settings.tsx
+      - gui/src/components/PlanDialogs.tsx
+      - gui/src/lib/approval.ts
+      - gui/src/lib/permission-modes.ts
+      - mobile/core/src/views/settings.ts
+      - mobile/core/src/views/dialogs.ts
+      - mobile/app/App/Cards.swift
       - gui/src/components/CommitDialog.tsx
       - gui/src/components/ReviewPane.tsx
       - gui/src/lib/commit-form.ts

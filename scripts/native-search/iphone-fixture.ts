@@ -1,6 +1,7 @@
 // iphone.sh's helper. The probe it adds goes only into a temporary copy of core.js, never the app's own.
 import { join, resolve } from "node:path";
 import { medianUpdate, updateTitles } from "./rows";
+import { approvalEvent } from "./approval";
 import { inPhone, thoughtMs } from "./steering";
 import { median } from "./fixture";
 
@@ -22,7 +23,7 @@ function pair(fixture: Fixture) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -48,6 +49,20 @@ function probe(update: typeof updateTitles) {
     let findAt: number | undefined, localMs: number | undefined, seenMs: number | undefined;
     let sawLocal!: () => void;
     const observed = new Promise<void>((done) => { sawLocal = done; });
+    // After the stream check, opening the work log delivers a request to
+    // the session underneath. XCTest checks it after dismissing the sheet.
+    let shown: { socket: number; id: string } | undefined, approvalAt: number | undefined;
+    const openView = phone.open;
+    phone.open = (view: string, name: string, params: string) => {
+        openView(view, name, params);
+        const target = shown;
+        if (name !== "worked" || !target || JSON.parse(params).session !== target.id) return;
+        setTimeout(() => {
+            const message = approval(target.id, 1);
+            approvalAt = Date.now();
+            phone.socket(target.socket, "message", message);
+        }, 0);
+    };
     // The partial count can mean either a request in flight or a failed
     // one. Record only stages and elapsed time for the tapped search hit.
     // Keep tracing through the first edit. A second lookup could put
@@ -81,6 +96,7 @@ function probe(update: typeof updateTitles) {
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
             const call = JSON.parse(json);
             if (call.method === "session.open") {
+                shown = { socket, id: call.params.id };
                 call.params.last = 1;
                 return send(socket, JSON.stringify(call));
             }
@@ -163,6 +179,19 @@ function probe(update: typeof updateTitles) {
                 if (v.label === "1 of 1") turn(() => mark("main"));
             } else if (view === inside) mark("left");
         }
+        if (approvalAt !== undefined && json.includes('"approve-1"') && JSON.parse(json).card?.id === "approve-1") {
+            native.store("approval", JSON.stringify({ approvalMs: Date.now() - approvalAt }));
+            approvalAt = undefined;
+            // Once the first card is on its way, another request arrives.
+            // The pending list includes a fresh copy of the original.
+            const target = shown!;
+            turn(() => {
+                const first = JSON.parse(approval(target.id, 1));
+                const second = JSON.parse(approval(target.id, 2));
+                second.event.ops[0].patch.interactions.unshift(first.event.ops[0].patch.interactions[0]);
+                phone.socket(target.socket, "message", JSON.stringify(second));
+            });
+        }
         if (commitAt !== undefined && json.includes('"What changed"')) {
             const page = JSON.parse(json);
             if (page.title === "Commit" && !page.loading && page.sections?.some((s: any) => s.rows?.some((r: any) => r.k === "row" && r.on))) {
@@ -228,7 +257,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent});${inPhone}`);
     return path;
 }
 
@@ -275,6 +304,9 @@ async function report(dir: string) {
         const find = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-conversation.json`)).json()));
         if (find.some((f) => !(0 <= f.localMs && f.localMs <= f.seenMs && f.seenMs <= f.fullMs && f.fullMs >= 5000))) throw new Error("Expected local matches before the delayed answer");
         console.log("iPhone", side, "Find with 5s delay", find);
+        const approvals = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-approval.json`)).json()));
+        if (approvals.some((a) => !Number.isFinite(a.approvalMs))) throw new Error("Missing permission");
+        console.log("iPhone", side, "permission", approvals);
         const thoughts = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-stream.json`)).json()));
         console.log("iPhone", side, "100 turns, mean ms per thought", thoughts.map(thoughtMs));
         if (side === "after" && rounds.some((r) => !r.some((x) => x.word === "expanded"))) throw new Error("The phone did not show all 40 hits");

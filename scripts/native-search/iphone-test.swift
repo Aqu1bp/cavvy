@@ -180,17 +180,28 @@ final class SearchTest: XCTestCase {
         let sheet = app.scrollViews[previous ? "find.results.30" : "find.results.40"]
         XCTAssert(sheet.waitForNonExistence(timeout: remaining()), "The results sheet stayed open after the tap")
         let query = bar.matching(NSPredicate(format: "value == %@", "saffron")).firstMatch
-        let count = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+ of [0-9]+[+]?")).firstMatch
-        func countLabel() -> String { count.exists ? count.label : "none" }
+        // During the transition SwiftUI can replace the provisional label.
+        // Look for the final count in the live hierarchy and check for a
+        // second, stale count independently of which element appeared first.
+        func counts() -> [String] {
+            let pattern = NSPredicate(format: "label MATCHES %@", "[0-9]+ of [0-9]+[+]?")
+            return app.staticTexts.matching(pattern).allElementsBoundByIndex.map(\.label)
+        }
+        let finalCount = app.staticTexts.matching(NSPredicate(format: "label == %@", "1 of 1")).firstMatch
+        let provisional = app.staticTexts.matching(NSPredicate(format: "label == %@", "1 of 1+")).firstMatch
         guard query.waitForExistence(timeout: remaining()),
               query.wait(for: \.isHittable, toEqual: true, timeout: remaining()),
-              count.waitForExistence(timeout: remaining()),
-              count.wait(for: \.label, toEqual: "1 of 1", timeout: remaining()) else {
+              finalCount.waitForExistence(timeout: remaining()),
+              provisional.waitForNonExistence(timeout: remaining()),
+              counts() == ["1 of 1"] else {
             if app.staticTexts["No matches"].exists { return XCTFail("The conversation found no matches") }
             if app.staticTexts["Search incomplete"].exists { return XCTFail("The conversation search failed") }
             let length = inside.exists ? (inside.value as? String)?.count : nil
             let ready = query.exists && query.isHittable
-            return XCTFail("Expected 1 of 1, count \(countLabel()), field ready \(ready), field length \(length ?? -1), fields \(bar.count), next button \(app.buttons["Next match"].exists)")
+            let labels = counts()
+            let final = labels.filter { $0 == "1 of 1" }.count
+            let partial = labels.filter { $0 == "1 of 1+" }.count
+            return XCTFail("Expected 1 of 1, final \(final), provisional \(partial), total \(labels.count), field ready \(ready), field length \(length ?? -1), fields \(bar.count), next button \(app.buttons["Next match"].exists)")
         }
         // All 40 messages match. Only one has the page number we tapped.
         guard let range = tapped.range(of: #"Found saffron on page [0-9]+\."#, options: .regularExpression) else {
@@ -198,7 +209,7 @@ final class SearchTest: XCTestCase {
         }
         let opened = app.descendants(matching: .any).matching(has(String(tapped[range]))).firstMatch
         XCTAssert(opened.waitForExistence(timeout: 10), "The tapped message isn't on screen")
-        XCTAssertEqual(count.label, "1 of 1", "The conversation lost the match while displaying the message")
+        XCTAssertEqual(counts(), ["1 of 1"], "The conversation lost the match while displaying the message")
         // Three visible matches and one in the previous turn. The test
         // server's answer is delayed for this query on both builds.
         XCTAssert(inside.exists, "The conversation lost the Find field")
@@ -219,7 +230,7 @@ final class SearchTest: XCTestCase {
         inside.typeText("on")
         checkQuery("on")
         guard app.staticTexts["3 of 3+"].firstMatch.waitForExistence(timeout: 5) else {
-            return XCTFail("Local matches hidden, count \(countLabel()), query still on = \(inside.value as? String == "on")")
+            return XCTFail("Local matches hidden, counts \(counts()), query still on = \(inside.value as? String == "on")")
         }
         // Signal that we saw the local count. Find trims its query, so this
         // releases the delayed lookup without starting a new search.
@@ -242,6 +253,20 @@ final class SearchTest: XCTestCase {
         } else {
             XCTAssert(detail.waitForExistence(timeout: 30), "Steering hid the activity")
         }
-        XCTAssert(app.buttons.matching(has("Read 200 files")).firstMatch.waitForExistence(timeout: 10), "Missing tool summary")
+        let summary = app.buttons.matching(has("Read 200 files")).firstMatch
+        XCTAssert(summary.waitForExistence(timeout: 10), "Missing tool summary")
+        summary.tap()
+        XCTAssert(close.waitForExistence(timeout: 10), "Missing work log")
+        close.tap()
+        // A synthetic request. Inspect the card without approving anything.
+        XCTAssert(app.staticTexts.matching(has("Review the destination")).firstMatch.waitForExistence(timeout: 10))
+        let waiting = app.staticTexts["1 of 2 waiting"].firstMatch
+        XCTAssert(waiting.waitForExistence(timeout: 10), "The next permission never arrived")
+        XCTAssertFalse(app.staticTexts.matching(has("echo report-2")).firstMatch.exists)
+        for text in ["echo report-1", "reports.example.com", "REPORT_KEY", "Review the destination"] {
+            XCTAssert(app.staticTexts.matching(has(text)).firstMatch.exists, "Missing approval detail: \(text)")
+        }
+        XCTAssert(app.buttons["Allow once"].firstMatch.exists)
+        XCTAssert(app.buttons["Deny"].firstMatch.exists)
     }
 }

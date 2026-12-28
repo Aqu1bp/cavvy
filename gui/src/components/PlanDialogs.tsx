@@ -15,15 +15,10 @@ import { planDialog, setFolderPickerOpen, setPlanDialog } from "../state/ui";
 import { errorOf, type FormError } from "./WorktreeDialogs";
 import { Markdown } from "./blocks/Markdown";
 import { Dialog } from "./ui/Dialog";
+import { MODE_CHOICES } from "../lib/permission-modes";
 import { Spinner } from "./ui/bits";
 import { tip } from "../lib/tip";
 import "../styles/plan-dialogs.css";
-
-export const MODE_CHOICES: Record<ImplementMode, { label: string; hint: string }> = {
-    acceptEdits: { label: "Auto-accept edits", hint: "Edits files without asking; asks before commands" },
-    default: { label: "Ask for edits", hint: "Asks before edits, commands and other changes" },
-    auto: { label: "Auto mode", hint: "A reviewer model approves routine actions; risky ones ask" },
-};
 
 const home = (p: string) => tildify(p, app.hello?.homeDir);
 

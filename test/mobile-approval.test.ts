@@ -1,0 +1,93 @@
+import { expect, test } from "bun:test";
+import { startMachine, startPhone, until } from "./helpers/phone-core";
+import type { PermissionInteraction } from "../src/server/protocol";
+import { outsideWords } from "../mobile/core/src/outside";
+import { enabledModes, nextMode, permissionModes } from "../gui/src/lib/permission-modes";
+
+test("the picker explains a disabled bypass, and neither Settings nor Shift-Tab selects it", () => {
+    for (const bypass of [false, true]) {
+        const menu = permissionModes(bypass);
+        expect(menu.map((m) => m.id)).toEqual(["default", "acceptEdits", "plan", "auto", "bypassPermissions"]);
+        expect(Boolean(menu.at(-1)!.off)).toBe(!bypass);
+        expect(menu.at(-1)!.detail.includes("Settings")).toBe(!bypass);
+        expect(permissionModes(bypass)).toBe(menu);
+        const cycle = enabledModes(bypass).map((m) => m.id);
+        expect(cycle.includes("bypassPermissions")).toBe(bypass);
+        expect(cycle.map((m) => nextMode(m, bypass))).toEqual([...cycle.slice(1), "default"]);
+        expect(nextMode("bypassPermissions", bypass)).toBe("default");
+    }
+});
+
+test("the phone keeps all details when a short command gains a warning, and removes them again on the same request", async () => {
+    const machine = await startMachine();
+    const p = startPhone(machine);
+    try {
+        const id = machine.session, session = () => p.views.get("session");
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "session", "session", JSON.stringify({ id }));
+        await p.run("activate", { id });
+        await until(() => session()?.turns?.length && !session().busy);
+        const socket = [...p.sockets].find(([, w]) => w.opens.includes(id))![0];
+        let seq = 10_000;
+        const update = (interactions: PermissionInteraction[], bypassAllowed = false) => {
+            const ops = [{ op: "state", patch: { interactions, bypassAllowed } }];
+            p.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id, ops, seq: ++seq } }));
+        };
+        const prompt: PermissionInteraction = {
+            kind: "permission", id: "a", title: "Show", heading: "Run a command", toolName: "Bash", command: "echo report",
+            options: [{ id: "yes", label: "Allow once" }, { id: "session", label: "Allow for this session", short: "This session" }, { id: "no", label: "Deny" }],
+        };
+        const card = () => session()?.card;
+        update([prompt]);
+        await until(() => card()?.code === "echo report");
+        expect(card().command).toBeUndefined();
+        expect(card().lines).toEqual([]);
+        expect(outsideWords(prompt, card(), 38, 8).it).toBe("a");
+        const risk = { ...prompt, description: "Agent wrote this", dangerous: true, reason: "Check the destination", hosts: ["reports.example.com"], secrets: ["REPORT_KEY"], plain: "Show the result" };
+        update([risk, { ...prompt, id: "b" }], true);
+        await until(() => card()?.danger);
+        expect(card().code).toBeUndefined();
+        expect(card()).toMatchObject({ before: "Run a command", command: prompt.command, waiting: "1 of 2 waiting", danger: risk.reason, plainLabel: "AI summary" });
+        expect(card().lines).toEqual(["Sandboxed, with network access to reports.example.com", "It gets `$REPORT_KEY` in its environment."]);
+        expect(card().choices[1]).toEqual({ id: "session", label: "This session", full: "Allow for this session" });
+        expect(outsideWords(risk, card(), 38, 8).it).toBeUndefined();
+        expect(session().mode.all.at(-1).off).toBeUndefined();
+        update([prompt]);
+        await until(() => card()?.code);
+        expect(card().lines).toEqual([]);
+        expect(card().danger).toBeUndefined();
+        expect(card().waiting).toBeUndefined();
+        expect(session().mode.all.at(-1).off).toBe(true);
+
+        const options = prompt.options, path = "report.txt";
+        const edit: PermissionInteraction = {
+            id: "a", kind: "permission", toolName: "Edit", heading: "Edit a file", title: "Edit", category: "edit", path, options,
+            diff: { path, status: "modified", added: 1, removed: 0, hunks: [
+                { oldStart: 1, newStart: 1, oldLines: 0, newLines: 1, lines: [{ t: "add", b: 1, text: "Hello" }] },
+            ] },
+        };
+        update([edit]);
+        await until(() => card()?.diff);
+        expect(card().diff).toMatchObject({ path, add: 1, del: 0 });
+        expect(card().code).toBe(path);
+        expect(card().body).toBeUndefined();
+        expect(outsideWords(edit, card(), 38, 8).it).toBe("a");
+
+        const read: PermissionInteraction = { kind: "permission", id: "a", options, toolName: "Read", heading: "Read a file", title: "Read", path };
+        const web: PermissionInteraction = { kind: "permission", id: "a", options, toolName: "Fetch", heading: "Fetch a page", title: "Fetch", url: "https://example.com/", description: "Read this page" };
+        const extension: PermissionInteraction = { kind: "permission", id: "a", options, toolName: "example", heading: "Use a tool", title: "Look up a report", json: "{}" };
+        for (const [it, body, lines] of [[read, path, []], [web, web.url, [web.description]], [extension, extension.json, [extension.title]]] as const) {
+            update([it]);
+            await until(() => card()?.body === body);
+            expect(card().diff).toBeUndefined();
+            expect(card().command).toBeUndefined();
+            expect(card().lines).toEqual([...lines]);
+            expect(outsideWords(it, card(), 38, 8).it).toBeUndefined();
+        }
+        update([]);
+        await until(() => !card());
+    } finally {
+        p.end();
+        await machine.stop();
+    }
+}, 15000);
