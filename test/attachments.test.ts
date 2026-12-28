@@ -462,6 +462,53 @@ describe("edge cases", () => {
         expect(gui.pastedText("%PDF-1.4\n" + "x".repeat(5000), [])).toMatchObject({ kind: "text", pasted: true, name: "Pasted text" });
     });
 
+    test("describing a PDF signature in an answer or terminal output still attaches text", () => {
+        const text = "%PDF-1.7 is a header.\n第二行";
+        for (const a of [gui.sideChatText(text, []), gui.pastedText(text, [], "Terminal output")]) {
+            expect(a).toMatchObject({ kind: "text", lines: 2, text });
+            expect(gui.blockedBy([a], false)).toBeUndefined();
+            const wire = gui.toWire([a]);
+            const parts = checkFiles(wire.files);
+            expect(parts[0]).toMatchObject({ kind: "text", name: a.name, text });
+            expect(parts[0]).not.toHaveProperty("pasted");
+            if (a.name === "Side chat answer") expect(parts[0]).toHaveProperty("from", "side-chat");
+            expect(gui.fromWire(undefined, toWire(parts).files)).toEqual([a]);
+        }
+        const invalid = { name: "bytes", data: b64(new Uint8Array([0xff, 0xc0, 0x80])), textOnly: true };
+        expect(gui.fromWire(undefined, [invalid])[0]?.kind).toBe("file");
+        expect(checkFiles([invalid], () => "bytes")[0]?.kind).toBe("saved");
+        const uploaded = gui.fromWire(undefined, [{ name: "Terminal output", data: b64(text) }]);
+        expect(uploaded[0]?.kind).toBe("pdf");
+        expect(checkFiles(gui.toWire(uploaded).files)[0]?.kind).toBe("pdf");
+    });
+
+    test("a paste over the text limit is saved as text and stays a file on edit", () => {
+        const start = "%PDF-1.7\n";
+        const edge = start.padEnd(512 * 1024, "x");
+        expect(gui.pastedText(edge, []).kind).toBe("text");
+        const text = edge + "\nAKIAABCDEFGHIJKLMNOP\n";
+        const path = join(tempDir(), "kept.txt");
+        for (const a of [gui.pastedText(text, []), gui.sideChatText(text, []), gui.pastedText(text, [], "Terminal output")]) {
+            expect(a.kind).toBe("file");
+            const wire = gui.toWire([a]);
+            const saved = checkFiles(wire.files, (_, bytes) => { writeFileSync(path, bytes); return path; });
+            expect(saved[0]).toMatchObject({ kind: "saved", name: a.name });
+            const file = readFileSync(path, "utf8");
+            expect(file.startsWith(start)).toBe(true);
+            expect(file).toContain("[REDACTED aws-key-id]");
+            const back = toWire(saved);
+            expect(gui.fromWire(undefined, back.files)[0]?.kind).toBe("file");
+            expect(checkFiles(back.files, () => path)[0]?.kind).toBe("saved");
+            // A tool can change the saved file. It's still a file, even when
+            // small enough to attach directly, never words the user wrote.
+            writeFileSync(path, start + "changed");
+            const [edited] = checkFiles(toWire(saved).files);
+            expect(edited).toMatchObject({ kind: "text", text: start + "changed" });
+            expect(edited).not.toHaveProperty("pasted");
+            expect(edited).not.toHaveProperty("from");
+        }
+    });
+
     test("serializers send a model that can't read PDFs the note, not the bytes", () => {
         const pdf: FilePart = { type: "file", kind: "pdf", name: "spec.pdf", size: 30, mediaType: "application/pdf", data: PDF };
         const msgs: Message[] = [{ role: "user", content: [{ type: "text", text: "Read" }, pdf], meta: { kind: "prompt" } }];

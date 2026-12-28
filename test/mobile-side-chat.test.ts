@@ -54,6 +54,24 @@ test("one first question, a literal slash command and an answer back as an attac
     }
 }, 20_000);
 
+test("pasting a large explanation of a PDF header saves text when sending from the phone", async () => {
+    const { m, id, p, attachments, end } = await fixture();
+    try {
+        const text = "%PDF-1.7\n" + "a".repeat(512 * 1024);
+        expect(await p.run("pasted", { id, text })).toBe(true);
+        expect(attachments()).toMatchObject([{ name: "Pasted text.txt", kind: "file" }]);
+        const box = p.views.get("box");
+        expect(await p.run("submit", { id, text: "Read the notes", draft: box.draft })).toMatchObject({ how: "sent" });
+        const last = await until(() => m.engine.runtimes.get(id)!.session.messages.find((msg) =>
+            msg.role === "user" && msg.content.some((part) => part.type === "text" && part.text === "Read the notes"),
+        ));
+        expect(last.role === "user" && last.content.find((part) => part.type === "file")).toMatchObject({ kind: "saved", name: "Pasted text.txt" });
+        expect(attachments()).toHaveLength(0);
+    } finally {
+        await end();
+    }
+}, 20_000);
+
 test("a bang in a side chat stays in the question and has no terminal badge or rewind", async () => {
     const { m, id, p, aside, end } = await fixture();
     try {

@@ -6,6 +6,7 @@
 // provider's prompt cache is a prefix match.
 
 import type { Effort, EffortDepth } from "../config/settings";
+import type { TextSource } from "../util/attachment";
 import type { TodoItem } from "../transcript/steps";
 
 export type { TodoItem };
@@ -20,10 +21,9 @@ export type ImagePart = { type: "image"; mediaType: string; data: string /* base
  * model is told where, to open it with its own tools.
  */
 export type FilePart =
-    /** `from`: text brought back from a side chat (src/agent/side-chat.ts), not a file. */
-    | { type: "file"; kind: "text"; name: string; size: number; lines: number; text: string; pasted?: boolean; from?: "side-chat" }
+    | ({ type: "file"; kind: "text"; name: string; size: number; lines: number; text: string } & TextSource)
     | { type: "file"; kind: "pdf"; name: string; size: number; mediaType: "application/pdf"; data: string /* base64 */ }
-    | { type: "file"; kind: "saved"; name: string; size: number; path: string };
+    | { type: "file"; kind: "saved"; name: string; size: number; path: string; textOnly?: boolean };
 
 export type ThinkingPart = {
     type: "thinking";
