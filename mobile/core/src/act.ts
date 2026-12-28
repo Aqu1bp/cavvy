@@ -22,3 +22,11 @@ export function call(id: number, name: string, params: string) {
         (e) => native.done(id, false, toJson({ message: (e as Error)?.message ?? String(e), code: (e as { code?: string })?.code })),
     );
 }
+
+// Each form owns its actions until the page closes. A late save cannot reach
+// a different provider or another machine's copy of the same setup.
+let form = 0;
+export function formActions() {
+    const seq = ++form;
+    return (name: string) => `${name}:${seq}`;
+}

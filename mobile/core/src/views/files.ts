@@ -6,13 +6,14 @@ import type { ProjectSearchResult } from "@shared/protocol";
 import { mentionOf } from "../../../../gui/src/lib/file-view";
 import { dirOf, nameOf } from "../../../../gui/src/lib/inspector";
 import { linePath } from "../../../../gui/src/lib/live-line";
-import { app, handleFor, homeOn, rpcFor, toast, wasDeleted } from "../../../../gui/src/state/app";
+import { app, handleFor, homeOn, rpcFor, toast } from "../../../../gui/src/state/app";
 import { openOutside, projectKey, unsaved } from "../../../../gui/src/state/file-panel";
 import { FILES_PAGE, fileFilter, projectFiles } from "../../../../gui/src/state/project-files";
 import { act } from "../act";
 import { boxFor, typed } from "../composer";
 import { copyText } from "../platform";
 import { machineOfKey } from "../hub";
+import { openingError } from "../page";
 import { view } from "../view";
 import { createProjectSearch, foundLine } from "../../../../gui/src/state/project-search";
 import { words } from "../rows";
@@ -26,12 +27,6 @@ const folderOf = (id?: string) => {
     const cwd = cwdOf(id);
     return cwd && projectKey(cwd, id);
 };
-
-function openingError(id?: string) {
-    if (!id) return;
-    if (wasDeleted(id)) return "That session was deleted.";
-    return app.opening?.id === id ? app.opening.error : undefined;
-}
 
 view<At>("files", ({ id }, key) => {
     const { query, setQuery, filter } = fileFilter();

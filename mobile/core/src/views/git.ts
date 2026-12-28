@@ -7,11 +7,11 @@ import { createPublishForm, remoteAt, syncWords as counts } from "../../../../gu
 import { commitKey, createCommitForm } from "../../../../gui/src/lib/commit-form";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { commitActions } from "../../../../gui/src/state/git-commit";
-import { app, handleFor, wasDeleted } from "../../../../gui/src/state/app";
+import { app, handleFor } from "../../../../gui/src/state/app";
 import { publishActions } from "../../../../gui/src/state/git-publish";
 import { commitRequest, setCommitRequest } from "../../../../gui/src/state/ui";
 import { act } from "../act";
-import { asked, page, type Page, type PageRow } from "../page";
+import { asked, openingError, page, type Page, type PageRow } from "../page";
 import { short } from "../paths";
 import { homeAgain } from "./home";
 import { readerFor } from "./changes";
@@ -141,7 +141,7 @@ page<GitPage>("git", (p) => {
     return () => {
         const render = ready();
         if (render) return render();
-        const error = !p.id ? "Choose a project folder first" : wasDeleted(p.id) ? "That session was deleted." : app.opening?.id === p.id ? app.opening.error : undefined;
+        const error = !p.id ? "Choose a project folder first" : openingError(p.id);
         return { title: "Git", error, loading: !error, sections: [] };
     };
 });
