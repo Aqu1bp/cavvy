@@ -808,3 +808,32 @@ test("a connected server on another build that isn't newer is said to be behind;
     unknown.links.set("a", { link: { state: { state: "connected", pairing: { build: "old" } } } });
     expect(unknown.behind("a")).toBe(false);
 });
+
+test("manual sync reports an incomplete error and accepts a later up-to-date reply", async () => {
+    const { ServerLinks } = await import("../src/servers/manager");
+    const links = new ServerLinks();
+    const { name } = saveServer(draftServer({ name: "sync-test", destination: "box.example" }));
+    let fail = true;
+    const asked: string[] = [];
+    const server = Bun.serve({
+        hostname: "127.0.0.1", port: 0,
+        fetch: (req, s) => s.upgrade(req) ? undefined : new Response("no"),
+        websocket: {
+            message(ws, raw) {
+                const { method, id } = JSON.parse(String(raw));
+                asked.push(method);
+                ws.send(JSON.stringify(fail ? { id, error: null } : { id, result: null }));
+            },
+        },
+    });
+    try {
+        links.connect = async () => ({ status: "connected", url: `ws://127.0.0.1:${server.port}/ws`, token: "test" });
+        expect(await links.syncNow(name)).toEqual([{ name, ok: false, error: "Sync failed." }]);
+        fail = false;
+        expect(await links.syncNow(name)).toEqual([{ name, ok: true, summary: "Up to date" }]);
+        expect(asked).toEqual(["sync.files", "sync.files"]);
+    } finally {
+        server.stop(true);
+        removeServer(name);
+    }
+});

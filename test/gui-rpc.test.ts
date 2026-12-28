@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Socket } from "./helpers/gui-socket";
-import { Rpc } from "../gui/src/lib/rpc";
+import { ConnectionLost, Rpc, RpcError } from "../gui/src/lib/rpc";
+import { RpcError as LocalError } from "../src/server/rpc-error";
 import { RequestAges, requestNoticeMs } from "../gui/src/lib/request-age";
 import { quickRetry } from "../src/util/quick-retry";
 
@@ -69,6 +70,51 @@ function setup() {
         },
     };
 }
+
+test("an unreadable error settles just its own call, even with other replies outstanding", async () => {
+    const { client } = setup();
+    await client.connect();
+    const ws = Socket.instances[0]!;
+    ws.open();
+    const bad = client.call("settings.get", {}).catch((e) => e);
+    const good = client.call("settings.get", {});
+    const id = ws.sent[0]!.id;
+    ws.message({ id, error: null });
+    ws.message({ id, result: "too late" });
+    ws.message(null);
+    ws.message({ id: ws.sent[1]!.id, result: { ok: true } });
+    expect(await good).toEqual({ ok: true });
+    expect(await bad).toBeInstanceOf(RpcError);
+    expect((await bad).message).toBe("The server couldn't complete the request.");
+});
+
+test("a server's error keeps its details and is distinct from losing the connection", async () => {
+    const { client } = setup();
+    await client.connect();
+    const ws = Socket.instances[0]!;
+    ws.open();
+    const fail = (error: unknown) => {
+        const answer = client.call("settings.get", {}).catch((e) => e);
+        ws.message({ id: ws.sent.at(-1)!.id, error });
+        return answer;
+    };
+    const folder = "/a folder/with  two spaces";
+    const trust = await fail({ message: "Trust this folder", code: "needs_trust", folder });
+    expect(trust).toBeInstanceOf(RpcError);
+    expect(trust).not.toBeInstanceOf(LocalError);
+    expect(trust).toMatchObject({ message: "Trust this folder", code: "needs_trust", folder });
+    expect((await fail({ message: "Old", code: "unknown_method" })).message).toContain("Update it first");
+    const malformed = await fail({ message: 3, code: [], folder: {} });
+    expect(malformed.message).toBe("The server couldn't complete the request.");
+    expect(malformed.code).toBeUndefined();
+    expect(malformed.folder).toBeUndefined();
+    const answered = await fail({ code: "disconnected", message: "Another machine stopped" });
+    expect(answered).toMatchObject({ message: "Another machine stopped", code: "disconnected" });
+    expect(answered).not.toBeInstanceOf(ConnectionLost);
+    const lost = client.call("settings.get", {}).catch((e) => e);
+    ws.close();
+    expect(await lost).toBeInstanceOf(ConnectionLost);
+});
 
 test("one quick retry per connection, even if a flapping line keeps completing handshakes", () => {
     const { advance } = setup();

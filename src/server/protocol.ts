@@ -5,6 +5,7 @@
 // Requests:  client -> { id, method, params }      server -> { id, result } | { id, error }
 // Events:    server -> { event }                   (session timelines, sidebar updates, notifications)
 
+import type { RpcFailure } from "./rpc-error";
 import type { PermissionInfo, PermissionOption, ToolCategory } from "../permissions/approval-info";
 export type { PermissionOption } from "../permissions/approval-info";
 import type { ScheduleAction, ScheduleInfo } from "../agent/schedule-info";
@@ -3466,4 +3467,4 @@ export type ParamsOf<M extends Method> = Methods[M]["params"];
 export type ResultOf<M extends Method> = Methods[M]["result"];
 
 export type ClientMessage = { id: number; method: Method; params: unknown };
-export type ServerMessage = { id: number; result: unknown } | { id: number; error: { message: string; code?: string; folder?: string } } | { event: ServerEvent };
+export type ServerMessage = { id: number; result: unknown } | { id: number; error: RpcFailure } | { event: ServerEvent };

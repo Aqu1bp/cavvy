@@ -2,6 +2,7 @@
 // reconnecting with backoff (asking for fresh credentials each time, so a
 // restarted desktop sidecar with a new port and token is picked up).
 
+import { RequestError as RpcError, replyError } from "../../../src/server/rpc-error";
 import { socketProtocols, STREAM_PATH, type Credentials } from "../../../src/server/socket-wire";
 import type { Method, ParamsOf, ResultOf, ServerEvent, ServerMessage } from "@shared/protocol";
 import { decodeBrowserFrame, decodeSimulatorFrame, type BrowserImageFrame, type SimulatorImageFrame } from "../../../src/server/browser-wire";
@@ -15,16 +16,7 @@ export type { Credentials };
 
 export type ConnectionState = "connecting" | "open" | "reconnecting" | "unauthorized" | "unavailable";
 
-export class RpcError extends Error {
-    constructor(
-        message: string,
-        readonly code?: string,
-        /** With "needs_trust": the folder to trust. */
-        readonly folder?: string,
-    ) {
-        super(message);
-    }
-}
+export { RpcError };
 
 /** Our socket went away. A server's answer with the same error code is still an answer. */
 export class ConnectionLost extends RpcError {
@@ -263,6 +255,7 @@ export class Rpc {
         } catch {
             return;
         }
+        if (!msg || typeof msg !== "object") return;
         if ("event" in msg) {
             if (isPhone && this.ws && msg.event?.type === "sessions.upsert") this.ws.rowSeq = msg.event.seq;
             for (const fn of this.listeners) {
@@ -281,9 +274,9 @@ export class Rpc {
         this.updateNotice();
         // Events put off a moment (state/app.ts upsertSoon) are in before what an answer is awaited for reads.
         this.beforeAnswer?.();
-        // Asked of an older Cavvy (a server's): said as something to act on.
-        if ("error" in msg) p.reject(new RpcError(msg.error.code === "unknown_method" ? "The Cavvy there is too old for this. Update it first." : msg.error.message, msg.error.code, msg.error.folder));
-        else p.resolve(msg.result);
+        if ("error" in msg) {
+            p.reject(replyError(msg.error, "The server couldn't complete the request.", "The Cavvy there is too old for this. Update it first."));
+        } else p.resolve(msg.result);
     }
 
     /**
