@@ -42,7 +42,12 @@ export async function checkProviders(reply: typeof providerReply, proposed: bool
     try {
         (await wait('button[aria-label="Settings"]')).click();
         (await wait(".settings-pills button", "Providers")).click();
-        const paste = await wait(".paste input") as HTMLInputElement;
+        // Wait for the fixture list. Showing it can replace the input from
+        // the initial list, and a refresh after the save can replace it again.
+        await wait('button[aria-label="Sample provider actions"]');
+        const field = () => document.querySelector<HTMLInputElement>(".paste input");
+        const paste = field();
+        if (!paste?.offsetHeight) throw new Error("Missing key entry");
         paste.value = "fixture";
         paste.dispatchEvent(new Event("input", { bubbles: true }));
         const form = paste.form!;
@@ -52,8 +57,12 @@ export async function checkProviders(reply: typeof providerReply, proposed: bool
             if (!paste.readOnly) throw new Error("Key entry still editable while saving");
             submit();
         }
-        for (let i = 0; i < 500 && (paste.value || paste.readOnly); i++) await new Promise((r) => setTimeout(r, 10));
-        if (saves !== 1 || paste.value || paste.readOnly) throw new Error("The quick key save should run once and clear");
+        const cleared = () => {
+            const input = field();
+            return input?.offsetHeight && !input.value && !input.readOnly && !input.matches(":disabled");
+        };
+        for (let i = 0; i < 500 && !cleared(); i++) await new Promise((r) => setTimeout(r, 10));
+        if (saves !== 1 || !cleared()) throw new Error("The quick key save should run once and clear");
         (await wait('button[aria-label="Sample provider actions"]')).click();
         (await wait(".menu-item", "Environment variables…")).click();
         const saved = await wait(".env-value") as HTMLInputElement;
