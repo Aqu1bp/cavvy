@@ -6,7 +6,7 @@ import { type ComputerAccessState, type EditorInfo, type GuiSettings, type Hello
 import { IDLE_COMPACTION, idleChange, idleChoice } from "../../../../src/config/idle-compaction";
 import { WEB_SEARCH } from "../../../../src/config/web-search";
 import { modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
-import { autoSettleDays, defaultEfforts, editorOptions, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../../../../gui/src/lib/general-settings";
+import { autoSettleDays, defaultEfforts, editorOptions, FOLLOW_UP_OPTIONS, followUpChange, followUpFor, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../../../../gui/src/lib/general-settings";
 import { savedEffort } from "../../../../gui/src/lib/saved-effort";
 import { agoText } from "../../../../gui/src/lib/format";
 import { app, connOn, linkFor, machineReady, reportError } from "../../../../gui/src/state/app";
@@ -195,8 +195,8 @@ page<{ key: string }>("conversation", ({ key }) => {
                 const patch = settings && idleChange(settings, p.value);
                 return patch && s.update(patch);
             }
-            if (p.name === "autoSettleDays") {
-                const patch = settleChange(p.value);
+            if (p.name === "autoSettleDays" || p.name === "followUpBehavior") {
+                const patch = p.name === "autoSettleDays" ? settleChange(p.value) : followUpChange(p.value);
                 return patch && s.update(patch);
             }
             return s.update({ [p.name]: p.value } as GuiSettings);
@@ -214,7 +214,7 @@ page<{ key: string }>("conversation", ({ key }) => {
             sections: [
                 {
                     rows: [
-                        { k: "pick", id: "follow", label: "Messages sent while working", value: v.followUpBehavior ?? "steer", options: [{ id: "steer", label: "Steer the current turn" }, { id: "queue", label: "Queue for after it" }], do: [action("talk.set"), { name: "followUpBehavior" }] },
+                        { k: "pick", id: "follow", label: "Messages sent while working", value: followUpFor(v.followUpBehavior), options: FOLLOW_UP_OPTIONS.map(({ value, label }) => ({ id: value, label })), do: [action("talk.set"), { name: "followUpBehavior" }] },
                         on("suggest", "Suggest tasks", "suggestTasks", v.suggestTasks !== false, { detail: "Agents offer a card for problems they come across" }),
                     ],
                 },

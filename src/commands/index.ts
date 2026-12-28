@@ -6,6 +6,7 @@ import { spawnSync } from "bun";
 import type { App, QueuedDraft } from "../ui/app";
 import { type Draft, withoutImageLabels } from "../ui/editor";
 import { describeTask } from "../agent/background";
+import { followUpFor, stepTarget } from "../agent/queue";
 import { sessionMarkdown } from "../agent/export";
 import { renderTodos } from "../ui/app";
 import { InputDialog, MessageDialog, SelectDialog } from "../ui/dialogs";
@@ -1328,9 +1329,11 @@ async function queueCommand(app: App) {
                 return true;
             }
             if ((k.name === "up" || k.name === "down") && (k.shift || k.meta)) {
-                const i = app.queueEntries().findIndex((q) => q.draft === cur);
+                const queue = app.queueEntries();
+                const i = queue.findIndex((q) => q.draft === cur);
+                const to = stepTarget(i, k.name, queue.length);
                 if (i < 0) gone();
-                else if (app.moveQueued(cur, i + (k.name === "up" ? -1 : 1))) refresh(cur);
+                else if (to !== undefined && app.moveQueued(cur, to)) refresh(cur);
                 return true;
             }
             const text = k.name === "text" ? k.text : undefined;
@@ -1390,7 +1393,7 @@ async function configCommand(app: App) {
             },
             { label: "Web search backend", value: "webSearch", detail: s.webSearch ?? "auto", description: WEB_SEARCH_ORDER.join(" · ") },
             { label: "Notifications", value: "notifications", detail: notificationMode(s), description: `auto · terminal · bell · system · off (prompts, turns over ${notifyAfterMs(s) / 1000}s)` },
-            { label: "Messages sent while working", value: "followUpBehavior", detail: s.followUpBehavior === "queue" ? "queue" : "steer", description: "steer joins the turn at its next step · queue waits for it to end (tab does the other)" },
+            { label: "Messages sent while working", value: "followUpBehavior", detail: followUpFor(s.followUpBehavior), description: "steer joins the turn at its next step · queue waits for it to end (tab does the other)" },
             { label: "Default permission mode", value: "defaultMode", detail: modeStyle[s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default")].label, description: "mode at startup" },
             // On one of the user's servers it always is, and there's nothing to turn.
             ...(onServer() ? [] : [{ label: "Bypass in shift+tab cycle", value: "allowBypass" as const, detail: onOff(s.permissions?.allowBypass), description: "lets shift+tab reach bypass permissions" }]),
@@ -1443,7 +1446,7 @@ async function configCommand(app: App) {
                 save((x) => ((x.permissions ??= {}).allowBypass = !s.permissions?.allowBypass));
                 break;
             case "followUpBehavior":
-                save((x) => (x.followUpBehavior = s.followUpBehavior === "queue" ? undefined : "queue"));
+                save((x) => (x.followUpBehavior = followUpFor(s.followUpBehavior) === "queue" ? undefined : "queue"));
                 break;
             case "smallModel": {
                 const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: "the cheapest model from the current provider" }, ...(await modelItems(app)).filter((i) => !i.value.startsWith("login:") && !i.disabled)];

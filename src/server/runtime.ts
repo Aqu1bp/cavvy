@@ -91,7 +91,8 @@ import { redactedReport } from "../lsp/diagnostics";
 import { trustedByUser } from "../config/trust";
 import { answerAttachments, attachedLabel, attachedPrompt, fileSaver, toWire, type AnswerAttach } from "./attachments";
 import { admitSteers, steeringBatch } from "../agent/steering";
-import { followUpDefault, loadQueue, saveQueue, type FollowUp } from "../agent/queue-store";
+import { followUpFor, moveInQueue, type FollowUp } from "../agent/queue";
+import { loadQueue, saveQueue } from "../agent/queue-store";
 import { RpcError } from "./rpc-error";
 import { fileDiff, textOf as bufText, trimInput } from "./diffs";
 import { gitBusy, gitTrust, hasRunningShell, hasRunningTask, type GitAction } from "./git-availability";
@@ -4619,7 +4620,7 @@ export class Runtime {
             return { queued: false };
         }
         if (this.busy) {
-            const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpDefault(this.settings().followUpBehavior) };
+            const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpFor(this.settings().followUpBehavior) };
             this.queued.push(q);
             this.queueUpdated();
             if (q.mode === "steer" && !this.waits(q)) {
@@ -5115,9 +5116,7 @@ export class Runtime {
     /** Move a queued message to position `to` (0 is next). False when it isn't in the queue any more. */
     moveQueued(queueId: number, to: number): boolean {
         const i = this.queued.findIndex((q) => q.id === queueId);
-        if (i < 0) return false;
-        const [q] = this.queued.splice(i, 1);
-        this.queued.splice(Math.max(0, Math.min(this.queued.length, Math.trunc(to))), 0, q!);
+        if (!moveInQueue(this.queued, i, to)) return false;
         this.queueUpdated();
         return true;
     }

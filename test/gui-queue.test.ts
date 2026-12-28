@@ -91,12 +91,30 @@ describe("queue rows", () => {
 });
 
 describe("reordering", () => {
+    test("a move preserves duplicate drafts and never selects a replacement for a missing message", () => {
+        const first = { text: "same" }, second = { text: "same" }, last = { text: "last" };
+        const list = Object.freeze([first, second, last]);
+        const changed = moved(list, 1, 0);
+        expect(changed[0]).toBe(second);
+        expect(changed[1]).toBe(first);
+        expect(list[0]).toBe(first);
+        for (const from of [-1, 0.5, 3, NaN]) {
+            expect(stepTarget(from, "up", 3)).toBeUndefined();
+            expect(stepTarget(from, "down", 3)).toBeUndefined();
+            expect(moved(list, from, 0)).toEqual(list);
+        }
+        expect(moved(list, 2, NaN)).toEqual(list);
+        expect(moved(list, 2, 1.8)).toEqual([first, last, second]);
+    });
+
     test("↑ and ↓ move one place, and stop at the ends", () => {
         expect(stepTarget(1, "up", 3)).toBe(0);
         expect(stepTarget(0, "up", 3)).toBeUndefined();
         expect(stepTarget(1, "down", 3)).toBe(2);
         expect(stepTarget(2, "down", 3)).toBeUndefined();
         expect(stepTarget(0, "down", 1)).toBeUndefined();
+        expect(stepTarget(-1, "down", 2)).toBeUndefined();
+        expect(stepTarget(2, "up", 2)).toBeUndefined();
     });
 
     test("a held row drops into the nearest slot, past half a row; it follows the pointer within the list and 6px past its ends", () => {

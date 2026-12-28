@@ -4,7 +4,7 @@
 
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Infinity as InfinityIcon, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
-import { type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
+import { type ComputerAccessState, type EffortLevel, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
 import { IDLE_COMPACTION, idleChange, idleChoice } from "../../../src/config/idle-compaction";
 import { WEB_SEARCH } from "../../../src/config/web-search";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
@@ -37,7 +37,7 @@ import { commandIn } from "../lib/error-text";
 import { ModeIcon } from "./ModePicker";
 import { enabledModes } from "../lib/permission-modes";
 import { modelName, refLabel } from "../lib/model-catalog";
-import { autoSettleDays, DEFAULT_AUTO_SETTLE_DAYS, defaultEfforts, editorOptions, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../lib/general-settings";
+import { autoSettleDays, DEFAULT_AUTO_SETTLE_DAYS, defaultEfforts, editorOptions, FOLLOW_UP_OPTIONS, followUpChange, followUpFor, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../lib/general-settings";
 import { savedEffort } from "../lib/saved-effort";
 import { SidebarFrame } from "./Sidebar";
 import { NeedsYou } from "./Header";
@@ -351,12 +351,9 @@ function General() {
                     <Select
                         label="Messages sent while working"
                         width={SEL_W}
-                        value={s().followUpBehavior ?? "steer"}
-                        onChange={(v) => void update({ followUpBehavior: v as FollowUpMode })}
-                        options={[
-                            { value: "steer", label: "Steer the current turn" },
-                            { value: "queue", label: "Queue for after it" },
-                        ]}
+                        value={followUpFor(s().followUpBehavior)}
+                        onChange={(v) => { const patch = followUpChange(v); if (patch) void update(patch); }}
+                        options={FOLLOW_UP_OPTIONS}
                     />
                 </Row>
                 <Row title="Suggest tasks" desc="Agents offer a card for problems they come across">

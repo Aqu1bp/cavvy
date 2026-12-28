@@ -1,7 +1,17 @@
 import type { EditorInfo, GuiSettings } from "@shared/protocol";
 import { AUTO_SETTLE_DAYS } from "@shared/auto-settle";
 import { EFFORTS } from "./effort";
+import { FOLLOW_UPS, isFollowUp } from "../../../src/agent/queue";
+export { followUpFor } from "../../../src/agent/queue";
 export { autoSettleDays, DEFAULT_AUTO_SETTLE_DAYS } from "@shared/auto-settle";
+
+export const FOLLOW_UP_OPTIONS = FOLLOW_UPS.map((value) => ({
+    value, label: value === "steer" ? "Steer the current turn" : "Queue for after it",
+}));
+
+export function followUpChange(value: string) {
+    if (isFollowUp(value)) return { followUpBehavior: value };
+}
 
 export const SETTLE_OPTIONS = AUTO_SETTLE_DAYS.map((days) => ({
     value: String(days), label: !days ? "Off" : days === 1 ? "1 day" : `${days} days`,
