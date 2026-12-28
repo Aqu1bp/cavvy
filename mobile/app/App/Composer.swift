@@ -311,18 +311,24 @@ struct UpNext: View {
     var body: some View {
         Card { VStack(alignment: .leading, spacing: 0) {
             Text("Up next").font(.ui(13)).foregroundStyle(p.fg3).padding(.horizontal, 16).padding(.top, 10)
-            ForEach(Array(queue.enumerated()), id: \.element.id.str) { i, q in HStack(spacing: 4) {
-                Text(q.text.str).font(.ui(15)).foregroundStyle(p.fg).lineLimit(1); Spacer()
-                if q.joining.bool { Text(q.hint.str).font(.ui(14)).foregroundStyle(p.steer) }
-                else if let a = q.action.string { Button(a) { store.act("queueNow", ["id": session, "queue": q.id.str]) }.font(.ui(14, .medium)).foregroundStyle(p.accentText).frame(height: 44).padding(.horizontal, 8) }
-                Button { store.act("queueEdit", ["id": session, "queue": q.id.str]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 36, height: 44) }.accessibilityLabel("Remove")
-            }.padding(.leading, 16).padding(.trailing, 6).contentShape(.rect)
-                .contextMenu {
-                    Button("Edit", systemImage: "pencil") { store.act("queueEdit", ["id": session, "queue": q.id.str, "edit": true]) }
-                    if i > 0 { Button("Move up", systemImage: "arrow.up") { store.act("queueMove", ["id": session, "queue": q.id.str, "to": i - 1]) } }
-                    if i < queue.count - 1 { Button("Move down", systemImage: "arrow.down") { store.act("queueMove", ["id": session, "queue": q.id.str, "to": i + 1]) } }
-                } }
+            ForEach(queue, id: \.id.int) { q in
+                if let queueId = q.id.int { row(q, queueId) }
+            }
         } }.buttonStyle(.plain).transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func row(_ q: J, _ queueId: Int) -> some View {
+        HStack(spacing: 4) {
+            Text(q.text.str).font(.ui(15)).foregroundStyle(p.fg).lineLimit(1); Spacer()
+            if q.joining.bool { Text(q.hint.str).font(.ui(14)).foregroundStyle(p.steer) }
+            else if let a = q.action.string { Button(a) { store.act("queueNow", ["id": session, "queue": queueId]) }.font(.ui(14, .medium)).foregroundStyle(p.accentText).frame(height: 44).padding(.horizontal, 8) }
+            Button { store.act("queueEdit", ["id": session, "queue": queueId]) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 36, height: 44) }.accessibilityLabel("Remove")
+        }.padding(.leading, 16).padding(.trailing, 6).contentShape(.rect)
+            .contextMenu {
+                Button("Edit", systemImage: "pencil") { store.act("queueEdit", ["id": session, "queue": queueId, "edit": true]) }
+                if q.up.bool { Button("Move up", systemImage: "arrow.up") { store.act("queueMove", ["id": session, "queue": queueId, "direction": "up"]) } }
+                if q.down.bool { Button("Move down", systemImage: "arrow.down") { store.act("queueMove", ["id": session, "queue": queueId, "direction": "down"]) } }
+            }
     }
 }
 

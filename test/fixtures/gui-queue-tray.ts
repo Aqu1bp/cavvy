@@ -60,7 +60,8 @@ const renderer = createRenderer<Node>({
     getNextSibling: (n) => n.parent?.children[n.parent.children.indexOf(n) + 1],
 });
 
-const source = readFileSync(new URL("../../gui/src/components/QueueTab.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
+const queueActions = readFileSync(new URL("../../gui/src/state/queue.ts", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
+const source = queueActions + readFileSync(new URL("../../gui/src/components/QueueTab.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 const icon = () => undefined;
 
 function setup(opts: { reduced?: boolean; settle?: string; moved?: boolean | "error" } = {}) {
@@ -95,7 +96,7 @@ function setup(opts: { reduced?: boolean; settle?: string; moved?: boolean | "er
         document: { get activeElement() { return focused; } },
     });
     const root = node("root");
-    const dispose = renderer.render(() => QueueTab({ sessionId: "s", state, dequeue: () => {} }), root);
+    const dispose = renderer.render(() => QueueTab({ sessionId: "s", state }), root);
     const list = all(root).find((n) => n.props.role === "list")!;
     const rows = () => list.children.filter((n) => n.props.role === "listitem");
     const row = (id: number) => rows().find((r) => r.props["data-qid"] === id)!;
@@ -132,6 +133,24 @@ test("tray: numbered rows, a hint each, the first steer pulses, Steer on a queue
         const buttons = (id: number) => all(t.row(id)).filter((n) => n.tag === "button").map((b) => text(b) || b.props["aria-label"]);
         expect(buttons(10)).toEqual(["Edit queued message", "Remove from the queue"]);
         expect(buttons(20)).toEqual(["Steer", "Edit queued message", "Remove from the queue"]);
+    } finally {
+        t.dispose();
+    }
+});
+
+test("tray: a late button press carries the displayed message id after the row goes away", async () => {
+    const t = setup();
+    try {
+        const buttons = all(t.row(20)).filter((n) => n.tag === "button");
+        t.setIds([10, 30]);
+        for (const button of buttons) button.props.onClick();
+        await t.settle();
+        expect(t.calls).toEqual([
+            { method: "session.sendQueuedNow", params: { id: "s", queueId: 20 } },
+            { method: "session.dequeue", params: { id: "s", queueId: 20, edit: true } },
+            { method: "session.dequeue", params: { id: "s", queueId: 20, edit: false } },
+        ]);
+        expect(t.errors).toEqual([]);
     } finally {
         t.dispose();
     }

@@ -322,6 +322,21 @@ final class SearchTest: XCTestCase {
         if "@BUILD@" == "after" {
             XCTAssertTrue(app.staticTexts["TypeScript"].firstMatch.waitForExistence(timeout: 10))
         }
+        field.tap()
+        field.typeText("27182")
+        let next = app.staticTexts["Keep the notes"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        if "@BUILD@" == "after" {
+            // The fixture retires the row only if the app sends its numeric queue id.
+            let remove = app.buttons["Remove"].firstMatch
+            XCTAssertTrue(remove.waitForExistence(timeout: 10))
+            remove.tap()
+            XCTAssertTrue(next.wait(for: \.exists, toEqual: false, timeout: 10))
+        }
+        XCTAssertEqual(field.value as? String, "27182")
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: field)], timeout: 10), .completed)
     }
 
     @MainActor func testRewindPreview() {

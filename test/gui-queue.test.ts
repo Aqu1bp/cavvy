@@ -189,6 +189,7 @@ const fixture = (name: string) =>
     });
 
 fixture("tray: numbered rows, a hint each, the first steer pulses, Steer on a queued one");
+fixture("tray: a late button press carries the displayed message id after the row goes away");
 fixture("tray: ↑ moves the focused row one place, the others slide, the numbers follow, and it lands without a jump");
 fixture("tray: ↑↑ pressed fast moves the same message twice");
 fixture("tray: a drag from the row lifts it after 3px, follows the pointer within the list, and drops where it's held");

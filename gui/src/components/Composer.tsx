@@ -45,6 +45,7 @@ import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollo
 import { canStop } from "../lib/session-status";
 import { listedSchedules } from "../../../src/transcript/notices";
 import { QueueTab } from "./QueueTab";
+import { sendQueuedNow } from "../state/queue";
 import { StashTray } from "./StashTray";
 import { StepsTray, stepsTrayShown } from "./StepsTray";
 import { completionSource } from "../state/completions";
@@ -624,28 +625,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         return refs ? comparisonAttachmentProblem(files, refs, modelsFor(undefined)) : blockedBy(files, readsPdf(), model()?.supportsImages !== false);
     });
 
-    /** A queued message back into the box, out of the queue. */
-    // By the message's id, so a queue that moved on meanwhile doesn't lose a different one. Edited, it
-    // comes back with its images and files, into this session's draft (even if another is shown by then).
-    const dequeue = async (i: number, edit: boolean) => {
-        const queueId = st()?.queueIds[i];
-        const handle = h();
-        if (queueId === undefined || !p.sessionId || !handle) return;
-        try {
-            const r = await rpc.call("session.dequeue", { id: p.sessionId, queueId, edit });
-            if (!r.removed) toast("Already sent", "info");
-            else if (edit) handle.addDraft({ text: r.text ?? "", images: r.images, files: r.files });
-        } catch (e) {
-            reportError(e);
-        }
-    };
-
     const sendFirstQueued = () => {
         const s = st();
         const i = s && p.sessionId ? firstSendable(s.queuedModes ?? s.queued.map(() => "steer" as const), busy()) : -1;
         const queueId = i >= 0 ? s!.queueIds[i] : undefined;
         if (queueId === undefined) return;
-        void rpc.call("session.sendQueuedNow", { id: p.sessionId!, queueId }).catch(reportError);
+        void sendQueuedNow(p.sessionId!, queueId).catch(reportError);
     };
 
     const placeholder = () => {
@@ -765,7 +750,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             <div class="trays">
                 <Show when={p.sessionId ? h() : undefined}>{(handle) => <StepsTray sessionId={p.sessionId!} view={handle().view} />}</Show>
                 <Show when={p.sessionId && st()?.queued.length}>
-                    <QueueTab sessionId={p.sessionId!} state={st()!} dequeue={(i, edit) => void dequeue(i, edit)} />
+                    <QueueTab sessionId={p.sessionId!} state={st()!} />
                 </Show>
                 {/* Sign-ins put off with Later: a tray each above the box, until each is signed in or dismissed. Not the one whose card is up. */}
                 <For each={laterSignIns()}>
