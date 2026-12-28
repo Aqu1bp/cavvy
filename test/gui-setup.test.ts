@@ -1,6 +1,7 @@
+import { isTerminalReply } from "../src/server/terminal-reply";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { EarlyInput, terminalInputChunks, restoreTabs, TerminalClosures } from "../gui/src/lib/terminal";
+import { MAX_TABS, EarlyInput, terminalInputChunks, restoreTabs, TerminalClosures } from "../gui/src/lib/terminal";
 import { RpcError } from "../gui/src/lib/rpc";
 import { terminalFontSize } from "../gui/src/lib/text-size";
 import { node } from "./gui-component-harness";
@@ -67,7 +68,7 @@ async function panel() {
         },
         loadTabs: () => ({ tabs: [], next: 1, open: false }), restoreTabs, saveTabs() {}, TerminalClosures,
         reportError: (error: unknown) => { throw error; },
-        RpcError, Terminal, FitAddon: class { fit() {} }, EarlyInput, terminalInputChunks,
+        RpcError, Terminal, FitAddon: class { fit() {} }, MAX_TABS, EarlyInput, terminalInputChunks, isTerminalReply,
         getComputedStyle: () => ({ getPropertyValue: () => "" }), MutationObserver: Observer, ResizeObserver: Observer,
         document: { documentElement: {} }, cancelAnimationFrame() {}, requestAnimationFrame() {},
         terminalAsked() {}, terminalTakesKeys: () => true, terminalUsed() {},
@@ -76,7 +77,7 @@ async function panel() {
     };
     // The panel, its screen (a chunk of its own, lazy there: here as it is) and what they share, as one source.
     const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
-    let source = [read("../gui/src/lib/terminal-tabs.ts"), read("../gui/src/components/TerminalScreen.tsx"), read("../gui/src/components/TerminalPanel.tsx")].join("\n");
+    let source = [read("../gui/src/lib/terminal-tabs.ts"), read("../gui/src/lib/terminal-session.ts"), read("../gui/src/components/TerminalScreen.tsx"), read("../gui/src/components/TerminalPanel.tsx")].join("\n");
     source = source.replace(/^import .*;\r?\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "").replace(/^const TerminalScreen = lazy\([\s\S]*?^\}\);\r?\n/m, "");
     const compiled = new Bun.Transpiler({ loader: "tsx", tsconfig: { compilerOptions: { jsx: "react", jsxFactory: "node" } } }).transformSync(source);
     const components = new Function(...Object.keys(dependencies), `${compiled}\nreturn { TerminalPanel, TerminalScreen, setupTickets };`)(...Object.values(dependencies));

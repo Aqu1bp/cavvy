@@ -116,7 +116,7 @@ import { readFileSync } from "node:fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
-import { EarlyInput, terminalInputChunks } from "../gui/src/lib/terminal";
+import { MAX_TABS, EarlyInput, terminalInputChunks } from "../gui/src/lib/terminal";
 import { RpcError } from "../gui/src/lib/rpc";
 import { frameDrag } from "../gui/src/lib/drag";
 import { terminalFontSize } from "../gui/src/lib/text-size";
@@ -171,13 +171,13 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
     };
     // The panel, its screen (a chunk of its own, lazy there: here as it is) and what they share, as one source.
     const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
-    let source = [read("../gui/src/lib/terminal-tabs.ts"), read("../gui/src/components/TerminalScreen.tsx"), read("../gui/src/components/TerminalPanel.tsx")].join("\n");
+    let source = [read("../gui/src/lib/terminal-tabs.ts"), read("../gui/src/lib/terminal-session.ts"), read("../gui/src/components/TerminalScreen.tsx"), read("../gui/src/components/TerminalPanel.tsx")].join("\n");
     source = source.replace(/^import .*;\r?\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "").replace(/^const TerminalScreen = lazy\([\s\S]*?^\}\);\r?\n/m, "");
     const compiled = transformSync(source, { filename: "TerminalPanel.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
     const noop = () => ({});
     const deps = {
-        renderer, ...solid, rpc, app: { get conn() { return conn(); } }, connOn: () => conn(), machine: undefined, setTerminalLogin() {}, RpcError, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
+        renderer, ...solid, rpc, app: { get conn() { return conn(); } }, connOn: () => conn(), machine: undefined, setTerminalLogin() {}, RpcError, MAX_TABS, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
         loadTabs: () => opts.saved ?? { tabs: [], next: 1, open: false }, restoreTabs, saveTabs: (value: SavedTabs, at?: string) => (saved.push(value), savedAt.push(at)),
         terminalOpen: panelOpen, setTerminalOpen: setPanelOpen, terminalActions: {}, prefs: { terminalHeight: 200, fontSize: 14 }, terminalFontSize, setPrefs: opts.setPrefs ?? (() => {}),
         setTerminalDrag: opts.setTerminalDrag ?? (() => {}), frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames: opts.frames ?? fakeFrames() }),
@@ -528,4 +528,63 @@ test("the machines a window keeps terminal tabs for are read back from where the
         if (old) Object.defineProperty(globalThis, "sessionStorage", old);
         else Reflect.deleteProperty(globalThis, "sessionStorage");
     }
+});
+
+test("a late attach cannot reclaim a moved shell or acknowledge its queued output", async () => {
+    const m = mounted("TerminalScreen", { visible: true });
+    try {
+        const term = m.terminals[0]!;
+        const attach = m.calls[0]!;
+        m.event({ type: "terminal.data", id: "shell", data: "x".repeat(65536), reset: true, pos: 65536 });
+        term.input("before move");
+        m.event({ type: "terminal.moved", id: "shell" });
+        attach.resolve({ id: "shell", cwd: "/p" });
+        await tick();
+        term.drain();
+        term.input("after move");
+        m.connection("reconnecting");
+        m.connection("open");
+        m.frame();
+        await tick();
+        expect(m.calls.map((c) => c.method)).toEqual(["terminal.attach"]);
+    } finally { m.dispose(); }
+    expect(m.closed).toEqual([]);
+});
+
+test("only the latest attach can flush typing and only its drawing grants more output", async () => {
+    const m = mounted("TerminalScreen");
+    try {
+        const term = m.terminals[0]!;
+        m.event({ type: "terminal.data", id: "shell", data: "earlier", pos: 7 });
+        term.input("dropped");
+        m.connection("reconnecting");
+        m.connection("open");
+        expect(m.calls[1]!.params).toEqual({ id: "shell", have: 7 });
+        const paste = "x".repeat(16_383) + "🎵\r";
+        term.input(paste);
+        m.calls[0]!.resolve({ id: "shell", cwd: "/p", exitCode: 1 });
+        await tick();
+        expect(m.calls).toHaveLength(2);
+        const chunk = "🌀".repeat(32_768);
+        m.event({ type: "terminal.data", id: "shell", data: chunk, pos: 7 + chunk.length });
+        m.calls[1]!.resolve({ id: "shell", cwd: "/p" });
+        await tick();
+        expect(m.calls.slice(2).map((c) => c.params.data)).toEqual([paste.slice(0, 16_383), "🎵\r"]);
+        term.drain();
+        expect(m.calls[4]).toMatchObject({ method: "terminal.ack", params: { id: "shell", chars: chunk.length } });
+        expect(m.calls).toHaveLength(5);
+    } finally { m.dispose(); }
+});
+
+test("an exit that outruns the open reply stops both early typing and arming", async () => {
+    const m = mounted("TerminalScreen", { fresh: true, script: { id: "dev", name: "Dev" } });
+    try {
+        const term = m.terminals[0]!;
+        term.input("before exit");
+        m.event({ type: "terminal.exit", id: "shell", exitCode: 1 });
+        m.calls[0]!.resolve({ id: "shell", cwd: "/p" });
+        await tick();
+        term.input("after exit");
+        expect(m.calls.map((c) => c.method)).toEqual(["scripts.run"]);
+    } finally { m.dispose(); }
 });

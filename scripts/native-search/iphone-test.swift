@@ -449,6 +449,28 @@ final class SearchTest: XCTestCase {
         }
     }
 
+    @MainActor func testTerminal() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let start = app.buttons["New session"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 60))
+        start.tap()
+        let menu = app.buttons["This folder"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 30))
+        XCTAssertTrue(menu.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        menu.tap()
+        let terminal = app.buttons["Terminal"].firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10))
+        terminal.tap()
+        XCTAssertTrue(app.staticTexts["Shell exited (17)"].firstMatch.waitForExistence(timeout: 15))
+        let restart = app.buttons["Restart shell"].firstMatch
+        XCTAssertTrue(restart.waitForExistence(timeout: 10))
+        restart.tap()
+        XCTAssertTrue(app.staticTexts["Shell exited (0)"].firstMatch.waitForExistence(timeout: 15))
+    }
+
     @MainActor func testFolderChanges() {
         continueAfterFailure = false
         let app = XCUIApplication()

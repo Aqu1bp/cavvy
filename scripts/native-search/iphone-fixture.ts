@@ -11,6 +11,7 @@ import { branchReply } from "./branches";
 import { publishReply } from "./publish";
 import { approvalEvent } from "./approval";
 import { inPhone, thoughtMs } from "./steering";
+import { terminalProbe } from "./terminal";
 import { median } from "./fixture";
 
 type Fixture = { port: number; token: string; id: string; cwd: string };
@@ -31,7 +32,7 @@ function pair(fixture: Fixture, draft: string) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply, archive: typeof archiveReply, mcp: typeof mcpReply) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply, archive: typeof archiveReply, mcp: typeof mcpReply, terminal: typeof terminalProbe) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -116,8 +117,10 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
         }
         return receive(socket, event, data);
     };
+    const shell = terminal();
     const send = native.wsSend;
     native.wsSend = (socket: number, json: string) => {
+        if (shell(json, (data) => phone.socket(socket, "message", data))) return;
         const list = branches(json, gitPicker);
         if (list && json.includes('"git.branches"')) branchReads++;
         const listing = catalog && plugins(json);
@@ -345,7 +348,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply}, ${archiveReply}, ${mcpReply});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply}, ${archiveReply}, ${mcpReply}, ${terminalProbe});${inPhone}`);
     return path;
 }
 

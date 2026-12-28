@@ -29,12 +29,14 @@ import SwiftUI
             optionAsMetaKey = true
             contentInsetAdjustmentBehavior = .never
             installColors(Self.ansi)
+            // SwiftUI can mount the new emulator before dismantling the old one.
+            if Terminals.screens[tab] != nil { Store.shared.tell("term.hidden", ["tab": tab]) }
             Terminals.screens[tab] = self
         }
         required init?(coder _: NSCoder) { nil }
-        private func input(_ s: String) { Store.shared.tell("term.input", ["tab": tab, "data": s, "replaying": replaying > 0]) }
+        private func input(_ s: String) { guard Terminals.screens[tab] === self else { return }; Store.shared.tell("term.input", ["tab": tab, "data": s, "replaying": replaying > 0]) }
         func sizeChanged(source _: TerminalView, newCols: Int, newRows: Int) {
-            guard window != nil, newCols > 1, newRows > 1 else { return }
+            guard Terminals.screens[tab] === self, window != nil, newCols > 1, newRows > 1 else { return }
             let s = CGSize(width: newCols, height: newRows)
             if s != told { told = s; Store.shared.tell("term.size", ["tab": tab, "cols": newCols, "rows": newRows]) }
         }
@@ -52,7 +54,13 @@ import SwiftUI
         func clipboardRead(source _: TerminalView) -> Data? { nil }
         func iTermContent(source _: TerminalView, content _: ArraySlice<UInt8>) {}
         func rangeChanged(source _: TerminalView, startY _: Int, endY _: Int) {}
-        func gone() { Terminals.screens[tab] = nil; Store.shared.tell("term.hidden", ["tab": tab]); updateUiClosed() }
+        func gone() {
+            if Terminals.screens[tab] === self {
+                Terminals.screens[tab] = nil
+                Store.shared.tell("term.hidden", ["tab": tab])
+            }
+            updateUiClosed()
+        }
     }
 }
 
@@ -63,7 +71,7 @@ private struct Shell: UIViewRepresentable {
         let v = Terminals.Screen(tab: tab)
         v.backgroundColor = .clear; v.isOpaque = false
         paint(v)
-        DispatchQueue.main.async { made(v); _ = v.becomeFirstResponder() }
+        DispatchQueue.main.async { if Terminals.screens[tab] === v { made(v); _ = v.becomeFirstResponder() } }
         return v
     }
     func updateUIView(_ v: Terminals.Screen, context _: Context) { paint(v) }

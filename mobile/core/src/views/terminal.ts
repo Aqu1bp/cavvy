@@ -1,13 +1,11 @@
-// Terminals: shells on the user's machines, as the window's panel keeps them (gui/src/components/TerminalPanel.tsx and
-// TerminalScreen.tsx). The phone's own emulator (SwiftTerm) draws what they print: it's handed over as it comes, on
-// `term:<tab>`, and said to be drawn back, for the server holds output until it is.
+// The same terminal sessions as in the window, with SwiftTerm drawing the output and acknowledging it on the phone.
 
 import { batch, createMemo, createSignal, onCleanup, type Accessor, type Setter } from "solid-js";
-import { SCRIPT_ICONS, SCRIPT_LIMITS, type ProjectScript, type ProjectScripts, type ScriptIcon, type ServerEvent, type TerminalLogin } from "@shared/protocol";
-import { isTerminalReply } from "@shared/terminal-reply";
+import { SCRIPT_ICONS, SCRIPT_LIMITS, type ProjectScript, type ProjectScripts, type ScriptIcon, type TerminalLogin } from "@shared/protocol";
+import { TerminalSession, type FirstShell } from "../../../../gui/src/lib/terminal-session";
 import { basename } from "../../../../gui/src/lib/format";
 import { RpcError, type Rpc } from "../../../../gui/src/lib/rpc";
-import { EarlyInput, loadTabs, restoreTabs, saveTabs, TerminalClosures, terminalInputChunks, type SavedTab } from "../../../../gui/src/lib/terminal";
+import { MAX_TABS, loadTabs, restoreTabs, saveTabs, TerminalClosures, type SavedTab } from "../../../../gui/src/lib/terminal";
 import { app, connOn, handleFor, homeOn, linkFor, reportError, toast } from "../../../../gui/src/state/app";
 import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/src/state/ui";
 import { act } from "../act";
@@ -20,232 +18,50 @@ import { short } from "../paths";
 import { view } from "../view";
 import { nameOn } from "./sessions";
 
-/** As the window (TerminalPanel.tsx). */
-const MAX_TABS = 12;
-type Tab = SavedTab & { login?: TerminalLogin; signIn?: { session: string; interaction: string }; ticket?: string };
+type NewTab = Pick<SavedTab, "cwd" | "script" | "login"> & FirstShell;
 
-/** One tab's shell: opened, attached to again, sized, typed into. */
-class Shell {
-    private opened = false;
-    private pos: number | undefined;
-    private epoch = 0;
-    private attempt = 0;
-    private attaching = false;
-    private early = new EarlyInput();
-    private moved = false;
-    private size = { cols: 80, rows: 24 };
-    private sent = "";
-    private drawn = 0;
-    private acking: ReturnType<typeof setTimeout> | undefined;
-    private started = false;
-    private gone = false;
-    readonly ended: Accessor<string | undefined>;
-    readonly away: Accessor<boolean>;
-    private setEnded: Setter<string | undefined>;
-    private setAway: Setter<boolean>;
-
-    constructor(
-        readonly at: Machine,
-        readonly tab: Tab,
-        /** The server keeps a shell for it: attached to rather than opened. */
-        private attach: boolean,
-    ) {
-        [this.ended, this.setEnded] = createSignal<string>();
-        [this.away, this.setAway] = createSignal(false);
-    }
-    private get link() { return this.at.link!; }
-    private get open() { return connOn(this.at.on) === "open"; }
-    private emit(v: { data: string; reset?: boolean; replay?: boolean }) {
-        native.emit(`term:${this.tab.id}`, toJson({ ...v, n: v.data.length, epoch: this.epoch }));
-    }
-    /** The screen is up, this big: the shell starts, or comes back. */
-    resize(cols: number, rows: number) {
-        this.size = { cols: Math.max(2, Math.min(500, cols)), rows: Math.max(1, Math.min(300, rows)) };
-        if (!this.started) (this.started = true), void this.start();
-        else this.fit(true);
-    }
-    /** The screen that showed it has gone, and what it had drawn: a new one asks for all of it. */
-    hidden() {
-        this.forget();
-        this.pos = undefined;
-        this.started = false;
-        this.opened = false;
-        this.sent = "";
-    }
-    private fit(changed = false) {
-        const size = `${this.size.cols}x${this.size.rows}`;
-        if (changed && size === this.sent) return;
-        if (!this.opened || this.ended() || !this.open) return;
-        this.sent = size;
-        void this.link.call("terminal.resize", { id: this.tab.terminal, ...this.size }).catch(() => {});
-    }
-    private forget() {
-        clearTimeout(this.acking);
-        this.acking = undefined;
-        this.drawn = 0;
-        this.epoch++;
-    }
-    /** Swift drew that much of what it was handed. */
-    drew(n: number, epoch: number) {
-        if (epoch !== this.epoch) return;
-        this.drawn += n;
-        const ack = () => {
-            clearTimeout(this.acking);
-            this.acking = undefined;
-            const chars = this.drawn;
-            this.drawn = 0;
-            if (chars && this.open) void this.link.call("terminal.ack", { id: this.tab.terminal, chars }).catch(() => {});
-        };
-        if (this.drawn >= 65_536) ack();
-        else this.acking ??= setTimeout(ack, 30);
-    }
-    /** Typed. `replaying`: said by the emulator as it drew what was printed before, which isn't an answer now. */
-    input(data: string, replaying: boolean) {
-        if (replaying && isTerminalReply(data)) return;
-        if (this.early.hold(data)) return;
-        if (!this.opened || this.ended() || !this.open) return;
-        this.send(data);
-    }
-    private send(data: string) {
-        for (const chunk of terminalInputChunks(data)) void this.link.call("terminal.write", { id: this.tab.terminal, data: chunk }).catch((e) => { if (!(e instanceof RpcError && e.code === "terminal_not_open")) reportError(e); });
-    }
-    private async start() {
-        if (this.attach) return this.reattach();
-        const { tab } = this;
-        const { script, signIn, ticket } = tab;
-        delete tab.signIn;
-        delete tab.ticket;
-        const failed = (why: string) => (script?.setup ? `Setup script “${script.name}” didn't run. ${why.charAt(0).toUpperCase()}${why.slice(1).replace(/\.?$/, ".")} Run it from the project scripts menu.` : why);
-        if (script?.setup && !ticket) return void this.setEnded(failed("this setup run is no longer available."));
-        if (!this.open) return void (script ? this.setEnded(failed("not connected.")) : this.setAway(true));
-        this.setEnded(undefined);
-        this.early.begin();
-        const { terminal } = tab;
-        try {
-            const shell = { id: terminal, cwd: tab.cwd, ...this.size };
-            this.printed = tab.login && !tab.login.install ? "" : undefined;
-            if (script) await this.link.call("scripts.run", { ...shell, script: script.id, ...(ticket ? { setup: ticket } : {}) });
-            else await this.link.call("terminal.open", { ...shell, login: tab.login, ...(signIn ? { signIn } : {}) });
-            this.opened = this.attach = true;
-            const typed = this.early.take();
-            if (this.gone) return;
-            if (typed) this.send(typed);
-            const line = lines.get(tab.id);
-            // Not after what was typed meanwhile: it would be one line with it.
-            lines.delete(tab.id);
-            if (line && !typed) this.send(line);
-            if (script || signIn) void this.link.call("terminal.arm", { id: terminal }).catch(() => {});
-            this.fit();
-        } catch (e) {
-            this.early.take();
-            if (this.gone) return;
-            if (lost(e)) {
-                this.attach = true;
-                this.setAway(true);
-                if (this.open) void this.reattach();
-                return;
-            }
-            if (script) tab.script = script;
-            this.setEnded(failed(said(e)));
-        }
-    }
-    /** Back to the shell the server kept: what it printed meanwhile comes first, as terminal.data. */
-    private async reattach() {
-        if (!this.open) return void this.setAway(true);
-        batch(() => (this.setAway(false), this.setEnded(undefined)));
-        this.early.begin();
-        this.attaching = true;
-        const mine = ++this.attempt;
-        const at = this.epoch;
-        const stale = () => this.gone || at !== this.epoch || mine !== this.attempt;
-        try {
-            const info = await this.link.call("terminal.attach", { id: this.tab.terminal, ...(this.pos === undefined ? {} : { have: this.pos }) });
-            if (stale()) return;
-            const typed = this.early.take();
-            if (info.exitCode !== undefined) return this.exited(info.exitCode);
-            this.opened = true;
-            if (typed) this.send(typed);
-            this.fit();
-        } catch (e) {
-            if (stale()) return;
-            this.early.take();
-            if (lost(e)) {
-                this.setAway(true);
-                if (this.open) void this.reattach();
-                return;
-            }
-            this.attach = false;
-            this.setEnded(e instanceof RpcError && e.code === "terminal_not_open" ? "This shell has stopped." : said(e));
-        } finally {
-            if (mine === this.attempt) this.attaching = false;
-        }
-    }
-    private exited(code: number) {
-        const { login } = this.tab;
-        this.opened = false;
-        this.attach = true;
-        this.setEnded(`${login?.install ? "Install" : login ? "Login" : "Shell"} exited (${code})`);
-        if (login) void this.link.call("accounts.list", { provider: login.provider, refresh: true }).then(() => terminalActions.accountsChanged?.()).catch(reportError);
-    }
-    heard(e: ServerEvent) {
-        if (!("id" in e) || e.id !== this.tab.terminal) return;
-        if (e.type === "terminal.data") {
-            if (!this.started) return;
-            this.pos = e.pos;
-            this.page(e.data, Boolean(e.reset) || this.attaching);
-            this.emit({ data: e.data, ...(e.reset ? { reset: true } : {}), ...(this.attaching || e.reset ? { replay: true } : {}) });
-        } else if (e.type === "terminal.exit") this.exited(e.exitCode);
-        else if (e.type === "terminal.moved") {
-            this.opened = this.attach = false;
-            this.moved = true;
-            this.early.take();
-            this.forget();
-            batch(() => (this.setAway(false), this.setEnded("This terminal moved to another window.")));
-        }
-    }
-    /** What an account's sign-in has printed, until its page is opened: on a Mac the CLI does that itself. */
-    private printed?: string;
-    private page(data: string, before: boolean) {
-        if (this.printed === undefined) return;
-        const url = before ? null : signInPage((this.printed += data));
-        if (url === undefined && this.printed.length < 20_000) return;
-        this.printed = undefined;
-        if (url) void openPrinted(machineOfKey(this.at.on), url).catch(reportError);
-    }
-    conn(open: boolean) {
-        if (!open) {
-            this.forget();
-            if (this.attach && !this.away() && this.started) {
-                this.opened = false;
-                this.setAway(true);
-            }
-        } else if (this.away()) void (this.attach ? this.reattach() : this.start());
-    }
-    async restart() {
-        const before = this.moved ? undefined : this.tab.terminal;
-        this.forget();
-        this.moved = this.attach = this.opened = false;
-        this.pos = undefined;
-        this.setEnded(undefined);
-        try {
-            if (before) await this.link.call("terminal.close", { id: before });
-        } catch (e) {
-            if (!(e instanceof RpcError && e.code === "terminal_not_open")) return void this.setEnded(said(e));
-        }
-        this.tab.terminal = crypto.randomUUID();
-        // Typed by the first shell only.
-        const { script: _, ...plain } = this.tab;
-        if (this.tab.script) delete this.tab.script;
-        Object.assign(this.tab, plain);
-        this.at.save();
-        this.emit({ data: "", reset: true });
-        void this.start();
-    }
-    close() {
-        this.gone = true;
-        this.forget();
-        if (!this.moved) this.at.closes.close(this.tab.terminal);
-    }
+function shell(at: Machine, tab: SavedTab, first?: FirstShell) {
+    const link = at.link!;
+    const restored = !first;
+    const print = (data: string, epoch: number, reset: boolean, replay: boolean) => {
+        native.emit(`term:${tab.id}`, toJson({ data, n: data.length, epoch, reset: reset || undefined, replay: replay || undefined }));
+    };
+    // A CLI opens its own sign-in page on a Mac. Here look for it only in live login output.
+    let printed: string | undefined = !restored && tab.login && !tab.login.install ? "" : undefined;
+    return new TerminalSession(tab, restored, {
+        link,
+        online: () => connOn(at.on) === "open",
+        first() {
+            const request = first;
+            first = undefined;
+            return request ?? {};
+        },
+        warn: (text) => toast(text, "warn"),
+        error: reportError,
+        draw(data, epoch, reset, replay) {
+            print(data, epoch, reset, replay);
+            if (printed === undefined) return;
+            const url = replay ? null : signInPage((printed += data));
+            if (url === undefined && printed.length < 20_000) return;
+            printed = undefined;
+            if (url) void openPrinted(machineOfKey(at.on), url).catch(reportError);
+        },
+        reset(done) {
+            printed = tab.login && !tab.login.install ? "" : undefined;
+            print("", 0, true, false);
+            done();
+        },
+        close: (id) => at.closes.close(id),
+        async replace(next, previous) {
+            if (previous) await at.closes.beforeRestart(previous);
+            tab.terminal = next;
+            delete tab.script;
+            at.save();
+        },
+        loginEnded(login) {
+            void link.call("accounts.list", { provider: login.provider, refresh: true }).then(() => terminalActions.accountsChanged?.()).catch(reportError);
+        },
+    });
 }
 const lost = (e: unknown) => e instanceof RpcError && e.code === "disconnected";
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -253,8 +69,8 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** A machine's shells of this phone's. */
 class Machine {
     link: Rpc | undefined;
-    readonly shells: Accessor<Shell[]>;
-    private setShells: Setter<Shell[]>;
+    readonly shells: Accessor<TerminalSession[]>;
+    private setShells: Setter<TerminalSession[]>;
     readonly ready: Accessor<boolean>;
     private setReady: Setter<boolean>;
     selected: string | undefined;
@@ -262,7 +78,7 @@ class Machine {
     closes!: TerminalClosures;
     private restoring = false;
     constructor(readonly on: string) {
-        [this.shells, this.setShells] = createSignal<Shell[]>([]);
+        [this.shells, this.setShells] = createSignal<TerminalSession[]>([]);
         [this.ready, this.setReady] = createSignal(false);
         void this.begin();
     }
@@ -292,7 +108,7 @@ class Machine {
             await this.closes.flush();
             const back = restoreTabs({ ...loadTabs(this.on), closed: this.closes.ids }, await this.link!.call("terminal.list", {}));
             this.next = Math.max(this.next, back.next);
-            batch(() => (this.setShells(back.tabs.map((t) => new Shell(this, t, true))), this.setReady(true)));
+            batch(() => (this.setShells(back.tabs.map((t) => shell(this, t))), this.setReady(true)));
             this.save();
         } catch (e) {
             if (!lost(e)) reportError(e);
@@ -301,15 +117,15 @@ class Machine {
         }
     }
     save() {
-        if (this.ready()) saveTabs({ tabs: this.shells().map(({ tab: { signIn: _, ticket: __, ...t } }) => t), next: this.next, open: false, selected: this.selected, closed: this.closes.ids }, this.on);
+        if (this.ready()) saveTabs({ tabs: this.shells().map((s) => s.tab), next: this.next, open: false, selected: this.selected, closed: this.closes.ids }, this.on);
     }
     /** Another tab: its shell starts once its screen is up. Undefined when it can't be, which was said. */
-    add(tab: Pick<Tab, "cwd"> & Partial<Tab>): string | undefined {
+    add({ ticket, signIn, line, ...tab }: NewTab): string | undefined {
         if (!this.ready() || connOn(this.on) !== "open") return void toast("Reconnecting. Try again in a moment.", "warn");
         if (this.shells().length >= MAX_TABS) return void toast(`${MAX_TABS} terminals are open. Close one first.`, "warn");
         const id = crypto.randomUUID();
         this.selected = id;
-        this.setShells((l) => [...l, new Shell(this, { id, terminal: id, number: this.next++, ...tab }, false)]);
+        this.setShells((l) => [...l, shell(this, { id, terminal: id, number: this.next++, ...tab }, { ticket, signIn, line })]);
         this.save();
         return id;
     }
@@ -323,22 +139,22 @@ class Machine {
 }
 const machines = new Map<string, Machine>();
 const machineAt = (on: string) => machines.get(on) ?? machines.set(on, new Machine(on)).get(on)!;
-const shellOf = (id: string) => [...machines.values()].flatMap((m) => m.shells()).find((s) => s.tab.id === id);
+const machineForTab = (id: string) => [...machines.values()].find((m) => m.shells().some((s) => s.tab.id === id));
+const shellOf = (id: string) => machineForTab(id)?.shells().find((s) => s.tab.id === id);
 const placeOf = (id?: string) => (id ? { on: app.sessions.find((s) => s.id === id)?.machine ?? app.archived.find((s) => s.id === id)?.machine, cwd: handleFor(id)?.view.state.cwd } : { on: homeOn(), cwd: app.homeCwd });
 
 /** What was asked to be shown in a terminal from elsewhere (a script, a sign-in): its tab, over whatever's on screen. */
 export const [terminalUp, setTerminalUp] = createSignal<{ on: string; cwd: string; tab: string }>();
-async function up(on: string | undefined, tab: Pick<Tab, "cwd"> & Partial<Tab>, line?: string): Promise<boolean> {
+async function up(on: string | undefined, tab: NewTab): Promise<boolean> {
     if (on === undefined) return false;
     const m = machineAt(on);
     // Its tabs are on their way: a moment, or it's said that it can't.
     for (let i = 0; i < 50 && !m.ready(); i++) await new Promise((r) => setTimeout(r, 100));
     const id = m.add(tab);
-    if (id && line) lines.set(id, line);
     if (id) batch(() => (setSettingsTab(undefined), setTerminalUp({ on, cwd: tab.cwd, tab: id })));
     return id !== undefined;
 }
-const scriptTab = (s: { id: string; name: string }, setup?: SetupRun): Partial<Tab> => ({ script: { id: s.id, name: s.name, ...(setup ? { setup: { label: setup.label, command: setup.command } } : {}) }, ...(setup ? { ticket: setup.ticket } : {}) });
+const scriptTab = (s: { id: string; name: string }, setup?: SetupRun): Partial<NewTab> => ({ script: { id: s.id, name: s.name, ...(setup ? { setup: { label: setup.label, command: setup.command } } : {}) }, ...(setup ? { ticket: setup.ticket } : {}) });
 terminalActions.runScript = (cwd, script, setup) => void up(placeOf(app.activeId).on, { cwd, ...scriptTab(script, setup) });
 /** A sign-in card's command, in a terminal where its session is. False: none could be opened, which was said. */
 export async function signInAt(session: string, interaction: string): Promise<boolean> {
@@ -346,10 +162,8 @@ export async function signInAt(session: string, interaction: string): Promise<bo
     if (at.on === undefined || !at.cwd) return toast("Couldn't open a terminal there.", "warn"), false;
     return up(at.on, { cwd: at.cwd, signIn: { session, interaction } });
 }
-/** What's typed into a shell once it's open, for the user to run: by its tab. */
-const lines = new Map<string, string>();
 /** A shell on machine `on` with `line` typed in it, not run. */
-export const typeOn = (on: string, line: string) => up(on, { cwd: machineHome(on) }, line);
+export const typeOn = (on: string, line: string) => up(on, { cwd: machineHome(on), line });
 /** An account's sign-in, or a CLI's install, on machine `on`. */
 export const loginOn = (on: string, login: TerminalLogin) => void up(on, { cwd: machineHome(on), login });
 const homes = new Map<string, string>();
@@ -359,7 +173,7 @@ export async function learnHome(on: string) {
     homes.set(on, (await (await linkFor(on)).call("hello", {})).homeDir);
 }
 
-const labelOf = (t: Tab) => (t.login ? (t.login.install ? t.login.name : `Sign in · ${t.login.name}`) : t.script ? (t.script.setup?.label ?? t.script.name) : undefined);
+const labelOf = (t: SavedTab) => (t.login ? (t.login.install ? t.login.name : `Sign in · ${t.login.name}`) : t.script ? (t.script.setup?.label ?? t.script.name) : undefined);
 
 view<{ id?: string; on?: string; cwd?: string }>("terminals", (p) => {
     const place = createMemo(() => (p.on !== undefined ? { on: p.on, cwd: p.cwd } : placeOf(p.id)), undefined, { equals: (a, b) => a.on === b.on && a.cwd === b.cwd });
@@ -372,7 +186,7 @@ view<{ id?: string; on?: string; cwd?: string }>("terminals", (p) => {
             on, name: nameOn(on), cwd, folder: cwd && short(cwd), ready: m()?.ready() ?? false, conn: connOn(on), full: (m()?.shells().length ?? 0) >= MAX_TABS || undefined,
             tabs: mine.map((s) => {
                 const label = labelOf(s.tab);
-                return { id: s.tab.id, label: label ?? (++shells === 1 ? basename(s.tab.cwd) : `${basename(s.tab.cwd)} ${shells}`), kind: s.tab.login && !s.tab.login.install ? "login" : s.tab.script ? "script" : undefined, ended: s.ended(), away: s.away() || cutOff(on) || undefined, again: s.tab.login?.install ? "Run again" : s.tab.login ? "Restart login" : "Restart shell" };
+                return { id: s.tab.id, label: label ?? (++shells === 1 ? basename(s.tab.cwd) : `${basename(s.tab.cwd)} ${shells}`), kind: s.tab.login && !s.tab.login.install ? "login" : s.tab.script ? "script" : undefined, ended: s.ended() ?? (s.away() ? undefined : s.loginNotice), away: s.away() || cutOff(on) || undefined, again: s.restartLabel };
             }),
         };
     };
@@ -386,7 +200,7 @@ act({
     "term.drew": (p) => shellOf(p.tab)?.drew(p.n, p.epoch),
     "term.restart": (p) => shellOf(p.tab)?.restart(),
     /** A link in what it prints: a page only its machine reaches comes over the connection. */
-    "term.link": (p) => void openPrinted(machineOfKey(shellOf(p.tab)?.at.on), p.url).catch(reportError),
+    "term.link": (p) => void openPrinted(machineOfKey(machineForTab(p.tab)?.on), p.url).catch(reportError),
     "term.close": (p) => { for (const m of machines.values()) m.remove(p.tab); },
 });
 

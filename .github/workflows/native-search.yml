@@ -34,6 +34,11 @@ on:
       - gui/src/lib/attachments.ts
       - gui/src/lib/image-view.ts
       - src/server/attachments.ts
+      - gui/src/components/TerminalPanel.tsx
+      - gui/src/components/TerminalScreen.tsx
+      - gui/src/lib/terminal*.ts
+      - mobile/core/src/views/terminal.ts
+      - mobile/app/App/Terminal.swift
       - mobile/core/src/views/home.ts
       - gui/src/components/WorktreeDialogs.tsx
       - gui/src/components/WorktreePicker.tsx
