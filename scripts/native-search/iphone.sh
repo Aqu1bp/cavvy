@@ -160,6 +160,8 @@ search() {
     cp "$data/Library/Application Support/core/Y29udmVyc2F0aW9u" "$tmp/$side-$n-conversation.json"
     cp "$data/Library/Application Support/core/c3RhcnR1cA==" "$tmp/$side-$n-startup.json"
     cp "$data/Library/Application Support/core/Y29tbWl0" "$tmp/$side-$n-commit.json"
+    echo "Commit edits acknowledged in order (of 4)"
+    grep -Eo '"edits":[0-9]+' "$tmp/$side-$n-commit.json" || true
     cp "$data/Library/Application Support/core/cm93cw==" "$tmp/$side-$n-rows.json"
     cp "$data/Library/Application Support/core/YXBwcm92YWw=" "$tmp/$side-$n-approval.json"
     cp "$data/Library/Application Support/core/c3RyZWFt" "$tmp/$side-$n-stream.json"
