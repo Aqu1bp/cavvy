@@ -37,7 +37,7 @@ import { commandIn } from "../lib/error-text";
 import { ModeIcon } from "./ModePicker";
 import { enabledModes } from "../lib/permission-modes";
 import { modelName, refLabel } from "../lib/model-catalog";
-import { EFFORTS } from "../lib/effort";
+import { autoSettleDays, DEFAULT_AUTO_SETTLE_DAYS, defaultEfforts, editorOptions, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../lib/general-settings";
 import { savedEffort } from "../lib/saved-effort";
 import { SidebarFrame } from "./Sidebar";
 import { NeedsYou } from "./Header";
@@ -299,14 +299,10 @@ function General() {
             },
         ),
     );
-    // The chosen editor stays listed when it's gone, so the choice isn't silently lost.
-    const editorChoices = () => editors().filter((e) => e.installed || e.id === s().editor);
-    const editorOptions = (): SelectOption[] => [
-        { value: "", label: s().editor ? "None" : "Choose an editor", disabled: !s().editor },
-        ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
-    ];
+    const awake = createMemo(() => keepAwakeChoice(s()));
+    const settle = () => autoSettleDays(s().autoSettleDays);
     const effort = createMemo(() => savedEffort(app.models, s()));
-    const effortStops = () => [{ id: "", name: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent" || effort().persistent).map((e) => ({ id: e.id as string, name: e.label }))];
+    const effortStops = () => defaultEfforts(effort().persistent).map(({ id, label }) => ({ id, name: label }));
     const setEffort = (v: string) => {
         if (v === "persistent") setPrefs("effortBefore", "new", effort().value);
         void update({ effort: v as EffortLevel });
@@ -413,32 +409,28 @@ function General() {
                 </Row>
             </Section>
             <Section title="Sidebar">
-                <Row title="Settle idle sessions after" changed={(s().autoSettleDays ?? 7) !== 7} reset={() => void update({ autoSettleDays: 7 })}>
+                <Row title="Settle idle sessions after" changed={settle() !== DEFAULT_AUTO_SETTLE_DAYS} reset={() => void update({ autoSettleDays: DEFAULT_AUTO_SETTLE_DAYS })}>
                     <Select
                         label="Settle idle sessions after"
                         width={SEL_W}
-                        value={String(s().autoSettleDays ?? 7)}
-                        onChange={(v) => void update({ autoSettleDays: Number(v) })}
-                        options={[
-                            { value: "0", label: "Off" },
-                            { value: "1", label: "1 day" },
-                            { value: "3", label: "3 days" },
-                            { value: "7", label: "7 days" },
-                            { value: "14", label: "14 days" },
-                        ]}
+                        value={String(settle())}
+                        onChange={(v) => {
+                            const patch = settleChange(v);
+                            if (patch) void update(patch);
+                        }}
+                        options={SETTLE_OPTIONS}
                     />
                 </Row>
             </Section>
             <Section title="This computer">
                 <Row title="Open files with">
-                    <Select label="Open files with" width={SEL_W} value={s().editor ?? ""} options={editorOptions()} onChange={(v) => void update({ editor: v })} />
+                    <Select label="Open files with" width={SEL_W} value={s().editor ?? ""} options={editorOptions(editors(), s().editor)} onChange={(v) => void update({ editor: v })} />
                 </Row>
                 <Row title="Notifications" desc="When a session finishes or needs you">
                     <Toggle label="Notifications" checked={prefs.notifications} onChange={(v) => setPrefs("notifications", v)} />
                 </Row>
-                <Row title="Keep computer awake while agents work" desc={s().keepAwakeUnavailable ? "Not available on this computer." : undefined}>
-                    {/* Unavailable: off, as it acts; the choice is kept for when it works (another computer, a fixed install). */}
-                    <Toggle label="Keep computer awake while agents work" checked={s().keepAwake !== false && !s().keepAwakeUnavailable} disabled={s().keepAwakeUnavailable} onChange={(v) => void update({ keepAwake: v })} />
+                <Row title="Keep computer awake while agents work" desc={awake().note}>
+                    <Toggle label="Keep computer awake while agents work" checked={awake().checked} disabled={awake().disabled} onChange={(v) => void update({ keepAwake: v })} />
                 </Row>
                 {/* On one of the user's servers Bypass can always be chosen: there's nothing to allow. */}
                 <Show when={!s().bypassAlways}>

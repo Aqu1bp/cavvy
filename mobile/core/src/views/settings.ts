@@ -6,14 +6,14 @@ import { type ComputerAccessState, type EditorInfo, type GuiSettings, type Hello
 import { IDLE_COMPACTION, idleChange, idleChoice } from "../../../../src/config/idle-compaction";
 import { WEB_SEARCH } from "../../../../src/config/web-search";
 import { modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
-import { EFFORTS } from "../../../../gui/src/lib/effort";
+import { autoSettleDays, defaultEfforts, editorOptions, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../../../../gui/src/lib/general-settings";
 import { savedEffort } from "../../../../gui/src/lib/saved-effort";
 import { agoText } from "../../../../gui/src/lib/format";
 import { connOn, linkFor, machineReady, reportError, restoredFrom, rpc } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
 import { setDeletedOpen } from "../../../../gui/src/state/ui";
 import { enabledModes } from "../../../../gui/src/lib/permission-modes";
-import { act } from "../act";
+import { act, formActions } from "../act";
 import { machineList } from "../hub";
 import { asked, page, type Page, type PageRow } from "../page";
 import { machineRows, nameOn, stays } from "./sessions";
@@ -124,7 +124,8 @@ page<{ key: string }>("defaults", ({ key }) => {
     const s = settingsOf(key);
     const models = asked<ProviderModels[]>(async () => (await linkFor(key)).call("models.list", {}));
     const providers = asked(async () => (await linkFor(key)).call("providers.list", {}));
-    act({ "defaults.set": (p) => {
+    const set = formActions()("defaults.set");
+    act({ [set]: (p) => {
         const was = s.get()?.effort;
         if (p.value === "persistent" && was !== "persistent") setPrefs("effortBefore", "new", was);
         return s.update({ [p.name]: p.name === "effort" && !p.value ? "" : p.value } as GuiSettings);
@@ -139,15 +140,15 @@ page<{ key: string }>("defaults", ({ key }) => {
             sections: !v ? [] : [
                 {
                     rows: [
-                        { k: "pick", id: "model", label: "Model", value: v.model ?? "", options: modelOptions(all, v.model, "Automatic"), do: ["defaults.set", { name: "model" }] },
-                        { k: "pick", id: "effort", label: "Reasoning effort", value: effort.value ?? "", options: [{ id: "", label: "Provider's default" }, ...EFFORTS.filter((e) => e.id !== "persistent" || effort.persistent).map((e) => ({ id: e.id as string, label: e.label }))], do: ["defaults.set", { name: "effort" }] },
-                        { k: "pick", id: "mode", label: "Permission mode", value: v.defaultMode ?? "default", options: enabledModes(v.allowBypass).map((m) => ({ id: m.id, label: m.name })), do: ["defaults.set", { name: "defaultMode" }] },
+                        { k: "pick", id: "model", label: "Model", value: v.model ?? "", options: modelOptions(all, v.model, "Automatic"), do: [set, { name: "model" }] },
+                        { k: "pick", id: "effort", label: "Reasoning effort", value: effort.value ?? "", options: defaultEfforts(effort.persistent), do: [set, { name: "effort" }] },
+                        { k: "pick", id: "mode", label: "Permission mode", value: v.defaultMode ?? "default", options: enabledModes(v.allowBypass).map((m) => ({ id: m.id, label: m.name })), do: [set, { name: "defaultMode" }] },
                     ],
                 },
                 {
                     rows: [
-                        { k: "pick", id: "small", label: "Small model", detail: "Titles, summaries and git drafts", value: v.smallModel ?? "", options: modelOptions(all, v.smallModel, "Provider's small default"), do: ["defaults.set", { name: "smallModel" }] },
-                        { k: "pick", id: "review", label: "Auto-mode reviewer", detail: "Checks API models' actions in Auto", value: v.reviewModel ?? "", options: modelOptions(api, v.reviewModel, "Sonnet 5.5, or the session's model"), do: ["defaults.set", { name: "reviewModel" }] },
+                        { k: "pick", id: "small", label: "Small model", detail: "Titles, summaries and git drafts", value: v.smallModel ?? "", options: modelOptions(all, v.smallModel, "Provider's small default"), do: [set, { name: "smallModel" }] },
+                        { k: "pick", id: "review", label: "Auto-mode reviewer", detail: "Checks API models' actions in Auto", value: v.reviewModel ?? "", options: modelOptions(api, v.reviewModel, "Sonnet 5.5, or the session's model"), do: [set, { name: "reviewModel" }] },
                     ],
                 },
             ],
@@ -178,55 +179,66 @@ page<{ key: string }>("conversation", ({ key }) => {
         watching = false;
     };
     createEffect(() => missing() && void untrack(watch));
+    const action = formActions();
     act({
-        "talk.on": (p) => s.update({ [p.name]: p.on } as GuiSettings).then(() => (p.name === "computerUse" ? access.again() : undefined)),
-        "talk.allow": async (p) => { await (await linkFor(key)).call("computer.ask", { what: p.what }); await access.again(); },
-        "talk.set": (p) => {
+        [action("talk.on")]: async (p) => {
+            const v = s.get();
+            if (!v || (p.name === "keepAwake" && keepAwakeChoice(v).disabled)) return;
+            await s.update({ [p.name]: p.on } as GuiSettings);
+            if (open && p.name === "computerUse") await access.again();
+        },
+        [action("talk.allow")]: async (p) => { await (await linkFor(key)).call("computer.ask", { what: p.what }); await access.again(); },
+        [action("talk.set")]: (p) => {
             if (p.name === "idleCompaction") {
                 const settings = s.get();
                 const patch = settings && idleChange(settings, p.value);
                 return patch && s.update(patch);
             }
-            return s.update({ [p.name]: p.name === "autoSettleDays" ? Number(p.value) : p.value } as GuiSettings);
+            if (p.name === "autoSettleDays") {
+                const patch = settleChange(p.value);
+                return patch && s.update(patch);
+            }
+            return s.update({ [p.name]: p.value } as GuiSettings);
         },
     });
-    const on = (id: string, label: string, name: keyof GuiSettings, value: boolean, more: Partial<PageRow> = {}): PageRow => ({ k: "toggle", id, label, on: value, do: ["talk.on", { name }], ...more });
+    const on = (id: string, label: string, name: keyof GuiSettings, value: boolean, more: Partial<PageRow> = {}): PageRow => ({ k: "toggle", id, label, on: value, do: [action("talk.on"), { name }], ...more });
     return () => {
         const v = s.get();
         if (!v) return { title: "General", sub: nameOn(key), loading: !s.error(), error: s.error(), sections: [] };
         const idle = idleChoice(v);
-        const found = (editors.get()?.editors ?? []).filter((e) => e.installed || e.id === v.editor);
+        const found = editorOptions(editors.get()?.editors ?? [], v.editor);
+        const awake = keepAwakeChoice(v);
         return {
             title: "General", sub: nameOn(key),
             sections: [
                 {
                     rows: [
-                        { k: "pick", id: "follow", label: "Messages sent while working", value: v.followUpBehavior ?? "steer", options: [{ id: "steer", label: "Steer the current turn" }, { id: "queue", label: "Queue for after it" }], do: ["talk.set", { name: "followUpBehavior" }] },
+                        { k: "pick", id: "follow", label: "Messages sent while working", value: v.followUpBehavior ?? "steer", options: [{ id: "steer", label: "Steer the current turn" }, { id: "queue", label: "Queue for after it" }], do: [action("talk.set"), { name: "followUpBehavior" }] },
                         on("suggest", "Suggest tasks", "suggestTasks", v.suggestTasks !== false, { detail: "Agents offer a card for problems they come across" }),
                     ],
                 },
                 {
                     rows: [
                         on("compact", "Compact automatically", "autoCompact", v.autoCompact !== false, { detail: "When an API model's context fills up" }),
-                        { k: "pick", id: "idle", label: "Compact while idle", off: !idle, value: idle ?? "off", options: IDLE_COMPACTION.map(({ value, label }) => ({ id: value, label })), do: ["talk.set", { name: "idleCompaction" }] },
+                        { k: "pick", id: "idle", label: "Compact while idle", off: !idle, value: idle ?? "off", options: IDLE_COMPACTION.map(({ value, label }) => ({ id: value, label })), do: [action("talk.set"), { name: "idleCompaction" }] },
                     ],
                 },
                 {
                     title: "Tools",
                     rows: [
-                        { k: "pick", id: "web", label: "Web search", value: v.webSearch ?? "auto", options: WEB_SEARCH.map(({ value, label }) => ({ id: value, label })), do: ["talk.set", { name: "webSearch" }] },
+                        { k: "pick", id: "web", label: "Web search", value: v.webSearch ?? "auto", options: WEB_SEARCH.map(({ value, label }) => ({ id: value, label })), do: [action("talk.set"), { name: "webSearch" }] },
                         on("browser", "Browser", "browser", v.browser !== false, { detail: "Agents can open and use web pages" }),
                         hello.get()?.platform === "darwin" && on("simulator", "Simulator", "simulator", v.simulator !== false, { detail: "Agents can use iOS simulators" }),
                         access.get()?.available && on("computer", "Computer use", "computerUse", v.computerUse === true, { detail: "Agents can use apps on the Mac" }),
-                        ...(([["control", "Allow using apps"], ["screen", "Allow screenshots"]] as const).map(([what, label]) => v.computerUse === true && access.get()?.[what] === false && ({ k: "row", id: `allow:${what}`, label, detail: "Turn on “Cavvy Computer Use” in System Settings on the Mac", value: "Open", do: ["talk.allow", { what }] } as PageRow))),
+                        ...(([["control", "Allow using apps"], ["screen", "Allow screenshots"]] as const).map(([what, label]) => v.computerUse === true && access.get()?.[what] === false && ({ k: "row", id: `allow:${what}`, label, detail: "Turn on “Cavvy Computer Use” in System Settings on the Mac", value: "Open", do: [action("talk.allow"), { what }] } as PageRow))),
                     ],
                 },
                 {
                     title: "This machine",
                     rows: [
-                        { k: "pick", id: "settle", label: "Settle idle sessions after", value: String(v.autoSettleDays ?? 7), options: [["0", "Off"], ["1", "1 day"], ["3", "3 days"], ["7", "7 days"], ["14", "14 days"]].map(([id, label]) => ({ id: id!, label: label! })), do: ["talk.set", { name: "autoSettleDays" }] },
-                        Boolean(found.length) && { k: "pick", id: "editor", label: "Open files with", value: v.editor ?? "", options: [{ id: "", label: v.editor ? "None" : "Choose an editor" }, ...found.map((e) => ({ id: e.id, label: e.name, detail: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" }))], do: ["talk.set", { name: "editor" }] },
-                        on("awake", "Keep awake while agents work", "keepAwake", v.keepAwake !== false && !v.keepAwakeUnavailable, { off: v.keepAwakeUnavailable, detail: v.keepAwakeUnavailable ? "Not available on this computer." : undefined }),
+                        { k: "pick", id: "settle", label: "Settle idle sessions after", value: String(autoSettleDays(v.autoSettleDays)), options: SETTLE_OPTIONS.map(({ value, label }) => ({ id: value, label })), do: [action("talk.set"), { name: "autoSettleDays" }] },
+                        found.length > 1 && { k: "pick", id: "editor", label: "Open files with", value: v.editor ?? "", options: found.map(({ value, label, note, disabled }) => ({ id: value, label, detail: note, off: disabled })), do: [action("talk.set"), { name: "editor" }] },
+                        on("awake", "Keep awake while agents work", "keepAwake", awake.checked, { off: awake.disabled, detail: awake.note }),
                         !v.bypassAlways && on("bypass", "Allow bypass mode", "allowBypass", Boolean(v.allowBypass), { detail: "Bypass runs everything without asking", tone: "danger", sure: v.allowBypass ? undefined : { title: "Allow bypass mode?", text: "Sessions will run everything without asking: use it only in a sandbox or container.", yes: "Allow bypass mode" } }),
                     ],
                 },
