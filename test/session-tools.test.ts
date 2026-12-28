@@ -24,11 +24,23 @@ function terminal() {
 function devices(state: ToolState) {
     const seen: string[] = [];
     const tabs = Promise.withResolvers<void>();
+    // The server registers the actual simulator for device updates. Replacing
+    // it with a fake leaves those listeners running after the test has ended.
+    function watched(name: string, device?: { dispose(): Promise<void> | void }) {
+        const target = device ?? { dispose() {} };
+        const dispose = target.dispose.bind(target);
+        target.dispose = () => {
+            seen.push(name);
+            const done = dispose();
+            return name === "browser" ? Promise.resolve(done).then(() => tabs.promise) : done;
+        };
+        return target;
+    }
     Object.assign(state, {
-        computer: { dispose() { seen.push("computer"); } },
-        simulator: { dispose() { seen.push("simulator"); } },
-        browser: { dispose() { seen.push("browser"); return tabs.promise; } },
-        lsp: { async dispose() { seen.push("lsp"); } },
+        computer: watched("computer", state.computer),
+        simulator: watched("simulator", state.simulator),
+        browser: watched("browser", state.browser),
+        lsp: watched("lsp", state.lsp),
     });
     state.shells.set("test", { async kill(ms: number) { seen.push(`shell ${ms}`); } } as never);
     return { seen, tabs };
@@ -142,7 +154,9 @@ test("the server closes each session's tools separately and the project's MCP se
         expect(second.ws.mcp).toBe(manager);
         const close = manager.closeAll.bind(manager);
         manager.closeAll = async () => { closed++; await close(); };
+        const simulator = first.simulator;
         const { seen, tabs } = devices(first.toolState);
+        expect(first.simulator).toBe(simulator);
         const stopping = (engine as any).unload(first);
         try {
             await Bun.sleep(0);
