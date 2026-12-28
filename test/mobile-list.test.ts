@@ -223,6 +223,39 @@ test("a newer choice wins over a queued snooze and stays out of the earlier Undo
         expect(p.views.get("list").snoozed).toEqual([]);
     }), 30_000);
 
+test("Undo leaves a session that was woken and snoozed again until the same morning", () =>
+    withSnoozeList(2, async (p, m) => {
+        const morning = new Date();
+        morning.setDate(morning.getDate() + 1);
+        morning.setHours(9, 0, 0, 0);
+        const at = morning.getTime();
+        await p.tell("snoozeSessions", m.older, at);
+        const bulk = p.views.get("toasts").find((t: any) => t.text === "2 sessions snoozed");
+        const id = m.older[0]!;
+        await p.run("wake", { id });
+        await p.tell("snoozeSessions", [id], at);
+
+        await p.run("toast.do", { id: bulk.id });
+        const rows: SessionSummary[] = await m.handle("sessions.list", {});
+        expect(rows.find((r) => r.id === id)?.snoozedUntil).toBe(at);
+        expect(rows.find((r) => r.id === m.older[1])?.snoozedUntil).toBeUndefined();
+        expect(p.views.get("list").snoozed.map((r: any) => r.id)).toEqual([id]);
+    }), 30_000);
+
+test("undoing the newer choice restores the older Undo", () =>
+    withSnoozeList(1, async (p, m) => {
+        const id = m.older[0]!, at = Date.now() + 3_600_000;
+        await p.tell("snoozeSessions", [id], at);
+        const first = p.views.get("toasts")[0].id;
+        await p.tell("snoozeSessions", [id], at + 60_000);
+        const second = p.views.get("toasts").find((t: any) => t.id !== first).id;
+        const read = async () => ((await m.handle("sessions.list", {})) as SessionSummary[]).find((r) => r.id === id)?.snoozedUntil;
+        await p.run("toast.do", { id: second });
+        expect(await read()).toBe(at);
+        await p.run("toast.do", { id: first });
+        expect(await read()).toBeUndefined();
+    }), 30_000);
+
 test("a second snooze can undo to the first write only if the server accepted it", () =>
     withSnoozeList(2, async (p, m, hold) => {
         const first = Date.now() + 3_600_000;
