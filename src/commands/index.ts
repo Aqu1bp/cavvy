@@ -28,7 +28,6 @@ import {
     readProvidersFileForUpdate,
     readVertexConfig,
     resolveBaseUrl,
-    saveAgentConfig,
     saveVertexConfig,
     SEARCH_PROVIDERS,
     validVertexLocation,
@@ -71,10 +70,10 @@ import { formatSkill, loadSkills, sameSkills, skillRoots, type Skill } from "../
 import { cliRunsSkill } from "../backends/native-skills";
 import { rewindCommand } from "./rewind";
 import { type GoalController, goalAction, goalSummary, parseGoalCommand } from "../agent/goal";
-import { checkAgentCli, vendorOf, type AgentCliStatus } from "../backends/index";
+import { checkAgentCli, cliStatusCommand, vendorOf, type AgentCliStatus } from "../backends/index";
 import { findCli } from "../backends/cli";
 import { agentCli, baseCli } from "../backends/defs";
-import { acpAgent } from "../backends/acp/agents";
+import { cliActivation } from "../backends/activate";
 import { ACCOUNT_PROVIDERS, account, accountSharingWarning, addAccount, holdLogin, isAccountProvider, listAccounts } from "../providers/accounts";
 import { loginCommand as accountLoginCommand } from "../backends/account-login";
 import { clockTime, limitLines, limitPlanTitle } from "../backends/limits";
@@ -430,40 +429,35 @@ async function loginCommand(app: App, args: string) {
  */
 async function agentLogin(app: App, providerId: string) {
     const def = getProvider(providerId)!;
-    const agent = agentCli(providerId)!;
-    const cli = agent.cli;
-    // How it's asked: its own status command, or (an ACP agent) whether it answers initialize.
-    // An ACP agent with a status of its own (Grok: `grok models`) is asked that instead.
-    const acpHow = agent.protocol === "acp" ? (acpAgent(providerId).status ? `${cli.command} models` : `${cli.command} ${(agent.acpArgs ?? []).join(" ")} · initialize`) : undefined;
-    const how = acpHow ?? (baseCli(providerId) === "codex" ? "codex app-server · account/read" : "claude auth status");
     let st: AgentCliStatus | undefined;
     try {
-        st = await withProgress(app, [theme.permission(bold(`Checking ${def.name}…`)), theme.muted(how)], (signal) => checkAgentCli(providerId, signal));
+        st = await withProgress(app, [theme.permission(bold(`Checking ${def.name}…`)), theme.muted(cliStatusCommand(providerId))], (signal) => checkAgentCli(providerId, signal));
     } catch (e) {
         if ((e as Error).message !== "aborted") app.notice(`Couldn't check ${def.name}: ${redact((e as Error).message)}`, "error");
         return;
     }
     if (!st) return;
     if (st.plan) app.accountPlans.set(planLimitKey(providerId, "default"), st.plan);
-    if (!st.installed) {
+    const use = cliActivation(providerId, st);
+    if (use.code === "not_installed") {
+        const cli = agentCli(providerId)!.cli;
         app.notice(`${def.name} isn't installed (no \`${cli.command}\` on your PATH). ${st.installHint}, sign in with \`${st.signIn}\`, then /login ${providerId} again.`, "warn");
         return;
     }
-    if (st.problem) {
-        app.notice(st.problem, "warn");
+    if (use.code === "cli_failed") {
+        app.notice(use.message, "warn");
         return;
     }
-    if (!st.signedIn) {
+    if (use.code === "not_signed_in") {
         app.notice(`${def.name} isn't signed in. In a terminal, run \`${st.signIn}\` (${vendorOf(providerId)}'s own sign-in), then /login ${providerId} again.`, "warn");
         return;
     }
     try {
-        saveAgentConfig(providerId);
+        use.enable();
     } catch (e) {
         app.notice(redact((e as Error).message), "error");
         return;
     }
-    forgetClient(providerId);
     await app.keyChanged(providerId);
     app.print([
         "",
@@ -471,7 +465,7 @@ async function agentLogin(app: App, providerId: string) {
         theme.muted(`  Each turn runs in your ${def.name}, with its own tools; ${APP_TITLE} shows it and asks you when it needs permission.`),
         theme.muted(`  Its sign-in stays in ${def.name}: ${APP_TITLE} never reads or stores it.`),
     ]);
-    if (st.apiKey) app.notice(`${def.name} is signed in with an API key, so its usage is billed to that key, not a subscription. \`${st.signIn}\` switches it to your account.`, "warn");
+    if (use.warning) app.notice(`${use.warning} \`${st.signIn}\` switches it to your account.`, "warn");
     // It loads this folder's own configuration (hooks, skills, MCP servers) only if you trust the folder.
     const projectConfig = [...agentProjectConfig(app.cwd, providerId), ...(baseCli(providerId) === "claude-code" && existsSync(paths.projectMcp(app.cwd)) ? [".mcp.json"] : [])];
     if (projectConfig.length && !trustedByUser(app.cwd)) {

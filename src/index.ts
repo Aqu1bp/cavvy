@@ -22,7 +22,8 @@ import { EFFORTS, isEffort, loadScope, loadSettings, worktreeSettings, readJson,
 import { isTrusted, projectConfigSummary, trustFolder, trustForSession } from "./config/trust";
 import { MODE_INFO, parseMode, startMode, type PermissionMode } from "./permissions/modes";
 import { onServer as thisIsAServer } from "./servers/role";
-import { allProviders, getProvider, readAgentConfig, readVertexConfig, saveAgentConfig, saveVertexConfig, SEARCH_PROVIDERS, validGoogleAccount, validVertexLocation, validVertexProject } from "./providers/registry";
+import { allProviders, getProvider, readAgentConfig, readVertexConfig, saveVertexConfig, SEARCH_PROVIDERS, validGoogleAccount, validVertexLocation, validVertexProject } from "./providers/registry";
+import { cliActivation } from "./backends/activate";
 import { checkAgentCli, vendorOf } from "./backends/index";
 import { agentCli } from "./backends/defs";
 import { checkVertex, gcloudAccounts } from "./auth/gcloud";
@@ -341,27 +342,27 @@ async function addAgentCli(providerId: string): Promise<number> {
         process.stderr.write(theme.error("failed\n"));
         die(redact((e as Error).message));
     }
-    if (!st.installed) {
+    const use = cliActivation(providerId, st);
+    if (use.code === "not_installed") {
         process.stderr.write(theme.error("not installed\n"));
         die(`${st.installHint}, sign in with \`${st.signIn}\`, then run this again.`);
     }
-    if (st.problem) {
-        process.stderr.write(theme.error(`${st.description}\n`));
-        die(st.problem);
+    if (use.code === "cli_failed") {
+        process.stderr.write(theme.error("failed\n"));
+        die(use.message);
     }
-    if (!st.signedIn) {
+    if (use.code === "not_signed_in") {
         process.stderr.write(theme.error("not signed in\n"));
         die(`run \`${st.signIn}\` (${vendorOf(providerId)}'s own sign-in), then run this again.`);
     }
     process.stderr.write(theme.success(`${st.description}\n`));
     try {
-        saveAgentConfig(providerId);
+        use.enable();
     } catch (e) {
         die(redact((e as Error).message));
     }
-    forgetClient(providerId);
     process.stdout.write(`Turned on ${def.name} (${st.path}). Its sign-in stays in ${def.name}; nothing secret is stored. Pick a model with: ${APP_NAME} models ${providerId}\n`);
-    if (st.apiKey) process.stderr.write(`note: ${def.name} is signed in with an API key, so usage is billed to that key, not a subscription.\n`);
+    if (use.warning) process.stderr.write(`note: ${use.warning}\n`);
     return 0;
 }
 

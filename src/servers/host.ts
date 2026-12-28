@@ -36,7 +36,7 @@ import { loadSettings, writeJson, type Settings } from "../config/settings";
 import { PhoneLink } from "../link/link";
 import { sandboxEnabled, sandboxKind } from "../permissions/sandbox";
 import { defaultMode, type PermissionMode } from "../permissions/modes";
-import { readAgentConfig, saveAgentConfig } from "../providers/registry";
+import { readAgentConfig } from "../providers/registry";
 import { ACCOUNT_PROVIDERS, holdLogin } from "../providers/accounts";
 import { PROTOCOL_VERSION } from "../server/protocol";
 import type { SignIns } from "../server/server";
@@ -575,6 +575,7 @@ async function hostLogin(id: string | undefined, accountId = "default"): Promise
         // Found where the server finds it: with what the login shell puts on PATH.
         await (await adoptLoginPath(paths.loginPath())).answered;
         const { checkAgentCli } = await import("../backends");
+        const { cliActivation } = await import("../backends/activate");
         // Ctrl+C while the CLI's own sign-in has the terminal is the CLI's to take (it ends, and what it left is looked
         // at below). At any other moment it stops this, and says so by its exit code: not a connection that was lost.
         let signingIn = false;
@@ -587,36 +588,32 @@ async function hostLogin(id: string | undefined, accountId = "default"): Promise
         // A check that fails says nothing about whether the CLI is there: its own words are passed on.
         const status = async () => {
             try {
-                return await checkAgentCli(def.id, undefined, accountId);
+                return cliActivation(def.id, await checkAgentCli(def.id, undefined, accountId), "login");
             } catch (e) {
                 process.stderr.write(`${redact((e as Error)?.message ?? String(e))}\n`);
                 return undefined;
             }
         };
-        let st = await status();
-        if (!st) return LOGIN_EXIT.problem;
-        if (!st.installed) return LOGIN_EXIT.notInstalled;
-        if (st.problem) {
-            process.stderr.write(`${redact(st.problem)}\n`);
-            return LOGIN_EXIT.problem;
-        }
-        // On its free models only (OpenCode), asked to sign in: it signs in all the same.
-        if (!st.signedIn || st.free) {
-            // With no terminal there's nowhere for its link to show or its code to be typed.
-            if (!process.stdin.isTTY) return LOGIN_EXIT.notSignedIn;
+        let use = await status();
+        if (use?.code === "not_signed_in" && process.stdin.isTTY) {
             const command = loginCommand(def.id, accountId, { away: true });
             signingIn = true;
             const proc = Bun.spawn(command.argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: command.env });
             await proc.exited;
             signingIn = false;
-            st = await status();
-            if (!st) return LOGIN_EXIT.problem;
-            if (!st.signedIn || st.free) return LOGIN_EXIT.notSignedIn;
+            use = await status();
+        }
+        if (!use) return LOGIN_EXIT.problem;
+        if (use.code === "not_installed") return LOGIN_EXIT.notInstalled;
+        if (use.code === "not_signed_in") return LOGIN_EXIT.notSignedIn;
+        if (use.code === "cli_failed") {
+            process.stderr.write(`${redact(use.message)}\n`);
+            return LOGIN_EXIT.problem;
         }
         // The Cavvy running here turns it on itself, so its models are offered at once. With none running (or one from
         // before it could be asked), it's turned on for the next one to find.
         const r = await control<{ ok: boolean; error?: string }>("/connect-cli", { provider: def.id, accountId }, 60_000);
-        if (!r) saveAgentConfig(def.id);
+        if (!r) use.enable();
         else if (!r.ok) {
             process.stderr.write(`${redact(r.error ?? `Couldn't turn ${def.name} on.`)}\n`);
             return LOGIN_EXIT.problem;
