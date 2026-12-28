@@ -22,10 +22,10 @@ import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
 import { commandLead } from "../lib/commands";
-import { hasReply, replyText } from "../../../src/transcript/response";
-import { hasCompactSummary, hasErrorCard, isWorkRow, onlyLimit } from "../../../src/transcript/notices";
+import { replyText } from "../../../src/transcript/response";
+import { hasCompactSummary, isWorkRow } from "../../../src/transcript/notices";
 import type { Item } from "../lib/activity";
-import { END_TEXT, sameLog, stoppedText, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
+import { END_TEXT, sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
 import { LiveLine, motionMs } from "./LiveLine";
 
 /** A work log opened by a click: segments drawn at once, then in each frame after. */
@@ -794,36 +794,38 @@ function TurnViewContent(p: TurnViewProps) {
                         <ChangesCard turn={p.turn} cwd={p.state.cwd} branch={p.state.branch} sessionId={p.state.id} busy={p.state.busy} agents={p.agents} provider={p.state.model?.provider} />
                     </Show>
                     <Show when={foldable() && p.turn.prompt}>
-                        {/* An error's card says how the turn ended: no second line under it. */}
-                        <Show when={END_TEXT[p.turn.status] && !(p.turn.status === "error" && hasErrorCard(p.turn.blocks))}>
-                            <div class={`stopped end-note end-${p.turn.status}`} role="status" data-find-skip>
-                                <span class="stopped-line" />
-                                <span class="stopped-label">
-                                    <Square size={9} fill="currentColor" stroke-width={0} />
-                                    {p.turn.status === "aborted" ? stoppedText(p.turn, p.state) : END_TEXT[p.turn.status]}
-                                </span>
-                                <span class="stopped-line" />
-                            </div>
+                        <Show when={turnEnd(p.turn, p.state)}>
+                            {(label) => (
+                                <div class={`stopped end-note end-${p.turn.status}`} role="status" data-find-skip>
+                                    <span class="stopped-line" />
+                                    <span class="stopped-label">
+                                        <Square size={9} fill="currentColor" stroke-width={0} />
+                                        {label()}
+                                    </span>
+                                    <span class="stopped-line" />
+                                </div>
+                            )}
                         </Show>
-                        <Show when={hasReply(p.turn.blocks) || (!onlyLimit(p.turn.blocks) && ((p.onFork && !p.turn.archived) || p.turn.endedAt))}>
-                        <div class="turn-foot" data-find-skip>
-                            <Show when={hasReply(p.turn.blocks)}>
-                                <CopyButton text={() => replyText(p.turn.blocks)} label="Copy response" />
-                            </Show>
-                            <Show when={p.onFork && !p.turn.archived}>
-                                <button class="icon-btn" {...tip("Fork from here")} aria-label="Fork from here" onClick={() => p.onFork?.()}>
-                                    <GitFork size={14} />
-                                </button>
-                            </Show>
-                            {/* When the response came in. */}
-                            <Show when={p.turn.endedAt}>
-                                {(at) => (
-                                    <time class="turn-time" dateTime={new Date(at()).toISOString()} {...tip(new Date(at()).toLocaleString())}>
-                                        {promptTime(at())}
-                                    </time>
-                                )}
-                            </Show>
-                        </div>
+                        <Show when={turnFooter(p.turn, !!p.onFork)}>
+                            {(foot) => (
+                                <div class="turn-foot" data-find-skip>
+                                    <Show when={foot().copy}>
+                                        <CopyButton text={() => replyText(p.turn.blocks)} label="Copy response" />
+                                    </Show>
+                                    <Show when={foot().fork}>
+                                        <button class="icon-btn" {...tip("Fork from here")} aria-label="Fork from here" onClick={() => p.onFork?.()}>
+                                            <GitFork size={14} />
+                                        </button>
+                                    </Show>
+                                    <Show when={foot().at}>
+                                        {(at) => (
+                                            <time class="turn-time" dateTime={new Date(at()).toISOString()} {...tip(new Date(at()).toLocaleString())}>
+                                                {promptTime(at())}
+                                            </time>
+                                        )}
+                                    </Show>
+                                </div>
+                            )}
                         </Show>
                     </Show>
                     <Show when={live()}>

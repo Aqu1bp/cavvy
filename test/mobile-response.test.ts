@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionOp, Turn } from "../src/server/protocol";
 import { startMachine, startPhone, until } from "./helpers/phone-core";
 
-test("Copy response sends the selected turn, including narration and the last text before a stop", async () => {
+test("Copy response includes narration and text before a stop, and stays off an empty limit card", async () => {
     const m = await startMachine(), p = startPhone(m);
     try {
         const id = m.session;
@@ -43,6 +43,25 @@ test("Copy response sends the selected turn, including narration and the last te
         await until(() => copy("latest"));
         for (const turn of ["latest", "older"]) await p.run("copyReply", { session: id, turn });
         expect(p.copied).toEqual(["Looking…\n\n  Found it.\n", "Earlier."]);
+        const row = (key: string) => p.views.get("latest")?.rows.find((r: any) => r.k === key);
+        expect(row("end")?.text).toBe("Stopped");
+        const limit = { provider: "test", name: "Test", accountId: "test" };
+        update(
+            { op: "turn.patch", turnId: "latest", patch: { status: "error", endedAt: 1000 } },
+            { op: "block", turnId: "latest", block: { id: "card", t: "notice", level: "error", text: "Limit", limit } },
+        );
+        await until(() => !row("end") && row("foot")?.time);
+        expect(copy("latest")).toBe(true);
+        update(
+            { op: "block.patch", turnId: "latest", blockId: "c", patch: { text: "" } },
+            { op: "block.patch", turnId: "latest", blockId: "g", patch: { text: "  " } },
+        );
+        await until(() => !row("foot"));
+        expect(row("end")).toBeUndefined();
+        update({ op: "block.remove", turnId: "latest", blockId: "card" });
+        await until(() => row("end") && row("foot"));
+        expect(row("end").text).toBe("Stopped with an error");
+        expect(copy("latest")).toBeUndefined();
     } finally {
         p.end();
         await m.stop();
