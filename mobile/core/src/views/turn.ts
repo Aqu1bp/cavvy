@@ -8,6 +8,7 @@ import { changesOf, FILES_SHOWN, reviewable } from "../../../../gui/src/state/tu
 import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../../../gui/src/lib/format";
 import { createLiveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
+import { hasReply, replyText } from "../../../../src/transcript/response";
 import { hasErrorCard, onlyLimit, quietWake } from "../../../../src/transcript/notices";
 import { commandLead } from "../../../../gui/src/lib/commands";
 import { sentTags } from "../../../../gui/src/lib/message-tags";
@@ -112,7 +113,7 @@ function changesCard(c: ReturnType<typeof changesOf>, t: Turn, cwd: string, bran
 
 /** What the turn said, for Copy. */
 export const replyOf = (session: string, turn: string) =>
-    (handleFor(session)?.view.turns.find((t) => t.id === turn)?.blocks ?? []).filter((b): b is TextBlock => b.t === "text").map((b) => b.text).join("\n\n");
+    replyText(handleFor(session)?.view.turns.find((t) => t.id === turn)?.blocks ?? []);
 
 view<{ session: string; turn: string }>("turn", (p) => {
     const session = p.session;
@@ -203,7 +204,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
         if (card) rows.push(card);
         if (over && t.prompt) {
             if (END_TEXT[t.status] && !(t.status === "error" && hasErrorCard(t.blocks))) rows.push({ k: "end", id: `${t.id}:end`, text: t.status === "aborted" ? stoppedText(t, state()) : END_TEXT[t.status], how: t.status });
-            const said = t.blocks.some((b) => b.t === "text" && b.text.trim());
+            const said = hasReply(t.blocks);
             const forks = !t.archived && !state().sideOf && forkAnchor(h()!.view.turns, at()) !== undefined;
             if (said || (!onlyLimit(t.blocks) && (forks || t.endedAt))) rows.push({ k: "foot", id: `${t.id}:foot`, copy: said || undefined, fork: forks || undefined, time: t.endedAt && promptTime(t.endedAt) });
         }

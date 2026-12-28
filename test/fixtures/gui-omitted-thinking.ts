@@ -12,6 +12,7 @@ import { all, component, node, renderer, text } from "../helpers/gui-render";
 import * as format from "../../gui/src/lib/format";
 import * as live from "../../gui/src/lib/live-line";
 import * as layout from "../../gui/src/lib/turn-layout";
+import * as response from "../../src/transcript/response";
 import * as notices from "../../src/transcript/notices";
 import * as cards from "../../src/transcript/cards";
 import { splitComments } from "../../src/transcript/review-comments";
@@ -62,7 +63,7 @@ const rows = (p: any) => {
     return n;
 };
 const TurnView = component(read("components/TurnView.tsx"), "TurnView", {
-    RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments, ...format, ...live, ...notices, ...cards, ...layout,
+    RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments, ...format, ...live, ...response, ...notices, ...cards, ...layout,
     now: () => 10_000, prefs: { showThinking: true, expandActivity: false, motion: "instant" }, findReveal: () => undefined, dwellLeft: () => 0,
     ActivityGroup: rows, Markdown: stub, CopyButton: stub, Spinner: stub, Thinking: stub, Notice: stub, LiveLine: stub, motionMs: () => 0,
     // The drawn tooltips (lib/tip.ts), and the app with no server hello (no home folder to name files from).

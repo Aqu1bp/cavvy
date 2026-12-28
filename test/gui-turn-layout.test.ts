@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Block, ToolBlock, Turn } from "../src/server/protocol";
+import { hasReply, replyText } from "../src/transcript/response";
 import { runImages, runStats } from "../gui/src/lib/activity";
 import { workSegments } from "../gui/src/lib/live-line";
 import { sameLog, turnItems, wakeNotice, workLog } from "../gui/src/lib/turn-layout";
@@ -8,6 +9,14 @@ const tool = (id: string): ToolBlock => ({ t: "tool", name: "Read", title: "Read
 const text = (id: string): Block => ({ t: "text", id, text: id });
 const notice = (id: string): Block => ({ t: "notice", level: "info", id, text: id });
 const log = (...blocks: Block[]) => workLog(workSegments(turnItems({ id: "t", blocks, status: "done" }, true)));
+
+test("copy keeps every text block in order and keeps other work off the clipboard", () => {
+    const blocks: Block[] = [notice("private"), text("  "), tool("hidden"), { t: "thinking", id: "t", text: "thinking" }];
+    expect(hasReply(blocks)).toBe(false);
+    blocks.push(text("first  "), text(""), tool("second tool"), text("  last\n"));
+    expect(hasReply(blocks)).toBe(true);
+    expect(replyText(blocks)).toBe("  \n\nfirst  \n\n\n\n  last\n");
+});
 
 test("the leading line stays above the log, and the answer and later notices remain outside", () => {
     const layout = log(notice("first"), tool("a"), text("interim"), tool("b"), notice("later"), text("answer"));

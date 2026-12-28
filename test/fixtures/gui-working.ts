@@ -7,6 +7,7 @@ import { all, component, node, renderer, text, type Node } from "../helpers/gui-
 import * as format from "../../gui/src/lib/format";
 import * as live from "../../gui/src/lib/live-line";
 import * as layout from "../../gui/src/lib/turn-layout";
+import * as response from "../../src/transcript/response";
 import * as notices from "../../src/transcript/notices";
 import { splitComments } from "../../src/transcript/review-comments";
 import * as cards from "../../src/transcript/cards";
@@ -22,7 +23,7 @@ const stub = () => node("widget");
 const prefs = { showThinking: true, expandActivity: false, motion: "instant" };
 const scope = {
     RenderBoundary: boundary(undefined, (e) => console.error(e)), tagsFor: () => undefined, splitComments,
-    ...format, ...live, ...notices, ...cards, ...layout, now: clock, prefs, findReveal: () => undefined,
+    ...format, ...live, ...response, ...notices, ...cards, ...layout, now: clock, prefs, findReveal: () => undefined,
     // Each state here is a moment of its own, long after the last: the line moves on at once (its dwell is gui-fast-pacing's).
     dwellLeft: () => 0,
     ActivityGroup: stub, Markdown: stub, CopyButton: stub, Spinner: stub, Thinking: stub, Notice: stub,

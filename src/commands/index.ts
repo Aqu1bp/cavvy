@@ -2044,7 +2044,6 @@ const BUILTIN: Command[] = [
         noEcho: true,
         run: (app) => {
             app.newSession();
-            app.lastResponse = "";
             app.screen.clearScreen();
             app.printWelcome();
         },

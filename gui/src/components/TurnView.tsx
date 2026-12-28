@@ -22,6 +22,7 @@ import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
 import { commandLead } from "../lib/commands";
+import { hasReply, replyText } from "../../../src/transcript/response";
 import { hasCompactSummary, hasErrorCard, isWorkRow, onlyLimit } from "../../../src/transcript/notices";
 import type { Item } from "../lib/activity";
 import { END_TEXT, sameLog, stoppedText, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
@@ -702,11 +703,6 @@ function TurnViewContent(p: TurnViewProps) {
         }
         return undefined;
     };
-    const reply = () =>
-        p.turn.blocks
-            .filter((b): b is TextBlock => b.t === "text")
-            .map((b) => b.text)
-            .join("\n\n");
     const worked = () => workedLabel(p.turn.startedAt, p.turn.endedAt);
 
     // By position, not by object: the items are rebuilt on every streamed token, the rows mustn't be.
@@ -809,10 +805,10 @@ function TurnViewContent(p: TurnViewProps) {
                                 <span class="stopped-line" />
                             </div>
                         </Show>
-                        <Show when={reply().trim() || (!onlyLimit(p.turn.blocks) && ((p.onFork && !p.turn.archived) || p.turn.endedAt))}>
+                        <Show when={hasReply(p.turn.blocks) || (!onlyLimit(p.turn.blocks) && ((p.onFork && !p.turn.archived) || p.turn.endedAt))}>
                         <div class="turn-foot" data-find-skip>
-                            <Show when={reply().trim()}>
-                                <CopyButton text={reply} label="Copy response" />
+                            <Show when={hasReply(p.turn.blocks)}>
+                                <CopyButton text={() => replyText(p.turn.blocks)} label="Copy response" />
                             </Show>
                             <Show when={p.onFork && !p.turn.archived}>
                                 <button class="icon-btn" {...tip("Fork from here")} aria-label="Fork from here" onClick={() => p.onFork?.()}>

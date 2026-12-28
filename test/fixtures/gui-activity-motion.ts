@@ -11,6 +11,7 @@ import * as layout from "../../gui/src/lib/turn-layout";
 import * as calls from "../../gui/src/lib/activity";
 import * as liveLine from "../../gui/src/lib/live-line";
 import * as runSummary from "../../gui/src/lib/run-summary";
+import * as response from "../../src/transcript/response";
 import * as notices from "../../src/transcript/notices";
 import * as commandRow from "../../src/transcript/command-row";
 import * as shellHighlight from "../../gui/src/lib/shell-highlight";
@@ -54,7 +55,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     const stops: [string, string[]][] = [];
     const icon = () => { icons++; return node("icon"); };
     const scope = {
-        ...format, ...toolWords, stepText, ...liveLine, ...runSummary, ...notices, ...commandRow, ...shellHighlight, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
+        ...format, ...toolWords, stepText, ...liveLine, ...runSummary, ...response, ...notices, ...commandRow, ...shellHighlight, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
         // The session the rows are in: its background tasks, and Stop on one (recorded).
         handleFor: () => ({ view }), loadTurn: (_h: unknown, id: string) => { turnLoads.push(id); return Promise.resolve(); }, stopBackground: (id: string, ids: string[]) => { stops.push([id, ids]); }, now: clock, motionMs: () => 0, prefs: { expandActivity: expanded, showThinking: true }, findReveal: reveal,
         CodeBlock: (p: any) => { const n = node("code"); solid.createRenderEffect(() => n.text = p.code); return n; },

@@ -123,7 +123,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
     let ctx: Context | undefined;
     const tell = (method: string, ...args: unknown[]) => !ctx || runInContext(`phone.${method}(${args.map((a) => JSON.stringify(a)).join(",")})`, ctx);
     const phone = {
-        sockets, views, storage, kept, lists, requests, connects: 0, received: () => ({ list: 0, window: 0 }), away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
+        sockets, views, storage, kept, lists, requests, copied: [] as string[], connects: 0, received: () => ({ list: 0, window: 0 }), away: o.away ?? false, removed: false, /** Hears nothing that comes. */ deaf: false, tell,
         lanes: () => [...sockets.values()].filter((x) => x.lane),
         windowOpen: (ready: () => void) => ready(),
         timers,
@@ -207,6 +207,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
             if (op === "connect" && o.waitingFor && p.id === o.waitingFor) return;
             const answer = (ok: boolean, v: unknown) => setTimeout(() => tell("answer", id, ok, JSON.stringify(v)), 0);
             if (op === "connect" || op === "lane") answer(!phone.away, phone.away ? { message: "no", code: phone.removed ? "removed" : "away" } : { port: m.port, token: m.token });
+            else if (op === "copy") phone.copied.push(p.text), answer(true, true);
             else if (op === "received") answer(true, phone.received());
             else if (op === "keep") kept.set(`${p.in}/${p.name}`, p.text), answer(true, true);
             else if (op === "kept") answer(true, { text: kept.get(`${p.in}/${p.name}`) ?? null });
