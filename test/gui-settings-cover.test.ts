@@ -21,7 +21,7 @@ test("nothing in the covered session takes focus on its own while Settings is up
     // Focus going there would be moved on (lib/cover.ts), out of what's being typed in Settings.
     const read = (f: string) => Bun.file(new URL(`../gui/src/components/${f}`, import.meta.url)).text();
     const composer = await read("Composer.tsx");
-    const restore = composer.slice(composer.indexOf("What the server hands back"), composer.indexOf("createEffect(on(focusComposer"));
+    const restore = composer.slice(composer.indexOf("useSessionDraft({"), composer.indexOf("createEffect(on(focusComposer"));
     // Nor in a split's other pane (state/split.ts): focus going there would move the split's focus.
     expect(restore).toContain("if (!settingsTab() && pane.focused()) ta?.focus();");
     expect(restore).not.toMatch(/^\s*ta\?\.focus\(\);/m);

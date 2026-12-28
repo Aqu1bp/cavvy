@@ -200,6 +200,27 @@ final class SearchTest: XCTestCase {
         XCTAssertTrue(warning.wait(for: \.exists, toEqual: false, timeout: 10))
     }
 
+    @MainActor func testReturnedDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let chat = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 60))
+        chat.tap()
+        XCTAssertTrue(app.buttons["Panels"].firstMatch.waitForExistence(timeout: 20))
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("31415")
+        let combined = "31415\n\nRecovered note"
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", combined), object: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 10), .completed)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: combined.count))
+        let cleared = NSPredicate(format: "value == nil OR value == '' OR value == %@", "Reply")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: field)], timeout: 10), .completed)
+    }
+
     @MainActor func testRewindPreview() {
         continueAfterFailure = false
         let app = XCUIApplication()
