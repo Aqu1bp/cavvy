@@ -5800,6 +5800,7 @@ export class Runtime {
     async gitPublishInfo() {
         // ws.trusted may be implicit. git-publish audits transport config and
         // requires trustedByUser before any repository-controlled network helper.
+        await this.yieldIdleCompaction();
         this.checkGitCommit("publishing");
         return gitPublishInfo(this.ws.cwd);
     }
@@ -5855,6 +5856,7 @@ export class Runtime {
 
     async gitCommitMessage(paths: string[], pathTokens?: string[]): Promise<GitCommitMessageInfo> {
         await this.ready;
+        await this.yieldIdleCompaction();
         this.checkGitCommit();
         const files = this.gitPaths(paths, pathTokens);
         const target = await this.draftTarget("generate messages");
@@ -5905,6 +5907,7 @@ export class Runtime {
     /** A pull request's title and description into `base`, from this branch's commits and diff and the repository's template. */
     async gitPrText(base?: string): Promise<GitPrTextInfo> {
         await this.ready;
+        await this.yieldIdleCompaction();
         this.checkGitCommit("publishing");
         const target = await this.draftTarget("generate pull request text");
         const prompt = await gitPrPrompt(this.ws.cwd, base).catch((e) => { throw redactedError(e); });
