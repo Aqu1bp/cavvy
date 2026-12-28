@@ -3,7 +3,7 @@ import { createContext, createEffect, createSignal, For, on, onCleanup, onMount,
 import { Bot, Check, ChevronDown, CircleCheck, CircleDot, CircleSlash, CircleX, Clock, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, MessageSquare, Search, User, Users } from "lucide-solid";
 import type { GhActor, GhCheck, GhCheckCounts, GhIssueRow, GhLabel, GhPullState, GhReviewState } from "@shared/protocol";
 import { logoFor } from "../../lib/avatars";
-import { checksTotal, checkWords, githubWords, labelHue, refOf } from "../../lib/github";
+import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, checksTotal, checkWords, githubWords, labelHue, refOf } from "../../lib/github";
 import { github, openGithub } from "../../state/ui";
 import { ago, promptTime } from "../../lib/format";
 import { now } from "../../lib/clock";
@@ -57,7 +57,6 @@ export function When(p: { at: number; bare?: boolean }) {
     return <time class="gh-when" title={promptTime(p.at, now())}>{p.bare || words() === "now" ? words() : /\d[mhd]$/.test(words()) ? `${words()} ago` : words()}</time>;
 }
 
-export const PULL_WORDS: Record<GhPullState, string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" };
 export function PullIcon(p: { state: GhPullState; size?: number }) {
     const s = () => p.size ?? 16;
     return (
@@ -66,7 +65,6 @@ export function PullIcon(p: { state: GhPullState; size?: number }) {
         </span>
     );
 }
-export const ISSUE_WORDS: Record<GhIssueRow["state"], string> = { open: "Open", done: "Done", dropped: "Not planned" };
 export function IssueIcon(p: { state: GhIssueRow["state"]; size?: number }) {
     const s = () => p.size ?? 16;
     return <span class="gh-state-icon" data-state={p.state} title={ISSUE_WORDS[p.state]}>{p.state === "done" ? <CircleCheck size={s()} /> : p.state === "dropped" ? <CircleSlash size={s()} /> : <CircleDot size={s()} />}</span>;
@@ -109,7 +107,6 @@ export function CheckIcon(p: { status: GhCheck["status"]; size?: number }) {
     const s = () => p.size ?? 15;
     return <span class="gh-check-icon" data-status={p.status}>{p.status === "passed" ? <CircleCheck size={s()} /> : p.status === "failed" ? <CircleX size={s()} /> : p.status === "pending" ? <Clock size={s()} /> : <CircleSlash size={s()} />}</span>;
 }
-export const REVIEW_WORDS: Record<GhReviewState, string> = { approved: "Approved", changes: "Changes requested", commented: "Commented", dismissed: "Dismissed", pending: "Not submitted" };
 export function ReviewIcon(p: { state?: GhReviewState; size?: number }) {
     const s = () => p.size ?? 15;
     return <span class="gh-check-icon" data-status={p.state === "approved" ? "passed" : p.state === "changes" ? "failed" : "none"} title={p.state ? REVIEW_WORDS[p.state] : "Waiting for a review"}>{p.state === "approved" ? <CircleCheck size={s()} /> : p.state === "changes" ? <CircleX size={s()} /> : p.state === "commented" ? <MessageSquare size={s()} /> : p.state === "dismissed" ? <CircleSlash size={s()} /> : <Clock size={s()} />}</span>;

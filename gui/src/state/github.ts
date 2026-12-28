@@ -1,7 +1,7 @@
 // What the Pull requests and Issues screens read and do. Each list, pull request, its files and so on is an entry kept
 // while the app runs: shown at once when come back to, read again behind it. What the person does shows at once too, and
 // is put right by what GitHub says next.
-import { batch, createMemo, createRoot, createSignal, untrack } from "solid-js";
+import { batch, createMemo, createRoot, createSignal, onCleanup, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { RpcError } from "../lib/rpc";
@@ -9,7 +9,7 @@ import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjec
 import { chooseProject } from "./actions";
 import { github, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
-import { draftOf, issuePrompt, jobPrompt, landed, OPEN, reviewParts, type Job } from "../lib/github";
+import { draftOf, issuePrompt, jobPrompt, landed, OPEN, reviewParts, reviewsByPath, type Job } from "../lib/github";
 import { buildComment, type ReviewComment } from "../lib/review-comments";
 
 // ---- Whose repository ----
@@ -437,6 +437,34 @@ export interface Of { number: number; about: { repo: string } }
 export const asOf = (n: Of): Of => ({ number: n.number, about: { repo: n.about.repo } });
 const prKey = (p: Place, n: Of) => at(p, `${n.about.repo}#${n.number}`);
 export const reviewDrafts = (p: Place, n: Of): readonly ReviewComment[] => drafts.review[prKey(p, n)]?.comments ?? [];
+
+// File cards, guide steps and Swift's individual diff views can open and close in any order.
+// A pull belongs to one place's entry. Share its index until the last reader goes.
+function watchReview(place: Place, pull: GhPull) {
+    return createRoot((dispose) => {
+        const index = createMemo(() => reviewsByPath(pull.threads, reviewDrafts(place, pull)));
+        return { index, dispose, users: 0 };
+    }, null);
+}
+const reviews = new WeakMap<GhPull, ReturnType<typeof watchReview>>();
+
+export function fileReviews(place: () => Place | undefined, pull: () => GhPull | undefined) {
+    const watching = createMemo(() => {
+        const p = place(), v = pull();
+        if (!p || !v) return;
+        const entry = reviews.get(v) ?? watchReview(p, v);
+        if (!entry.users) reviews.set(v, entry);
+        entry.users++;
+        onCleanup(() => {
+            if (--entry.users) return;
+            reviews.delete(v);
+            entry.dispose();
+        });
+        return entry.index;
+    });
+    return (path: string) => watching()?.().get(path);
+}
+
 export const reviewBody = (p: Place, n: Of) => drafts.review[prKey(p, n)]?.body ?? "";
 export function setReviewDrafts(p: Place, n: Of, change: (list: readonly ReviewComment[]) => ReviewComment[]) {
     setDrafts("review", prKey(p, n), { comments: change(reviewDrafts(p, n)) });

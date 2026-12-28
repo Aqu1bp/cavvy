@@ -3,12 +3,12 @@ import { createMemo, createSignal, For, Match, Show, Switch, type JSX } from "so
 import { Bell, CircleCheck, CircleDot, CircleSlash, GitCommitHorizontal, GitMerge, GitPullRequestDraft, MoreHorizontal, Pencil, RefreshCw, Rocket, Tag, Undo2 } from "lucide-solid";
 import type { GhActor, GhComment, GhEvent, GhIssue, GhPull, GhThread } from "@shared/protocol";
 import { plain } from "../../lib/find-text";
-import { EVENT_WORDS, looseThreads, reviewed, timelineRows, type TimelineRow } from "../../lib/github";
+import { REVIEW_WORDS, EVENT_WORDS, looseThreads, reviewed, timelineRows, type TimelineRow } from "../../lib/github";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { act, issueEntry, pullEntry, sentText, setTyped, settle, typed, type Place } from "../../state/github";
 import { openExternal, copyText } from "../../lib/platform";
 import { plural } from "../../lib/format";
-import { Avatar, Drop, Item, ReviewIcon, REVIEW_WORDS, When, Words, Writer } from "./bits";
+import { Avatar, Drop, Item, ReviewIcon, When, Words, Writer } from "./bits";
 
 /** Something written, with its author; its writer (and who may) can change or delete it. */
 export function Said(p: { place: Place; number: number; issue?: boolean; comment: GhComment; review?: boolean; compact?: boolean; badge?: JSX.Element; description?: { canEdit: boolean } }) {

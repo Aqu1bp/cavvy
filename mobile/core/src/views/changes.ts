@@ -3,13 +3,12 @@
 
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { DiffLine, GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
-import { BLURB, fileTag, kindOf } from "../../../../gui/src/components/ReviewPane";
 import { canCommit } from "../../../../gui/src/lib/commit-form";
 import { askToCommit } from "../../../../gui/src/state/git-commit";
 import { expand, gaps, shapeOf } from "../../../../gui/src/lib/diff-expand";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { buildComment, linesLabel } from "../../../../gui/src/lib/review-comments";
-import { viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
+import { BLURB, fileTag, kindOf, viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
 import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
 import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";

@@ -12,7 +12,7 @@
 
 import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, Ellipsis, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight } from "lucide-solid";
-import type { FileDiff, GitFileDiff, GitScope, SessionWorktreeInfo } from "@shared/protocol";
+import type { GitScope, SessionWorktreeInfo } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, editorReaches, reportError, revealsIn, rpc, toast } from "../state/app";
 import { prefs, setPrefs } from "../state/prefs";
@@ -33,7 +33,7 @@ import { buildComment } from "../lib/review-comments";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
 import { holdOf, type DiffHold, type Spot } from "../lib/diff-hold";
 import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
-import { viewLabel, viewMenu, type TurnItem, type ViewItem } from "../lib/review-menu";
+import { BLURB, changeOf, fileTag, kindOf, viewLabel, viewMenu, type ReviewFile as Row, type TurnItem, type ViewItem } from "../lib/review-menu";
 import { newCommentId, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
 import { BasePicker, CommitPicker } from "./BasePicker";
@@ -47,43 +47,8 @@ import "../styles/review.css";
 export { openFinder } from "./FileFinder";
 
 
-type Row = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at" | "since" | "pieces" | "between">>;
 /** A file here: by its handle when its name was shown redacted (two can show the same name), else by name. */
 const key = (f: Row) => f.pathToken ?? f.path;
-
-const changeOf = (f: Row): GitFileDiff["change"] => f.change ?? f.status;
-
-/** What the file is, beside its name, when there is more to say: "Symbolic link", "Renamed from …". */
-export function fileTag(f: Row): string | undefined {
-    // Its turns' changes drawn apart, each under its turn: why.
-    if (f.between) return "Changed between turns";
-    if (f.kind === "link") return "Symbolic link";
-    // Its diff, when there is one, is of what git stores (an LFS pointer, say), not the file on disk.
-    if (f.filter) return `Filter: ${f.filter}`;
-    if (f.kind === "submodule") return "Submodule";
-    if (f.kind === "repo") return "Repository";
-    if (f.kind === "folder") return "Folder";
-    return changeOf(f) === "renamed" && f.from ? `Renamed from ${f.from}` : undefined;
-}
-
-/** A view's second line when Cavvy has nothing more particular to say (its base, why it can't be picked): the views the menu lists. */
-export const BLURB: Partial<Record<ViewItem["scope"], string>> = {
-    session: "What its turns wrote",
-    uncommitted: "The working tree against the last commit",
-    branch: "Everything since the branch left its base",
-    cavvy: "What Cavvy's edit tools changed",
-};
-
-/** What happened to a file, in a word: the files menu's note, and the header's name for a screen reader (no letter tiles: owner). */
-const KIND: Record<GitFileDiff["change"], string> = {
-    modified: "Modified",
-    added: "Added",
-    untracked: "New",
-    deleted: "Deleted",
-    renamed: "Renamed",
-    typechange: "Type changed",
-};
-export const kindOf = (f: Row) => KIND[changeOf(f)] ?? KIND.modified;
 
 /** Side by side, or unified, at the panel's width. */
 function SplitToggle() {

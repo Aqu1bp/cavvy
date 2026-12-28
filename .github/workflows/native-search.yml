@@ -23,6 +23,13 @@ on:
       - mobile/core/src/views/dialogs.ts
       - mobile/app/App/Cards.swift
       - src/server/git-pr-ref.ts
+      - gui/src/components/blocks/DiffView.tsx
+      - gui/src/components/github/**
+      - gui/src/lib/github.ts
+      - gui/src/lib/review-menu.ts
+      - gui/src/state/github.ts
+      - mobile/core/src/views/github.ts
+      - mobile/app/App/Github*.swift
       - gui/src/state/project-search.ts
       - gui/src/state/file-panel.ts
       - gui/src/components/FileFinder.tsx
