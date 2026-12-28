@@ -1,6 +1,7 @@
 // Multi-line prompt editor model: text, cursor, history, kill ring, undo,
 // and paste placeholders. Rendering produces wrapped lines with a fake cursor.
 
+import { stashIndex, stashKey, takeStashed } from "../agent/prompt-stash";
 import { width, inverse, theme } from "./ansi";
 import type { AttachedPart, ImagePart } from "../providers/types";
 import type { NamedImage } from "../agent/prompt-images";
@@ -212,10 +213,11 @@ export class Editor {
      * the box, if anything, is put away in its place, as the newest (`tag`: its own). Undefined when there's none.
      */
     takeStash(i = 0, tag = ""): string | undefined {
-        const back = this.stashed[i];
-        if (this.secret || !back) return undefined;
-        this.stashed.splice(i, 1);
-        if (this.text) this.stashed.unshift({ text: this.text, undo: this.undoStack, tag });
+        if (this.secret) return;
+        const taken = takeStashed(this.stashed, i, this.text ? { text: this.text, undo: this.undoStack, tag } : undefined);
+        if (!taken) return;
+        const { item: back, rest } = taken;
+        this.stashed = rest;
         this.undoStack = back.undo;
         this.set(back.text);
         this.histIdx = -1;
@@ -224,8 +226,19 @@ export class Editor {
 
     /** Throws a stashed prompt away, with what only it held. */
     dropStash(i: number) {
-        this.stashed.splice(i, 1);
+        const taken = takeStashed(this.stashed, i);
+        if (!taken) return;
+        this.stashed = taken.rest;
         this.prunePastes();
+    }
+
+    /** The image at an earlier position may fail while /stash is open. */
+    stashKey(i: number): number {
+        return stashKey(this.stashed[i]!);
+    }
+
+    stashIndex(key: number): number {
+        return stashIndex(this.stashed, key);
     }
 
     /** The stashed prompts, newest first, each as one line of plain text behind its tag. */

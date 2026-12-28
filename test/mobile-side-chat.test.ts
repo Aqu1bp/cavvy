@@ -290,6 +290,35 @@ test("a final status update for the same chat after the close reply keeps Undo",
     }
 }, 20_000);
 
+test("a phone stash choice follows its message and can't be used twice", async () => {
+    const { id, p, end } = await fixture();
+    try {
+        const box = () => p.views.get("box");
+        const put = async (text: string) => {
+            await p.run("typed", { id, text });
+            await p.run("stash", { id });
+            await until(() => box().stashes[0]?.text === text);
+        };
+        await put("First");
+        const picked = box().stashes[0];
+        await put("Next");
+        await p.run("typed", { id, text: "Still writing" });
+        await p.run("unstash", { id, ...picked });
+        expect(box().text).toBe("First");
+        expect(box().stashes.map((s: any) => s.text)).toEqual(["Still writing", "Next"]);
+        await p.run("unstash", { id, ...picked, drop: true });
+        expect(box().stashes.map((s: any) => s.text)).toEqual(["Still writing", "Next"]);
+        const next = box().stashes[1];
+        await put("Next");
+        expect(box().stashes).toHaveLength(3);
+        expect(next.key).not.toBe(box().stashes[0].key);
+        await p.run("unstash", { id, ...next, drop: true });
+        expect(box().stashes.map((s: any) => s.text)).toEqual(["Next", "Still writing"]);
+    } finally {
+        await end();
+    }
+}, 20_000);
+
 test("a replacement also retires a queued Undo, leaving the other actions alone", async () => {
     const { m, id, p, aside, again, end } = await fixture();
     try {
@@ -298,7 +327,8 @@ test("a replacement also retires a queued Undo, leaving the other actions alone"
         for (const text of ["One", "Two"]) {
             await p.run("typed", { id, text });
             await p.run("stash", { id });
-            await p.run("unstash", { id, i: 0, drop: true });
+            const key = p.views.get("box").stashes[0].key;
+            await p.run("unstash", { id, key, drop: true });
         }
         const occupied = p.views.get("toasts");
         expect(occupied.map((t: any) => t.text)).toEqual(["Stash discarded", "Stash discarded"]);

@@ -24,6 +24,7 @@ on:
       - gui/src/state/rewind*.ts
       - gui/src/components/RewindDialog.tsx
       - src/agent/prompt-images.ts
+      - src/agent/prompt-stash.ts
       - src/util/ansi.ts
       - src/util/duration.ts
       - src/util/age.ts

@@ -2,6 +2,7 @@
 // window's own send. The text field itself is Swift's: it says what's typed, and is told when the core changes it.
 
 import { batch, createEffect, createRoot, createSignal, on, untrack } from "solid-js";
+import { stashIndex, stashKey } from "../../../src/agent/prompt-stash";
 import { cutOff } from "./hub";
 import { fromBefore } from "./saved";
 import { came, lastOf, marked, still, unsentOf, unwait, wait, waited, type Unsent } from "./unsent";
@@ -265,7 +266,7 @@ export function boxView(session: string | undefined) {
         blocked: card ? undefined : attachmentProblem(b, list),
         comments: comments.map((c) => ({ id: c.id, path: c.path, start: c.start.line, text: c.text })),
         answering: card, picked: b.picked(),
-        stashes: b.draft.stashes().map((d, i) => ({ i, text: d.text, files: d.attachments.length || undefined })),
+        stashes: b.draft.stashes().map((d) => ({ key: stashKey(d), text: d.text, files: d.attachments.length || undefined })),
         placeholder: card?.placeholder ?? (busy && b.state()?.activity?.idle ? "Send to stop compacting…" : busy ? followUpLabels({ mode: way, steers: b.state()?.model?.steers !== false, send: "", click: "" }).placeholder : undefined),
         way: busy ? way : undefined, other: busy && b.state()?.model?.steers !== false ? otherFollowUp(way) : undefined,
     };
@@ -328,9 +329,10 @@ export function stash(session: string | undefined) {
     if (b.draft.pushStash() === "full") toast("Stash is full", "warn");
     b.setRev((n) => n + 1);
 }
-export function unstash(session: string | undefined, i: number, drop = false) {
+export function unstash(session: string | undefined, key: number, drop = false) {
     const b = boxFor(session);
-    const d = b.draft.stashes()[i];
+    const entries = b.draft.stashes();
+    const d = entries[stashIndex(entries, key)];
     // What's on its way is still in the box: nothing takes its place.
     if (!d || (!drop && b.sending())) return;
     if (drop) {
