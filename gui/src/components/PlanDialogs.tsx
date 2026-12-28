@@ -12,7 +12,7 @@ import { copyText, revealPath } from "../lib/platform";
 import { activate, app, awayMachine, revealsIn, rpc, rpcFor, sameMachine, toast } from "../state/app";
 import { chooseFolder } from "../state/actions";
 import { planDialog, setFolderPickerOpen, setPlanDialog } from "../state/ui";
-import { errorOf, type FormError } from "./WorktreeDialogs";
+import { errorOf, type FormError } from "../lib/worktree-form";
 import { Markdown } from "./blocks/Markdown";
 import { Dialog } from "./ui/Dialog";
 import { MODE_CHOICES } from "../lib/permission-modes";

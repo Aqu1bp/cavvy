@@ -8,7 +8,7 @@ import { tildify } from "../lib/format";
 import { app, rpc } from "../state/app";
 import { archivedWithWorktree } from "../state/actions";
 import { archiveRequest, setArchiveRequest } from "../state/ui";
-import { errorOf, type FormError } from "./WorktreeDialogs";
+import { errorOf, type FormError } from "../lib/worktree-form";
 import { Dialog } from "./ui/Dialog";
 
 export function ArchiveDialog() {

@@ -129,6 +129,37 @@ final class SearchTest: XCTestCase {
         }
     }
 
+    @MainActor func testNewWorktree() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let start = app.buttons["New session"].firstMatch
+        XCTAssert(start.waitForExistence(timeout: 60))
+        start.tap()
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "the folder", "its own worktree")).firstMatch
+        XCTAssert(work.waitForExistence(timeout: 30))
+        XCTAssert(work.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        work.tap()
+        let new = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "New worktree")).firstMatch
+        XCTAssert(new.waitForExistence(timeout: 10))
+        new.tap()
+        let branch = app.textFields["feature/my-change"].firstMatch
+        XCTAssert(branch.waitForExistence(timeout: 10))
+        let create = app.buttons["Create"].firstMatch
+        XCTAssert(create.waitForExistence(timeout: 5))
+        XCTAssertFalse(create.isEnabled)
+        branch.tap()
+        branch.typeText("review/notes")
+        XCTAssert(create.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        let folder = app.textFields.matching(NSPredicate(format: "value == %@", "review-notes")).firstMatch
+        XCTAssert(folder.waitForExistence(timeout: 10))
+        XCTAssert(app.buttons["Suggest a name"].firstMatch.exists)
+        // Never submit the form or run a setup script.
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssert(new.waitForExistence(timeout: 5))
+    }
+
     @MainActor func testSearch() {
         continueAfterFailure = false
         // The previous build may show the wrong title first, or raw Markdown. Its searches still have to finish.

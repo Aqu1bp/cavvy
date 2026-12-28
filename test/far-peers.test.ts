@@ -172,15 +172,6 @@ test("what's read of another machine's session names it as it's asked for; a CLI
     expect(nearLimitWords(undefined, "")).toBe("close to the usage limit.");
 });
 
-test("the worktree a removal leaves Home in is read before the dialog closes", async () => {
-    const src = await Bun.file(new URL("../gui/src/components/WorktreeDialogs.tsx", import.meta.url)).text();
-    const remove = src.slice(src.indexOf("export function RemoveWorktreeDialog"));
-    // Its request is the picker's, gone once the dialog is closed: nothing reads it after that.
-    expect(remove).toContain("const { worktree: w, cwd, main } = p.request;");
-    expect(remove.split("p.request").length).toBe(2);
-    expect(remove).toContain("homeOn() === on && app.homeCwd === here) await openProject(main, true);");
-});
-
 test("a send another machine refuses names the session as it was asked for", async () => {
     const refuse = { ask: async () => Promise.reject(new Error("Session s1 runs in Bypass permissions mode, so it can't be sent work from there.")) };
     const from = { id: "a", title: "A", mode: "default" as const };

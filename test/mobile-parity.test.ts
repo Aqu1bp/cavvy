@@ -39,8 +39,6 @@ test("phone and shared state acquire no new desktop view dependencies", () => {
         "components/PublishDialog (from mobile/core/src/views/git.ts)",
         "components/ReviewPane (from mobile/core/src/views/changes.ts)",
         "components/UsageView (from mobile/core/src/views/usage.ts)",
-        "components/WorktreeDialogs (from mobile/core/src/views/dialogs.ts)",
-        "components/WorktreeDialogs (from mobile/core/src/views/home.ts)",
         "components/github/Side (from mobile/core/src/views/github.ts)",
         "components/github/bits (from mobile/core/src/views/github.ts)",
     ]);
