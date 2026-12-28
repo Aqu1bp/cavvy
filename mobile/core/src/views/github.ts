@@ -10,6 +10,7 @@ import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTo
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
 import { app, connOn, homeAt, homeOn, linkFor, machineOf, rpc, toast } from "../../../../gui/src/state/app";
+import { issueForm, type IssueSelection } from "../../../../gui/src/state/issue-form";
 import * as gh from "../../../../gui/src/state/github";
 import type { Entry, Failure, Place } from "../../../../gui/src/state/github";
 import { setFolderPickerOpen } from "../../../../gui/src/state/ui";
@@ -460,19 +461,32 @@ view<Write>("gh-write", (o) => {
     };
 });
 
+// A picker belongs to the sheet that opened it. Keep the most recently
+// dismissed selection for that draft, never for another project.
+const drafts = new Map<string, ReturnType<typeof issueForm>>();
+const resume: IssueSelection = {};
+
 /** Who's asked, its labels, who has it: each tap is one change. `new`: for an issue not made yet. */
-page<One & { what: "reviewers" | "labels" | "people"; new?: boolean }>("gh-pick", (o) => {
+page<One & { what: "reviewers" | "labels" | "people"; new?: boolean; draft?: string }>("gh-pick", (o) => {
+    const draft = o.new && o.draft ? drafts.get(o.draft) : undefined;
+    const name = formActions();
+    const find = name("gh.pick.find"), pick = name("gh.pick");
     const { place } = placed(() => o);
     const [q, setQ] = createSignal("");
     const of = () => (o.new || !place() ? undefined : (entryOf(place()!, o).data as GhPull | GhIssue | undefined));
-    createEffect(() => { const p = place(); if (!p) return; const d = of(); if (d) gh.needChoices(p, d.about.repo); else if (o.new && !gh.choicesEntry(p).data) void gh.choicesEntry(p).load(); });
-    const choices = () => { const p = place(); if (!p) return undefined; const d = of(); return d ? gh.choicesOf(p, d.about.repo) : o.new ? gh.choicesEntry(p).data : undefined; };
+    createEffect(() => { const p = place(); if (!p) return; const d = of(); if (d) gh.needChoices(p, d.about.repo); });
+    const choices = () => { const p = place(); if (!p) return undefined; const d = of(); return d ? gh.choicesOf(p, d.about.repo) : draft?.options(); };
     act({
-        "gh.pick.find": (p) => void setQ(p.text ?? ""),
-        "gh.pick"(p) {
+        [find]: (p) => void setQ(p.text ?? ""),
+        [pick](p) {
             const at = place();
             if (!at) return;
-            if (o.new) return o.what === "labels" ? void setNewLabels((all) => (p.on ? [...all, p.label] : all.filter((x: GhLabel) => x.name !== p.label.name))) : void setNewPeople((all) => (p.on ? [...all, p.login] : all.filter((x) => x !== p.login)));
+            if (!p.repo || choices()?.repo !== p.repo) return;
+            if (o.new) {
+                if (o.what === "labels") draft?.pickLabel(p.label, p.on);
+                else draft?.pickPerson(p.login, p.on);
+                return;
+            }
             if (o.what === "labels") gh.setLabel(at, o.number, p.label, p.on, o.kind === "issue");
             else if (o.what === "people") gh.setAssignee(at, o.number, p.login, p.on, o.kind === "issue");
             else gh.askReview(at, o.number, p.login, p.on, p.team);
@@ -484,21 +498,21 @@ page<One & { what: "reviewers" | "labels" | "people"; new?: boolean }>("gh-pick"
         const c = choices();
         const w = q().trim().toLowerCase();
         const has = (s: string) => !w || s.toLowerCase().includes(w);
-        const failed = at && gh.choicesEntry(at).error?.text;
+        const failed = draft?.problem() || (at && gh.choicesEntry(at).error?.text);
         const pull = isPull(d) ? d : undefined;
         const asked_ = (login: string) => Boolean(pull?.reviewers.some((r) => gh.same(r.login, login) && r.asked));
         // Teams and those who answered are only among the pull request's own.
         const others = pull?.reviewers.filter((r) => (r.team || !c?.people.some((x) => gh.same(x, r.login))) && !r.bot && r.state !== "pending") ?? [];
         const rows: PageRow[] = !c ? [] : o.what === "labels"
-            ? c.labels.filter((l) => has(l.name)).slice(0, 200).map((l) => { const on = (o.new ? newLabels() : (d?.labels ?? [])).some((x) => gh.same(x.name, l.name)); return { k: "row", id: l.name, dot: l.color, label: l.name, on, do: ["gh.pick", { label: { ...l }, on: !on }] }; })
+            ? c.labels.filter((l) => has(l.name)).slice(0, 200).map((l) => { const on = (o.new ? draft?.labels() ?? [] : (d?.labels ?? [])).some((x) => gh.same(x.name, l.name)); return { k: "row", id: l.name, dot: l.color, label: l.name, on, do: [pick, { repo: c.repo, label: { ...l }, on: !on }] }; })
             : [...(o.what === "reviewers" ? others.map((r) => ({ login: r.login, team: r.team })) : []), ...c.people.filter((x) => o.what !== "reviewers" || !gh.same(x, pull?.author.login ?? "")).map((login) => ({ login, team: undefined }))].filter((x) => has(x.login)).slice(0, 200).map(({ login, team }) => {
-                const on = o.what === "reviewers" ? asked_(login) : o.new ? newPeople().includes(login) : (d?.assignees ?? []).some((a) => gh.same(a.login, login));
+                const on = o.what === "reviewers" ? asked_(login) : o.new ? draft?.people().some((x) => gh.same(x, login)) : (d?.assignees ?? []).some((a) => gh.same(a.login, login));
                 const r = o.what === "reviewers" ? pull?.reviewers.find((x) => gh.same(x.login, login)) : undefined;
-                return { k: "row", id: login, face: { login, on: o.on, team }, label: login, detail: r?.state && !r.asked ? REVIEW_WORDS[r.state] : undefined, on, do: ["gh.pick", { login, team, on: !on }] };
+                return { k: "row", id: login, face: { login, on: o.on, team }, label: login, detail: r?.state && !r.asked ? REVIEW_WORDS[r.state] : undefined, on, do: [pick, { repo: c.repo, login, team, on: !on }] };
             });
         return {
             title: o.what === "reviewers" ? "Reviewers" : o.what === "labels" ? "Labels" : "Assignees", loading: !c && !failed, error: c ? undefined : failed,
-            search: { text: q(), placeholder: o.what === "labels" ? "Find a label" : "Find someone", do: ["gh.pick.find"] }, empty: w ? "No match" : o.what === "labels" ? "No labels" : "No one to ask", sections: [{ rows }],
+            search: { text: q(), placeholder: o.what === "labels" ? "Find a label" : "Find someone", do: [find] }, empty: w ? "No match" : o.what === "labels" ? "No labels" : "No one to ask", sections: [{ rows }],
         };
     };
 });
@@ -526,50 +540,41 @@ page<One>("gh-edit", (o) => {
 
 // ---- a new issue
 
-const [newLabels, setNewLabels] = createSignal<GhLabel[]>([]);
-const [newPeople, setNewPeople] = createSignal<string[]>([]);
-let newFor: string | undefined;
 page<At>("gh-new", (o) => {
-    const { place } = placed(() => o);
-    const [busy, setBusy] = createSignal(false);
-    const [failed, setFailed] = createSignal<string>();
-    // What's picked for one repository isn't there in another.
-    if (newFor !== `${o.on}\n${o.cwd}`) (newFor = `${o.on}\n${o.cwd}`), setNewLabels([]), setNewPeople([]);
-    createEffect(on(place, (p) => void (p && gh.choicesEntry(p).load())));
-    const get = (k: string) => (place() ? gh.typed(place()!, `new:${k}`) : "");
+    const { place, away } = placed(() => o);
+    const f = issueForm(place, queryOf(o, "issue"), resume);
+    const name = formActions();
+    const draft = name("issue"), title = name("gh.new.title"), body = name("gh.new.body"), save = name("gh.new.make"), retry = name("gh.new.retry");
+    drafts.set(draft, f);
+    onCleanup(() => drafts.delete(draft));
     act({
-        "gh.new.title": (p) => place() && gh.setTyped(place()!, "new:title", p.text), "gh.new.body": (p) => place() && gh.setTyped(place()!, "new:body", p.text),
-        async "gh.new.make"() {
-            const p = place();
-            if (!p || busy() || !get("title").trim()) return;
-            setBusy(true);
-            setFailed(undefined);
-            const [title, body] = [get("title"), get("body")];
-            const c = gh.choicesEntry(p);
-            try {
-                if (c.loading || !c.data) await c.load();
-                if (!c.data) throw new Error(c.error?.text ?? "Can't reach GitHub.");
-                const n = await gh.newIssue(p, { repo: c.data.repo, title: title.trim(), body: body.trim(), labels: newLabels().map((l) => l.name), assignees: newPeople() });
-                gh.sentText(p, "new:title", title);
-                gh.sentText(p, "new:body", body);
-                setNewLabels([]), setNewPeople([]);
-                void gh.listEntry(p, "issue", OPEN).load();
-                return { made: n.number, on: o.on, cwd: o.cwd };
-            } catch (e) {
-                setFailed(gh.failureOf(e).text);
-            } finally {
-                setBusy(false);
-            }
+        [title]: (p) => f.edit("title", p.text),
+        [body]: (p) => f.edit("body", p.text),
+        [retry]: f.refresh,
+        [save]: async () => {
+            const made = await f.save();
+            if (made) return { made: made.number, on: o.on, cwd: o.cwd };
         },
     });
-    const pick = (what: string) => ["gh-pick", { on: o.on, cwd: o.cwd, kind: "issue", number: 0, what, new: true }] as [string, Record<string, unknown>];
+    const pick = (what: string) => ["gh-pick", { ...o, kind: "issue", number: 0, what, new: true, draft }] as [string, Record<string, unknown>];
     return () => ({
-        title: "New issue", sub: basename(o.cwd), loading: !place(),
+        title: "New issue", sub: basename(o.cwd), loading: (!place() && !away()) || f.choices()?.loading,
+        error: away()?.text || f.problem() || f.choices()?.error?.text,
         sections: place() ? [
-            { rows: [{ k: "field", id: "title", value: get("title"), placeholder: "Title", draft: true, do: ["gh.new.title"] }, { k: "field", id: "body", value: get("body"), placeholder: "Describe it", lines: 6, draft: true, do: ["gh.new.body"] }, failed() ? { k: "note", id: "failed", label: failed(), tone: "danger" } : undefined] },
-            { rows: [{ k: "row", id: "labels", label: "Labels", value: newLabels().map((l) => l.name).join(", ") || undefined, go: pick("labels") }, { k: "row", id: "people", label: "Assignees", value: newPeople().join(", ") || undefined, go: pick("people") }] },
+            { rows: [
+                { k: "field", id: "title", value: f.title(), placeholder: "Title", draft: true, off: !f.editable(), do: [title] },
+                { k: "field", id: "body", value: f.body(), placeholder: "Describe it", lines: 6, draft: true, off: !f.editable(), do: [body] },
+                f.failed() && { k: "note", id: "failed", label: f.failed(), tone: "danger" },
+            ] },
+            { rows: [
+                { k: "row", id: "labels", label: "Labels", value: f.labels().map((l) => l.name).join(", ") || undefined, off: !f.editable(), go: pick("labels") },
+                { k: "row", id: "people", label: "Assignees", value: f.people().join(", ") || undefined, off: !f.editable(), go: pick("people") },
+            ] },
         ] : [],
-        buttons: [{ k: "button", id: "make", label: "Create issue", tone: "accent", off: !get("title").trim(), busy: busy(), do: ["gh.new.make"] }],
+        buttons: [
+            f.choices()?.error && !f.problem() ? { k: "button", id: "retry", label: "Retry", do: [retry] } : undefined,
+            { k: "button", id: "make", label: "Create issue", tone: "accent", off: !f.ready(), busy: f.busy(), do: [save] },
+        ],
     });
 });
 

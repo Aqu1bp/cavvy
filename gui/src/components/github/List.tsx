@@ -15,6 +15,7 @@ import { Avatar, CheckRing, Drop, IssueIcon, Label, PullIcon, Trouble, Waiting, 
 
 /** The query each list was left on, so coming back from an item finds it as it was. */
 const left: Record<string, string> = {};
+export const issueQuery = (p: Place) => left[`${p.key}\nissue`] ?? OPEN;
 
 const REVIEW = { approved: "Approved", changes: "Changes requested", required: "Review needed" } as const;
 
