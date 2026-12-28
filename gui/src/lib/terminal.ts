@@ -55,6 +55,21 @@ export interface SavedTab {
     terminal: string;
 }
 
+/** Rebuild the display fields explicitly, both for a new tab and when
+ * restoring one. The first shell's ticket never belongs on a saved tab. */
+export function tabScript(script: { id: string; name: string }, setup?: { label: string; command: string }): NonNullable<SavedTab["script"]> {
+    const tab = { id: script.id, name: script.name };
+    return typeof setup?.label === "string" && typeof setup.command === "string"
+        ? { ...tab, setup: { label: setup.label, command: setup.command } }
+        : tab;
+}
+
+/** Shell tabs are numbered within the view showing them. */
+export function tabLabel({ login, script }: Pick<SavedTab, "login" | "script">): string | undefined {
+    if (login) return login.install ? login.name : `Sign in · ${login.name}`;
+    return script?.setup?.label ?? script?.name;
+}
+
 export interface SavedTabs {
     tabs: SavedTab[];
     /** The next tab's number. */
@@ -212,9 +227,7 @@ export function parseTabs(raw: string | null): SavedTabs {
     // Login metadata is recovered from terminal.list, never trusted from storage.
     const tabs: SavedTab[] = v.tabs.filter((t: any) => t && isId(t.id) && isId(t.terminal) && typeof t.cwd === "string" && Number.isSafeInteger(t.number)
         && (t.script === undefined || (t.script && typeof t.script.id === "string" && typeof t.script.name === "string")))
-        .map((t: any) => ({ id: t.id, cwd: t.cwd, number: t.number, terminal: t.terminal, ...(t.script ? { script: { id: t.script.id, name: t.script.name,
-            ...(typeof t.script.setup?.label === "string" && typeof t.script.setup?.command === "string"
-                ? { setup: { label: t.script.setup.label, command: t.script.setup.command } } : {}) } } : {}) }));
+        .map((t: any) => ({ id: t.id, cwd: t.cwd, number: t.number, terminal: t.terminal, ...(t.script ? { script: tabScript(t.script, t.script.setup) } : {}) }));
     const next = Math.max(Number.isSafeInteger(v.next) ? v.next : 1, ...tabs.map((t) => t.number + 1));
     const closed = Array.isArray(v.closed) ? [...new Set<string>(v.closed.filter(isId))] : [];
     return { tabs: tabs.filter((t) => !closed.includes(t.terminal)), next, open: v.open === true, ...(isId(v.selected) ? { selected: v.selected } : {}), ...(closed.length ? { closed } : {}) };

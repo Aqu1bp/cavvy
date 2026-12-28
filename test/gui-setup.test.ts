@@ -1,7 +1,7 @@
 import { isTerminalReply } from "../src/server/terminal-reply";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { MAX_TABS, EarlyInput, terminalInputChunks, restoreTabs, TerminalClosures } from "../gui/src/lib/terminal";
+import { MAX_TABS, EarlyInput, terminalInputChunks, restoreTabs, tabLabel, tabScript, TerminalClosures } from "../gui/src/lib/terminal";
 import { RpcError } from "../gui/src/lib/rpc";
 import { terminalFontSize } from "../gui/src/lib/text-size";
 import { node } from "./gui-component-harness";
@@ -68,7 +68,7 @@ async function panel() {
         },
         loadTabs: () => ({ tabs: [], next: 1, open: false }), restoreTabs, saveTabs() {}, TerminalClosures,
         reportError: (error: unknown) => { throw error; },
-        RpcError, Terminal, FitAddon: class { fit() {} }, MAX_TABS, EarlyInput, terminalInputChunks, isTerminalReply,
+        RpcError, Terminal, FitAddon: class { fit() {} }, tabLabel, tabScript, MAX_TABS, EarlyInput, terminalInputChunks, isTerminalReply,
         getComputedStyle: () => ({ getPropertyValue: () => "" }), MutationObserver: Observer, ResizeObserver: Observer,
         document: { documentElement: {} }, cancelAnimationFrame() {}, requestAnimationFrame() {},
         terminalAsked() {}, terminalTakesKeys: () => true, terminalUsed() {},

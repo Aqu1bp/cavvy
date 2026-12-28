@@ -5,9 +5,9 @@ import { SCRIPT_ICONS, type ScriptIcon, type TerminalLogin } from "@shared/proto
 import { TerminalSession, type FirstShell } from "../../../../gui/src/lib/terminal-session";
 import { basename } from "../../../../gui/src/lib/format";
 import { RpcError, type Rpc } from "../../../../gui/src/lib/rpc";
-import { MAX_TABS, loadTabs, restoreTabs, saveTabs, TerminalClosures, type SavedTab } from "../../../../gui/src/lib/terminal";
+import { MAX_TABS, loadTabs, restoreTabs, saveTabs, tabLabel, tabScript, TerminalClosures, type SavedTab } from "../../../../gui/src/lib/terminal";
 import { app, connOn, handleFor, homeOn, linkFor, machineLink, machineOf, reportError, toast } from "../../../../gui/src/state/app";
-import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/src/state/ui";
+import { setSettingsTab, terminalActions } from "../../../../gui/src/state/ui";
 import { projectScripts } from "../../../../gui/src/state/project-scripts";
 import { SCRIPT_LABEL, scriptForm } from "../../../../gui/src/state/script-form";
 import { act, formActions } from "../act";
@@ -157,8 +157,7 @@ async function up(on: string | undefined, tab: NewTab): Promise<boolean> {
     if (id) batch(() => (setSettingsTab(undefined), setTerminalUp({ on, cwd: tab.cwd, tab: id })));
     return id !== undefined;
 }
-const scriptTab = (s: { id: string; name: string }, setup?: SetupRun): Partial<NewTab> => ({ script: { id: s.id, name: s.name, ...(setup ? { setup: { label: setup.label, command: setup.command } } : {}) }, ...(setup ? { ticket: setup.ticket } : {}) });
-terminalActions.runScript = (cwd, script, setup) => void up(placeOf(app.activeId).on, { cwd, ...scriptTab(script, setup) });
+terminalActions.runScript = (cwd, script, setup) => void up(placeOf(app.activeId).on, { cwd, script: tabScript(script, setup), ticket: setup?.ticket });
 /** A sign-in card's command, in a terminal where its session is. False: none could be opened, which was said. */
 export async function signInAt(session: string, interaction: string): Promise<boolean> {
     const at = placeOf(session);
@@ -176,8 +175,6 @@ export async function learnHome(on: string) {
     homes.set(on, (await (await linkFor(on)).call("hello", {})).homeDir);
 }
 
-const labelOf = (t: SavedTab) => (t.login ? (t.login.install ? t.login.name : `Sign in · ${t.login.name}`) : t.script ? (t.script.setup?.label ?? t.script.name) : undefined);
-
 view<{ id?: string; on?: string; cwd?: string }>("terminals", (p) => {
     const place = createMemo(() => (p.on !== undefined ? { on: p.on, cwd: p.cwd } : placeOf(p.id)), undefined, { equals: (a, b) => a.on === b.on && a.cwd === b.cwd });
     const m = createMemo(() => (place().on !== undefined ? machineAt(place().on!) : undefined));
@@ -188,7 +185,7 @@ view<{ id?: string; on?: string; cwd?: string }>("terminals", (p) => {
         return {
             on, name: nameOn(on), cwd, folder: cwd && short(cwd), ready: Boolean(cwd && m()?.ready()), conn: connOn(on), full: (m()?.shells().length ?? 0) >= MAX_TABS || undefined,
             tabs: mine.map((s) => {
-                const label = labelOf(s.tab);
+                const label = tabLabel(s.tab);
                 return { id: s.tab.id, label: label ?? (++shells === 1 ? basename(s.tab.cwd) : `${basename(s.tab.cwd)} ${shells}`), kind: s.tab.login && !s.tab.login.install ? "login" : s.tab.script ? "script" : undefined, ended: s.ended() ?? (s.away() ? undefined : s.loginNotice), away: s.away() || cutOff(on) || undefined, again: s.restartLabel };
             }),
         };
@@ -230,7 +227,7 @@ page<{ id?: string }>("scripts", ({ id }) => {
             [action("scripts.run")]: (p) => {
                 const s = at.scripts().find((s) => s.id === p.script);
                 if (!s || !at.online()) return;
-                void up(on, { cwd, ...scriptTab(s) });
+                void up(on, { cwd, script: tabScript(s) });
                 return { close: 1 };
             },
             [action("scripts.delete")]: (p) => at.change("delete", p.script),
