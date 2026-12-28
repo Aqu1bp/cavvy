@@ -7,6 +7,7 @@ import type { AccountInfo, CliSignIn, ProviderInfo, SignInAction } from "@shared
 import { app, noModel, refreshModels, refreshProviders, refreshSettings, rpc, toast } from "./app";
 import { terminalActions } from "./ui";
 import { machine } from "../lib/platform";
+import { providerKey } from "./provider-keys";
 
 export interface CliState {
     /** Asked whether it's signed in, with no answer yet. */
@@ -185,13 +186,10 @@ async function connect(pr: ProviderInfo): Promise<boolean> {
     return ok;
 }
 
-/** Saves a pasted API key; the provider is told from the key. Returns its provider's name, or throws why not. */
-export async function addKey(key: string): Promise<string> {
-    const r = await rpc.call("providers.setKey", { key });
-    // Not checked, or not the one that will be used.
-    if (r.warning) toast(r.warning, "warn");
-    await Promise.all([refreshProviders(), refreshModels(), refreshSettings()]).catch(() => undefined);
-    return app.providers.find((p) => p.id === r.provider)?.name ?? r.provider;
+/** The configured provider appears among the choices. A warning still needs saying. */
+export function setupKey(saved: () => void, failed: (e: unknown) => void) {
+    const changed = async () => { await Promise.all([refreshProviders(), refreshModels(), refreshSettings()]); };
+    return providerKey({ link: rpc, changed }, { quiet: true, saved, failed });
 }
 
 const FIRST_FOLDER_KEY = "cavvy.firstFolder";

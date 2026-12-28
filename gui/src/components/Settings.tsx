@@ -27,7 +27,7 @@ import { ACTIONS, CONTEXTS, KEYBINDINGS_DOCS, formatKeys } from "../../../src/ke
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { Accounts } from "./Accounts";
-import { resetToast } from "../lib/reset-toast";
+import { providerBusy, providerKey, removeProvider } from "../state/provider-keys";
 import { ProvidersAtContext, useProvidersAt, type ProvidersAt } from "../state/providers-at";
 import type { Rpc } from "../lib/rpc";
 import { createUpdateAction } from "./UpdateAction";
@@ -640,14 +640,11 @@ async function connectThere(pr: ProviderInfo, at: ProvidersAt, failed: (e: unkno
     return true;
 }
 
-const [removingProviders, setRemovingProviders] = createSignal<ReadonlySet<string>>(new Set());
-
 function ProviderRow(p: { pr: ProviderInfo }) {
     const at = useProvidersAt();
     const [confirmRemove, setConfirmRemove] = createSignal(false);
     const [adding, setAdding] = createSignal(false);
-    const [key, setKey] = createSignal("");
-    const [busy, setBusy] = createSignal(false);
+    const [connecting, setConnecting] = createSignal(false);
     // A failure of the row's own action (connecting, saving its key) shows on the row, with its fix,
     // for as long as it's true, and not also as an error card.
     const [failure, setFailure] = createSignal<{ message: string; tag: string }>();
@@ -664,48 +661,17 @@ function ProviderRow(p: { pr: ProviderInfo }) {
         const copied = await copyText(command);
         toast(copied ? `Copied ${command}` : "Couldn't copy the command", copied ? "success" : "info");
     };
-    const save = async () => {
-        setBusy(true);
-        try {
-            const r = await at.link.call("providers.setKey", { provider: p.pr.id, key: key() }).catch((e: unknown) => void failed(e, "Key not saved"));
-            if (!r) return;
-            setFailure(undefined);
-            toast(`Saved the ${p.pr.name} key ${r.masked}`, "success");
-            if (r.warning) toast(r.warning, "warn");
-            setAdding(false);
-            setKey("");
-            await at.changed();
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setBusy(false);
-        }
-    };
-    const remove = async () => {
-        const { name, agentCli } = p.pr;
-        // One machine's removal doesn't hold the same provider's row on another.
-        const id = `${at.server ?? ""}:${p.pr.id}`;
-        if (removingProviders().has(id)) return;
-        setRemovingProviders((ids) => new Set(ids).add(id));
-        try {
-            const r = await at.link.call("providers.removeKey", { provider: p.pr.id });
-            await at.changed();
-            toast(agentCli ? `Turned off ${name}; it stays signed in` : `Removed the ${name} key`);
-            resetToast(r?.reset);
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setRemovingProviders((ids) => {
-                const remaining = new Set(ids);
-                remaining.delete(id);
-                return remaining;
-            });
-        }
-    };
+    const { value: key, edit: setKey, save, busy: saving } = providerKey(at, {
+        provider: () => p.pr,
+        failed: (e) => failed(e, "Key not saved"),
+        saved: () => { setFailure(undefined); setAdding(false); },
+    });
+    const busy = () => connecting() || saving();
+    const remove = () => removeProvider(at, p.pr).catch(reportError);
     // connectCli's request (state/connect.ts), with its failure kept for the row: "Use my plan", and Check again.
     const connect = async () => {
         if (busy()) return;
-        setBusy(true);
+        setConnecting(true);
         try {
             // A failure shows on this row, not as an error card.
             const refused = (e: unknown) => {
@@ -715,7 +681,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
             const ok = at.server ? await connectThere(p.pr, at, refused) : await connectCli(p.pr, refused);
             if (ok) setFailure(undefined);
         } finally {
-            setBusy(false);
+            setConnecting(false);
         }
     };
     const badTag = (tag: string) => (
@@ -748,6 +714,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
         : !p.pr.configured ? (p.pr.requiresKey ? "Not set up" : p.pr.id === "vertex" ? "Run cavvy auth add vertex in a terminal" : "Set up in the terminal")
         : p.pr.local ? "Running" : "Connected";
     const closeAdd = () => {
+        if (saving()) return;
         setAdding(false);
         setKey("");
     };
@@ -758,7 +725,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
                 onClose={() => setConfirmRemove(false)}
                 title={p.pr.agentCli ? `Turn off ${p.pr.name}?` : `Remove the ${p.pr.name} key?`}
                 confirmLabel={p.pr.agentCli ? "Turn off" : "Remove"}
-                busy={removingProviders().has(`${at.server ?? ""}:${p.pr.id}`)}
+                busy={providerBusy(at, p.pr.id)}
                 onConfirm={remove}
             >
                 {p.pr.agentCli ? "Its models leave the picker. Your sign-in stays." : "Sessions on its models stop until you add one again."}
@@ -847,6 +814,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
                                 autofocus
                                 aria-label={`${p.pr.name} key`}
                                 placeholder="Paste the key"
+                                readOnly={saving()}
                                 value={key()}
                                 onInput={(e) => setKey(e.currentTarget.value)}
                                 onKeyDown={(e) => {
@@ -860,7 +828,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
                             <button type="button" class="btn btn-sm btn-primary" disabled={!key().trim() || busy()} onClick={() => void save()}>
                                 {busy() ? "Saving…" : "Save"}
                             </button>
-                            <button type="button" class="btn btn-sm btn-ghost" onClick={closeAdd}>
+                            <button type="button" class="btn btn-sm btn-ghost" disabled={saving()} onClick={closeAdd}>
                                 Cancel
                             </button>
                         </form>
@@ -874,22 +842,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
 /** One machine's providers: the rows are the same for the window's own machine and for a server shown from it. */
 function ProviderSections(p: { noSubscriptions?: boolean; localOnly?: boolean; synced?: boolean }) {
     const at = useProvidersAt();
-    const [key, setKey] = createSignal("");
-    const [busy, setBusy] = createSignal(false);
-    const quickAdd = async () => {
-        setBusy(true);
-        try {
-            const r = await at.link.call("providers.setKey", { key: key() });
-            toast(`Saved a ${r.provider} key ${r.masked}`, "success");
-            if (r.warning) toast(r.warning, "warn");
-            setKey("");
-            await at.changed();
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setBusy(false);
-        }
-    };
+    const { value: key, edit: setKey, save: quickAdd, busy } = providerKey(at);
     // The server they're on: one shown from here, or the one this window is on. Undefined: this computer.
     const server = () => at.server ?? machine;
     const where = () => server() ?? "this computer";
@@ -912,7 +865,7 @@ function ProviderSections(p: { noSubscriptions?: boolean; localOnly?: boolean; s
             }}
         >
             <div class="paste-line">
-                <input class="input mono" type="password" aria-label="API key" placeholder="Paste a key from any provider" value={key()} onInput={(e) => setKey(e.currentTarget.value)} />
+                <input class="input mono" type="password" aria-label="API key" placeholder="Paste a key from any provider" readOnly={busy()} value={key()} onInput={(e) => setKey(e.currentTarget.value)} />
                 <button type="submit" class="btn" disabled={!key().trim() || busy()}>
                     {busy() ? "Adding…" : "Add"}
                 </button>

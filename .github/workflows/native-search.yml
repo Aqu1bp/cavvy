@@ -50,6 +50,7 @@ on:
       - gui/src/components/InteractionDock.tsx
       - gui/src/components/ModePicker.tsx
       - gui/src/components/Settings.tsx
+      - gui/src/state/provider-keys.ts
       - src/config/web-search.ts
       - gui/src/components/PlanDialogs.tsx
       - gui/src/lib/approval.ts

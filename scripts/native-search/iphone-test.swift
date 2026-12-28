@@ -45,6 +45,30 @@ final class SearchTest: XCTestCase {
         XCUIDevice.shared.press(.home)
     }
 
+    @MainActor func testProviderKey() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let list = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
+        XCTAssert(list.waitForExistence(timeout: 60))
+        for text in ["Menu", "Settings", "Mac", "Providers"] {
+            let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+            XCTAssert(button.waitForExistence(timeout: 15), "Missing \(text)")
+            button.tap()
+        }
+        let field = app.secureTextFields.firstMatch
+        XCTAssert(field.waitForExistence(timeout: 15))
+        field.tap()
+        field.typeText("fixture")
+        let add = app.buttons["Add"].firstMatch
+        XCTAssert(add.waitForExistence(timeout: 10))
+        add.tap()
+        XCTAssert(add.waitForNonExistence(timeout: 10), "The saved key was left in the field")
+        XCTAssert(field.exists)
+        XCUIDevice.shared.press(.home)
+    }
+
     @MainActor func testProviderVariables() {
         continueAfterFailure = false
         let app = XCUIApplication()

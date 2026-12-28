@@ -3,7 +3,7 @@ import type { ProviderInfo } from "../../src/server/protocol";
 // No CLI, sign-in or keychain access. The one saved variable has a name only.
 export function providerReply(json: string) {
     if (!json.includes('"providers.') && !json.includes('"accounts.')) return;
-    const { method, id } = JSON.parse(json);
+    const { method, id, params } = JSON.parse(json);
     if (!method?.startsWith("providers.") && !method?.startsWith("accounts.")) return;
     const accounts = [{ id: "default", name: "Default", folder: "", managed: true, signedIn: true, plan: "pro" }];
     const provider: ProviderInfo = {
@@ -13,6 +13,10 @@ export function providerReply(json: string) {
             env: [{ name: "SAMPLE_KEY", secret: true }, { name: "COLOR", value: "blue" }],
         },
     };
+    if (method === "providers.setKey") {
+        if (params.key !== "fixture" || params.provider) throw new Error("Unexpected key in the provider check");
+        return JSON.stringify({ id, result: { provider: "sample", masked: "••••" } });
+    }
     if (method === "providers.list") return JSON.stringify({ id, result: [provider] });
     if (method === "accounts.list") return JSON.stringify({ id, result: accounts });
     throw new Error("Unexpected provider action in settings check");
@@ -20,9 +24,11 @@ export function providerReply(json: string) {
 
 export async function checkProviders(reply: typeof providerReply, proposed: boolean) {
     const send = WebSocket.prototype.send;
+    let saves = 0;
     WebSocket.prototype.send = function (message) {
         const data = typeof message === "string" && reply(message);
         if (!data) return send.call(this, message);
+        if (JSON.parse(message as string).method === "providers.setKey") saves++;
         queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
     };
     const wait = async (selector: string, label?: string) => {
@@ -36,6 +42,18 @@ export async function checkProviders(reply: typeof providerReply, proposed: bool
     try {
         (await wait('button[aria-label="Settings"]')).click();
         (await wait(".settings-pills button", "Providers")).click();
+        const paste = await wait(".paste input") as HTMLInputElement;
+        paste.value = "fixture";
+        paste.dispatchEvent(new Event("input", { bubbles: true }));
+        const form = paste.form!;
+        const submit = () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        submit();
+        if (proposed) {
+            if (!paste.readOnly) throw new Error("Key entry still editable while saving");
+            submit();
+        }
+        for (let i = 0; i < 500 && (paste.value || paste.readOnly); i++) await new Promise((r) => setTimeout(r, 10));
+        if (saves !== 1 || paste.value || paste.readOnly) throw new Error("The quick key save should run once and clear");
         (await wait('button[aria-label="Sample provider actions"]')).click();
         (await wait(".menu-item", "Environment variables…")).click();
         const saved = await wait(".env-value") as HTMLInputElement;
