@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
+import { coalesce } from "../../src/server/coalesce";
 import { neighborTab, tabName } from "../../gui/src/lib/inspector";
 
 const review = readFileSync(new URL("../../gui/src/components/ReviewPane.tsx", import.meta.url), "utf8");
@@ -41,17 +42,18 @@ function folderChanges(reply: () => Promise<unknown>) {
     const errors: unknown[] = [];
     const [git, setGit] = solid.createSignal<any>(undefined);
     const [busy, setBusy] = solid.createSignal(false);
-    const use = component(between(panel, "function useFolderChanges(", "const TITLES:"), "useFolderChanges", {
+    const state = readFileSync(new URL("../../gui/src/state/changes.ts", import.meta.url), "utf8");
+    const use = component(between(state, "type RecordView =", "/** Git's answer"), "useFolderChanges", {
+        coalesce, changedOutside: () => 0,
         useGitChanges: () => [git],
         // The session's own folder: no other worktree it works in.
         whereWorks: () => undefined,
         sessionReadReady: () => true,
-        reportError: (e: unknown) => errors.push(e),
         rpc: { call: (method: string) => (calls.push(method), reply()) },
     });
     const handle = { id: "s1", view: { state: { filesChanged: 0, get busy() { return busy(); } } } };
     let changes!: () => any;
-    const dispose = solid.createRoot((d: () => void) => ((changes = use(() => handle)), d));
+    const dispose = solid.createRoot((d: () => void) => ((changes = use(() => handle, (e: unknown) => errors.push(e)).changes), d));
     return { calls, errors, setGit, setBusy, changes, dispose };
 }
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -84,7 +86,7 @@ test("outside a repository, a failed request says so and leaves the reader reach
     try {
         f.setGit({ repo: false, files: [], added: 0, removed: 0, bases: [], more: 0 });
         await settle();
-        expect(f.changes()).toMatchObject({ repo: false, count: 0, files: [], error: "session is gone" });
+        expect(f.changes()).toMatchObject({ repo: false, count: 0, error: "session is gone" });
         expect(f.errors).toHaveLength(1);
     } finally {
         f.dispose();

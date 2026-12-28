@@ -3,13 +3,13 @@
 // the right one glass capsule of tools: the changes, the project's scripts
 // and the session's menu. (The side panel's button is the window's: App.tsx.)
 
-import { createEffect, createMemo, createResource, createSignal, For, lazy, on, Show, Suspense, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, on, Show, Suspense, type JSX } from "solid-js";
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, homeFolderOf, homeProject, machineFor, editorReaches, reportError, rpc, toast } from "../state/app";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, toggleSidebar } from "../state/actions";
-import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
+import { useFolderChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
 import { agentFocus, homeHeld, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
 import { gitModule } from "./git-dialogs";
@@ -21,7 +21,7 @@ import { RunSwitcher } from "./RunSwitcher";
 import { ProjectScripts } from "./ProjectScripts";
 import { keyText, shortcut, withShortcut } from "../state/keybindings";
 import { sessionTitle } from "../state/session-row";
-import { whereWorks, workView } from "../lib/working-in";
+import { whereWorks } from "../lib/working-in";
 import { besideInFront, closePane, usePane } from "../state/split";
 
 /** The branch with its upstream counts, opening the branch dialog: a chunk of its own (GitBranches.tsx). */
@@ -170,32 +170,14 @@ function ChangesChip(p: { handle: SessionHandle }) {
     // The diff reader is the focused session's: the other pane's chip isn't pressed.
     const pane = usePane();
     const reading = () => pane.focused() && !!review();
-    const workingIn = () => whereWorks(p.handle.view.state)?.path;
-    // The view the reader opens on when none was picked: This session (there, or here), the worktree's branch, or Uncommitted.
-    // In its own folder, a worktree it made on a branch of its own: that branch.
-    const [git] = useGitChanges(() => p.handle, () => (workingIn() ? workView(p.handle.view.state) : p.handle.view.state.ownBranch ? "branch" : defaultView(p.handle.id)), () => undefined, () => undefined, workingIn, undefined, { summary: true });
-    // Only asked for outside a repository, where git has nothing to say.
-    // On a yes or no, not on git's reply itself: each new reply would otherwise ask again for the same change.
-    const notRepo = createMemo(() => git()?.repo === false);
-    const [edits] = createResource(
-        () => notRepo() && sessionReadReady(p.handle) && { id: p.handle.id, n: p.handle.view.state.filesChanged, edits: p.handle.view.state.edits, busy: p.handle.view.state.busy },
-        ({ id }) => rpc.call("session.changes", { id }).catch(() => undefined),
-    );
-    const changes = () => {
-        const g = git();
-        // Not the answer for where it was before (kept while the new one's asked for).
-        if (!g || g.worktree !== workingIn()) return undefined;
-        if (g.repo) return g.error ? undefined : { files: g.files.length + g.more, atLeast: g.moreAtLeast, added: g.added, removed: g.removed };
-        const e = edits();
-        return e && { files: e.files.length, atLeast: false, added: e.added, removed: e.removed };
-    };
+    const { changes, workingIn } = useFolderChanges(() => p.handle);
     return (
-        <Show when={changes()?.files ? changes() : undefined}>
+        <Show when={changes()?.count && !changes()?.error ? changes() : undefined}>
             {(c) => (
                     <button
                         class="head-changes"
-                        title={`${reading() ? "Hide changes" : "Review changes"}${workingIn() ? " in the worktree" : ""}: ${c().files}${c().atLeast ? "+" : ""} changed ${c().files === 1 && !c().atLeast ? "file" : "files"}`}
-                        aria-label={`Changes: ${plural(c().files, "file")}, ${c().added} added, ${c().removed} removed`}
+                        title={`${reading() ? "Hide changes" : "Review changes"}${workingIn() ? " in the worktree" : ""}: ${c().count}${c().atLeast ? "+" : ""} changed ${c().count === 1 && !c().atLeast ? "file" : "files"}`}
+                        aria-label={`Changes: ${plural(c().count, "file")}, ${c().added} added, ${c().removed} removed`}
                         aria-pressed={reading()}
                         onClick={() => {
                             const w = workingIn();

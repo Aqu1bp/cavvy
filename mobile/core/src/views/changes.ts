@@ -13,7 +13,7 @@ import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stac
 import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
 import { app, handleFor, homeOn, rpc, rpcFor, toast, type SessionHandle } from "../../../../gui/src/state/app";
-import { changedOutside, commitUnavailable, refreshGitChanges, sessionReadReady, sessionShown, type ReviewScope } from "../../../../gui/src/state/changes";
+import { changedOutside, commitUnavailable, refreshGitChanges, sessionReadReady, sessionShown, useChanges, type ReviewScope } from "../../../../gui/src/state/changes";
 import { inView } from "../../../../gui/src/state/github";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
 import { leaveComment, reviewComments } from "../../../../gui/src/state/review-comments";
@@ -45,10 +45,9 @@ function makeReader(h: SessionHandle) {
         const listing = useFileChanges(() => (on_() ? h : ({ ...h, ready: () => false } as SessionHandle)), gitScope, () => place().base, turn, () => place().worktree, commit);
         const { git } = listing;
         // Outside a repository, what Cavvy's own edits changed is all there is.
-        const plain = () => git()?.repo === false && !away();
-        const own = asked(() => (untrack(plain) ? rpc.call("session.changes", { id: h.id }) : undefined));
-        createEffect(on([() => plain() && on_(), () => h.view.state.edits], ([want]) => want && void own.again()));
-        const files = createMemo((): File[] => ((plain() ? own.get()?.files : git()?.files) ?? []) as File[]);
+        const plain = () => !away() && git()?.repo === false && !git()?.worktree;
+        const [own, record] = useChanges(() => h, () => on_() && plain());
+        const files = createMemo((): File[] => ((plain() ? own()?.files : git()?.files) ?? []) as File[]);
         // The branch's pull request, asked for as its view is opened and again at most once a minute (PublishStatus).
         const [pr, setPr] = createSignal<GitPrInfo | "failed">();
         let asked_ = 0;
@@ -57,7 +56,7 @@ function makeReader(h: SessionHandle) {
             asked_ = Date.now();
             rpc.call("session.gitPrState", { id: h.id }).then((r) => setPr(r.pr), () => setPr("failed"));
         }));
-        return { h, end, listing, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOpen, loading: () => git.loading };
+        return { h, end, listing, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, own, files, setOpen, loading: () => git.loading || record.loading() };
     });
 }
 /** Whether there's a file to open (ReviewPane.tsx `onOpen`). */
@@ -120,7 +119,7 @@ view<{ id: string }>("changes", ({ id }) => {
         const here = ownOnScreen(x.place().worktree, scope, g);
         return {
             title: viewLabel(scope, x.turn(), g?.turns), sub: x.away() ? (g?.head?.branch ?? short(x.place().worktree!)) : g?.head?.branch, away: x.away() || undefined,
-            loading: (!g && !x.plain()) || undefined, busy: x.loading() || undefined, error: g?.error, reason: g?.repo === false ? g.reason : unrecorded(g, scope) ? "Changes not recorded" : undefined, aside: g?.setAside,
+            loading: (!g || (x.plain() && !x.own())) || undefined, busy: x.loading() || undefined, error: x.plain() ? x.own()?.error : g?.error, reason: g?.repo === false ? g.reason : unrecorded(g, scope) ? "Changes not recorded" : undefined, aside: g?.setAside,
             // What was left out, one by one, under the line that sums it up.
             left: g?.incomplete && !unrecorded(g, scope) ? g.notes : undefined, notes: g && !unrecorded(g, scope) && (g.incomplete || g.notes?.length) ? [g.incomplete ? incompleteLine(g.notes).text : g.notes![0]!] : undefined,
             add: files.reduce((n, f) => n + f.added, 0), del: files.reduce((n, f) => n + f.removed, 0), more: g?.more || undefined, vs: scope === "branch" ? g?.base?.ref : undefined,
