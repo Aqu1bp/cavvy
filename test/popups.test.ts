@@ -686,32 +686,29 @@ describe("approvals are per session", () => {
         c.applyGrant(c.withGrant(Bash, input, c.check(Bash, input, "default", W), W).grant!);
         c.grantedHosts.push("example.com");
         c.sessionAllow.push("Bash(make:*)");
-        // newSession() itself, on a stand-in for the App's state.
-        const app = Object.assign(Object.create(App.prototype), {
-            checker: c,
-            init: { cwd: W },
-            session: Session.create(W, { persist: false, system: "S" }),
-            // An App's state as the background list reads it on a session switch (#282): its shells and settings.
-            toolState: { fileState: new Map(), todos: [], secrets: undefined, shells: new Map() },
-            settings: {},
-            makeAgent() {},
-            schedules: { switchSession() {} },
-            // Its sign-ins go with the session too.
-            signIns: { dispose() {} },
-            replayTranscript() {},
-            sessionHook: async () => {},
-        });
-        app.newSession();
-        expect(c.check(Bash, { command: "git reset --hard" }, "default", W).behavior).toBe("ask");
-        expect(c.check(Bash, { command: "npm run build -- --prod" }, "default", W).behavior).toBe("ask");
-        expect(c.check(Bash, { command: "make x" }, "default", W).behavior).toBe("ask");
-        expect(c.recentApprovals()).toEqual([]);
-        expect([c.grantedHosts, c.grantedPaths, c.grantedRules, c.sessionAllow]).toEqual([[], [], [], []]);
+        // Construct the session controllers too. Only the terminal and the agent stay idle.
+        const app = new App({ cwd: W, trusted: true, mode: "default", allowBypass: false, startupNotes: [] });
+        app.checker = c;
+        app.session = Session.create(W, { persist: false, system: "S" });
+        Object.assign(app, { makeAgent() {}, renderLive() {}, replayTranscript() {}, sessionHook: async () => {} });
+        try {
+            app.newSession();
+            expect(c.check(Bash, { command: "git reset --hard" }, "default", W).behavior).toBe("ask");
+            expect(c.check(Bash, { command: "npm run build -- --prod" }, "default", W).behavior).toBe("ask");
+            expect(c.check(Bash, { command: "make x" }, "default", W).behavior).toBe("ask");
+            expect(c.recentApprovals()).toEqual([]);
+            expect([c.grantedHosts, c.grantedPaths, c.grantedRules, c.sessionAllow]).toEqual([[], [], [], []]);
 
-        c.approve(Bash, { command: "git reset --hard" }, W);
-        app.resume(Session.create(W, { persist: false, system: "S" }));
-        expect(c.recentApprovals()).toEqual([]);
-        expect(c.check(Bash, { command: "git reset --hard" }, "default", W).behavior).toBe("ask");
+            c.approve(Bash, { command: "git reset --hard" }, W);
+            app.resume(Session.create(W, { persist: false, system: "S" }));
+            expect(c.recentApprovals()).toEqual([]);
+            expect(c.check(Bash, { command: "git reset --hard" }, "default", W).behavior).toBe("ask");
+        } finally {
+            app.schedules.dispose();
+            app.goal?.dispose();
+            app.toolState.wakes?.dispose();
+            app.session.release();
+        }
     });
 });
 
