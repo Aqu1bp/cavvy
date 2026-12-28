@@ -249,6 +249,18 @@ describe("fs.search", () => {
         expect((await second).cancelled).toBeUndefined();
     });
 
+    test("Search in folder works on the inspected Home project before opening a session", async () => {
+        const cwd = realpathSync(tempDir("search-home-"));
+        writeFileSync(join(cwd, "one.txt"), "searchable");
+        const params = { cwd, query: "searchable" };
+        await rejects(call("fs.search", params), "not_open");
+        await call("projects.inspect", { path: cwd, home: true });
+        const answer = await call<ProjectSearchResult>("fs.search", params);
+        expect(answer.files.map((f) => f.path)).toEqual(["one.txt"]);
+        await call("projects.inspect", { path: plain, home: true });
+        await rejects(call("fs.search", params), "not_open");
+    });
+
     test("fs.searchCancel stops it", async () => {
         const first = call<ProjectSearchResult>("fs.search", { sessionId: repoId, query: "e" });
         await call("fs.searchCancel", {});

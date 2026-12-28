@@ -6,7 +6,7 @@ import type { FileContent, ProjectSearchResult } from "@shared/protocol";
 import { mentionOf } from "../../../../gui/src/lib/file-view";
 import { dirOf, nameOf } from "../../../../gui/src/lib/inspector";
 import { linePath } from "../../../../gui/src/lib/live-line";
-import { app, connFor, handleFor, homeOn, rpcFor, toast } from "../../../../gui/src/state/app";
+import { app, connFor, handleFor, homeOn, rpcFor, toast, wasDeleted } from "../../../../gui/src/state/app";
 import { changedOutside, refreshGitChanges, sessionReadReady } from "../../../../gui/src/state/changes";
 import { afterFailure, filePanel, inProject, openOutside, projectKey, sameList, unsaved } from "../../../../gui/src/state/file-panel";
 import { act } from "../act";
@@ -14,7 +14,7 @@ import { boxFor, typed } from "../composer";
 import { copyText } from "../platform";
 import { machineOfKey } from "../hub";
 import { view } from "../view";
-import { foundLine } from "../../../../gui/src/components/FileFinder";
+import { createProjectSearch, foundLine } from "../../../../gui/src/state/project-search";
 import { words } from "../rows";
 
 const MATCHES = 200;
@@ -220,34 +220,46 @@ view<At & { path: string; line?: number }>("file", ({ id, path: given, line }) =
     };
 });
 
-/** Search in project (FileFinder.tsx). */
-view<At>("project-search", ({ id }) => {
-    const [ask, setAsk] = createSignal<{ query: string; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean }>({ query: "" });
-    const [got, setGot] = createSignal<ProjectSearchResult>();
-    const [error, setError] = createSignal<string>();
-    const [busy, setBusy] = createSignal(false);
-    act({ "search.ask": (p) => void setAsk((a) => ({ ...a, ...p })) });
-    let n = 0;
-    createEffect(
-        on(ask, (a) => {
-            const mine = ++n;
-            const link = rpcFor(id);
-            const scope = id ? { sessionId: id } : { cwd: cwdOf(id) };
-            if (!a.query.trim()) return void batch(() => (setGot(undefined), setError(undefined), setBusy(false)));
-            setBusy(true);
-            const timer = setTimeout(() => {
-                inProject(link, cwdOf(id)!, id, () => link.call("fs.search", { ...scope, ...a })).then(
-                    (r) => mine === n && !r.cancelled && batch(() => (setGot(r), setError(undefined), setBusy(false))),
-                    (e) => mine === n && batch(() => (setGot(undefined), setError(text(e)), setBusy(false))),
-                );
-            }, 200);
-            onCleanup(() => clearTimeout(timer));
-        }),
-    );
-    onCleanup(() => void rpcFor(id).call("fs.searchCancel", { sessionId: id }).catch(() => undefined));
+// Swift holds the edits and the last reply. Sending the old files on every keystroke can cost more than the search.
+view<At>("project-search", ({ id }, key) => {
+    const project = createProjectSearch(200);
+    onCleanup(project.cancel);
+    const action = `search.ask:${key}`;
+    const [answer, setAnswer] = createSignal<{ rev: number; result?: ProjectSearchResult; error?: string }>({ rev: 0 });
+    type Ask = { rev: number; query: string; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean };
+    const [ask, setAsk] = createSignal<Ask>();
+    act({ [action]: ({ rev, query, caseSensitive, wholeWord, regex }) => void setAsk({ rev, query, caseSensitive, wholeWord, regex }) });
+    // Panels can be opened before the chat. Hold the latest edit until its folder and connection are known.
+    const folder = createMemo(() => {
+        const cwd = cwdOf(id);
+        return cwd && projectKey(cwd, id);
+    });
+    const problem = createMemo(() => {
+        if (!id || folder()) return;
+        if (wasDeleted(id)) return "That session was deleted.";
+        return app.opening?.id === id ? app.opening.error : undefined;
+    });
+    createEffect(on([ask, folder, problem], ([a, at, error], before) => {
+        if (!a) return;
+        const { rev, query, caseSensitive, wholeWord, regex } = a;
+        if (!query.trim() || error) {
+            project.cancel();
+            setAnswer({ rev, error: query.trim() ? error : undefined });
+            return;
+        }
+        if (before && (at !== before[1] || before[2])) {
+            project.cancel();
+            // The edit is still pending. Do not leave the previous folder's matches on screen.
+            setAnswer({ rev: rev - 1 });
+        }
+        if (!at) return;
+        const scope = id ? { sessionId: id } : { cwd: cwdOf(id) };
+        project.search(rpcFor(id), { ...scope, query, caseSensitive, wholeWord, regex },
+            (result, error) => setAnswer({ rev, result, error }));
+    }));
     return () => {
-        const r = got();
-        return { ...ask(), busy: busy() || undefined, error: error(), files: r?.files, matches: r?.matches, line: foundLine(r) };
+        const { rev, result, error } = answer();
+        return { action, rev, error, files: result?.files, matches: result?.matches, line: foundLine(result) };
     };
 });
 

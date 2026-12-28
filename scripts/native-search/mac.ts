@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkWorktree } from "./worktree";
+import { checkProjectSearch } from "./project-search";
 import { branchReply, checkBranches } from "./branches";
 import { checkPublish, publishReply } from "./publish";
 import { checkCommit } from "./commit";
@@ -91,6 +92,9 @@ try {
     const branches = await client.send("Runtime.evaluate", { expression: `(${checkBranches})(${branchReply}, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
     if (branches.exceptionDetails || !Number.isFinite(branches.result?.value?.branchKeyMs)) throw new Error(branches.exceptionDetails?.exception?.description ?? "No branch measurements");
     console.log("Mac branches", branches.result.value);
+    const project = await client.send("Runtime.evaluate", { expression: `(${checkProjectSearch})()`, awaitPromise: true, returnByValue: true });
+    if (project.exceptionDetails || !Number.isFinite(project.result?.value?.projectSearchMs)) throw new Error(project.exceptionDetails?.exception?.description ?? "No project search");
+    console.log("Mac project search", project.result.value);
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"}, ${checkWorktree})`, awaitPromise: true, returnByValue: true });
     if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
     console.log("Mac model selection", median(picks.result.value));
