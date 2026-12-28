@@ -219,6 +219,10 @@ final class SearchTest: XCTestCase {
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: combined.count))
         let cleared = NSPredicate(format: "value == nil OR value == '' OR value == %@", "Reply")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: field)], timeout: 10), .completed)
+        XCTAssertTrue(app.staticTexts["const tide = 7;"].firstMatch.waitForExistence(timeout: 10))
+        if "@BUILD@" == "after" {
+            XCTAssertTrue(app.staticTexts["TypeScript"].firstMatch.waitForExistence(timeout: 10))
+        }
     }
 
     @MainActor func testRewindPreview() {

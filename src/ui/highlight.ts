@@ -2,6 +2,7 @@
 // previews. A single-pass scanner per line with carried state for block
 // comments and multi-line strings. Good enough to read, not a parser.
 
+import { codeLanguage, langOf, type CodeLanguage } from "../util/code-language";
 import { theme } from "./ansi";
 
 interface LangSpec {
@@ -115,37 +116,26 @@ const LANGS: Record<string, LangSpec> = {
     lua: { keywords: words("and break do else elseif end for function goto if in local not or repeat return then until while"), literals: words("true false nil self"), line: ["--"], strings: ['"', "'"] },
 };
 
-const ALIASES: Record<string, string> = {
-    javascript: "js", jsx: "js", ts: "js", tsx: "js", typescript: "js", mjs: "js", cjs: "js", mts: "js", cts: "js", vue: "js", svelte: "js",
-    python: "py", py3: "py", pyw: "py",
-    golang: "go",
-    rs: "rust",
-    cpp: "c", "c++": "c", cc: "c", cxx: "c", h: "c", hpp: "c", hh: "c", java: "c", kt: "c", kotlin: "c", kts: "c", cs: "c", csharp: "c", scala: "c", dart: "c", groovy: "c", gradle: "c", m: "c", mm: "c", objc: "c", zig: "c",
-    ruby: "rb", rake: "rb", gemspec: "rb",
-    bash: "sh", zsh: "sh", shell: "sh", console: "sh", fish: "sh", ksh: "sh", dockerfile: "sh", docker: "sh", makefile: "sh", make: "sh", mk: "sh", ps1: "sh", powershell: "sh", env: "sh", dotenv: "sh",
-    yml: "yaml",
-    jsonc: "json", json5: "json", ipynb: "json",
-    scss: "css", sass: "css", less: "css",
-    xml: "html", svg: "html", htm: "html", xhtml: "html", plist: "html",
-    psql: "sql", mysql: "sql", sqlite: "sql", pgsql: "sql",
+/** Fall back to a related scanner for languages with similar syntax. */
+const families: Partial<Record<CodeLanguage, string>> = {
+    javascript: "js", typescript: "js", tsx: "js", jsx: "js", vue: "js", svelte: "js",
+    python: "py", ruby: "rb",
+    cpp: "c", java: "c", kotlin: "c", csharp: "c", scala: "c", dart: "c", groovy: "c", "objective-c": "c", zig: "c",
+    shellscript: "sh", dockerfile: "sh", make: "sh", powershell: "sh",
+    jsonc: "json", json5: "json", scss: "css", less: "css", xml: "html",
 };
 
+function scanner(name: CodeLanguage | undefined): string | undefined {
+    if (!name) return undefined;
+    return name === "diff" || Object.hasOwn(LANGS, name) ? name : families[name];
+}
+
 export function langFromPath(path: string): string | undefined {
-    const base = path.split("/").pop()?.toLowerCase() ?? "";
-    if (base === "dockerfile" || base.startsWith("dockerfile.")) return "sh";
-    if (base === "makefile" || base === "gnumakefile") return "sh";
-    if (base.startsWith(".env") || base === ".bashrc" || base === ".zshrc" || base === ".profile") return "sh";
-    const ext = base.includes(".") ? base.split(".").pop()! : "";
-    return normalizeLang(ext);
+    return scanner(langOf(path));
 }
 
 export function normalizeLang(lang: string | undefined): string | undefined {
-    if (!lang) return undefined;
-    const l = lang.toLowerCase().trim();
-    if (l === "diff" || l === "patch") return "diff";
-    if (l === "md" || l === "markdown") return undefined;
-    if (LANGS[l]) return l;
-    return ALIASES[l];
+    return scanner(codeLanguage(lang));
 }
 
 export class Highlighter {

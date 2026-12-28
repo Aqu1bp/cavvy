@@ -7,6 +7,7 @@ import { Lexer } from "marked";
 import { bold, dim, italic, strike, underline, theme, width, wrapLine, truncate, padEnd, stripAnsi } from "./ansi";
 import { Highlighter } from "./highlight";
 import { redact } from "../util/redact";
+import { closesFence } from "../transcript/code";
 import { readReferences } from "../transcript/characters";
 import { safeHref } from "../transcript/paths";
 
@@ -195,8 +196,7 @@ export class MarkdownRenderer {
     private render(src: string): string[] {
         const cols = this.cols;
         if (this.fence) {
-            const m = src.match(/^\s*(`{3,}|~{3,})\s*$/);
-            if (m && m[1]![0] === this.fence.char && m[1]!.length >= this.fence.len) {
+            if (closesFence(src.trimStart(), this.fence)) {
                 this.fence = undefined;
                 this.lastBlank = false;
                 return [];

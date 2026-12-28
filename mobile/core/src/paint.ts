@@ -1,7 +1,7 @@
 // The window's own highlighter (gui/src/lib/highlight-core.ts), alone in a script of its own: Swift runs it on a
 // thread of its own, as the window runs it in a worker, so colouring a long file holds nothing up.
 
-import { langOf } from "../../../gui/src/lib/format";
+import { langOf } from "../../../src/util/code-language";
 import { highlightLines, limits } from "../../../gui/src/lib/highlight-core";
 
 limits.line = 5000;
@@ -26,7 +26,7 @@ export function runs(html: string): number[] {
 
 /** `lang`: a language, or the file it's from. Null: it stays plain. */
 (globalThis as unknown as { paint: unknown }).paint = (code: string, lang: string, done: (lines: string) => void) => {
-    void highlightLines(code, lang.includes("/") || lang.includes(".") ? langOf(lang) : lang).then(
+    void highlightLines(code, /[.\\/]/.test(lang) ? langOf(lang) : lang).then(
         (lines) => done(JSON.stringify(lines?.map(runs) ?? null)),
         () => done("null"),
     );

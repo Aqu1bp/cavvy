@@ -128,22 +128,6 @@ export function dayGroup(ms: number, now = new Date()): string {
     return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 }
 
-export function langOf(path: string): string | undefined {
-    const ext = path.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
-    const name = basename(path).toLowerCase();
-    if (name === "dockerfile") return "dockerfile";
-    if (name === "makefile") return "make";
-    const map: Record<string, string> = {
-        ts: "typescript", tsx: "tsx", js: "javascript", jsx: "jsx", mjs: "javascript", cjs: "javascript", json: "json", jsonc: "jsonc",
-        md: "markdown", mdx: "mdx", py: "python", rs: "rust", go: "go", rb: "ruby", java: "java", kt: "kotlin", swift: "swift",
-        c: "c", h: "c", cc: "cpp", cpp: "cpp", hpp: "cpp", cs: "csharp", php: "php", sh: "shellscript", bash: "shellscript", zsh: "shellscript",
-        yml: "yaml", yaml: "yaml", toml: "toml", html: "html", css: "css", scss: "scss", sql: "sql", vue: "vue", svelte: "svelte",
-        lua: "lua", ex: "elixir", exs: "elixir", zig: "zig", dart: "dart", scala: "scala", graphql: "graphql", proto: "proto", xml: "xml",
-        ini: "ini", tf: "hcl", nix: "nix", r: "r", jl: "julia", hs: "haskell", ml: "ocaml", clj: "clojure", erl: "erlang",
-    };
-    return ext ? map[ext] : undefined;
-}
-
 /** "now", "5m", "3h", "2d", "1w", "4mo", "2y": for narrow places like the sidebar. */
 export function since(ms: number, now = Date.now()): string {
     const s = Math.max(0, Math.round((now - ms) / 1000));

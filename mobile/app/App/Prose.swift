@@ -39,7 +39,7 @@ private struct MdBlock: View, Equatable {
         switch b.k.str {
         case "p": Text(runs(b.r, p, size).marking(found, p)).lineSpacing(4.5).fixedSize(horizontal: false, vertical: true)
         case "h": Text(runs(b.r, p, size + (b.n.int == 1 ? 3 : b.n.int == 2 ? 1.5 : 0.5), bold: true).marking(found, p)).padding(.top, 6).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-        case "code": CodeWell(lang: b.lang.str, code: b.text.str, open: b.open.exists)
+        case "code": CodeWell(lang: b.title.string ?? b.lang.str, code: b.text.str, syntax: b.lang.string, open: b.open.exists)
         case "list":
             VStack(alignment: .leading, spacing: 7) { ForEach(Array(b.items.list.enumerated()), id: \.offset) { i, it in
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -108,7 +108,7 @@ struct CodeWell: View {
         let lines = shown.components(separatedBy: "\n"), cut = lines.count > 60 && !whole
         Card(radius: 14) {
             VStack(spacing: 0) {
-                HStack { Text(lang.isEmpty ? "Code" : lang.uppercased() == "SQL" ? "SQL" : lang).font(.ui(13)).foregroundStyle(p.fg3); Spacer()
+                HStack { Text(lang.isEmpty ? "Code" : lang).font(.ui(13)).foregroundStyle(p.fg3); Spacer()
                     Button { UIPasteboard.general.string = code; copied = true; Task { try? await Task.sleep(for: .seconds(1.4)); copied = false } } label: { Image(systemName: copied ? "checkmark" : "square.on.square").font(.system(size: 13)).foregroundStyle(p.fg3).contentTransition(.symbolEffect(.replace)).frame(width: 44, height: 34) }.buttonStyle(.plain).accessibilityLabel("Copy")
                 }.padding(.leading, 14)
                 VStack(alignment: .leading, spacing: 0) {
