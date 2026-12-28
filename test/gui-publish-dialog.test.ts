@@ -241,43 +241,10 @@ test("late preview cannot populate another session or publish from a closed dial
     expect(d.calls).toHaveLength(1);
 });
 
-test("PR state refresh is visible-only, at most every 60 seconds, and cleans up", async () => {
-    const effects: (() => unknown)[] = [], cleanup: (() => void)[] = [], events = new Map<string, () => void>();
-    let interval: (() => void) | undefined, now = 100_000, count = 0, cleared = false;
-    const document = { visibilityState: "visible", addEventListener: (key: string, callback: () => void) => events.set(key, callback), removeEventListener: (key: string) => events.delete(key) };
-    const render = componentCode("PublishStatus", {
-        createSignal: (initial: unknown) => { let value = initial; return [() => value, (next: unknown) => { value = next; }]; },
-        createEffect: (callback: () => unknown) => effects.push(callback), onCleanup: (callback: () => void) => cleanup.push(callback),
-        rpc: { call: async () => { count++; return {}; } }, sessionReadReady: () => true, openExternal() {},
-        setInterval: (callback: () => void, ms: number) => { expect(ms).toBe(60_000); interval = callback; return 1; }, clearInterval: () => { cleared = true; },
-        Date: { now: () => now }, document, window: document,
-        Show: "Show", PublishDialog: "PublishDialog", React: { Fragment: "Fragment" }, node, GitPullRequest: "GitPullRequest",
-    });
-    render({ handle: { id: "one", view: { state: { trusted: true } } }, onClose() {} });
-    effects[0]!(); await tick(); expect(count).toBe(1);
-    events.get("focus")!(); await tick(); expect(count).toBe(1);
-    now += 60_000; document.visibilityState = "hidden"; interval!(); await tick(); expect(count).toBe(1);
-    document.visibilityState = "visible"; events.get("visibilitychange")!(); await tick(); expect(count).toBe(2);
-    cleanup[0]!(); expect(cleared).toBe(true); expect(events.size).toBe(0);
-});
-
-
-test("a pre-push PR refresh cannot overwrite the newly published PR", async () => {
-    const effects: (() => unknown)[] = [], values: unknown[] = [];
-    let resolve!: (value: unknown) => void;
-    const document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
-    const render = componentCode("PublishStatus", {
-        createSignal: (initial: unknown) => { const index = values.length; values.push(initial); return [() => values[index], (next: unknown) => { values[index] = next; }]; },
-        createEffect: (callback: () => unknown) => effects.push(callback), onCleanup() {},
-        rpc: { call: () => new Promise((done) => { resolve = done; }) }, sessionReadReady: () => true, openExternal() {},
-        setInterval() {}, clearInterval() {}, Date: { now: () => 100_000 }, document, window: document,
-        Show: "Show", PublishDialog: "PublishDialog", React: { Fragment: "Fragment" }, node, GitPullRequest: "GitPullRequest",
-    });
-    const tree = render({ handle: { id: "one", view: { state: { trusted: true } } }, onClose() {} });
-    effects[0]!();
-    elements(tree, "PublishDialog")[0]!.props.onPublished({ number: 7 });
-    resolve({ pr: undefined }); await tick();
-    expect(values[0]).toEqual({ number: 7 });
+test("the mounted status follows the selected branch and throttles background checks", () => {
+    const path = new URL("./fixtures/gui-publish-status.ts", import.meta.url).pathname;
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", "--conditions=browser", "test", path], { timeout: 15_000 });
+    expect({ code: result.exitCode, output: result.stderr.toString() }).toMatchObject({ code: 0 });
 });
 
 test("where the branch stands says only what isn't zero, and Up to date when nothing is", () => {

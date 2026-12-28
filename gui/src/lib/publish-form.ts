@@ -154,7 +154,7 @@ export function createPublishForm(actions: Actions) {
             // If the user left, the tab they opened still needs its destination.
             // Only the submitting form can update its session or close the sheet.
             if (version === revision) sent = true;
-            return { pr, current: () => version === revision };
+            return { pr, branch: info.branch, current: () => version === revision };
         } catch (e) {
             if (version !== revision) return void toast(reason(e), "error");
             const code = (e as { code?: string }).code;

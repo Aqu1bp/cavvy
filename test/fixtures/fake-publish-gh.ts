@@ -32,6 +32,11 @@ if (args[0] === "api") {
 } else if (args[1] === "view") {
     const pr = stored().find((value) => String(value.number) === args[2]);
     if (!pr) { console.error("no pull requests found"); process.exit(1); }
+    if (mode === "change-branch" || mode === "change-topic") {
+        const cwd = state.replace(/-pr\.json$/, "");
+        const change = Bun.spawnSync([process.env.FAKE_PUBLISH_GIT!, "-C", cwd, "-c", "core.hooksPath=/dev/null", "checkout", "-q", mode === "change-topic" ? "topic#2" : "main"]);
+        if (change.exitCode) process.exit(1);
+    }
     console.log(JSON.stringify(pr));
 } else if (args[1] === "list") {
     // As gh does: newest first, cut at --limit before any filtering of ours.

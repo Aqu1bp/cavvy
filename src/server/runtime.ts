@@ -5834,11 +5834,15 @@ export class Runtime {
             const read = {
                 at: Date.now(),
                 branch,
-                promise: gitPrState(this.ws.cwd).then((pr) => {
-                    // Another branch checked out while it was read: it may be that one's, so it isn't kept.
-                    if (headBranch(this.ws.cwd) !== branch && this.prRead === read) this.prRead = undefined;
-                    // Merged or closed: with auto-settle on, the session is done with (engine.ts prEnded).
-                    if ((pr?.state === "merged" || pr?.state === "closed") && !this.closed) this.engine.prEnded(this);
+                promise: gitPrState(this.ws.cwd, undefined, branch).then((pr) => {
+                    // A push or a later read can win while gh is running. An answer for the old
+                    // checkout must neither appear on the new branch nor auto-settle the session.
+                    if (this.prRead !== read) return {};
+                    if (this.closed || !this.ws.trusted) {
+                        this.prRead = undefined;
+                        return {};
+                    }
+                    if (pr?.state === "merged" || pr?.state === "closed") this.engine.prEnded(this);
                     return { pr };
                 }),
             };

@@ -65,6 +65,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     let variables: string | undefined;
     let dashboard: { view: string; cost?: boolean; unallocated?: boolean; at?: number } | undefined;
     let files: { view: string; at: number } | undefined;
+    let gitPicker = false;
     const openView = phone.open;
     phone.open = (view: string, name: string, params: string) => {
         if (name === "page:plugins") catalog = { reads: 0 };
@@ -73,6 +74,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
         if (name === "page:providers" || name === "page:cli-env") providers = true;
         if (name === "usage") dashboard = { view };
         if (name === "gh-files") files = { view, at: Date.now() };
+        if (name === "page:git") gitPicker = true;
         openView(view, name, params);
         const target = shown;
         if (name !== "worked" || !target || JSON.parse(params).session !== target.id) return;
@@ -116,8 +118,8 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     };
     const send = native.wsSend;
     native.wsSend = (socket: number, json: string) => {
-        const list = branches(json);
-        if (list) branchReads++;
+        const list = branches(json, gitPicker);
+        if (list && json.includes('"git.branches"')) branchReads++;
         const listing = catalog && plugins(json);
         if (listing && catalog) catalog.reads++;
         const answer = listing ?? list ?? mcp(json) ?? archive(json) ?? preview(json) ?? review(json) ?? usage(json) ?? (providers ? provider(json) : undefined);

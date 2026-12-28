@@ -1,15 +1,20 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { RpcError } from "../src/server/rpc-error";
+import { branchReply } from "../scripts/native-search/branches";
 import { initProject } from "../scripts/native-search/project";
 import { startMachine, startPhone, until } from "./helpers/phone-core";
 
 test("phone branches use the open session and preserve a pasted PR's repository", async () => {
     const m = await startMachine(undefined, { project: initProject });
     const p = startPhone(m);
-    const requests: string[] = [], checkouts: string[] = [];
+    const requests: string[] = [], checkouts: string[] = [], lookups: string[] = [];
     const handle = m.engine.handle;
     m.engine.handle = async (client, method, params) => {
+        if (method === "session.gitPrState") {
+            lookups.push((params as { id: string }).id);
+            return JSON.parse(branchReply(JSON.stringify({ id: 1, method, params }), true)!).result;
+        }
         if (method === "git.sync") return { branch: "main", upstream: "origin/main", ahead: 0, behind: 1 };
         if (method === "git.pull") throw new Error("Local changes");
         if (method === "git.branches") {
@@ -42,6 +47,8 @@ test("phone branches use the open session and preserve a pasted PR's repository"
         const row = (key: string) => rows().find((r: any) => r.id === key);
         await until(() => row("w:elsewhere"));
         expect(row("w:elsewhere").do[1].session).toBe(id);
+        await until(() => row("openpr"));
+        expect(row("openpr").label).toBe("Pull request #17");
         const other = (await m.handle("session.create", { cwd: m.cwd })).state.id;
         await m.handle("session.send", { id: other, text: "Newer session" });
         await until(() => row("w:elsewhere")?.do[1].session === other);
@@ -53,6 +60,8 @@ test("phone branches use the open session and preserve a pasted PR's repository"
         expect(row("r:origin/other")).toBeDefined();
         const search = (text: string) => p.run(p.views.get("branches").search.do[0], { text });
         await search("main");
+        expect(row("openpr")).toBeUndefined();
+        expect(lookups).toEqual([id]);
         expect(row("create")).toBeUndefined();
         await search("#42");
         expect(row("create")).toBeUndefined();
