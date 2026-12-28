@@ -222,6 +222,33 @@ final class SearchTest: XCTestCase {
         }
     }
 
+    @MainActor func testHiddenLines() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openChanges(app)
+        let gap = app.buttons["Show 4 hidden lines"].firstMatch
+        XCTAssertTrue(gap.waitForExistence(timeout: 20))
+        gap.tap()
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Line 1: Context row 1")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertFalse(gap.exists)
+        row.tap()
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR placeholderValue == %@", "Comment on line 1", "Comment on line 1")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Check here")
+        app.buttons["Add comment"].firstMatch.tap()
+        let saved = app.staticTexts["Check here"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        if "@BUILD@" == "after" {
+            app.buttons["Remove comment"].firstMatch.tap()
+            XCTAssertTrue(saved.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Commit"].firstMatch.waitForExistence(timeout: 10))
+        }
+    }
+
     @MainActor func testCommitDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()

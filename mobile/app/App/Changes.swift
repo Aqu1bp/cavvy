@@ -74,38 +74,79 @@ private struct FileDiff: View {
     @Environment(\.p) private var p
     /// The line being written on, by its number and side: lines opened above it don't move it.
     @State private var at: String?
+    @State private var revision: Int?
     @State private var note = ""
+    @State private var sending = false
     @FocusState private var writing: Bool
     var body: some View {
         Watch(name: id.isEmpty ? "folder-diff" : "file-diff", params: ["id": id, "key": key]) { v in
             VStack(spacing: 0) {
                 if let n = v.note.string { say(n) }
                 if let e = v.error.string { say(e) }
+                if let retry = v.retry.string { Button("Try again") { Store.shared.act(retry) }.padding(.bottom, 10) }
                 if v.gone.bool { say("No changes left in it.") }
                 if v.loading.bool || !v.exists { HStack { Late { Waiting() } }.frame(maxWidth: .infinity).frame(height: 60) }
                 ForEach(Array(v.pieces.list.enumerated()), id: \.offset) { _, x in HStack { Text(x.label.str).font(.ui(13.5)).foregroundStyle(p.fg3); Spacer(); Counts(add: x.add.int ?? 0, del: x.del.int ?? 0, size: 12) }.padding(.horizontal, 16).padding(.vertical, 8); DiffLines(lines: x.lines.list, path: dir, size: 12.5) }
                 let hunks = v.hunks.list, starts = hunks.reduce(into: [0]) { $0.append($0.last! + $1.lines.list.count) }
-                ForEach(Array(hunks.enumerated()), id: \.offset) { i, h in
-                    gap(h.gap)
-                    DiffLines(lines: h.lines.list, path: dir, size: 12.5, from: starts[i], tap: id.isEmpty ? nil : { n in let l = h.lines.list, i = n - starts[i]; guard l.indices.contains(i) else { return }; let k = name(l[i]); withAnimation(.smooth(duration: 0.25)) { at = at == k ? nil : k; note = "" }; writing = at != nil }, under: { n, l in under(n, l, v.comments.list) })
+                if !note.isEmpty, revision != v.revision.int, v.comment.exists {
+                    say("Choose a line for your comment.")
                 }
-                gap(v.last)
+                ForEach(Array(hunks.enumerated()), id: \.offset) { i, h in
+                    gap(h.gap, v)
+                    lines(h.lines.list, from: starts[i], in: v)
+                }
+                gap(v.last, v)
+                let older = v.comments.list.filter { !$0.row.exists }
+                if !older.isEmpty {
+                    say("Comments on earlier lines")
+                    comments(older).padding(.horizontal, 10)
+                }
                 if v.cut.bool { say("Too long to show all of it.") }
             }.background(p.well)
         }
     }
     private func say(_ t: String) -> some View { Text(t).font(.ui(14)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10) }
-    @ViewBuilder private func gap(_ g: J) -> some View {
-        if let n = g.n.int { Button { Store.shared.act("gap:\(id):\(key)", ["at": g.at.int ?? 0]) } label: { HStack(spacing: 8) { Image(systemName: "arrow.up.and.line.horizontal.and.arrow.down").font(.system(size: 11)); Text(n == 1 ? "1 line" : "\(n) lines") }.font(.ui(13)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).frame(height: 36).background(p.fill.opacity(0.5)).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("Show \(n) hidden lines") }
+    private func lines(_ lines: [J], from start: Int, in v: J) -> some View {
+        DiffLines(lines: lines, path: dir, size: 12.5, from: start, tap: v.comment.exists ? { n in
+            guard !sending, lines.indices.contains(n - start) else { return }
+            let k = name(lines[n - start])
+            withAnimation(.smooth(duration: 0.25)) {
+                at = revision == v.revision.int && at == k ? nil : k
+                revision = v.revision.int
+                if at == nil { note = "" }
+            }
+            writing = at != nil
+        } : nil, under: { n, l in under(n, l, v) })
+    }
+    @ViewBuilder private func gap(_ g: J, _ v: J) -> some View {
+        if let n = g.n.int, let gap = v.gap.string, let of = v.of.int { Button { Store.shared.act(gap, ["at": g.at.int ?? 0, "of": of]) } label: { HStack(spacing: 8) { Image(systemName: "arrow.up.and.line.horizontal.and.arrow.down").font(.system(size: 11)); Text(n == 1 ? "1 line" : "\(n) lines") }.font(.ui(13)).foregroundStyle(p.fg3).frame(maxWidth: .infinity).frame(height: 36).background(p.fill.opacity(0.5)).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("Show \(n) hidden lines") }
     }
     private func name(_ l: J) -> String { l[0].str == "-" ? "-\(l[1].int ?? 0)" : "\(l[2].int ?? 0)" }
-    private func under(_ n: Int, _ l: J, _ all: [J]) -> AnyView? {
-        let old = l[0].str == "-", no = (old ? l[1] : l[2]).int, mine = all.filter { $0.line.int == no && ($0.side.str == "del" || $0.side.str == "old") == old }
-        guard at == name(l) || !mine.isEmpty else { return nil }
+    private func comments(_ mine: [J]) -> some View {
+        ForEach(mine, id: \.id.str) { c in HStack(alignment: .firstTextBaseline) { Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg); Spacer(); Button { Store.shared.act("comment.remove", ["id": id, "comment": c.id.str]) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 32, height: 24) }.buttonStyle(.plain).accessibilityLabel("Remove comment") }.padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 11).background(p.card, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.cardStroke) } }
+    }
+    private func submit(_ n: Int, _ v: J) {
+        guard !sending, let action = v.comment.string, let of = v.of.int else { return }
+        sending = true
+        let sent = note
+        Task {
+            let added = await Store.shared.run(action, ["from": n, "to": n, "text": sent, "of": of])
+            sending = false
+            if added.bool, note == sent {
+                withAnimation(.smooth) { at = nil; note = "" }
+                writing = false
+            }
+        }
+    }
+    private func under(_ n: Int, _ l: J, _ v: J) -> AnyView? {
+        let mine = v.comments.list.filter { $0.row.int == n }
+        let selected = at == name(l) && revision == v.revision.int && v.comment.exists
+        guard selected || !mine.isEmpty else { return nil }
+        let no = (l[0].str == "-" ? l[1] : l[2]).int
         return AnyView(VStack(spacing: 8) {
-            ForEach(mine, id: \.id.str) { c in HStack(alignment: .firstTextBaseline) { Text(c.text.str).font(.ui(15)).foregroundStyle(p.fg); Spacer(); Button { Store.shared.act("comment.remove", ["id": id, "comment": c.id.str]) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 32, height: 24) }.buttonStyle(.plain).accessibilityLabel("Remove comment") }.padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 11).background(p.card, in: .rect(cornerRadius: 14, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(p.cardStroke) } }
-            if at == name(l) { HStack(alignment: .bottom, spacing: 6) { TextField("Comment on line \(no ?? 0)", text: $note, axis: .vertical).font(.ui(16)).focused($writing).tint(p.accent).padding(.leading, 14).padding(.vertical, 11)
-                Button { Store.shared.act("comment:\(id):\(key)", ["from": n, "to": n, "text": note]); withAnimation(.smooth) { at = nil }; writing = false } label: { Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(note.isEmpty ? p.fg3 : p.inkFg).frame(width: 34, height: 34).background(note.isEmpty ? p.fill : p.ink, in: .circle) }.buttonStyle(.plain).disabled(note.isEmpty).padding(5).accessibilityLabel("Add comment")
+            comments(mine)
+            if selected { HStack(alignment: .bottom, spacing: 6) { TextField("Comment on line \(no ?? 0)", text: $note, axis: .vertical).font(.ui(16)).focused($writing).tint(p.accent).padding(.leading, 14).padding(.vertical, 11)
+                Button { submit(n, v) } label: { Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(note.isEmpty ? p.fg3 : p.inkFg).frame(width: 34, height: 34).background(note.isEmpty ? p.fill : p.ink, in: .circle) }.buttonStyle(.plain).disabled(sending || note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).padding(5).accessibilityLabel("Add comment")
             }.background(p.card, in: .rect(cornerRadius: 20, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(p.lineStrong) } }
         }.padding(10))
     }

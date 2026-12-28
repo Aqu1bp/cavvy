@@ -29,7 +29,9 @@ test("opening the review asks the views beside it again, and every edit asks the
     const state = readFileSync(new URL("../gui/src/state/changes.ts", import.meta.url), "utf8");
     // Opening: before the review's own first read, so both read the folder as it is then.
     expect(state).toContain("export const readerOpened = () => setOutside((n) => n + 1);");
-    expect(source).toContain("    readerOpened();\n    const [git] = useGitChanges(");
+    expect(source).toContain("    readerOpened();\n    const listingFiles = useFileChanges(");
+    const reader = readFileSync(new URL("../gui/src/state/file-diff.ts", import.meta.url), "utf8");
+    expect(reader).toContain("const [git] = useGitChanges(handle, scope, from, which, worktree, sha, { first: true })");
     // A view that isn't This session is asked again on what the folder's changes are keyed by: each edit among it.
     const key = state.slice(state.indexOf("export function useGitChanges("));
     expect(key).toMatch(/n: handle\(\)\.view\.state\.filesChanged, edits: handle\(\)\.view\.state\.edits, busy: handle\(\)\.view\.state\.busy, side: [^}]*outside: changedOutside\(\) \}/);

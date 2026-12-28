@@ -1,7 +1,7 @@
 // The review pane's hidden lines (gui/src/lib/diff-expand.ts): which runs a diff leaves out, and the diff with some
 // of them put back from the whole file.
 import { describe, expect, test } from "bun:test";
-import { expand, gaps, shapeOf } from "../gui/src/lib/diff-expand";
+import { expand, gaps, matchesListing, sameDiff, shapeOf } from "../gui/src/lib/diff-expand";
 import { fileDiff } from "../src/server/diffs";
 
 const text = (n: number, change: (i: number) => string | undefined = () => undefined) => Array.from({ length: n }, (_, i) => change(i + 1) ?? `line ${i + 1}`).join("\n") + "\n";
@@ -60,6 +60,22 @@ describe("hidden lines", () => {
         const r = expand(shown, moved, new Set([1]));
         expect(r.stale).toEqual([1]);
         expect(r.hunks).toEqual(shown.hunks);
+    });
+
+    test("a full read must contain the same lines, including the text of the change", () => {
+        const changed = after.replace("line twenty", "overwritten");
+        const newer = { ...fileDiff("f.txt", before, changed), lines: 100 };
+        expect(shapeOf(newer)).toEqual(shapeOf(shown));
+        expect(sameDiff(newer, shown)).toBe(false);
+        expect(sameDiff(structuredClone(shown), shown)).toBe(true);
+        expect(matchesListing(shown, full)).toBe(true);
+        expect(matchesListing(newer, full)).toBe(false);
+        const extra = fileDiff("f.txt", before, after.replace("line 95", "a late edit"), { context: 100 });
+        expect(matchesListing(shown, extra)).toBe(false);
+        expect(matchesListing(shown, { ...full, lines: 102 })).toBe(false);
+        const cut = { ...full, hunks: [{ ...full.hunks[0]!, lines: full.hunks[0]!.lines.slice(0, 40) }] };
+        expect(matchesListing(shown, cut)).toBe(false);
+        expect(matchesListing(shown, { ...cut, truncated: true })).toBe(true);
     });
 
     test("a refreshed diff with other hunks has another shape", () => {

@@ -2,21 +2,21 @@
 // picked, and each file's lines once it's opened. A file is a view of its own, so opening one sends that one.
 
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
-import type { DiffLine, GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
+import type { GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
 import { canCommit } from "../../../../gui/src/lib/commit-form";
 import { askToCommit } from "../../../../gui/src/state/git-commit";
-import { expand, gaps, shapeOf } from "../../../../gui/src/lib/diff-expand";
+import { createFileDiff, useFileChanges } from "../../../../gui/src/state/file-diff";
 import { ago, plural } from "../../../../gui/src/lib/format";
-import { buildComment, linesLabel } from "../../../../src/transcript/review-comments";
+import { locate, nearIn } from "../../../../src/transcript/review-comments";
 import { BLURB, fileTag, kindOf, viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
 import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
 import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
 import { app, handleFor, homeOn, rpc, rpcFor, toast, type SessionHandle } from "../../../../gui/src/state/app";
-import { changedOutside, commitUnavailable, fetchGitChanges, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../../../../gui/src/state/changes";
+import { changedOutside, commitUnavailable, refreshGitChanges, sessionReadReady, sessionShown, type ReviewScope } from "../../../../gui/src/state/changes";
 import { inView } from "../../../../gui/src/state/github";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
-import { newCommentId, reviewComments } from "../../../../gui/src/state/review-comments";
+import { leaveComment, reviewComments } from "../../../../gui/src/state/review-comments";
 import { review, setReview } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { asked, page, type PageRow } from "../page";
@@ -42,7 +42,8 @@ function makeReader(h: SessionHandle) {
         // Read only while one of its screens is open.
         const [open, setOpen] = createSignal(0);
         const on_ = () => open() > 0;
-        const [git] = useGitChanges(() => (on_() ? h : ({ ...h, ready: () => false } as SessionHandle)), gitScope, () => (gitScope() === "branch" ? place().base : undefined), () => (gitScope() === "turn" ? turn() : undefined), () => place().worktree, () => (gitScope() === "commit" ? commit() : undefined), { first: true });
+        const listing = useFileChanges(() => (on_() ? h : ({ ...h, ready: () => false } as SessionHandle)), gitScope, () => place().base, turn, () => place().worktree, commit);
+        const { git } = listing;
         // Outside a repository, what Cavvy's own edits changed is all there is.
         const plain = () => git()?.repo === false && !away();
         const own = asked(() => (untrack(plain) ? rpc.call("session.changes", { id: h.id }) : undefined));
@@ -56,7 +57,7 @@ function makeReader(h: SessionHandle) {
             asked_ = Date.now();
             rpc.call("session.gitPrState", { id: h.id }).then((r) => setPr(r.pr), () => setPr("failed"));
         }));
-        return { h, end, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOpen, loading: () => git.loading };
+        return { h, end, listing, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOpen, loading: () => git.loading };
     });
 }
 /** Whether there's a file to open (ReviewPane.tsx `onOpen`). */
@@ -134,77 +135,57 @@ view<{ id: string }>("changes", ({ id }) => {
 });
 
 /** One file's lines, asked for when the list left them out, with the runs opened between its hunks. */
-view<{ id: string; key: string }>("file-diff", ({ id, key }) => {
+view<{ id: string; key: string }>("file-diff", ({ id, key }, viewId) => {
     const r = createMemo(() => readerFor(id));
     const file = createMemo(() => r()?.files().find((f) => keyOf(f) === key));
-    const [got, setGot] = createSignal<File>();
-    const [error, setError] = createSignal<string>();
-    const [opened, setOpened] = createSignal<ReadonlySet<number>>(new Set());
-    const [whole, setWhole] = createSignal<File>();
-    const ask = async (full: boolean) => {
-        const x = r()!;
-        const f = file()!;
-        const v = await fetchGitChanges(id, x.scope() as GitScope, x.scope() === "branch" ? x.place().base : undefined, f.pathToken ? undefined : f.path, x.scope() === "turn" ? x.turn() : undefined, x.place().worktree, f.pathToken, { commit: x.scope() === "commit" ? x.commit() : undefined, full });
-        return { file: v.files.find((n) => keyOf(n) === key), error: v.error };
+    const detail = createFileDiff(() => r()?.listing, file, () => true);
+    const { drawn } = detail;
+    // Each card owns its buttons. Line indices are valid for one layout only.
+    const gap = `gap:${viewId}`, comment = `comment:${viewId}`, retry = `retry:${viewId}`;
+    const of = createMemo((n: number) => { drawn(); detail.content(); return n + 1; }, 0);
+    const revision = createMemo((n: number) => { detail.content(); return n + 1; }, 0);
+    const own = () => {
+        const x = r();
+        return x && ownOnScreen(x.place().worktree, x.scope(), x.git());
     };
-    createEffect(on(file, (f) => {
-        if (!f?.deferred) return;
-        void ask(false).then((v) => (v.file ? (setGot(v.file), setError(undefined)) : (setGot(undefined), setError(v.error ?? "Its lines didn't come. Refresh to see them."))));
-    }));
-    const shown = () => (file()?.deferred ? got() : file());
-    createEffect(on(() => shown() && shapeOf(shown()!), () => (setOpened(new Set<number>()), setWhole(undefined)), { defer: true }));
     act({
-        /** The lines hidden before hunk `at`. */
-        async [`gap:${id}:${key}`](p) {
-            const s = shown();
-            if (!s) return;
-            let all = whole();
-            if (!all) {
-                const v = await ask(true);
-                if (!v.file) return toast(v.error ?? "Couldn't load the file", "warn");
-                setWhole((all = v.file));
+        [retry]: detail.retry,
+        [gap]: (p) => { if (p.of === of() && !r()?.plain()) return detail.openGap(p.at); },
+        [comment](p) {
+            if (p.of !== of() || !detail.ready() || !own()) {
+                toast("The diff changed. Pick the line again.", "warn");
+                return false;
             }
-            const next = new Set(opened()).add(p.at);
-            if (expand(s, all, next).stale.includes(p.at)) {
-                const g = gaps(s).find((x) => x.at === p.at);
-                const reached = Math.max(0, ...all.hunks.flatMap((h) => h.lines.map((l) => l.b ?? 0)));
-                return toast(all.truncated && g && g.newFrom + g.count - 1 > reached ? "Too long to show here." : "The file changed. Refresh to see it.", "warn");
-            }
-            setOpened(next);
-        },
-        /** A comment on the lines from `from` to `to` (as `lines` below numbers them). */
-        [`comment:${id}:${key}`](p) {
             const s = drawn();
             const f = file();
-            if (!s || !f) return;
-            const flat = s.hunks.flatMap((h, i) => h.lines.map((l) => ({ l, h: i })));
+            if (!s || !f || !Number.isInteger(p.from) || !Number.isInteger(p.to)) return false;
+            const flat = s.hunks.flatMap((h, i) => h.lines.map((line) => ({ line, h: i })));
             const at = Math.min(p.from, p.to);
             const end = Math.max(p.from, p.to);
-            const hunk = flat[at]?.h;
-            const inHunk = (from: number, to: number): DiffLine[] => flat.slice(Math.max(0, from), to).filter((x) => x.h === hunk).map((x) => x.l);
-            const c = buildComment({ id: newCommentId(), path: f.path, fileKey: f.pathToken, lines: inHunk(at, end + 1), before: inHunk(at - 2, at), after: inHunk(end + 1, end + 3), text: p.text });
-            if (c) reviewComments.add(id, c);
+            if (!flat[at] || flat[at].h !== flat[end]?.h) return false;
+            return leaveComment(id, f, {
+                lines: flat.slice(at, end + 1).map((l) => l.line), text: p.text,
+                before: nearIn(flat, at, -1), after: nearIn(flat, end, 1),
+            });
         },
     });
-    const drawn = () => {
-        const s = shown();
-        return s && opened().size && whole() ? { ...s, hunks: expand(s, whole(), opened()).hunks } : s;
-    };
     return () => {
         const f = file();
         const s = drawn();
         if (!f) return { gone: true };
-        if (!s) return error() ? { error: error() } : { loading: true };
-        const hidden = s.pieces?.length || r()?.plain() ? [] : opened().size && whole() ? expand(shown()!, whole(), opened()).before : gaps(s).reduce<(ReturnType<typeof gaps>[number] | undefined)[]>((l, g) => ((l[g.at] = g), l), []);
+        if (!s || s.deferred) return detail.error() ? { error: detail.error(), retry } : { loading: true };
+        const hidden = s.pieces?.length || r()?.plain() ? [] : detail.expanded().before;
         const pieces = pieceDiffs(s);
-        const where = f.pathToken ?? f.path;
+        const comments = own() ? reviewComments.list(id).filter((c) => (c.fileKey ?? c.path) === key) : [];
+        const lines = comments.length && !pieces ? s.hunks.flatMap((h) => h.lines) : [];
         return {
+            of: of(), revision: revision(), gap, comment: own() ? comment : undefined,
             note: s.note, cut: s.truncated || undefined, add: s.added, del: s.removed,
             pieces: pieces ? pieces.map((p) => ({ label: p.label, add: p.diff.added, del: p.diff.removed, ...diffRows(p.diff) })) : undefined,
             // Hunks apart, with how many lines are hidden before each (and after the last).
             hunks: pieces ? undefined : s.hunks.map((h, i) => ({ gap: hidden[i] && { at: hidden[i]!.at, n: hidden[i]!.count }, lines: diffRows({ ...s, hunks: [h] }).lines })),
             last: pieces ? undefined : hidden[s.hunks.length] && { at: hidden[s.hunks.length]!.at, n: hidden[s.hunks.length]!.count },
-            comments: reviewComments.list(id).filter((c) => (c.fileKey ?? c.path) === where).map((c) => ({ id: c.id, at: linesLabel(c), side: c.end.side, line: c.end.line, text: c.text })),
+            comments: comments.map((c) => ({ id: c.id, row: locate(c, lines), text: c.text })),
         };
     };
 });
