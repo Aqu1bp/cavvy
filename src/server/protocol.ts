@@ -3355,7 +3355,7 @@ export interface Methods {
     /** Recent Claude Code and Codex sessions that ran in this folder. */
     "cliSessions.list": { params: { cwd: string }; result: CliSessionsList };
     /** Import one into a Cavvy session (or open the one that already holds it). */
-    "cliSessions.import": { params: { cwd: string; source: string; id: string }; result: SessionSnapshot };
+    "cliSessions.import": { params: { cwd: string; source: string; id: string; last?: number; budget?: number; fold?: boolean }; result: SessionSnapshot };
     "projects.recent": { params: Record<string, never>; result: ProjectInfo[] };
     /** This window's browser before a session is started. No chat or worktree is created. */
     /** `server`: the folder is on that server of this machine's, so its pages open here as that server's sessions' do (lent). */

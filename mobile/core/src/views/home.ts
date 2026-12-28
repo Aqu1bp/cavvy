@@ -3,13 +3,14 @@
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { ProjectInfo } from "@shared/protocol";
+import { cliKey, terminalList } from "../../../../gui/src/lib/cli-sessions";
 import { ago, basename } from "../../../../gui/src/lib/format";
 import { branchName, recentProjects } from "../../../../gui/src/lib/home-project";
 import { findStart, startRows, type UsualStart } from "../../../../gui/src/lib/start-rows";
 import { findWorktrees, worktreeRows } from "../../../../gui/src/lib/worktree-rows";
 import { composerStorage } from "../../../../gui/src/lib/drafts";
 import { setupTabLabel } from "../../../../gui/src/lib/setup";
-import { openProject, trustAndContinue } from "../../../../gui/src/state/actions";
+import { continueCliSession, openProject, trustAndContinue } from "../../../../gui/src/state/actions";
 import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, modelsFor, pickStart, providersFor, rpcFor, setHomeDirect, setHomeInspected, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
 import { serverTouched } from "../../../../gui/src/state/servers";
@@ -19,7 +20,7 @@ import { compareLabel, compareOption } from "../../../../gui/src/lib/comparison"
 import { terminalActions } from "../../../../gui/src/state/ui";
 import { createWorktreeForm, createWorktreeRemoval } from "../../../../gui/src/lib/worktree-form";
 import { worktreeHome } from "../../../../gui/src/state/worktree-home";
-import { act } from "../act";
+import { act, formActions } from "../act";
 import { going, trusting } from "../composer";
 import { asked, page, type PageRow } from "../page";
 import { homeIn, short } from "../paths";
@@ -109,24 +110,60 @@ view("home", () => {
 
 /** What was said in Claude Code or Codex in this folder, to carry on here. */
 page("cli-sessions", () => {
-    const cwd = app.homeCwd!;
-    const where = homeOn();
-    const list = asked(() => rpcFor(undefined).call("cliSessions.list", { cwd }));
-    // A CLI turned on or off on a page over this one, or a sign-in there that turned it on a moment later: asked again.
-    const ready = createMemo(() => providersFor(undefined).flatMap((x) => (x.configured ? [x.id] : [])).join());
-    createEffect(on([touched, serverTouched, ready], () => void list.again(), { defer: true }));
-    const source = (id: string) => list.get()?.sources.find((x) => x.source === id);
+    const take = formActions()("home.continue");
+    let revision = 0, live = true;
+    onCleanup(() => (live = false));
+    // A folder name alone doesn't identify the machine. A change of either
+    // also leaves the first machine's pending import and error with its page.
+    const where = createMemo(homeOn);
+    const link = createMemo(() => rpcFor(undefined));
+    const picker = createMemo(on([() => app.homeCwd, where, link], ([cwd, machine, server]) => {
+        if (!cwd || machine === undefined) return;
+        const list = asked(() => server.call("cliSessions.list", { cwd }));
+        const [busy, setBusy] = createSignal<string>();
+        const [error, setError] = createSignal<string>();
+        return { cwd, where: machine, list, revision: ++revision, busy, setBusy, error, setError };
+    }));
+    const menu = createMemo(() => terminalList(picker()?.list.get()));
+    const enabled = (source: string) => menu().enabled(source, providersFor(undefined));
+    // Settings can change while open over the list.
+    const ready = createMemo(() => providersFor(undefined).flatMap((x) => x.configured ? [x.id] : []).join());
+    createEffect(on([touched, serverTouched, ready], () => void picker()?.list.again(), { defer: true }));
+    act({
+        async [take](p) {
+            const at = picker();
+            if (!at || at.revision !== p.revision || at.busy()) return;
+            const s = menu().sessions.find((s) => cliKey(s) === p.key);
+            if (!s || !enabled(s.source)) return;
+            const current = () => live && picker() === at;
+            at.setBusy(p.key);
+            at.setError();
+            try {
+                const id = await continueCliSession(at.cwd, s, current);
+                if (live && id && app.activeId === id) return { open: id };
+            } catch (e) {
+                const message = (e as Error)?.message ?? String(e);
+                if (!current()) return void toast(message, "error");
+                at.setError(message);
+                void at.list.again();
+            } finally {
+                at.setBusy();
+            }
+        },
+    });
     return () => {
-        // Ones already in Cavvy aren't offered: they're in the list.
-        const fresh = (list.get()?.sessions ?? []).filter((s) => !s.cavvyId).sort((a, b) => b.updatedAt - a.updatedAt);
-        const older = (list.get()?.sources ?? []).reduce((n, s) => n + s.more, 0);
+        const at = picker();
+        if (!at) return;
         return {
-            title: "Continue from a terminal", sub: basename(cwd), loading: !list.get() && !list.error(), error: list.error(), empty: "No terminal sessions in this folder.", refresh: undefined,
+            title: "Continue from a terminal", sub: basename(at.cwd), loading: !at.list.get() && !at.list.error(), error: at.error() || at.list.error(), empty: "No terminal sessions in this folder.",
             sections: [{
-                foot: older ? `${older} older ${older === 1 ? "session" : "sessions"} not shown` : undefined,
-                rows: fresh.map((s): PageRow => {
-                    const row = { k: "row" as const, id: `${s.source}:${s.id}`, provider: s.source, label: s.title, value: ago(s.updatedAt) };
-                    return source(s.source)?.enabled ? { ...row, detail: s.recent ? "May still be open in a terminal" : undefined, do: ["home.continue", { cwd, session: s }], closes: true } : { ...row, detail: `Turn on ${source(s.source)?.name ?? s.source}`, go: ["providers", { key: where }] };
+                foot: menu().foot,
+                rows: menu().sessions.map((s): PageRow => {
+                    const key = cliKey(s);
+                    const row = { k: "row" as const, id: key, provider: s.source, label: s.title, value: ago(s.updatedAt), off: Boolean(at.busy()) };
+                    return enabled(s.source)
+                        ? { ...row, detail: s.recent ? "May still be open in a terminal" : undefined, busy: at.busy() === key, do: [take, { key, revision: at.revision }] }
+                        : { ...row, detail: `Turn on ${menu().name(s.source)}`, go: ["providers", { key: at.where }] };
                 }),
             }],
         };
@@ -317,17 +354,5 @@ act({
             if (trusting.on === over) trusting.on = undefined;
         }
         homeAgain();
-    },
-    /** A terminal conversation is brought in on the machine it's on, then opened as any of its sessions is. */
-    async "home.continue"(p) {
-        const { activate, restoredFrom } = await import("../../../../gui/src/state/app");
-        const s = p.session;
-        const on = homeOn()!;
-        if (s.cavvyId) return restoredFrom(s.cavvyId, on), activate(s.cavvyId), { open: s.cavvyId };
-        const made = await rpcFor(undefined).call("cliSessions.import", { cwd: p.cwd, source: s.source, id: s.id });
-        // Its machine may not have listed it yet.
-        restoredFrom(made.state.id, on);
-        await activate(made.state.id);
-        return { open: made.state.id };
     },
 });

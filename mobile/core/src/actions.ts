@@ -10,7 +10,7 @@ import { dropLink, linkOf } from "../../../gui/src/lib/machine-links";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
 import { restoreWaits } from "../../../gui/src/lib/queue";
-import { archive, archiveSessions, chooseProject, clearBackground, continueCliSession, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
+import { archive, archiveSessions, chooseProject, clearBackground, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
 import { undoRestore } from "../../../gui/src/state/rewind-undo";
 import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
@@ -418,7 +418,6 @@ act({
     },
     newIn: (p) => newSession(p.cwd, { machine: p.machine }),
     ownWorktree: (p) => setHomeDirect(p.on ? undefined : homeKey(app.homeCwd!, homeOn())),
-    continueCli: (p) => continueCliSession(p.cwd, p.session),
 
     // ---- said to the user
     async "toast.do"(p) {

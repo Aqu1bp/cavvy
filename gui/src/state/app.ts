@@ -882,7 +882,8 @@ export const onScreen: { beside: () => readonly string[] } = { beside: () => [] 
  */
 // The phone lays out every turn it receives. Start with a few screens and leave
 // the rest to Show earlier. Keep the usual larger allowance for offline reading.
-const opening = (id: string) => ({ id, last: OPEN_TURNS, budget: isPhone ? 16 * 1024 : OPEN_BYTES, fold: !prefs.expandActivity });
+const firstPage = () => ({ last: OPEN_TURNS, budget: isPhone ? 16 * 1024 : OPEN_BYTES, fold: !prefs.expandActivity });
+const opening = (id: string) => ({ id, ...firstPage() });
 /** Opened afresh: its snapshot (asked without `since`, that's what comes). */
 const openFresh = (id: string) => rpc.call("session.open", opening(id)) as Promise<SessionSnapshot>;
 
@@ -1496,8 +1497,20 @@ export function loadEarlierTo(h: SessionHandle, key: TurnKey): Promise<boolean> 
 }
 
 /** A Claude Code or Codex session of this folder, as a Cavvy session (a new one, or the one that already holds it). */
-export async function importCliSession(cwd: string, source: string, id: string): Promise<SessionHandle> {
-    const snap = await rpc.call("cliSessions.import", { cwd, source, id });
+export async function importCliSession(cwd: string, source: string, id: string, there: HomeAt["there"], current: () => boolean) {
+    const link = there?.link ?? rpc;
+    const snap = await link.call("cliSessions.import", { cwd, source, id, ...firstPage() });
+    const key = snap.state.id;
+    const held = handles.get(key);
+    if (!current()) {
+        // The import subscribed this connection. Don't leave it watching
+        // a session the user never opened, or close one they opened meanwhile.
+        if (!held && app.activeId !== key) void link.call("session.close", { id: key }).catch(() => undefined);
+        return;
+    }
+    // An import in another window can beat this one to the same session.
+    if (held && rpcFor(key) === link && held.ready()) return held;
+    if (there) linked(key, there.on, link);
     return adopt(snap);
 }
 
