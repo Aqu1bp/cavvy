@@ -6,7 +6,8 @@ import { copyText, openExternal } from "../../lib/platform";
 import { ISSUE_WORDS, PULL_WORDS, otherPull, repoAt, type Job } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { github, openGithub, setSettingsTab } from "../../state/ui";
-import { act, doing, issueEntry, pullEntry, rowOf, startIssue, warmFiles, watchItem, workOn, type Entry, type Place } from "../../state/github";
+import { TITLE_LIMIT } from "../../../../src/server/github/edits";
+import { act, doing, itemEditForm, issueEntry, pullEntry, rowOf, startIssue, warmFiles, watchItem, workOn, type Entry, type Place } from "../../state/github";
 import { Counts } from "../blocks/DiffView";
 import { Dialog } from "../ui/Dialog";
 import { Segmented, Spinner } from "../ui/bits";
@@ -116,7 +117,7 @@ export function Pull(p: { place: Place; number: number }) {
                         <Show when={tab() === "files"}><Files place={p.place} pull={d()} at={at()} /></Show>
                         <Show when={tab() === "checks"}><div class="gh-main"><Checks place={p.place} pull={d()} onJob={(j) => void work(j)} /></div></Show>
                         <Show when={tab() === "guide"}><Guide place={p.place} pull={d()} /></Show>
-                        <Show when={editing()}><EditDialog place={p.place} of={d()} base={d().base} onClose={() => setEditing(false)} /></Show>
+                        <Show when={editing()}><EditDialog place={p.place} of={d()} onClose={() => setEditing(false)} /></Show>
                     </>
                 )}
             </Show>
@@ -156,25 +157,15 @@ function More(p: { place: Place; of: GhPull | GhIssue; onEdit: () => void }) {
         </Drop>
     );
 }
-function EditDialog(p: { place: Place; of: GhPull | GhIssue; base?: string; issue?: boolean; onClose: () => void }) {
-    // As it was when this opened: only what's changed here is sent, whatever it became meanwhile.
-    const was = { title: p.of.title, base: p.base, repo: p.of.about.repo };
-    const [title, setTitle] = createSignal(was.title);
-    const [base, setBase] = createSignal(was.base ?? "");
-    const [busy, setBusy] = createSignal(false);
-    const changed = () => title().trim() && (title().trim() !== was.title || (was.base !== undefined && base().trim() && base().trim() !== was.base));
-    const save = async () => {
-        setBusy(true);
-        const t = title().trim();
-        const b = base().trim();
-        await act(p.place, p.of.number, { do: "edit", ...(t !== was.title ? { title: t } : {}), ...(was.base !== undefined && b && b !== was.base ? { base: b } : {}) }, { issue: p.issue, repo: was.repo }).then(p.onClose, () => undefined);
-        setBusy(false);
-    };
+function EditDialog(p: { place: Place; of: GhPull | GhIssue; onClose: () => void }) {
+    const { title, base, editTitle, editBase, busy, ready, problem, save } = itemEditForm(() => p.place, () => p.of);
+    const submit = async () => { if (await save()) p.onClose(); };
     return (
-        <Dialog open onClose={() => !busy() && p.onClose()} width={480} title={`Edit #${p.of.number}`} footer={<><button class="btn" disabled={busy()} onClick={() => p.onClose()}>Cancel</button><button class="btn btn-primary" disabled={!changed() || busy()} onClick={() => void save()}><Show when={busy()}><Spinner size={12} /></Show>Save</button></>}>
-            <form class="gh-form" onSubmit={(e) => (e.preventDefault(), changed() && void save())}>
-                <label class="field"><span class="field-label">Title</span><input class="input" autofocus maxLength={256} readOnly={busy()} value={title()} onInput={(e) => setTitle(e.currentTarget.value)} /></label>
-                <Show when={p.base !== undefined}><label class="field"><span class="field-label">Merge into</span><input class="input mono" spellcheck={false} readOnly={busy()} value={base()} onInput={(e) => setBase(e.currentTarget.value)} /></label></Show>
+        <Dialog open onClose={() => !busy() && p.onClose()} width={480} title={`Edit #${p.of.number}`} footer={<><button class="btn" disabled={busy()} onClick={() => p.onClose()}>Cancel</button><button class="btn btn-primary" disabled={!ready()} onClick={() => void submit()}><Show when={busy()}><Spinner size={12} /></Show>Save</button></>}>
+            <form class="gh-form" onSubmit={(e) => (e.preventDefault(), void submit())}>
+                <label class="field"><span class="field-label">Title</span><input class="input" autofocus maxLength={TITLE_LIMIT} readOnly={busy()} value={title()} onInput={(e) => editTitle(e.currentTarget.value)} /></label>
+                <Show when={base() !== undefined}><label class="field"><span class="field-label">Merge into</span><input class="input mono" spellcheck={false} readOnly={busy()} value={base()} onInput={(e) => editBase(e.currentTarget.value)} /></label></Show>
+                <Show when={problem()}><p class="field-error" role="alert">{problem()}</p></Show>
                 <button type="submit" hidden />
             </form>
         </Dialog>
@@ -226,7 +217,7 @@ export function Issue(p: { place: Place; number: number }) {
                                             <Labels place={p.place} of={d()} issue />
                                         </aside>
                                     </div>
-                                    <Show when={editing()}><EditDialog place={p.place} of={d()} issue onClose={() => setEditing(false)} /></Show>
+                                    <Show when={editing()}><EditDialog place={p.place} of={d()} onClose={() => setEditing(false)} /></Show>
                                 </>
                             )}
                         </Show>

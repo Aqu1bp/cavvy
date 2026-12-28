@@ -13,7 +13,7 @@ import { app, connOn, homeAt, homeOn, linkFor, machineOf, rpc, toast } from "../
 import * as gh from "../../../../gui/src/state/github";
 import type { Entry, Failure, Place } from "../../../../gui/src/state/github";
 import { setFolderPickerOpen } from "../../../../gui/src/state/ui";
-import { act } from "../act";
+import { act, formActions } from "../act";
 import { machineList, machineOfKey } from "../hub";
 import { markdown } from "../md";
 import { asked, page, type PageRow } from "../page";
@@ -505,34 +505,22 @@ page<One & { what: "reviewers" | "labels" | "people"; new?: boolean }>("gh-pick"
 
 page<One>("gh-edit", (o) => {
     const { place } = placed(() => o);
-    const v = () => (place() ? (entryOf(place()!, o).data as GhPull | GhIssue | undefined) : undefined);
-    const [title, setTitle] = createSignal(untrack(() => ""));
-    const [base, setBase] = createSignal<string>();
-    const [busy, setBusy] = createSignal(false);
-    /** As it was when this opened: only what's changed here is sent, whatever it became meanwhile. */
-    const [was, setWas] = createSignal<{ title: string; base?: string; repo: string }>();
-    createEffect(() => { const d = v(); if (d && !untrack(was)) { const w = { title: d.title, base: isPull(d) ? d.base : undefined, repo: d.about.repo }; setTitle(w.title), setBase(w.base), setWas(w); } });
-    const change = () => { const w = was(); if (!w) return undefined; const [t, b] = [title().trim(), base()?.trim()]; const next = { ...(t && t !== w.title ? { title: t } : {}), ...(w.base !== undefined && b && b !== w.base ? { base: b } : {}) }; return t && Object.keys(next).length ? next : undefined; };
+    const v = () => { const p = place(); return p && entryOf(p, o).data; };
+    const f = gh.itemEditForm(place, v);
+    const name = formActions();
+    const title = name("gh.edit.title"), base = name("gh.edit.base"), save = name("gh.edit.save");
     act({
-        "gh.edit.title": (p) => void setTitle(p.text), "gh.edit.base": (p) => void setBase(p.text),
-        async "gh.edit.save"() {
-            const next = change();
-            if (!next || busy()) return;
-            setBusy(true);
-            try {
-                await gh.act(place()!, o.number, { do: "edit", ...next }, { issue: o.kind === "issue", repo: was()!.repo });
-                return { close: 1 };
-            } catch {
-                // Said already.
-            } finally {
-                setBusy(false);
-            }
-        },
+        [title]: (p) => f.editTitle(p.text),
+        [base]: (p) => f.editBase(p.text),
+        [save]: async () => (await f.save()) ? { close: 1 } : undefined,
     });
     return () => ({
-        title: `Edit #${o.number}`, loading: !v(),
-        sections: v() && [{ rows: [{ k: "field" as const, id: "title", label: "Title", value: title(), lines: 2, draft: true, do: ["gh.edit.title"] as [string] }, base() !== undefined && { k: "field" as const, id: "base", label: "Merge into", value: base(), mono: true, draft: true, do: ["gh.edit.base"] as [string] }] }] || [],
-        buttons: [{ k: "button", id: "save", label: "Save", tone: "accent", off: !change(), busy: busy(), do: ["gh.edit.save"] }],
+        title: `Edit #${o.number}`, loading: !v(), error: f.problem(),
+        sections: v() && [{ rows: [
+            { k: "field" as const, id: "title", label: "Title", value: f.title(), lines: 2, draft: true, off: f.busy(), do: [title] as [string] },
+            f.base() !== undefined && { k: "field" as const, id: "base", label: "Merge into", value: f.base(), mono: true, draft: true, off: f.busy(), do: [base] as [string] },
+        ] }] || [],
+        buttons: [{ k: "button", id: "save", label: "Save", tone: "accent", off: !f.ready(), busy: f.busy(), do: [save] }],
     });
 });
 
