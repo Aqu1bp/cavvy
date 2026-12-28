@@ -117,9 +117,13 @@ test("what was deleted on each server is listed as its, and only rows a window c
 
 test("a window on the user's computer lists and restores what was deleted on its servers; plugins don't take another machine's folder for a project here", async () => {
     const read = (f: string) => Bun.file(new URL(`../gui/src/components/${f}`, import.meta.url)).text();
-    const deleted = await read("RecentlyDeleted.tsx");
-    expect(deleted).toContain('on ? rpc.call("servers.relay", { name: on, method: "session.restore", params: { id } }) : rpc.call("session.restore", { id })');
-    expect(deleted).toContain("s.machine && restoredFrom(s.id, s.machine)");
+    expect(await read("RecentlyDeleted.tsx")).toContain("deletedSessions()");
+    const deleted = await read("../state/deleted-sessions.ts");
+    expect(deleted).toContain('const params = { id: s.id }');
+    expect(deleted).toContain('if (s.machine) await rpc.call("servers.relay", { name: s.machine, method: "session.restore", params })');
+    expect(deleted).toContain('else await rpc.call("session.restore", params, "here")');
+    expect(deleted).toContain("const target = s.machine ?? machine");
+    expect(deleted).toContain('restoredFrom(s.id, target ?? "")');
     // Plugins are the window's own machine's, or a server's picked in the panel: listed from and done to that one,
     // with the folder in view only when it's on it.
     const plugins = await read("Plugins.tsx");

@@ -1,7 +1,7 @@
 // Settings: the phone's own, and each machine's, over that machine's connection. What each setting says and offers is
 // as the window's Settings has it (gui/src/components/Settings.tsx).
 
-import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { createEffect, onCleanup, untrack } from "solid-js";
 import { type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
 import { IDLE_COMPACTION, idleChange, idleChoice } from "../../../../src/config/idle-compaction";
 import { WEB_SEARCH } from "../../../../src/config/web-search";
@@ -9,14 +9,15 @@ import { modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { autoSettleDays, defaultEfforts, editorOptions, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../../../../gui/src/lib/general-settings";
 import { savedEffort } from "../../../../gui/src/lib/saved-effort";
 import { agoText } from "../../../../gui/src/lib/format";
-import { connOn, linkFor, machineReady, reportError, restoredFrom, rpc } from "../../../../gui/src/state/app";
+import { app, connOn, linkFor, machineReady, reportError } from "../../../../gui/src/state/app";
+import { deletedSessions } from "../../../../gui/src/state/deleted-sessions";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
 import { setDeletedOpen } from "../../../../gui/src/state/ui";
 import { enabledModes } from "../../../../gui/src/lib/permission-modes";
 import { act, formActions } from "../act";
 import { machineList } from "../hub";
 import { asked, page, type Page, type PageRow } from "../page";
-import { machineRows, nameOn, stays } from "./sessions";
+import { early, machineRows, nameOn, reachable, stays } from "./sessions";
 import { learnHome } from "./terminal";
 
 page<{ tab?: string }>("settings", () => {
@@ -247,41 +248,38 @@ page<{ key: string }>("conversation", ({ key }) => {
     };
 });
 
-/** The trash, on every machine (RecentlyDeleted.tsx). */
 page("deleted", () => {
-    const list = asked(async () => {
-        const r = await rpc.call("sessions.trash", { servers: true });
-        const all = Array.isArray(r) ? { rows: r, silent: [] as string[] } : r;
-        return { rows: [...all.rows].sort((a, b) => b.deletedAt - a.deletedAt), silent: all.silent };
-    });
-    const [back, setBack] = createSignal<ReadonlySet<string>>(new Set());
-    const [busy, setBusy] = createSignal<string>();
+    const list = deletedSessions(() => app.conn !== "connecting" && (!early() || machineList().some((m) => reachable(m.key))));
+    const action = formActions();
+    const key = (s: TrashedSessionSummary) => JSON.stringify([s.machine, s.id]);
+    const find = (id: string) => list.rows().find((s) => key(s) === id);
     act({
-        async "deleted.restore"(p) {
-            setBusy(p.id);
-            try {
-                await (p.on ? rpc.call("servers.relay", { name: p.on, method: "session.restore", params: { id: p.id } }) : rpc.call("session.restore", { id: p.id }));
-                setBack((s) => new Set([...s, p.id]));
-            } catch (e) {
-                reportError(e);
-            } finally {
-                setBusy(undefined);
-            }
-        },
-        "deleted.open"(p) {
+        [action("deleted.restore")]: (p) => list.restore(find(p.key)),
+        [action("deleted.open")](p) {
+            const s = find(p.key);
+            if (!s || !list.open(s)) return;
             setDeletedOpen(false);
-            restoredFrom(p.id, p.on);
-            return { open: p.id };
+            return { open: s.id };
         },
     });
-    return () => ({
-        title: "Recently deleted", loading: !list.get() && !list.error(), error: list.error(), empty: "Nothing deleted in the last 7 days.",
-        sections: [{
-            foot: list.get()?.silent.length ? `Not shown: ${list.get()!.silent.map((s) => nameOn(s) ?? s).join(", ")}.` : undefined,
-            rows: (list.get()?.rows ?? []).map((s: TrashedSessionSummary): PageRow => {
-                const there = back().has(s.id);
-                return { k: "row", id: s.id, label: s.title, detail: [nameOn(s.machine), s.projectName, there ? "Restored" : `Deleted ${agoText(s.deletedAt)}`].filter(Boolean).join(" · "), value: there ? "Open" : "Restore", busy: busy() === s.id, off: busy() !== undefined, do: there ? ["deleted.open", { id: s.id, on: s.machine }] : ["deleted.restore", { id: s.id, on: s.machine }] };
-            }),
-        }],
-    });
+    return () => {
+        const missing = list.silent();
+        const note = missing.length ? `Not shown: ${missing.map((s) => nameOn(s) ?? s).join(", ")}.` : undefined;
+        return {
+            title: "Recently deleted", loading: list.loading(), error: list.error(), empty: note ?? "Nothing deleted in the last 7 days.",
+            sections: [{
+                foot: list.rows().length ? note : undefined,
+                rows: list.rows().map((s): PageRow => {
+                    const back = list.back(s);
+                    const id = key(s);
+                    return {
+                        k: "row", id, label: s.title,
+                        detail: [nameOn(s.machine), s.projectName, back ? "Restored" : `Deleted ${agoText(s.deletedAt)}`].filter(Boolean).join(" · "),
+                        value: back ? "Open" : "Restore", busy: list.busy() === s, off: !!list.busy(),
+                        do: [action(back ? "deleted.open" : "deleted.restore"), { key: id }],
+                    };
+                }),
+            }],
+        };
+    };
 });

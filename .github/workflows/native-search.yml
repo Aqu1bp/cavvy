@@ -80,6 +80,9 @@ on:
       - gui/src/lib/permission-modes.ts
       - src/permissions/mode-list.ts
       - src/permissions/plan.ts
+      - gui/src/components/RecentlyDeleted.tsx
+      - gui/src/state/deleted-sessions.ts
+      - gui/src/lib/rpc.ts
       - mobile/core/src/views/settings.ts
       - mobile/core/src/views/dialogs.ts
       - mobile/app/App/Cards.swift
