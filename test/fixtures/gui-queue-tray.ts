@@ -64,8 +64,15 @@ const queueActions = readFileSync(new URL("../../gui/src/state/queue.ts", import
 const source = queueActions + readFileSync(new URL("../../gui/src/components/QueueTab.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 const icon = () => undefined;
 
-function setup(opts: { reduced?: boolean; settle?: string; moved?: boolean | "error" } = {}) {
+const queuedDraft = {
+    text: "then bump the patch version",
+    images: [{ mediaType: "image/png", data: "AA==" }],
+    files: [{ name: "notes.txt", data: "aGk=" }],
+};
+
+function setup(opts: { alreadySent?: boolean; reduced?: boolean; settle?: string; moved?: boolean | "error" } = {}) {
     const calls: { method: string; params: any }[] = [];
+    const drafts: { id: string; draft: unknown }[] = [];
     const toasts: string[] = [];
     const errors: unknown[] = [];
     let frames: (() => void)[] = [];
@@ -82,10 +89,16 @@ function setup(opts: { reduced?: boolean; settle?: string; moved?: boolean | "er
         call: async (method: string, params: any) => {
             calls.push({ method, params });
             if (opts.moved === "error") throw new Error("gone");
-            return { moved: opts.moved ?? true, sent: true };
+            if (method === "session.dequeue") {
+                if (opts.alreadySent) return { removed: false };
+                return params.edit ? { removed: true, ...queuedDraft } : { removed: true };
+            }
+            if (method === "session.sendQueuedNow") return { sent: !opts.alreadySent };
+            return { moved: opts.moved ?? true };
         },
     };
     const QueueTab = component(source, "QueueTab", {
+        receiveDraft: (id: string, draft: unknown) => drafts.push({ id, draft }),
         renderer: { ...solid, ...renderer },
         CornerDownRight: icon, GripVertical: icon, Paperclip: icon, Pencil: icon, Send: icon, X: icon,
         reportError: (e: unknown) => errors.push(e), rpc, toast: (m: string) => toasts.push(m),
@@ -116,7 +129,7 @@ function setup(opts: { reduced?: boolean; settle?: string; moved?: boolean | "er
     const tick = () => { const f = frames; frames = []; f.forEach((fn) => fn()); };
     /** The settle (0ms here), the rpc, and its reply. */
     const settle = () => Bun.sleep(5);
-    return { list, rows, row, number, transform, cls, status, press, down, fire, tick, settle, calls, toasts, errors, setIds, dispose };
+    return { list, rows, row, number, transform, cls, status, press, down, fire, tick, settle, calls, drafts, toasts, errors, setIds, dispose };
 }
 
 test("tray: numbered rows, a hint each, the first steer pulses, Steer on a queued one", () => {
@@ -138,8 +151,28 @@ test("tray: numbered rows, a hint each, the first steer pulses, Steer on a queue
     }
 });
 
-test("tray: a late button press carries the displayed message id after the row goes away", async () => {
+test("tray: editing returns the text and attachments to this session exactly once", async () => {
     const t = setup();
+    try {
+        const action = (id: number, label: string) => all(t.row(id)).find((n) => n.props["aria-label"] === label)!.props.onClick();
+        action(20, "Edit queued message");
+        t.setIds([10, 30]);
+        await t.settle();
+        expect(t.calls).toEqual([{ method: "session.dequeue", params: { id: "s", queueId: 20, edit: true } }]);
+        expect(t.drafts).toEqual([{ id: "s", draft: queuedDraft }]);
+        action(30, "Remove from the queue");
+        await t.settle();
+        expect(t.calls.at(-1)).toEqual({ method: "session.dequeue", params: { id: "s", queueId: 30, edit: false } });
+        expect(t.drafts).toHaveLength(1);
+        expect(t.toasts).toEqual([]);
+        expect(t.errors).toEqual([]);
+    } finally {
+        t.dispose();
+    }
+});
+
+test("tray: a late button press carries the displayed message id after the row goes away", async () => {
+    const t = setup({ alreadySent: true });
     try {
         const buttons = all(t.row(20)).filter((n) => n.tag === "button");
         t.setIds([10, 30]);
@@ -150,6 +183,8 @@ test("tray: a late button press carries the displayed message id after the row g
             { method: "session.dequeue", params: { id: "s", queueId: 20, edit: true } },
             { method: "session.dequeue", params: { id: "s", queueId: 20, edit: false } },
         ]);
+        expect(t.drafts).toEqual([]);
+        expect(t.toasts).toEqual(["Already sent", "Already sent", "Already sent"]);
         expect(t.errors).toEqual([]);
     } finally {
         t.dispose();
