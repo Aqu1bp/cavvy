@@ -6,13 +6,10 @@
 import { reviewGist } from "../transcript/review-comments";
 import { retryWords } from "../agent/retry-words";
 import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
-import { CRON_TOOLS, jobLine } from "../agent/schedule-tools";
-import { THEME_TOOLS } from "../themes/tools";
+import { jobLine } from "../agent/schedule-tools";
+import { pastTool, sessionTools } from "../agent/tool-list";
 import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced } from "./protocol";
-import { SESSION_TOOLS } from "../tools/session-tools";
-import { SUGGEST_TOOLS } from "../tools/suggest-tools";
-import { NOTE_TOOLS } from "../tools/suggestion-note-tools";
 import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
@@ -51,13 +48,11 @@ import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
 import { signInRecipes } from "../agent/sign-in-recipes";
 import { SessionSignIns, signInAction, signInAsks, type SignInAnswer, type SignInRequest } from "../agent/sign-ins";
-import { SERVER_TOOL_NAMES, SERVER_TOOLS, servedServerName } from "../tools/server-tools";
+import { SERVER_TOOL_NAMES, servedServerName } from "../tools/server-tools";
 import type { ConfirmRequest } from "../tools/types";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
 import { permissionPrompt } from "../permissions/approval";
-import { BUILTIN_TOOLS, builtinsFor, offered } from "../tools/index";
-import { skillTool } from "../tools/skill-tool";
 import { partialInput, PARTIAL_SCAN } from "../tools/partial-input";
 import { formatSkill } from "../agent/skills";
 import { cliRunsSkill } from "../backends/native-skills";
@@ -2565,13 +2560,14 @@ export class Runtime {
     }
 
     tools(): Tool<any>[] {
-        const settings = this.settings();
-        const skill = skillTool(this.ws.skills);
-        return [...builtinsFor(settings, this.client), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, settings)) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return sessionTools({
+            settings: this.settings(), client: this.client, skills: this.ws.skills, mcp: this.ws.mcp,
+            interactive: this.toolState, themes: !onServer(),
+        });
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
-        const tool = BUILTIN_TOOLS.find((t) => t.name === call.name) ?? CRON_TOOLS.find((t) => t.name === call.name) ?? SESSION_TOOLS.find((t) => t.name === call.name) ?? SUGGEST_TOOLS.find((t) => t.name === call.name) ?? NOTE_TOOLS.find((t) => t.name === call.name) ?? SERVER_TOOLS.find((t) => t.name === call.name) ?? (onServer() ? undefined : THEME_TOOLS.find((t) => t.name === call.name)) ?? (call.name === "Skill" ? (skillTool(this.ws.skills) as Tool<any> | undefined) : undefined) ?? this.ws.mcp.tools().find((t) => t.name === call.name);
+        const tool = pastTool(call.name, this.ws, !onServer());
         let title = call.name;
         try {
             if (tool) title = tool.title(call.input ?? {});

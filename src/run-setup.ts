@@ -15,8 +15,7 @@ import type { PermissionMode } from "./permissions/modes";
 import { PermissionChecker } from "./permissions/checker";
 import { AutoClassifier, type ReviewStage } from "./permissions/classifier";
 import { McpManager, waitForMcp } from "./mcp/manager";
-import { builtinsFor } from "./tools/index";
-import { skillTool } from "./tools/skill-tool";
+import { sessionTools } from "./agent/tool-list";
 import { loadSkills, type Skill } from "./agent/skills";
 import type { Tool, ToolState } from "./tools/types";
 import { disposeSessionTools, stopToolEvents } from "./agent/session-tools";
@@ -172,12 +171,7 @@ async function setupWith(o: RunSetupOptions, settings: Settings, resumed: Sessio
     }
 
     const skills = loadSkills(o.cwd, o.trusted);
-    const skill = skillTool(skills);
-    const tools = (): Tool<any>[] => [
-        ...builtinsFor(settings, client, false),
-        ...(skill ? [skill] : []),
-        ...mcp.tools(),
-    ];
+    const tools = () => sessionTools({ settings, client, skills, mcp });
 
     const complete: RunSetup["complete"] = (system, prompt, signal, opts) => completeSession({
         session, model, client, settings, listings, onUsage: (usage, cost) => o.onUsage?.(usage, cost.usd),
