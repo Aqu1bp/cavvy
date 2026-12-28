@@ -255,14 +255,15 @@ test("floating inspectors keep error actions stable as cards change the measured
 
 function providerRow(info: Record<string, any>, handler: (method: string, params: any) => Promise<any>) {
     const keys = readFileSync(new URL("../../gui/src/state/provider-keys.ts", import.meta.url), "utf8");
-    const source = strip(keys) + "\n" + strip(read("Settings"));
+    const connect = readFileSync(new URL("../../gui/src/state/connect.ts", import.meta.url), "utf8");
+    const source = strip(keys) + "\n" + strip(connect) + "\n" + strip(read("Settings"));
     const calls: string[] = [];
     const reported: unknown[] = [];
     const toasts: [string, string][] = [];
     const copied: string[] = [];
     // Every imported name gets a stand-in; the ones the row uses are real or recorded.
     const imported = [...read("Settings").matchAll(/^import (?:type )?\{([^}]*)\}/gm)].flatMap((m) => m[1]!.split(",").map((n) => n.trim().replace(/^type /, "").split(" as ").pop()!).filter(Boolean));
-    const stubs = Object.fromEntries(imported.filter((n) => !(n in solid) && !["providerBusy", "providerKey", "removeProvider"].includes(n)).map((n) => [n, icon]));
+    const stubs = Object.fromEntries(imported.filter((n) => !(n in solid) && !["providerBusy", "providerKey", "removeProvider", "connectCli"].includes(n)).map((n) => [n, icon]));
     const s = store();
     const MessageText = component(strip(read("ErrorCards")), "MessageText", { ...s.deps, ...errorText, settingsTab: () => undefined, CircleAlert: icon, Copy: icon, X: icon });
     const link = { call: (method: string, params: any) => { calls.push(method); return handler(method, params); } };
@@ -276,20 +277,6 @@ function providerRow(info: Record<string, any>, handler: (method: string, params
         toast: (m: string, level = "info") => toasts.push([m, level]),
         copyText: async (v: string) => { copied.push(v); return true; },
         refreshProviders: async () => {}, refreshModels: async () => {}, refreshSettings: async () => {},
-        // As state/actions.ts has it: the RPC's failure goes to the caller's `failed`, a success to a toast.
-        connectCli: async (pr: any, failed: (e: unknown) => void = (e) => reported.push(e)) => {
-            let r: any;
-            try {
-                calls.push("providers.connectCli");
-                r = await handler("providers.connectCli", { provider: pr.id });
-            } catch (e) {
-                failed(e);
-                return false;
-            }
-            toasts.push([`Using your ${pr.agentCli?.plan ?? pr.name}`, "success"]);
-            if (r.warning) toasts.push([r.warning, "warn"]);
-            return true;
-        },
         Accounts: (p: any) => { const n = node("accounts"); n.props.onConnect = p.onConnect; return n; },
         ConfirmDialog: () => null, Spinner: () => node("spinner"),
     });
