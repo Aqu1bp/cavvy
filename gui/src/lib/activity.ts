@@ -1,5 +1,6 @@
 // The words and counts on folded and expanded tool calls in both transcripts.
 import type { AgentRun, Block, ThinkingBlock, ToolBlock } from "@shared/protocol";
+import { unfinishedAgent } from "@shared/timeline";
 import { endingText } from "../../../src/transcript/response";
 import { agentStep } from "./agent-marks";
 import { cardOf, EDIT_TOOLS, type Card } from "../../../src/transcript/cards";
@@ -99,8 +100,6 @@ const AGENT_STATUS: Record<AgentRun["status"], string> = {
     stopped: "Stopped",
 };
 
-export const agentLive = (a: AgentRun) => a.status === "running" || a.status === "waiting";
-
 /** Only the last block can still be growing. A follow-up can start with all the previous blocks present. */
 export function agentWriting(a: AgentRun | undefined): string | undefined {
     if (a?.status !== "running") return;
@@ -111,7 +110,7 @@ export function agentWriting(a: AgentRun | undefined): string | undefined {
 /** If the result is already in the log, the window can move that block out
  * of the fold and the phone can leave it in place. */
 export function agentResult(a: AgentRun): { text: string; block?: string } | undefined {
-    if (agentLive(a)) return;
+    if (unfinishedAgent(a)) return;
     const end = endingText(a.blocks ?? [], a.turnAfter);
     const said = end?.text.trim();
     const text = a.report?.trim() || said;
@@ -119,7 +118,7 @@ export function agentResult(a: AgentRun): { text: string; block?: string } | und
 }
 
 export function agentElapsed(a: AgentRun, now?: () => number): string {
-    const end = a.endedAt ?? (now && agentLive(a) ? now() : a.startedAt);
+    const end = a.endedAt ?? (now && unfinishedAgent(a) ? now() : a.startedAt);
     return turnDuration(end - a.startedAt);
 }
 
@@ -139,7 +138,7 @@ export function agentGroup(runs: readonly AgentRun[]) {
 /** One line of what a sub-agent is up to (its step in a few words: agentStep), or what it found. */
 export function agentLine(a: AgentRun): string {
     if (a.status === "waiting") return AGENT_STATUS.waiting;
-    if (agentLive(a)) return agentStep(a)?.text ?? "Working";
+    if (unfinishedAgent(a)) return agentStep(a)?.text ?? "Working";
     const report = a.report
         ?.replace(/```[\s\S]*?```/g, " ")
         .replace(/[*_`>#]/g, "")

@@ -38,7 +38,8 @@ import { boxView } from "../composer";
 import { short } from "../paths";
 import { pace } from "../pace";
 import { diffOf, itemRows, liveStep, runRows, saidLive, todos, words, type Row, type Where } from "../rows";
-import { agentLive, agentResult, agentWriting, groupBlocks } from "../../../../gui/src/lib/activity";
+import { agentResult, agentWriting, groupBlocks } from "../../../../gui/src/lib/activity";
+import { unfinishedAgent } from "@shared/timeline";
 import { outsideWords } from "../outside";
 import { watchTurns } from "../turns";
 import { view } from "../view";
@@ -270,7 +271,7 @@ view<{ id: string; agent: string }>("agent", (p) => {
         const a = run();
         if (!h || !a) return null;
         if (!asked) (asked = true), queueMicrotask(() => void loadAgent(h, a.id));
-        const live = agentLive(a);
+        const live = unfinishedAgent(a);
         const now = line();
         const w: Where = { session: p.id, state: h.view.state, agents: h.view.agents, writing: last(), thought: liveThoughtId(now, a.blocks), hideLive: live, paced: (id) => paced(id, live) };
         const rows: Row[] = [];

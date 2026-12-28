@@ -16,7 +16,8 @@ import { newSession, stopAgent } from "../state/actions";
 import { paneDock, setAgentFocus } from "../state/ui";
 import { clock, plural } from "../lib/format";
 import { now } from "../lib/clock";
-import { agentElapsed, agentLive, agentResult, agentWriting, groupBlocks, type Item } from "../lib/activity";
+import { agentElapsed, agentResult, agentWriting, groupBlocks, type Item } from "../lib/activity";
+import { unfinishedAgent } from "@shared/timeline";
 import { ActivityGroup, CardFoldsProvider, Thinking, WorkRun } from "./blocks/Activity";
 import { shortModelRef } from "../../../src/transcript/tool-words";
 import { Markdown } from "./blocks/Markdown";
@@ -56,7 +57,7 @@ function statusLine(a: AgentRun): string {
 
 /** Its steps as a turn's are: runs of them, one quiet line each that opens into its rows, and what it said between. */
 function Log(p: { agent: AgentRun; agents: AgentRun[]; items: Item[]; writing?: string; thought?: string }) {
-    const running = () => agentLive(p.agent);
+    const running = () => unfinishedAgent(p.agent);
     // Its own sub-agents (a delegated Codex task's) get their row, which opens each one's view.
     const own = () => p.agents.filter((x) => x.parentId === p.agent.id);
     const segs = createMemo(() => workSegments(p.items) ?? []);
@@ -109,7 +110,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
         const omit = result()?.block;
         return groupBlocks(omit ? a().blocks.filter((b) => b.id !== omit) : a().blocks);
     });
-    const showWork = () => agentLive(a()) || unfolded();
+    const showWork = () => unfinishedAgent(a()) || unfolded();
     const model = () => (a().model ? shortModelRef(a().model) : st().model ? modelName(st().model!) : "Session model");
     /** The model and whose it is, by name ("Sonnet · Claude Code · OpenRouter"), never its ref. */
     const modelTitle = () => {
@@ -190,7 +191,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                                 </div>
                             </div>
                             <div class="turn">
-                                <Show when={!agentLive(a()) && items().length}>
+                                <Show when={!unfinishedAgent(a()) && items().length}>
                                     <button class="tools-head worklog-head fold worked" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>
                                         <span class="num">Worked for {agentElapsed(a(), now)}</span>
                                         <ChevronRight size={13} class="chev" data-open={unfolded() || undefined} />
@@ -204,7 +205,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                                         <Log agent={a()} agents={p.handle.view.agents} items={items()} writing={writing()} thought={liveThoughtId(line(), a().blocks)} />
                                     </CardFoldsProvider>
                                 </Show>
-                                <Show when={agentLive(a())}>
+                                <Show when={unfinishedAgent(a())}>
                                     <LiveLine state={line()} />
                                 </Show>
                                 <Show when={a().replayed && !a().blocks.length && !a().partial}>
@@ -243,7 +244,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                                     <kbd class="kbd">Esc</kbd>
                                 </span>
                             </button>
-                            <Show when={agentLive(a()) && a().taskId}>
+                            <Show when={unfinishedAgent(a()) && a().taskId}>
                                 <button class="btn btn-sm btn-danger" onClick={() => void stopAgent(p.handle.id, a().id)}>
                                     <Square size={9} fill="currentColor" stroke-width={0} />
                                     Stop this agent
