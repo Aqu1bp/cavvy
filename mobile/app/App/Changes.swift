@@ -31,7 +31,7 @@ struct ChangesScreen: View {
                                 Button { withAnimation(.smooth(duration: 0.28)) { if many { if opened.remove(k) == nil { opened.insert(k) } } else if shut.remove(k) == nil { shut.insert(k) } } } label: {
                                     HStack(spacing: 10) { Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).rotationEffect(.degrees(on ? 0 : -90)); FileName(f: f); if let n = f.comments.int { Text("\(n)").font(.ui(13, .medium)).foregroundStyle(p.accentText) } }
                                         .padding(.horizontal, 16).frame(height: 48).background(p.card).overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
-                                }.buttonStyle(.plain).id(k).contextMenu { if f.opens.bool { Button("Open file", systemImage: "doc") { nav.go(.file(id.isEmpty ? nil : id, f.dir.str + f.name.str, nil)) } }; if !id.isEmpty { Button("Mention in message", systemImage: "at") { store.act("mention", ["id": id, "path": f.dir.str + f.name.str]); nav.back() } } }
+                                }.buttonStyle(.plain).id(k).contextMenu { if f.opens.bool { Button("Open file", systemImage: "doc") { nav.go(.file(id.isEmpty ? nil : id, f.dir.str + f.name.str, nil, project: v.project.string)) } }; if !id.isEmpty { Button("Mention in message", systemImage: "at") { store.act("mention", ["id": id, "path": f.dir.str + f.name.str]); nav.back() } } }
                             }
                         }
                         if let m = v.more.int { Text("\(m) more files").font(.ui(15)).foregroundStyle(p.fg3).padding() }

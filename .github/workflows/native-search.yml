@@ -92,6 +92,8 @@ on:
       - gui/src/components/FileFinder.tsx
       - mobile/core/src/views/files.ts
       - mobile/app/App/Files.swift
+      - mobile/app/App/CavvyApp.swift
+      - mobile/app/App/Store.swift
       - src/server/project-search.ts
       - gui/src/lib/branches.ts
       - gui/src/state/git-branches.ts
@@ -106,6 +108,9 @@ on:
       - src/transcript/review-comments.ts
       - gui/src/state/review-comments.ts
       - gui/src/state/changes.ts
+      - gui/src/state/project-changes.ts
+      - gui/src/components/ProjectChanges.tsx
+      - gui/src/components/RightPanel.tsx
       - gui/src/state/file-diff.ts
       - gui/src/lib/diff-expand.ts
       - mobile/app/App/Changes.swift

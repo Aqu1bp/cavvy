@@ -446,6 +446,36 @@ final class SearchTest: XCTestCase {
         }
     }
 
+    @MainActor func testFolderChanges() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let start = app.buttons["New session"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 60))
+        start.tap()
+        let menu = app.buttons["This folder"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 30))
+        XCTAssertTrue(menu.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        menu.tap()
+        let changes = app.buttons["Changes"].firstMatch
+        XCTAssertTrue(changes.waitForExistence(timeout: 10))
+        changes.tap()
+        let file = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "context.txt")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 15))
+        file.press(forDuration: 1)
+        let open = app.buttons["Open file"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        let input = app.textViews.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        let text = input.value as? String ?? ""
+        XCTAssertTrue(text.contains("First edit") && text.contains("Second edit"))
+    }
+
     @MainActor func testNewWorktree() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -1,11 +1,12 @@
-import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, homeOn, reportError, rpcFor } from "../state/app";
+import { app, awayMachine, reportError } from "../state/app";
 import { prefs, setPrefs } from "../state/prefs";
 import { inspectorPane, setInspectorPane, setReview } from "../state/ui";
 import { collapsePanel } from "../state/actions";
-import { changedOutside, useFolderChanges } from "../state/changes";
+import { projectChanges } from "../state/project-changes";
+import { useFolderChanges } from "../state/changes";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
 import { neighborTab, tabName, type InspectorPane } from "../lib/inspector";
 import { Menu } from "./ui/Menu";
@@ -233,43 +234,19 @@ function projectPane() {
     return id === "sidechat" || id === "simulator" ? "picker" : id;
 }
 
-/**
- * The chosen folder's uncommitted files, before a session is there to ask (git.changes): read while Changes is one of
- * the tabs, and again as the folder may have changed (changedOutside).
- */
-function useProjectChanges() {
-    const [git, { refetch }] = createResource(
-        () => {
-            const cwd = app.homeCwd;
-            const on = homeOn();
-            return !!cwd && !app.activeId && openTabs().includes("changes") && connOn(on) === "open" && { cwd, on, link: rpcFor(undefined), outside: changedOutside() };
-        },
-        ({ cwd, on, link }) =>
-            link.call("git.changes", { cwd }).then(
-                (g) => ({ cwd, on, repo: g.repo, files: g.files.map((f) => ({ path: f.path, change: f.change, added: f.added, removed: f.removed, from: f.from })), count: g.files.length + g.more, more: g.more, atLeast: Boolean(g.moreAtLeast), added: g.added, removed: g.removed, error: undefined as string | undefined }),
-                (e) => ({ cwd, on, repo: true, files: [], count: 0, more: 0, atLeast: false, added: 0, removed: 0, error: e instanceof Error ? e.message : String(e) }),
-            ),
-    );
-    // Not another folder's answer, kept while this one's is asked for.
-    const changes = createMemo(() => {
-        const g = git();
-        return g && g.cwd === app.homeCwd && g.on === homeOn() ? g : undefined;
-    });
-    return { changes, refetch };
-}
-
 /** The selected folder is available before the first message creates a session. */
 export function ProjectPanel() {
-    const { changes, refetch } = useProjectChanges();
+    const tab = createMemo(() => openTabs().includes("changes"));
+    const { changes, refresh } = projectChanges(tab);
     // Read again when its tab is chosen: a server's terminal changing the folder isn't heard of here (changedOutside).
-    createEffect(on(() => projectPane() === "changes", (shown) => shown && void refetch(), { defer: true }));
+    createEffect(on(() => projectPane() === "changes", (shown) => shown && refresh(), { defer: true }));
     const work: PanelWork = { changes, agents: () => [], commands: () => [] };
     return (
         <aside class="panel" aria-label="Project tools">
             <PanelTabs work={work} />
             <Switch>
                 <Match when={projectPane() === "changes"}>
-                    <ProjectChanges changes={changes()} retry={() => void refetch()} />
+                    <ProjectChanges changes={changes} retry={refresh} />
                 </Match>
                 <Match when={projectPane() === "tasks"}>
                     <div class="blank" role="tabpanel" aria-label="Background tasks">

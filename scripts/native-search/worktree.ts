@@ -84,3 +84,29 @@ export async function checkArchive(reply: typeof archiveReply) {
         WebSocket.prototype.send = send;
     }
 }
+
+// On Home with a real checkout. Open and close a file after the timed checks.
+export async function checkFolderChanges() {
+    const wait = async (selector: string, text = "") => {
+        for (let i = 0; i < 500; i++) {
+            const el = document.querySelector<HTMLElement>(selector);
+            if (el && el.innerText.includes(text)) return el;
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error("Missing folder changes " + selector + " " + text);
+    };
+    if (!document.querySelector(".panel-bar")) (await wait(".panel-btn")).click();
+    const tab = await wait(".panel-bar");
+    const existing = tab.querySelector<HTMLElement>('[role="tab"][aria-label^="Changes"]');
+    if (existing) existing.click();
+    else {
+        (await wait('.panel-bar [aria-label="Add tab"]')).click();
+        (await wait('[role="menuitem"][aria-label="Changes"]')).click();
+    }
+    const row = await wait('.pc-row[title="context.txt"]');
+    if (row.getAttribute("aria-expanded") !== "false") throw new Error("Folder file already open");
+    row.click();
+    await wait(".pc-diff", "First edit");
+    row.click();
+    return row.isConnected && row.getAttribute("aria-expanded") === "false" && !document.querySelector(".pc-diff");
+}
