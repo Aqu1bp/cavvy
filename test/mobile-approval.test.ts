@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { startMachine, startPhone, until } from "./helpers/phone-core";
-import type { PermissionInteraction, PlanInteraction } from "../src/server/protocol";
+import type { Interaction, PermissionInteraction, QuestionInteraction, PlanInteraction } from "../src/server/protocol";
 import { outsideWords } from "../mobile/core/src/outside";
 import { enabledModes, nextMode, permissionModes } from "../gui/src/lib/permission-modes";
 
@@ -18,7 +18,10 @@ test("the picker explains a disabled bypass, and neither Settings nor Shift-Tab 
     }
 });
 
-test("the phone updates the same request and shows each new permission and plan with its own choices", async () => {
+type Machine = Awaited<ReturnType<typeof startMachine>>;
+type Check = (p: ReturnType<typeof startPhone>, machine: Machine, update: (interactions: Interaction[], bypassAllowed?: boolean) => void) => Promise<void>;
+
+async function onPhone(check: Check) {
     const machine = await startMachine();
     const p = startPhone(machine);
     try {
@@ -29,15 +32,24 @@ test("the phone updates the same request and shows each new permission and plan 
         await until(() => session()?.turns?.length && !session().busy);
         const socket = [...p.sockets].find(([, w]) => w.opens.includes(id))![0];
         let seq = 10_000;
-        const update = (interactions: (PermissionInteraction | PlanInteraction)[], bypassAllowed = false) => {
+        const update = (interactions: Interaction[], bypassAllowed = false) => {
             const ops = [{ op: "state", patch: { interactions, bypassAllowed } }];
             p.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id, ops, seq: ++seq } }));
         };
+        await check(p, machine, update);
+    } finally {
+        p.end();
+        await machine.stop();
+    }
+}
+
+test("the phone updates the same request and shows each new permission and plan with its own choices", () =>
+    onPhone(async (p, _machine, update) => {
+        const session = () => p.views.get("session"), card = () => session()?.card;
         const prompt: PermissionInteraction = {
             kind: "permission", id: "a", title: "Show", heading: "Run a command", toolName: "Bash", command: "echo report",
             options: [{ id: "yes", label: "Allow once" }, { id: "session", label: "Allow for this session", short: "This session" }, { id: "no", label: "Deny" }],
         };
-        const card = () => session()?.card;
         update([prompt]);
         await until(() => card()?.code === "echo report");
         expect(card().command).toBeUndefined();
@@ -97,8 +109,59 @@ test("the phone updates the same request and shows each new permission and plan 
         expect(JSON.stringify(card().md)).toContain("More");
         update([]);
         await until(() => !card());
-    } finally {
-        p.end();
-        await machine.stop();
-    }
-}, 15000);
+    }), 15_000);
+
+test("the phone keeps a rejected answer, sends picks with text and files, and isolates other prompts", () =>
+    onPhone(async (p, machine, update) => {
+        const id = machine.session, box = () => p.views.get("box");
+        p.tell("open", "box", "box", JSON.stringify({ id }));
+        await until(() => box()?.draft);
+        const replies: unknown[] = [];
+        const handle = machine.engine.handle;
+        machine.engine.handle = async (client, name, params) => {
+            if (name !== "session.respond") return handle.call(machine.engine, client, name, params);
+            replies.push(params);
+            if (replies.length === 1) throw new Error("Try again");
+            return null;
+        };
+        await p.run("typed", { id, text: "message" });
+        const q: QuestionInteraction = { kind: "question", id: "q", question: "Which?", multi: true, options: [{ label: "A" }, { label: "B" }], attach: true };
+        update([q]);
+        await until(() => box().answering?.id === "q");
+        expect(box().answering).toMatchObject({ send: "Answer", attach: true, placeholder: "Type your own answer…" });
+        const target = { id, ask: "q", draft: box().draft };
+        for (const label of ["B", "A"]) await p.run("pickAnswer", { id, it: "q", label });
+        await p.run("typed", { ...target, text: "  C  " });
+        await p.run("attach", { ...target, name: "note.txt", type: "text/plain", data: btoa("note") });
+        expect((await p.run("submit", target)).how).toBe("kept");
+        await until(() => box().picked?.length === 2 && box().attachments.length === 1);
+        expect(box().text).toBe("  C  ");
+        expect((await p.run("submit", target)).how).toBe("sent");
+        const sent = { id, interactionId: "q", response: { kind: "question", answers: ["B", "A", "C"], files: [{ name: "note.txt", data: btoa("note") }] } };
+        expect(replies).toEqual([sent, sent]);
+
+        update([{ kind: "plan", id: "plan", plan: "First" }]);
+        await until(() => box().answering?.id === "plan");
+        expect(box().answering).toMatchObject({ send: "Send feedback", attach: false });
+        const file = await p.run("attach", { id, name: "note.txt", type: "text/plain", data: btoa("note") });
+        await until(() => box().blocked);
+        expect(box().blocked).toBe("This answer can't take files");
+        expect((await p.run("submit", { id, ask: "plan", text: "  change it  " })).how).toBe("kept");
+        expect(replies).toHaveLength(2);
+        await p.run("detach", { id, file: file.id });
+        await until(() => !box().blocked);
+        expect((await p.run("submit", { id, ask: "plan" })).how).toBe("sent");
+        expect(replies[2]).toEqual({ id, interactionId: "plan", response: { kind: "plan", approved: false, feedback: "change it" } });
+
+        for (const it of [
+            { id: "secret", kind: "secret", name: "EXAMPLE_TOKEN", purpose: "test" },
+            { id: "signin", kind: "signin", target: "example", name: "Example", step: "token" },
+            { id: "confirm", kind: "confirm", title: "Continue", yes: "Yes", no: "No" },
+        ] satisfies Interaction[]) {
+            update([it]);
+            await until(() => p.views.get("session")?.card?.id === it.id && !box().answering);
+            expect(box().text).toBe("message");
+            expect(box().attachments).toEqual([]);
+        }
+        expect(replies).toHaveLength(3);
+    }), 15_000);

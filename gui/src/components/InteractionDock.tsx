@@ -23,6 +23,7 @@ import { DiffView } from "./blocks/DiffView";
 import { Markdown } from "./blocks/Markdown";
 import { keysHere, usePane } from "../state/split";
 import { useComposerBox } from "../lib/card-answer";
+import { feedbackField, permissionAnswer, planFeedback } from "../lib/card-input";
 
 const typing = () => typingIn(document.activeElement as HTMLElement | null);
 
@@ -174,7 +175,7 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
         if (busy()) return false;
         setBusy(true);
         // Answered, the card goes away; if the answer didn't go through, it can be given again.
-        const ok = await respond(p.sessionId, p.it.id, { kind: "permission", choice, feedback: choice === "no" ? feedback : undefined });
+        const ok = await respond(p.sessionId, p.it.id, permissionAnswer(choice, feedback));
         if (!ok) setBusy(false);
         return ok;
     };
@@ -182,7 +183,7 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
     const deny = () => (box && noted() ? box.send() : answer("no"));
     onMount(() => {
         if (!box) return;
-        onCleanup(box.offer({ id: p.it.id, placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false, answer: (text) => answer("no", text || undefined) }));
+        onCleanup(box.offer({ ...feedbackField(p.it), answer: (text) => answer("no", text) }));
     });
     useKeys((k) => {
         const opt = content().choices.keys[Number(k) - 1];
@@ -380,12 +381,12 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
     const box = useComposerBox();
     const noted = () => Boolean(box?.text().trim());
     const approve = (mode: PlanMode) => respond(p.sessionId, p.it.id, { kind: "plan", approved: true, mode });
-    const reject = (feedback?: string) => respond(p.sessionId, p.it.id, { kind: "plan", approved: false, feedback: feedback?.trim() || undefined });
+    const reject = (feedback?: string) => respond(p.sessionId, p.it.id, planFeedback(feedback));
     /** Keep planning: with what's in the box as what should change (and the box is cleared). */
     const keepPlanning = () => (box && noted() ? box.send() : reject());
     onMount(() => {
         if (!box) return;
-        onCleanup(box.offer({ id: p.it.id, placeholder: "What should change in the plan?", send: "Send feedback", attach: false, answer: (text) => reject(text) }));
+        onCleanup(box.offer({ ...feedbackField(p.it), answer: reject }));
     });
     let body: HTMLDivElement | undefined;
     const parts = createMemo(() => planParts(p.it.plan));

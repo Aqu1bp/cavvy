@@ -1,5 +1,6 @@
 // Exercise Composer's actual reactive markup and handlers with a small in-memory renderer.
 import * as catalog from "../../gui/src/lib/model-catalog";
+import { composerFileProblem, takesPdf } from "../../gui/src/lib/card-input";
 import { createComparison, enoughModels, comparisonAttachmentProblem } from "../../gui/src/lib/comparison";
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
@@ -94,6 +95,7 @@ const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab",
 /** The box as the request card over it sees it (lib/card-answer.ts): the card stands in for the dock. */
 const ComposerBoxContext = solid.createContext<any>();
 let cardBox: any;
+let chips: { blocked?: string; readsPdf: boolean; onRemove: (i: number) => void };
 const InteractionTab = () => void (cardBox = solid.useContext(ComposerBoxContext));
 /** What the Steps strip was given: the session it's in and that session's view (StepsTray.tsx decides when it shows). */
 const stepsTrays: { sessionId: string; view: any }[] = [];
@@ -130,8 +132,11 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack, ready: opened }) : undefined,
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
     usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
-    setModelPickerOpen: noop, setModePickerOpen: noop, blockedBy: () => false,
-    readAttachment: async (f: { name: string }) => ({ kind: "image", name: f.name, size: 3, mediaType: "image/png", data: "cG5n" }),
+    setModelPickerOpen: noop, setModePickerOpen: noop, composerFileProblem, takesPdf,
+    AttachmentChips: (p: typeof chips) => void (chips = p),
+    readAttachment: async (f: { name: string }) => f.name.endsWith(".pdf")
+        ? { kind: "pdf", name: f.name, size: 3, data: "cGRm" }
+        : { kind: "image", name: f.name, size: 3, mediaType: "image/png", data: "cG5n" },
     prefs: { enterSends: true }, mod: "⌘", isMod: (e: any) => e.metaKey, interrupt: () => void interrupts++, far: {},
     send: async (text: string, attachments: unknown[], opts: { accepted: (id: string) => void; followUp?: string }) => { sends++; sent.push({ text, followUp: opts.followUp }); sentAttachments.push(attachments); if (holdSend) await holdSend; opts.accepted(session()); return true; }, toast: noop, reportError: noop,
     // A session of another machine asks over its own connection (state/app.ts rpcFor): here, all are this one, and
@@ -712,6 +717,32 @@ assert.equal(list.scrollTop, 20);
     assert.notEqual(ta.props.placeholder, "Type your own answer…");
     assert.equal(ta.props.value, "queued one\nhalf a prompt", "the prompt as it was, with the handed-back message");
     input("");
+}
+// A question accepts a PDF for the agent to open. The same PDF in an ordinary message still needs model support.
+{
+    const attach = async () => {
+        ta.props.onPaste({ clipboardData: { files: [{ name: "one.pdf" }], getData: () => "" }, preventDefault: noop });
+        await Bun.sleep(0);
+    };
+    setModel({ supportsPdf: false });
+    await attach();
+    assert.match(chips.blocked ?? "", /can't read PDFs/);
+    assert.equal(chips.readsPdf, false);
+    setAsks([{ kind: "question", id: "pdf" }]);
+    await Bun.sleep(0);
+    const answers: string[][] = [];
+    const end = cardBox.offer({ id: "pdf", placeholder: "Type your answer…", send: "Answer", attach: true,
+        answer: async (_text: string, files: { name: string }[]) => (answers.push(files.map((f) => f.name)), true) });
+    await attach();
+    assert.equal(chips.blocked, undefined);
+    assert.equal(chips.readsPdf, true);
+    await cardBox.send();
+    assert.deepEqual(answers, [["one.pdf"]]);
+    end();
+    setAsks([]);
+    assert.match(chips.blocked ?? "", /can't read PDFs/);
+    chips.onRemove(0);
+    setModel({});
 }
 // Mid-sentence, a file selection advances past the separator. Enter sends
 // the resulting message instead of taking the very same file again.

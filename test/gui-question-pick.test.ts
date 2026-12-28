@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { heldPicks, holdPicks, pickOption } from "../gui/src/lib/question-pick";
+import { questionAnswers } from "../src/agent/question";
+import type { QuestionInteraction } from "../src/server/protocol";
+import { composerFileProblem, feedbackField, permissionAnswer, planFeedback } from "../gui/src/lib/card-input";
+import { heldPicks, holdPicks, pickOption, questionAnswer, questionField, questionHint } from "../gui/src/lib/question-pick";
 
 test("one question, nothing picked, typed or attached: a click sends that option", () => {
     expect(pickOption("SAML", { reviewing: false, picked: [] })).toEqual({ send: ["SAML"] });
@@ -33,4 +36,38 @@ test("a pick not sent yet is there again when the question comes back from behin
     expect(heldPicks("s1", "q1")).toEqual(["Blue"]);
     // Taken back by its card, which holds it again when it goes.
     expect(heldPicks("s1", "q1")).toEqual([]);
+});
+
+const question: QuestionInteraction = { id: "q", kind: "question", question: "Where?", options: [{ label: "Left" }], multi: true, attach: true };
+
+test("a question keeps picks in order, adds writing last, and distinguishes a skip from a file alone", () => {
+    const picked = Object.freeze(["Right", "Left"]);
+    expect(questionAnswers(picked, "Above")).toEqual(["Right", "Left", "Above"]);
+    expect(questionAnswers([], "")).toEqual([""]);
+    expect(questionAnswer(picked, "  Above   ")).toEqual({ kind: "question", answers: ["Right", "Left", "Above"] });
+    expect(questionAnswer(picked, "  ")).toEqual({ kind: "question", answers: ["Right", "Left"] });
+    const pdf = { kind: "pdf", name: "plan.pdf", size: 1, data: "AA==" } as const;
+    expect(questionAnswer(undefined, "not sent", [pdf])).toStrictEqual({ kind: "question" });
+    expect(questionAnswer([], "", [pdf])).toStrictEqual({ kind: "question", answers: [], files: [{ name: "plan.pdf", data: "AA==" }] });
+    const textOnly = { supportsImages: false, supportsPdf: false };
+    expect(composerFileProblem([pdf], textOnly, questionField(question))).toBeUndefined();
+    expect(composerFileProblem([pdf], textOnly)).toContain("can't read PDFs");
+});
+
+test("attachments need an accepting question and images need a model that reads them", () => {
+    const field = questionField(question);
+    const file = { kind: "image", name: "one.png", size: 1, data: "AA==", mediaType: "image/png" } as const;
+    expect(composerFileProblem([file], { supportsImages: true }, field)).toBeUndefined();
+    expect(composerFileProblem([file], { supportsImages: false }, field)).toContain("can't read images");
+    expect(composerFileProblem([file], undefined, questionField({ ...question, attach: false }))).toContain("can't take files");
+    expect(composerFileProblem([file], undefined, feedbackField({ kind: "plan", id: "p", plan: "plan" }))).toContain("can't take files");
+    expect(questionHint(question)).toBe("Pick any, or add your own below");
+    expect(questionHint({ ...question, multi: false })).toBe("Pick one, or type your own below");
+    expect(questionField({ ...question, options: [] }).placeholder).toBe("Type your answer…");
+});
+
+test("only a refusal carries permission feedback, and editing a plan asks for changes", () => {
+    expect(permissionAnswer("yes", "wrong")).toEqual({ kind: "permission", choice: "yes", feedback: undefined });
+    expect(permissionAnswer("no", "  wait ")).toEqual({ kind: "permission", choice: "no", feedback: "wait" });
+    expect(planFeedback("  do less ")).toEqual({ kind: "plan", approved: false, feedback: "do less" });
 });
