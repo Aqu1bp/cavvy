@@ -7,7 +7,7 @@ import { sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "..
 import { changesOf, FILES_SHOWN, reviewable } from "../../../../gui/src/state/turn-changes";
 import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../../../gui/src/lib/format";
-import { createLiveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
+import { createLiveLine, liveThoughtId, stepOf, workedLabel, workSegments, writingId } from "../../../../gui/src/lib/live-line";
 import { replyText } from "../../../../src/transcript/response";
 import { quietWake } from "../../../../src/transcript/notices";
 import { commandLead } from "../../../../gui/src/lib/commands";
@@ -146,21 +146,10 @@ view<{ session: string; turn: string }>("turn", (p) => {
     // Held apart from the rows: it asks the server, and lives as long as the turn is over.
     const changes = createMemo(() => (foldable() && !turn()!.archived && !turn()!.imported ? changesOf({ get turn() { return turn()!; }, get cwd() { return state().cwd; }, get branch() { return state().branch; }, sessionId: session, get busy() { return state().busy; }, get agents() { return h()!.view.agents; }, get provider() { return state().model?.provider; } }) : undefined));
 
-    const lastText = () => {
-        const blocks = turn()?.blocks ?? [];
-        for (let i = blocks.length - 1; i >= 0; i--) {
-            const b = blocks[i]!;
-            if (b.t === "text") return b.id;
-            if (b.t === "tool") return undefined;
-        }
-    };
-    const writing = createMemo(() => (live() && state().activity?.label === "Writing" ? lastText() : undefined));
+    const writing = createMemo(() => live() ? writingId(turn()!.blocks, state().activity) : undefined);
     const paced = pace((id) => turn()?.blocks.find((b): b is TextBlock => b.id === id && b.t === "text")?.text ?? "", (id) => writing() === id);
 
-    const thought = createMemo(() => {
-        const end = turn()?.blocks.at(-1);
-        return line()?.kind === "think" && end?.t === "thinking" && end.durationMs === undefined ? end.id : undefined;
-    });
+    const thought = createMemo(() => liveThoughtId(line(), turn()?.blocks));
     const where = (): Where => ({
         session, state: state(), agents: h()!.view.agents, hideLive: live(), lastTurn: h()!.view.turns.at(-1)?.blocks,
         writing: writing(), paced: (id) => paced(id, live()), thought: thought(),
@@ -211,7 +200,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
         const l = line();
         if (live() && l && !(l.kind === "tool" && saidLive(rows, l.toolId))) {
             const step = stepOf(l.steps);
-            rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since, step: liveStep(l, t.blocks, w.thought) });
+            rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since, step: liveStep(l, t.blocks) });
         }
         return { id: t.id, prompt: promptOf(session, t, state().sideOf), rows, live: live() || undefined, archived: t.archived || undefined, imported: t.imported || undefined };
     };

@@ -281,13 +281,11 @@ view<{ id: string; agent: string }>("agent", (p) => {
         const rows: Row[] = [];
         for (const s of workSegments(groupBlocks(a.blocks ?? []))) rows.push(...(s.kind === "work" ? runRows(w, s.items) : itemRows(w, s.item)));
         const report = live ? undefined : a.report?.trim();
-        const ended = a.blocks?.at(-1);
         // What it handed back, unless that's the words it ended on (a hook's note can come after them).
         const spoke = a.blocks?.findLast((b) => b.t !== "notice");
         if (report && !(spoke?.t === "text" && spoke.id !== a.turnAfter && spoke.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
         const now = a.status === "waiting" ? { key: "wait", kind: "wait", label: "Waiting for you" } : activeLine();
-        const thought = ended?.t === "thinking" && ended.durationMs === undefined ? ended.id : undefined;
-        if (now && !("toolId" in now && saidLive(rows, now.toolId as string))) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: "toolId" in now || now.kind === "think" ? liveStep(now as LiveLineState, a.blocks ?? [], thought) : undefined });
+        if (now && !("toolId" in now && saidLive(rows, now.toolId as string))) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: "toolId" in now || now.kind === "think" ? liveStep(now as LiveLineState, a.blocks ?? []) : undefined });
         const took = duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt));
         return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : a.status === "failed" ? `Failed after ${took}` : a.status === "stopped" ? `Stopped after ${took}` : took, rows, stops: (live && a.taskId) || undefined };
     };

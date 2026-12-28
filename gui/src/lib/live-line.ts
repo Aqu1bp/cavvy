@@ -176,6 +176,26 @@ function currentTool(blocks: Block[]): ToolBlock | undefined {
     return current;
 }
 
+/** A note after the answer leaves the caret where it was. Starting a tool ends that answer. */
+export function writingId(blocks: readonly Block[], activity: LiveInput["activity"]): string | undefined {
+    if (activity?.label !== "Writing") return;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+        const b = blocks[i]!;
+        if (b.t === "text") return b.id;
+        if (b.t === "tool") return;
+    }
+}
+
+export function unfinishedThought(b: Block | undefined): ThinkingBlock | undefined {
+    return b?.t === "thinking" && b.durationMs === undefined ? b : undefined;
+}
+
+/** A generic Thinking label can outlast the block. Only move the live thought out of history. */
+export function liveThoughtId(line: LiveLineState | undefined, blocks: readonly Block[] | undefined): string | undefined {
+    if (line?.kind !== "think") return;
+    return unfinishedThought(blocks?.at(-1))?.id;
+}
+
 /** A thought or command can keep changing while the same call stays current.
  * Only a change to the list or a tool status should require another scan. */
 export function createLiveLine(blocks: () => Block[] | undefined, context: () => Omit<LiveInput, "blocks">) {
@@ -225,9 +245,9 @@ export function liveLine(o: LiveInput, selected?: () => ToolBlock | undefined): 
     const current = selected ? selected() : currentTool(o.blocks);
     if (current) return toolState(current, o);
     if (last?.t === "text" && a?.label === "Writing") return undefined;
-    if (last?.t === "thinking" && last.durationMs === undefined && (!a || a.label === "Thinking")) {
-        const b = last as ThinkingBlock;
-        return { key: "think", kind: "think", label: "Thinking", detail: o.showThinking ? latestLine(b.text) : undefined, since: b.startedAt ?? a?.since };
+    const thought = unfinishedThought(last);
+    if (thought && (!a || a.label === "Thinking")) {
+        return { key: "think", kind: "think", label: "Thinking", detail: o.showThinking ? latestLine(thought.text) : undefined, since: thought.startedAt ?? a?.since };
     }
     if (!a) return { key: "work", kind: "work", label: "Working" };
     // Writing, but the text hasn't arrived yet: the caret will say so in a moment.
