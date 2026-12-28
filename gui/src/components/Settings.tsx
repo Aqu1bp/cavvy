@@ -5,6 +5,7 @@
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Infinity as InfinityIcon, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
 import { type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
+import { IDLE_COMPACTION, idleChange, idleChoice } from "../../../src/config/idle-compaction";
 import { WEB_SEARCH } from "../../../src/config/web-search";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
@@ -288,6 +289,7 @@ async function enableBypass() {
 function General() {
     const [confirmBypass, setConfirmBypass] = createSignal(false);
     const s = () => app.settings;
+    const idle = () => idleChoice(s());
     createEffect(
         on(
             () => app.conn,
@@ -373,15 +375,14 @@ function General() {
                     <Select
                         label="Compact while idle"
                         width={SEL_W}
-                        disabled={s().autoCompact === false}
-                        title={s().autoCompact === false ? "Turn on Compact automatically to use this" : undefined}
-                        value={s().autoCompact === false || s().idleCompaction === false ? "off" : s().idleCompaction === "always" ? "always" : "hour"}
-                        onChange={(v) => void update({ idleCompaction: v === "always" ? "always" : v === "off" ? false : true })}
-                        options={[
-                            { value: "hour", label: "After an hour away" },
-                            { value: "always", label: "After five minutes too" },
-                            { value: "off", label: "Off" },
-                        ]}
+                        disabled={!idle()}
+                        title={!idle() ? "Turn on Compact automatically to use this" : undefined}
+                        value={idle() ?? "off"}
+                        onChange={(v) => {
+                            const patch = idleChange(s(), v);
+                            if (patch) void update(patch);
+                        }}
+                        options={[...IDLE_COMPACTION]}
                     />
                 </Row>
                 <Row title="Web search">

@@ -3,6 +3,7 @@
 
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
+import { IDLE_COMPACTION, idleChange, idleChoice } from "../../../../src/config/idle-compaction";
 import { WEB_SEARCH } from "../../../../src/config/web-search";
 import { modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { EFFORTS } from "../../../../gui/src/lib/effort";
@@ -180,12 +181,20 @@ page<{ key: string }>("conversation", ({ key }) => {
     act({
         "talk.on": (p) => s.update({ [p.name]: p.on } as GuiSettings).then(() => (p.name === "computerUse" ? access.again() : undefined)),
         "talk.allow": async (p) => { await (await linkFor(key)).call("computer.ask", { what: p.what }); await access.again(); },
-        "talk.set": (p) => s.update({ [p.name]: p.name === "autoSettleDays" ? Number(p.value) : p.name === "idleCompaction" ? (p.value === "always" ? "always" : p.value !== "off") : p.value } as GuiSettings),
+        "talk.set": (p) => {
+            if (p.name === "idleCompaction") {
+                const settings = s.get();
+                const patch = settings && idleChange(settings, p.value);
+                return patch && s.update(patch);
+            }
+            return s.update({ [p.name]: p.name === "autoSettleDays" ? Number(p.value) : p.value } as GuiSettings);
+        },
     });
     const on = (id: string, label: string, name: keyof GuiSettings, value: boolean, more: Partial<PageRow> = {}): PageRow => ({ k: "toggle", id, label, on: value, do: ["talk.on", { name }], ...more });
     return () => {
         const v = s.get();
         if (!v) return { title: "General", sub: nameOn(key), loading: !s.error(), error: s.error(), sections: [] };
+        const idle = idleChoice(v);
         const found = (editors.get()?.editors ?? []).filter((e) => e.installed || e.id === v.editor);
         return {
             title: "General", sub: nameOn(key),
@@ -199,7 +208,7 @@ page<{ key: string }>("conversation", ({ key }) => {
                 {
                     rows: [
                         on("compact", "Compact automatically", "autoCompact", v.autoCompact !== false, { detail: "When an API model's context fills up" }),
-                        { k: "pick", id: "idle", label: "Compact while idle", off: v.autoCompact === false, value: v.autoCompact === false || v.idleCompaction === false ? "off" : v.idleCompaction === "always" ? "always" : "hour", options: [{ id: "hour", label: "After an hour away" }, { id: "always", label: "After five minutes too" }, { id: "off", label: "Off" }], do: ["talk.set", { name: "idleCompaction" }] },
+                        { k: "pick", id: "idle", label: "Compact while idle", off: !idle, value: idle ?? "off", options: IDLE_COMPACTION.map(({ value, label }) => ({ id: value, label })), do: ["talk.set", { name: "idleCompaction" }] },
                     ],
                 },
                 {

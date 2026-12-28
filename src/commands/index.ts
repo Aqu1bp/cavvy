@@ -16,6 +16,7 @@ import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
 import { localFolderOf } from "../config/shared-local";
 import { effortPreferences, listedEfforts } from "../config/effort";
 import { NOTIFICATION_MODES, notificationMode, notifyAfterMs, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
+import { IDLE_COMPACTION, idleChoice, savedIdleCompaction } from "../config/idle-compaction";
 import { WEB_SEARCH_ORDER } from "../config/web-search";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
 import { modeStyle } from "../ui/mode-style";
@@ -1375,6 +1376,7 @@ async function configCommand(app: App) {
     for (;;) {
         type K = "showThinking" | "autoCompact" | "idleCompaction" | "webSearch" | "notifications" | "followUpBehavior" | "defaultMode" | "allowBypass" | "smallModel" | "reviewModel" | "verbose";
         const s = app.settings;
+        const idle = idleChoice(s);
         const onOff = (b: boolean | undefined) => (b ? theme.success("on") : theme.muted("off"));
         const items: SelectItem<K>[] = [
             { label: "Show thinking text", value: "showThinking", detail: onOff(s.showThinking), description: "full reasoning text when the provider returns it" },
@@ -1382,7 +1384,8 @@ async function configCommand(app: App) {
             {
                 label: "Compact while idle",
                 value: "idleCompaction",
-                detail: s.autoCompact === false || s.idleCompaction === false ? theme.muted("off") : s.idleCompaction === "always" ? theme.success("after 5 min too") : theme.success("after an hour"),
+                disabled: !idle,
+                detail: !idle || idle === "off" ? theme.muted("off") : idle === "always" ? theme.success("after 5 min too") : theme.success("after an hour"),
                 description: "summarize a long conversation before its prompt cache expires (needs auto-compact)",
             },
             { label: "Web search backend", value: "webSearch", detail: s.webSearch ?? "auto", description: WEB_SEARCH_ORDER.join(" · ") },
@@ -1411,9 +1414,10 @@ async function configCommand(app: App) {
                 save((x) => (x.autoCompact = s.autoCompact === false));
                 break;
             case "idleCompaction": {
-                // On (one-hour caches) → five-minute ones too → off → on.
-                const next = s.idleCompaction === false ? undefined : s.idleCompaction === "always" ? false : "always";
-                save((x) => (x.idleCompaction = next));
+                if (!idle) break;
+                const i = IDLE_COMPACTION.findIndex((c) => c.value === idle);
+                const next = IDLE_COMPACTION[(i + 1) % IDLE_COMPACTION.length]!;
+                save((x) => (x.idleCompaction = savedIdleCompaction(next.setting)));
                 break;
             }
             case "webSearch": {
