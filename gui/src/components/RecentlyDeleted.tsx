@@ -7,7 +7,7 @@ import { createEffect, createSignal, For, on, Show } from "solid-js";
 import type { TrashedSessionSummary } from "@shared/protocol";
 import { activate, reportError, restoredFrom, rpc } from "../state/app";
 import { deletedOpen, setDeletedOpen } from "../state/ui";
-import { ago } from "../lib/format";
+import { agoText } from "../lib/format";
 import { Dialog } from "./ui/Dialog";
 
 export function RecentlyDeleted() {
@@ -82,7 +82,7 @@ export function RecentlyDeleted() {
                                                 <span class="row-title">{s.title}</span>
                                                 <span class="row-sub">
                                                     {s.machine ? `${s.machine} · ` : ""}{s.projectName ? `${s.projectName} · ` : ""}
-                                                    {back() ? "Restored" : `Deleted ${ago(s.deletedAt) === "now" ? "just now" : `${ago(s.deletedAt)} ago`}`}
+                                                    {back() ? "Restored" : `Deleted ${agoText(s.deletedAt)}`}
                                                 </span>
                                             </span>
                                             <Show

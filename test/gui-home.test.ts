@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import type { CliSessionInfo, CliSourceInfo, PlanLimits } from "../src/server/protocol";
 import { componentCode, elements, type Element } from "./gui-component-harness";
 import { compareOption } from "../gui/src/lib/comparison";
-import { ago } from "../gui/src/lib/format";
+import { ago, agoText } from "../gui/src/lib/format";
 import { branchName, projectFolder } from "../gui/src/lib/home-project";
 import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../gui/src/lib/limits";
 
@@ -45,7 +45,7 @@ function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], 
         rpc: {},
         continueCliSession: async (_cwd: string, s: CliSessionInfo) => (continued.push(s.id), true),
         setSettingsTab: (t: string) => void tabs.push(t),
-        ago,
+        agoText,
         basename: (p: string) => p.split("/").pop(),
         now: () => Date.now(),
     });
@@ -113,6 +113,12 @@ test("the list has every one to import, newest first, each with its mark, when a
     r.act(a!).props.onClick();
     await Bun.sleep(0);
     expect(r.continued).toEqual(["a"]);
+});
+
+test("the tooltip gives a calendar date for an older CLI session", () => {
+    const updatedAt = Date.now() - 400 * 86_400_000;
+    const list = cli([session("old", { updatedAt })], [source()]);
+    expect(list.items()[0]!.props.title).toBe(`Claude Code · ${ago(updatedAt)} · 4 messages`);
 });
 
 test("one whose CLI is off goes to Settings → Providers; one turned on there while Home is up imports at once", async () => {
