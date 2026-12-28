@@ -47,7 +47,7 @@ import { diskPeers } from "../agent/peers";
 import { shortTime } from "../agent/schedule";
 import { appendPromptHistory, loadPromptHistory } from "../agent/session";
 import { rewindTargets } from "../agent/checkpoints";
-import { buildSystemPrompt } from "../agent/system-prompt";
+import { freezeSessionPrompt } from "../agent/session-prompt";
 import { addMemoryNote } from "../agent/memory";
 import type { Effort, Settings } from "../config/settings";
 import { loadSettings, loadScope, onConfigWarning, saveSignInRecipe } from "../config/settings";
@@ -2388,7 +2388,18 @@ export class App {
             else this.printUser(opts.display ?? text);
             const images = opts.draft ? imagesIn(opts.draft.text, opts.draft.attachments) : [];
             if (images.length) this.screen.print((cols) => wrapLine(theme.subtle(`  ⎿  ${images.map((im, i) => `Image ${i + 1}: ${im.name} (${formatBytes(im.bytes)})`).join(", ")}`), cols - 2));
-            if (!this.session.meta.system) await this.freezeSystemPrompt(ac.signal);
+            if (!this.session.meta.system) {
+                await freezeSessionPrompt({
+                    session: this.session, cwd: this.cwd, model: this.model!, mcp: this.mcp, signal: ac.signal,
+                    current: (session) => session === this.session && !this.exiting,
+                    connecting: (waiting) => {
+                        if (waiting) {
+                            this.status = "Connecting MCP servers";
+                            this.renderLive();
+                        } else if (this.status === "Connecting MCP servers") this.status = undefined;
+                    },
+                });
+            }
             if (ac.signal.aborted) {
                 // Nothing was sent: events go back in their queue; a message back in the prompt rather than dropped.
                 if (opts.wakes) this.toolState.wakes?.requeue(opts.wakes);
@@ -2784,20 +2795,6 @@ export class App {
             this.notice(`Not run: ${names.join(", ")}. ↑ brings ${commands.length === 1 ? "it" : "them"} back.`, "warn");
         }
         this.renderLive();
-    }
-
-    async freezeSystemPrompt(signal?: AbortSignal) {
-        // Give MCP servers a moment so their instructions make it into the prompt.
-        const connecting = () => [...this.mcp.servers.values()].some((s) => s.status === "connecting" || s.status === "pending");
-        if (connecting()) {
-            this.status = "Connecting MCP servers";
-            this.renderLive();
-            const until = Date.now() + 5000;
-            while (connecting() && Date.now() < until && !signal?.aborted) await new Promise((r) => setTimeout(r, 100));
-            this.status = undefined;
-        }
-        // --append-system-prompt isn't frozen in: the agent adds this run's to every request.
-        this.session.setSystem(await buildSystemPrompt({ cwd: this.cwd, model: this.model!, append: this.mcp.instructions() || undefined, signal }));
     }
 
     private async runBashMode(cmd: string) {

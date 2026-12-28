@@ -38,7 +38,7 @@ import { canAnswerOneOff, goalAction, type GoalController, limitedCodexGoal, par
 import { CliGoals } from "../agent/cli-goals";
 import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
 import { Session, type TurnNotice } from "../agent/session";
-import { buildSystemPrompt } from "../agent/system-prompt";
+import { freezeSessionPrompt } from "../agent/session-prompt";
 import { INIT_PROMPT, reviewPrompt, sessionCommand } from "../agent/commands";
 import { asWords, slashCommand } from "../agent/command-text";
 import { expandCommand, pluginCommandFor } from "../agent/custom-commands";
@@ -4816,7 +4816,13 @@ export class Runtime {
         try {
             // An agent CLI (Claude Code, Codex) has its own, with its own git status: Cavvy's is built (git read for it,
             // MCP servers waited for) once a turn goes to a model Cavvy prompts itself.
-            if (!this.session.meta.system && !isAgentBackend(this.client)) await this.freezeSystemPrompt(ac.signal);
+            if (!this.session.meta.system && !isAgentBackend(this.client)) {
+                await freezeSessionPrompt({
+                    session: this.session, cwd: this.ws.cwd, model: this.model!, mcp: this.ws.mcp, signal: ac.signal,
+                    current: () => !this.closed,
+                    connecting: (waiting) => { if (waiting) this.activity("Connecting MCP servers"); },
+                });
+            }
             if (ac.signal.aborted) {
                 // Nothing was sent: a message goes back to the input box; events go back in their queue.
                 if (opts.wakes) this.toolState.wakes?.requeue(opts.wakes);
@@ -5167,26 +5173,6 @@ export class Runtime {
             // Between goal turns (a check or a retry coming), stop pauses the goal.
             if (this.goal.pending()) this.goal.pause("Stopped. It continues after your next message, or /goal resume.");
             this.returnQueued();
-        }
-    }
-
-    private async freezeSystemPrompt(signal: AbortSignal) {
-        // Give MCP servers a moment so their instructions make it into the prompt.
-        const connecting = () => [...this.ws.mcp.servers.values()].some((s) => s.status === "connecting" || s.status === "pending");
-        if (connecting()) {
-            this.activity("Connecting MCP servers");
-            const until = Date.now() + 5000;
-            while (connecting() && Date.now() < until && !signal.aborted) await new Promise((r) => setTimeout(r, 100));
-        }
-        if (signal.aborted) return;
-        // Stopped (or closed) while its git snapshot is read: the turn ends now, not when git is done; the prompt is built again next time.
-        let stop!: () => void;
-        const stopped = new Promise<undefined>((r) => signal.addEventListener("abort", (stop = () => r(undefined)), { once: true }));
-        try {
-            const system = await Promise.race([buildSystemPrompt({ cwd: this.ws.cwd, model: this.model!, append: this.ws.mcp.instructions() || undefined, signal }), stopped]);
-            if (system !== undefined && !signal.aborted && !this.closed) this.session.setSystem(system);
-        } finally {
-            signal.removeEventListener("abort", stop);
         }
     }
 
