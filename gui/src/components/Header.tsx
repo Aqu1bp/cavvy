@@ -19,7 +19,7 @@ import { Menu } from "./ui/Menu";
 import { RunSwitcher } from "./RunSwitcher";
 import { ProjectScripts } from "./ProjectScripts";
 import { keyText, shortcut, withShortcut } from "../state/keybindings";
-import { promptPreview } from "../lib/review-comments";
+import { sessionTitle } from "../state/session-row";
 import { whereWorks, workView } from "../lib/working-in";
 import { besideInFront, closePane, usePane } from "../state/split";
 
@@ -27,15 +27,6 @@ import { besideInFront, closePane, usePane } from "../state/split";
 const BranchChip = lazy(() => gitModule().then((m) => ({ default: m.BranchChip })));
 
 type MenuEntry = { icon: typeof Pencil; label: string; disabled?: boolean; kbd?: string; run: () => void };
-
-export function sessionTitle(h?: SessionHandle): string {
-    if (h?.view.state.title) return h.view.state.title;
-    // Untitled: as its row names it (after its first prompt), not after the first of the turns this window has.
-    const row = h && (app.sessions.find((s) => s.id === h.id) ?? app.archived.find((s) => s.id === h.id));
-    if (row && row.title !== "New session") return row.title;
-    const first = h?.view.turns.find((t) => t.prompt)?.prompt?.text;
-    return (first !== undefined ? promptPreview(first).slice(0, 80) : undefined) ?? "New session";
-}
 
 /** Delete a session that's open, at once, with Undo (nothing to delete before its first prompt). */
 export function deleteOpen(h?: SessionHandle) {
@@ -354,7 +345,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                             <For
                                 each={[
                                     { icon: Pencil, label: "Rename", run: () => void (close(), setEditing(true)) },
-                                    { icon: Sparkles, label: "Regenerate title", run: () => void (close(), import("./RowExtras").then((m) => m.regenerateTitle(s().id))) },
+                                    { icon: Sparkles, label: "Regenerate title", run: () => void (close(), import("../state/row-actions").then((m) => m.regenerateTitle(s().id))) },
                                     { icon: History, label: "Rewind…", run: () => void (close(), setRewindOpen(true)) },
                                     {
                                         icon: Minimize2,

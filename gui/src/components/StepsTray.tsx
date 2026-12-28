@@ -2,15 +2,14 @@ import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { ChevronRight, X } from "lucide-solid";
 import { Popover } from "./ui/Popover";
 import type { SessionView } from "@shared/timeline";
-import { stepsKey, stepsLine, stepsStale } from "../lib/plan-chat";
+import { showSteps, stepsKey, stepsLine } from "../lib/plan-chat";
 
 /** Each session's list as it stood when its strip was hidden (✕): it stays hidden until the list changes. */
 const [hiddenAt, setHiddenAt] = createSignal<Readonly<Record<string, string>>>({});
 
 /** Whether the session's Steps tray is up: the composer squares its card's top corners under it. */
 export function stepsTrayShown(sessionId: string, view: SessionView): boolean {
-    const todos = view.state.todos;
-    return todos.length > 0 && !view.state.interactions.length && hiddenAt()[sessionId] !== stepsKey(todos) && !stepsStale(todos, view.turns, view.earlier ?? 0);
+    return showSteps(view, hiddenAt()[sessionId]);
 }
 
 /**
@@ -22,7 +21,6 @@ export function stepsTrayShown(sessionId: string, view: SessionView): boolean {
 export function StepsTray(p: { sessionId: string; view: SessionView }) {
     const [open, setOpen] = createSignal(false);
     const todos = () => p.view.state.todos;
-    const key = createMemo(() => stepsKey(todos()));
     const working = () => p.view.state.busy;
     const line = createMemo(() => stepsLine(todos(), working()));
     const shown = () => stepsTrayShown(p.sessionId, p.view);
@@ -37,7 +35,7 @@ export function StepsTray(p: { sessionId: string; view: SessionView }) {
     };
     const hide = () => {
         setOpen(false);
-        setHiddenAt((h) => ({ ...h, [p.sessionId]: key() }));
+        setHiddenAt((h) => ({ ...h, [p.sessionId]: stepsKey(todos()) }));
     };
     // The ring: how much of the list is done.
     const R = 6.5;

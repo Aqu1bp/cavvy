@@ -2,6 +2,7 @@
 // agent's to-do list) and the card a proposed plan gets in its turn. What
 // they say and when they show, pure, so the rules are tested without a browser.
 
+import type { SessionView } from "@shared/timeline";
 import type { TodoEntry, ToolBlock } from "@shared/protocol";
 import { planTitle } from "@shared/plan-title";
 
@@ -41,6 +42,13 @@ export function stepsStale(todos: readonly TodoEntry[], turns: readonly { blocks
     }
     // Written in a turn before those the window has (`earlier` of them): turns have started since.
     return earlier > 0 && turns.length > 0;
+}
+
+/** A pending request takes the tray's place. Only build a comparison key
+ * if the user has actually hidden this session's list. */
+export function showSteps(view: SessionView, hidden?: string): boolean {
+    const todos = view.state.todos;
+    return todos.length > 0 && !view.state.interactions.length && (hidden === undefined || hidden !== stepsKey(todos)) && !stepsStale(todos, view.turns, view.earlier);
 }
 
 /** The plan under its title: what the card's preview shows (the title's own line isn't repeated). */

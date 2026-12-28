@@ -136,3 +136,46 @@ test("the list and Lock Screen share row updates and stop watching after the las
         await m.stop();
     }
 }, 30_000);
+
+test("bulk snooze limits concurrent calls and retries only the outstanding Undo", async () => {
+    const m = await startMachine({ older: 10, archived: 0 });
+    let phone: ReturnType<typeof startPhone> | undefined;
+    const hold = Promise.withResolvers<void>();
+    try {
+        const build = await buildCore({ entry: join(import.meta.dir, "fixtures/phone-list.ts"), outdir: m.dir, name: "bulk.js" });
+        m.script = await Bun.file(build.path).text();
+        const p = phone = startPhone(m);
+        const snoozed = () => p.views.get("list")?.snoozed.map((r: any) => r.id).sort();
+        p.tell("open", "toasts", "toasts", "{}");
+        await until(() => p.views.get("list")?.rows.length === 11);
+        const handle = m.engine.handle;
+        let concurrent = 0, peak = 0, retry = false;
+        const waking: string[] = [];
+        m.engine.handle = async (client, name, params) => {
+            if (name !== "session.snooze") return handle.call(m.engine, client, name, params);
+            const { id, until } = params as { id: string; until: number | null };
+            peak = Math.max(++concurrent, peak);
+            await hold.promise;
+            concurrent--;
+            if (until === null) waking.push(id);
+            if (until ? m.older.slice(0, 2).includes(id) : id === m.older[2] && !retry) throw new Error("Session busy");
+            return {} as never;
+        };
+        const pending = p.tell("snoozeSessions", m.older, Date.now() + 3_600_000);
+        await until(() => concurrent >= 4);
+        expect(snoozed()).toHaveLength(10);
+        hold.resolve();
+        await pending;
+        expect(peak).toBe(4);
+        expect(snoozed()).toEqual(m.older.slice(2).sort());
+        const action = p.views.get("toasts").find((t: any) => t.actions.includes("Undo"));
+        await p.run("toast.do", { id: action.id });
+        expect(snoozed()).toEqual([m.older[2]]);
+        expect(waking.sort()).toEqual(m.older.slice(2).sort());
+        waking.length = 0;
+        retry = true;
+        await p.run("toast.do", { id: action.id });
+        expect(waking).toEqual([m.older[2]!]);
+        expect(snoozed()).toEqual([]);
+    } finally { hold.resolve(); phone?.end(); await m.stop(); }
+}, 30_000);

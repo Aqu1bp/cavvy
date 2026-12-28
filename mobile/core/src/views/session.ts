@@ -3,12 +3,10 @@
 
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
-import { sessionTitle } from "../../../../gui/src/components/Header";
+import { sessionTitle } from "../../../../gui/src/state/session-row";
 import { listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { permissionModes } from "../../../../gui/src/lib/permission-modes";
-import { stepsTrayShown } from "../../../../gui/src/components/StepsTray";
-import { goalStatus } from "../../../../gui/src/components/GoalTab";
-import { nextText, resumeText } from "../../../../gui/src/components/ScheduleTab";
+import { goalStatus, nextText, resumeText } from "../../../../gui/src/lib/session-progress";
 import { agentProvider, agentStep } from "../../../../gui/src/lib/agent-marks";
 import { approvalContent } from "../../../../gui/src/lib/approval";
 import { agentRows, backgroundOf, commandRows, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopAllOf, stopTarget, workSection, type Placed, type WorkRow } from "../../../../gui/src/lib/background";
@@ -20,7 +18,7 @@ import { effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../../
 import { duration, plural } from "../../../../gui/src/lib/format";
 import { createLiveLine, liveLine, type LiveLineState, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
 import { listedSchedules } from "../../../../gui/src/lib/notices";
-import { stepsLine } from "../../../../gui/src/lib/plan-chat";
+import { showSteps, stepsLine } from "../../../../gui/src/lib/plan-chat";
 import { queueRow } from "../../../../gui/src/lib/queue";
 import { splitComments } from "../../../../gui/src/lib/review-comments";
 import { canStop } from "../../../../gui/src/lib/session-status";
@@ -28,7 +26,7 @@ import { shortModelRef } from "../../../../gui/src/lib/tool-words";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { homeIn } from "../paths";
 import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
-import { activate, app, connFor, connOn, handleFor, loadAgent, loadAgentList, machineOf, modelsFor, openBeside, providersFor, rpc, setApp, wasDeleted } from "../../../../gui/src/state/app";
+import { activate, app, connFor, connOn, handleFor, loadAgent, loadAgentList, machineOf, modelsFor, openBeside, providersFor, rowOf, rpc, setApp, wasDeleted } from "../../../../gui/src/state/app";
 import { respond } from "../../../../gui/src/state/actions";
 import { act } from "../act";
 import { boxView } from "../composer";
@@ -104,7 +102,7 @@ view<{ id: string }>("session", (p) => {
     const id = p.id;
     const h = createMemo(() => handleFor(id));
     const tracked = watchTurns(h);
-    const row = createMemo(() => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id));
+    const row = createMemo(() => rowOf(id));
     // A notification can arrive before even the saved rows. Once the machine is
     // known, read the saved chat just as for a tap, including while offline.
     const located = async () => {
@@ -145,6 +143,13 @@ view<{ id: string }>("session", (p) => {
         // Kept from before: what it asked then may have been answered since.
         return items?.[0] && !fromBefore(id) ? cardOf(id, items[0], items.length) : undefined;
     });
+    const steps = createMemo(() => {
+        const view = h()?.view;
+        if (!view || !showSteps(view)) return;
+        const s = view.state;
+        const { done, total, now, all } = stepsLine(s.todos, s.busy);
+        return { done, total, now, all: all || undefined, list: todos(s.todos) };
+    });
     const [late, setLate] = createSignal(false);
     createEffect(on(() => h()?.ready() ?? true, (ready) => {
         setLate(false);
@@ -159,7 +164,7 @@ view<{ id: string }>("session", (p) => {
         const on = nameOn(r?.machine);
         const conn = connFor(id);
         const opening = app.opening?.id === id ? app.opening : undefined;
-        const base = { id, title: handle ? sessionTitle(handle) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
+        const base = { id, title: handle ? sessionTitle(handle, r) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
         if (opening?.waitingFor === "machine" && !r) {
             const progress = listProgress();
             return { ...base, loading: progress === "loading", error: progress === "loading" ? undefined : progress === "offline" ? "Can't reach that machine." : "Couldn't find this session." };
@@ -169,7 +174,6 @@ view<{ id: string }>("session", (p) => {
         const turns = handle.view.turns;
         const works = whereWorks(s);
         const ctx = contextView(s, true);
-        const steps = stepsTrayShown(id, handle.view) ? stepsLine(s.todos, s.busy) : undefined;
         const gap = handle.view.gap;
         return {
             ...base, unsent: unsentOf(id) && { text: unsentOf(id)!.text, maybe: Boolean(unsentOf(id)!.maybe) || undefined }, updating: (!base.problem && late()) || undefined, cwd: s.cwd, folder: short(s.cwd), branch: s.branch, worksIn: works && workingBranch(works), busy: s.busy || undefined, stops: canStop(s) || undefined,
@@ -181,7 +185,7 @@ view<{ id: string }>("session", (p) => {
                 const q = queueRow(s.queuedModes?.[i], s.busy, s.queuedWhy?.[i] || undefined), said = splitComments(text).text;
                 return { id: s.queueIds[i], text: (said.startsWith("!") ? said : tagged(said).text) || (s.queuedAttached?.[i] ?? ""), with: s.queuedAttached?.[i] || undefined, hint: q.hint, detail: q.detail, action: q.action?.label, joining: q.joining || undefined };
             }),
-            steps: steps && { done: steps.done, total: steps.total, now: steps.now, all: steps.all || undefined, list: todos(s.todos) },
+            steps: steps(),
             work: liveWork(s, handle.view.agents), hasWork: Boolean(handle.view.agents.length || backgroundOf(s).length) || undefined,
             goal: s.goal ? true : undefined, schedules: listedSchedules(s.schedules ?? [], turns.at(-1)?.blocks).length || undefined,
             watches: s.watches?.filter((w) => !s.interactions.some((i) => i.kind === "signin" && w.kind === "sign-in" && signInCardFor(w.id, i))).map((w) => ({ id: w.id, kind: w.kind, label: w.label, detail: w.detail, url: w.url })),

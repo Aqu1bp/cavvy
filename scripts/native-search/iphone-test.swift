@@ -253,6 +253,12 @@ final class SearchTest: XCTestCase {
         } else {
             XCTAssert(detail.waitForExistence(timeout: 30), "Steering hid the activity")
         }
+        let steps = app.buttons.matching(has("Review notes")).firstMatch
+        XCTAssert(steps.waitForExistence(timeout: 10), "Missing current step")
+        steps.tap()
+        XCTAssert(app.staticTexts.matching(has("Collect notes")).firstMatch.waitForExistence(timeout: 10), "Missing completed step")
+        XCTAssert(app.staticTexts.matching(has("Share notes")).firstMatch.exists, "Missing pending step")
+        close.tap()
         let summary = app.buttons.matching(has("Read 200 files")).firstMatch
         XCTAssert(summary.waitForExistence(timeout: 10), "Missing tool summary")
         summary.tap()

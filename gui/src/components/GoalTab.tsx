@@ -6,23 +6,8 @@ import { ChevronRight, Pause, Play, Target, X } from "lucide-solid";
 import type { GoalState } from "@shared/protocol";
 import { reportError, rpc } from "../state/app";
 import { now } from "../lib/clock";
-import { plural, tokens, turnDuration } from "../lib/format";
+import { goalStatus } from "../lib/session-progress";
 import { Spinner } from "./ui/bits";
-
-/** "Working · 4m 10s · 3 checks · 120k tokens" and the like. */
-export function goalStatus(g: GoalState, at: number): string {
-    const parts: string[] = [];
-    if (g.state === "checking") parts.push("Checking the goal…");
-    else if (g.state === "waiting") parts.push(g.retryAt ? `Retrying in ${turnDuration(Math.max(0, g.retryAt - at))}` : "Waiting for background tasks");
-    // A CLI's own goal between turns waits for the user's next message (Claude Code has no pause of its own).
-    else if (g.state === "paused") parts.push(g.judge === "native" && !g.canPause ? "Waiting for you" : "Paused");
-    else parts.push("Working");
-    // A paused goal's clock isn't running.
-    if (g.state !== "paused") parts.push(turnDuration(Math.max(0, at - g.since)));
-    if (g.turns) parts.push(plural(g.turns, "check"));
-    if (g.tokens) parts.push(`${tokens(g.tokens)} tokens`);
-    return parts.join(" · ");
-}
 
 export function GoalTab(p: { sessionId: string; goal: GoalState }) {
     const [open, setOpen] = createSignal(false);

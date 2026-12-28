@@ -23,6 +23,17 @@ test("a plan that was stopped before it was written makes no card", () => {
     expect(call("error", "# Add a greeting")).toBe("plan");
 });
 
+test("checking a visible list only reads the steps' text after the user has hidden it", () => {
+    let reads = 0;
+    const step = { get content() { reads++; return "Check"; }, status: "pending" as const };
+    const view = { state: { todos: [step], interactions: [] }, turns: [] } as unknown as Parameters<typeof lib.showSteps>[0];
+    expect(lib.showSteps(view)).toBe(true);
+    expect(reads).toBe(0);
+    const key = stepsKey(view.state.todos);
+    expect(lib.showSteps(view, key)).toBe(false);
+    expect(lib.showSteps(view, "older")).toBe(true);
+});
+
 describe("the Steps line", () => {
     test("counts what's done and names the step under way, in its -ing form", () => {
         const l = stepsLine([todo("Read the auth module", "completed"), todo("Add the SSO strategy", "in_progress", "Adding the SSO strategy"), todo("Run the tests", "pending")]);
@@ -183,6 +194,7 @@ describe("the Steps strip (StepsTray.tsx, real Solid reactivity in an in-memory 
     /** Renders the strip for a session whose todos and requests can change; `drawn()` is whether its line is there. */
     function mount() {
         const resolve = (v: any): any => (typeof v === "function" ? resolve(v()) : v);
+        let hide!: () => void;
         const renderer = {
             ...solid,
             effect: solid.createRenderEffect,
@@ -190,7 +202,11 @@ describe("the Steps strip (StepsTray.tsx, real Solid reactivity in an in-memory 
             createElement: (tag: string) => ({ tag, props: {} as Record<string, unknown> }),
             createTextNode: () => ({}),
             insertNode() {},
-            setProp: (n: any, k: string, v: unknown) => { n.props[k] = v; return v; },
+            setProp: (n: any, k: string, v: unknown) => {
+                n.props[k] = v;
+                if (n.props["aria-label"] === "Hide the steps") hide = () => n.props.onClick();
+                return v;
+            },
             insert: (_n: any, v: any) => solid.createRenderEffect(() => resolve(v)),
         };
         const source = readFileSync(new URL("../gui/src/components/StepsTray.tsx", import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
@@ -207,8 +223,22 @@ describe("the Steps strip (StepsTray.tsx, real Solid reactivity in an in-memory 
         solid.createRoot((d: () => void) => { dispose = d; out = StepsTray({ sessionId: "s", view }); });
         // What the component's <Show> holds now: the tray, or nothing.
         const drawn = () => resolve(out)?.props?.class === "tray tray-steps";
-        return { setTodos, setAsks, drawn, dispose };
+        return { setTodos, setAsks, drawn, hide: () => hide(), dispose };
     }
+
+    test("a hidden tray stays hidden across a request and returns on a same-length edit", () => {
+        const s = mount();
+        s.setTodos([todo("Read", "pending")]);
+        expect(s.drawn()).toBe(true);
+        s.hide();
+        expect(s.drawn()).toBe(false);
+        s.setAsks([{ kind: "plan", id: "p" }]);
+        s.setAsks([]);
+        expect(s.drawn()).toBe(false);
+        s.setTodos([todo("Edit", "pending")]);
+        expect(s.drawn()).toBe(true);
+        s.dispose();
+    });
 
     test("drawn while there are todos and no request card; gone without them", () => {
         const s = mount();
