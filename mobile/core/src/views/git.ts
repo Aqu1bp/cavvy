@@ -2,14 +2,14 @@
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { GitPrListInfo } from "@shared/protocol";
-import { afterGit, folderAt, openPrSession, prNumber, projectAt, prRef, syncWords } from "../../../../gui/src/components/GitBranches";
+import { pullRequestRows, syncWords } from "../../../../gui/src/lib/branches";
+import { afterGit, branchSearch, folderAt, newSessionIn, openPrSession, projectAt } from "../../../../gui/src/state/git-branches";
 import { createPublishForm, remoteAt, syncWords as counts } from "../../../../gui/src/lib/publish-form";
 import { commitKey, createCommitForm } from "../../../../gui/src/lib/commit-form";
 import { ago, plural } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
-import { newSession, openProject } from "../../../../gui/src/state/actions";
 import { commitActions } from "../../../../gui/src/state/git-commit";
-import { activate, app, handleFor, homeKey, homeOn, machineFor, machineOf, rpc, setHomeDirect, toast } from "../../../../gui/src/state/app";
+import { activate, app, handleFor, rpc, toast } from "../../../../gui/src/state/app";
 import { publishActions } from "../../../../gui/src/state/git-publish";
 import { commitRequest, setCommitRequest, setGitDialog } from "../../../../gui/src/state/ui";
 import { act } from "../act";
@@ -157,6 +157,7 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
             const why = text(e);
             const code = e instanceof RpcError ? e.code : undefined;
             setNote({ text: /^(Can't|Couldn't|Cannot) /.test(why) || !say ? why : `${say}: ${/^[A-Z]([a-z]|\s)/.test(why) ? why[0]!.toLowerCase() + why.slice(1) : why}`, tone: "danger", trust: code === "needs_trust" ? (e as RpcError).folder : undefined, signIn: code === "sign_in" });
+            if (what === "pull") void list.again();
             void sync.again();
         } finally {
             setBusy(undefined);
@@ -179,11 +180,8 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
         "git.switch": (x) => run("switch", `Can't switch to ${x.branch}`, () => link.call("git.switch", { ...where, branch: x.branch, ...(x.remote ? { remote: true } : {}) }), (r) => (toast(r.created ? `Switched to new branch ${r.branch}` : `Switched to ${r.branch}`, "success"), done())),
         "git.create": (x) => run("switch", `Can't create ${x.name.slice(0, 60)}`, () => link.call("git.createBranch", { ...where, name: x.name }), (r) => (toast(`Created ${r.branch}`, "success"), done())),
         async "git.worktree"(x) {
-            setGitDialog(undefined);
-            if (x.session) return activate(x.session), { close: 1, open: x.session };
-            if (p.id) newSession(x.path, machineFor(p.id));
-            else await openProject(x.path, true);
-            if (app.homeCwd === x.path && app.activeId === undefined) setHomeDirect(homeKey(x.path, homeOn()));
+            if (x.session) return setGitDialog(undefined), activate(x.session), { close: 1, open: x.session };
+            await newSessionIn(x.path, p.id);
             return { close: 1, home: true };
         },
         "git.pr": (x) => start(x.ref),
@@ -196,32 +194,28 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
             if (id && (await rpc.call("session.askSignIn", { id, target: "gh" })) === "signed-in") void prs.again();
         },
     });
-    const onMachine = p.id ? machineOf(p.id) : at.there?.on || undefined;
-    const sessionIn = (path: string) => app.sessions.filter((s) => !s.archived && (s.machine ?? "") === (onMachine ?? "") && (s.cwd === path || s.cwd.startsWith(`${path}/`))).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    const searchBranches = branchSearch(list.get, p.id, at);
     const branches = createMemo((): PageRow[] => {
-        const l = list.get();
-        if (!l) return [];
-        const query = q().trim();
-        const low = query.toLowerCase();
-        const match = (b: { name: string }) => !query || b.name.toLowerCase().includes(low);
+        const matches = searchBranches(q());
+        if (!matches) return [];
+        const { query, pr, suggested, from, create } = matches;
         const out: PageRow[] = [];
-        const n = prRef(query);
-        const pr = !query ? mine.get() : undefined;
-        const from = `From ${l.current ?? "HEAD"}`;
-        if (pr) out.push({ k: "row", id: "openpr", icon: "git.request", label: `Pull request #${pr.number}`, detail: pr.title, do: ["open", { url: pr.url }] });
-        if (!query && l.suggested) out.push({ k: "row", id: "suggest", icon: "plus", label: `Create branch ${l.suggested}`, detail: from, do: ["git.create", { name: l.suggested }] });
-        if (n) out.push({ k: "row", id: "pr", icon: "git.request", label: `Work on pull request #${n}`, detail: "In a new worktree", do: ["git.pr", { ref: query }] });
-        const elsewhere: PageRow[] = [];
-        for (const b of l.local.filter(match)) {
-            const wt = b.worktree && !b.worktreeGone ? b.worktree : undefined;
-            const current = b.name === l.current;
-            const there = wt && sessionIn(wt);
-            if (wt && !current) elsewhere.push({ k: "row", id: `w:${b.name}`, icon: "folder", mono: true, label: b.name, detail: short(wt), value: there ? "Open" : "New session", do: ["git.worktree", { path: wt, session: there ? there.id : undefined }] });
-            else out.push({ k: "row", id: `l:${b.name}`, icon: "git.branch", mono: true, label: b.name, on: current, detail: current ? undefined : b.worktree ? `Folder missing · ${short(b.worktree)}` : b.upstream, value: b.at ? ago(b.at) : undefined, do: current ? undefined : ["git.switch", { branch: b.name }] });
+        const open = !query ? mine.get() : undefined;
+        if (open) out.push({ k: "row", id: "openpr", icon: "git.request", label: `Pull request #${open.number}`, detail: open.title, do: ["open", { url: open.url }] });
+        if (suggested) out.push({ k: "row", id: "suggest", icon: "plus", label: `Create branch ${suggested}`, detail: from, do: ["git.create", { name: suggested }] });
+        if (pr !== undefined) out.push({ k: "row", id: "pr", icon: "git.request", label: `Work on pull request #${pr}`, detail: "In a new worktree", do: ["git.pr", { ref: query }] });
+        for (const row of matches.rows) {
+            const b = row.branch;
+            if (row.kind === "worktree") {
+                out.push({ k: "row", id: `w:${b.name}`, icon: "folder", mono: true, label: b.name, detail: short(row.path), value: row.session ? "Open" : "New session", do: ["git.worktree", { path: row.path, session: row.session?.id }] });
+            } else if (row.kind === "remote") {
+                out.push({ k: "row", id: `r:${b.name}`, icon: "cloud", mono: true, label: b.name, value: b.at ? ago(b.at) : undefined, do: ["git.switch", { branch: b.name, remote: true }] });
+            } else {
+                const current = row.kind === "current";
+                out.push({ k: "row", id: `l:${b.name}`, icon: "git.branch", mono: true, label: b.name, on: current, detail: current ? undefined : b.worktree ? `Folder missing · ${short(b.worktree)}` : b.upstream, value: b.at ? ago(b.at) : undefined, do: current ? undefined : ["git.switch", { branch: b.name }] });
+            }
         }
-        const tracked = new Set(l.local.map((b) => b.upstream).filter(Boolean));
-        out.push(...elsewhere, ...l.remote.filter((b) => match(b) && !tracked.has(b.name)).map((b): PageRow => ({ k: "row", id: `r:${b.name}`, icon: "cloud", mono: true, label: b.name, value: b.at ? ago(b.at) : undefined, do: ["git.switch", { branch: b.name, remote: true }] })));
-        if (query && !n && !l.local.some((b) => b.name === query)) out.push({ k: "row", id: "create", icon: "plus", label: `Create branch ${query}`, detail: from, do: ["git.create", { name: query }] });
+        if (create) out.push({ k: "row", id: "create", icon: "plus", label: `Create branch ${create}`, detail: from, do: ["git.create", { name: create }] });
         return out;
     });
     return () => {
@@ -232,14 +226,11 @@ page<{ kind?: "branch" | "pr"; cwd?: string; id?: string; query?: string }>("git
         const search = { text: q(), placeholder: pr ? "Number, URL or title" : "Find or create a branch", do: ["git.q"] as [string] };
         if (pr) {
             const query = q().trim();
-            const n = prNumber(query);
-            const low = query.toLowerCase();
-            const found = (prs.get()?.prs ?? []).filter((x) => !low || x.number === n || `#${x.number} ${x.title} ${x.branch} ${x.author}`.toLowerCase().includes(low));
+            const found = pullRequestRows(prs.get(), query);
             return {
                 title: "Pull requests", search, loading: !prs.get() && prs.busy(), error: prs.error(), empty: query ? "No match. Enter a number or URL." : "No open pull requests.",
-                sections: [{ rows: [tabs, ...said] }, { title: prs.get()?.repo, rows: [
-                    n !== undefined && !found.some((x) => x.number === n) && { k: "row", id: `n${n}`, label: `Pull request #${n}`, busy: busy() === query, do: ["git.pr", { ref: query }] },
-                    ...found.map((x): PageRow => ({ k: "row", id: String(x.number), label: `#${x.number} ${x.title}`, detail: [x.author, x.branch, x.draft ? "Draft" : "", x.fork ? "From a fork" : ""].filter(Boolean).join(" · "), value: x.updatedAt ? ago(x.updatedAt) : undefined, busy: busy() === `#${x.number}`, do: ["git.pr", { ref: `#${x.number}` }] })),
+                sections: [{ rows: [tabs, ...said] }, { title: found[0]?.unlisted ? undefined : prs.get()?.repo, rows: [
+                    ...found.map((r): PageRow => ({ k: "row", id: r.key, label: r.label, detail: r.desc, value: r.end, busy: busy() === r.ref, do: ["git.pr", { ref: r.ref }] })),
                 ] }],
             };
         }

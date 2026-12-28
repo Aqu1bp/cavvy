@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkWorktree } from "./worktree";
+import { branchReply, checkBranches } from "./branches";
 import { checkPublish, publishReply } from "./publish";
 import { checkCommit } from "./commit";
 import { checkMachines } from "./machines";
@@ -87,6 +88,9 @@ try {
     const publish = await client.send("Runtime.evaluate", { expression: `(${checkPublish})(${publishReply})`, awaitPromise: true, returnByValue: true });
     if (publish.exceptionDetails || !Number.isFinite(publish.result?.value?.[0])) throw new Error(publish.exceptionDetails?.exception?.description ?? "No Push preview");
     console.log("Mac", { publishOpenMs: publish.result.value[0] });
+    const branches = await client.send("Runtime.evaluate", { expression: `(${checkBranches})(${branchReply}, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
+    if (branches.exceptionDetails || !Number.isFinite(branches.result?.value?.branchKeyMs)) throw new Error(branches.exceptionDetails?.exception?.description ?? "No branch measurements");
+    console.log("Mac branches", branches.result.value);
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"}, ${checkWorktree})`, awaitPromise: true, returnByValue: true });
     if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
     console.log("Mac model selection", median(picks.result.value));

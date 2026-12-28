@@ -46,9 +46,6 @@ export const [viewedImage, setViewedImage] = createSignal<{ images: ViewerImage[
 /** The branch dialog (GitBranches.tsx) for a folder; `sessionId`: the session it was opened from (its machine's). */
 /** `kind: "pr"`: work on a pull request; `start` checks out the one `query` names at once. */
 export const [gitDialog, setGitDialog] = createSignal<{ kind: "branch" | "pr"; cwd: string; sessionId?: string; query?: string; start?: boolean } | undefined>();
-/** The chunk with the branch chip and dialogs; `open`: one of its dialogs, for the session in front or Home. */
-export const gitModule = () => import("../components/GitBranches");
-export const openGit = (open: "openBranches" | "openPullRequests") => void gitModule().then((m) => m[open]());
 /** The files the review pane listed when Commit was clicked; the Commit dialog picks from them. */
 export const [commitRequest, setCommitRequest] = createSignal<CommitRequest>();
 /** The browser's folder picker; `then` gets undefined when it's cancelled. */

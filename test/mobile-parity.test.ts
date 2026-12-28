@@ -33,8 +33,6 @@ test("phone and shared state acquire no new desktop view dependencies", () => {
         "components/Accounts (from mobile/core/src/views/providers.ts)",
         "components/CliEnv (from mobile/core/src/views/providers.ts)",
         "components/FileFinder (from mobile/core/src/views/files.ts)",
-        "components/GitBranches (from gui/src/state/ui.ts)",
-        "components/GitBranches (from mobile/core/src/views/git.ts)",
         "components/Plugins (from mobile/core/src/views/plugins.ts)",
         "components/ReviewPane (from mobile/core/src/views/changes.ts)",
         "components/UsageView (from mobile/core/src/views/usage.ts)",
