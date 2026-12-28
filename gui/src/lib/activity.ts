@@ -1,8 +1,9 @@
 // The words and counts on folded and expanded tool calls in both transcripts.
 import type { AgentRun, Block, ThinkingBlock, ToolBlock } from "@shared/protocol";
+import { endingText } from "../../../src/transcript/response";
 import { agentStep } from "./agent-marks";
 import { cardOf, EDIT_TOOLS, type Card } from "../../../src/transcript/cards";
-import { duration, firstChangedLine, stripAnsi } from "./format";
+import { duration, firstChangedLine, plural, stripAnsi, turnDuration } from "./format";
 import { short, summarize } from "./run-summary";
 import { commandDescription, toolKind, toolLabel } from "../../../src/transcript/tool-words";
 
@@ -90,7 +91,7 @@ export function oneCall(t: ToolBlock): string {
     return arg && t.name !== "ToolSearch" ? `${verb} ${arg}` : verb;
 }
 
-export const AGENT_STATUS: Record<AgentRun["status"], string> = {
+const AGENT_STATUS: Record<AgentRun["status"], string> = {
     running: "Working",
     waiting: "Needs your approval",
     done: "Done",
@@ -99,6 +100,41 @@ export const AGENT_STATUS: Record<AgentRun["status"], string> = {
 };
 
 export const agentLive = (a: AgentRun) => a.status === "running" || a.status === "waiting";
+
+/** Only the last block can still be growing. A follow-up can start with all the previous blocks present. */
+export function agentWriting(a: AgentRun | undefined): string | undefined {
+    if (a?.status !== "running") return;
+    const end = a.blocks?.at(-1);
+    return end?.t === "text" && end.id !== a.turnAfter ? end.id : undefined;
+}
+
+/** If the result is already in the log, the window can move that block out
+ * of the fold and the phone can leave it in place. */
+export function agentResult(a: AgentRun): { text: string; block?: string } | undefined {
+    if (agentLive(a)) return;
+    const end = endingText(a.blocks ?? [], a.turnAfter);
+    const said = end?.text.trim();
+    const text = a.report?.trim() || said;
+    if (text) return { text, block: text === said ? end?.id : undefined };
+}
+
+export function agentElapsed(a: AgentRun, now?: () => number): string {
+    const end = a.endedAt ?? (now && agentLive(a) ? now() : a.startedAt);
+    return turnDuration(end - a.startedAt);
+}
+
+/** A group heading already says Running or Ran. Only count the other states worth mentioning. */
+export function agentGroup(runs: readonly AgentRun[]) {
+    const counts = { running: 0, waiting: 0, done: 0, failed: 0, stopped: 0 };
+    for (const a of runs) counts[a.status]++;
+    const live = counts.running + counts.waiting > 0;
+    const details = [];
+    if (counts.waiting) details.push(`${counts.waiting} needs you`);
+    if (live && counts.done) details.push(`${counts.done} done`);
+    if (counts.failed) details.push(`${counts.failed} failed`);
+    if (counts.stopped) details.push(`${counts.stopped} stopped`);
+    return { live, verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: details.join(" · ") };
+}
 
 /** One line of what a sub-agent is up to (its step in a few words: agentStep), or what it found. */
 export function agentLine(a: AgentRun): string {

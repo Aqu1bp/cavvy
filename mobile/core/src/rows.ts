@@ -6,7 +6,7 @@ import { currentLimitAccount } from "../../../gui/src/lib/account-pick";
 
 import type { AgentRun, AnsweredQuestion, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { switchMeaning, switchWord } from "@shared/protocol";
-import { AGENT_STATUS, agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type Item } from "../../../gui/src/lib/activity";
+import { agentElapsed, agentGroup, agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type Item } from "../../../gui/src/lib/activity";
 import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
 import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../src/transcript/cards";
@@ -231,15 +231,13 @@ export function opened(w: Where, b: Block, also: Block[]): Row | undefined {
 function agentRows(w: Where, runs: AgentRun[], d = 1): Row[] {
     const row = (a: AgentRun, depth: number): Row => ({
         k: "agent", id: a.id, d: depth, name: a.description?.trim() || "Sub-agent", sub: agentLine(a), model: a.model ? shortModelRef(a.model) : undefined, effort: a.effort,
-        provider: agentProvider(a, w.state?.model?.provider, w.agents), state: a.status, ...(agentLive(a) ? { since: a.startedAt } : { time: duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt)).replace(/^(\d+)ms$/, "0s") }),
+        provider: agentProvider(a, w.state?.model?.provider, w.agents), state: a.status, ...(agentLive(a) ? { since: a.startedAt } : { time: agentElapsed(a) }),
     });
     if (runs.length < 2 || w.flat) return runs.map((a) => row(a, d));
-    const live = runs.some(agentLive);
+    const { live, verb, meta } = agentGroup(runs);
     const key = `agents:${runs[0]!.id}`;
     const on = open(w, key, live);
-    const count = (s: AgentRun["status"]) => runs.filter((a) => a.status === s).length;
-    const meta = (["waiting", "done", "failed", "stopped"] as const).map((s) => (count(s) && (s !== "done" || live) ? `${count(s)} ${s === "waiting" ? "needs you" : AGENT_STATUS[s].toLowerCase()}` : "")).filter(Boolean).join(" · ");
-    return [{ k: "step", id: key, d, icon: "agent", verb: `${live ? "Running" : "Ran"} ${plural(runs.length, "sub-agent")}`, meta: meta || undefined, live: live || undefined, of: runs.map((a) => a.id), opens: true, folds: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
+    return [{ k: "step", id: key, d, icon: "agent", verb, meta: meta || undefined, live: live || undefined, of: runs.map((a) => a.id), opens: true, folds: true, open: on || undefined }, ...(on ? runs.map((a) => row(a, d + 1)) : [])];
 }
 
 /** Whether call `id` is a sub-agent under way that `rows` already say: by its own row, or the one over it and those beside it. */

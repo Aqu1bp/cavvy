@@ -6,10 +6,11 @@
 // pace at which rows that land together come in.
 
 import { createMemo } from "solid-js";
-import type { Block, Interaction, ThinkingBlock, ToolBlock, Turn } from "@shared/protocol";
+import type { AgentRun, Block, Interaction, ThinkingBlock, ToolBlock, Turn } from "@shared/protocol";
 import { sleepSeconds, tildify, turnDuration } from "./format";
 import { firstStep, liveCommand } from "../../../src/transcript/command-row";
 import { commandDescription, isLive, runningVerb, toolLabel } from "../../../src/transcript/tool-words";
+import { endingText } from "../../../src/transcript/response";
 import { staysInTurn } from "../../../src/transcript/cards";
 
 export type LiveKind = "think" | "tool" | "wait" | "bg" | "special" | "work";
@@ -178,12 +179,7 @@ function currentTool(blocks: Block[]): ToolBlock | undefined {
 
 /** A note after the answer leaves the caret where it was. Starting a tool ends that answer. */
 export function writingId(blocks: readonly Block[], activity: LiveInput["activity"]): string | undefined {
-    if (activity?.label !== "Writing") return;
-    for (let i = blocks.length - 1; i >= 0; i--) {
-        const b = blocks[i]!;
-        if (b.t === "text") return b.id;
-        if (b.t === "tool") return;
-    }
+    return activity?.label === "Writing" ? endingText(blocks)?.id : undefined;
 }
 
 export function unfinishedThought(b: Block | undefined): ThinkingBlock | undefined {
@@ -218,6 +214,16 @@ export function createLiveLine(blocks: () => Block[] | undefined, context: () =>
         if (current && "error" in current) throw current.error;
         return current;
     };
+}
+
+/** A sub-agent has its own waiting state, even when another agent has the first request. */
+export function createAgentLine(run: () => AgentRun | undefined, context: () => Pick<LiveInput, "showThinking" | "cwd" | "home">) {
+    const active = createLiveLine(() => {
+        const a = run();
+        return a?.status === "running" ? a.blocks ?? [] : undefined;
+    }, () => ({ interactions: [], ...context() }));
+    const wait: LiveLineState = { key: "wait", kind: "wait", label: "Waiting for you" };
+    return () => run()?.status === "waiting" ? wait : active();
 }
 
 /**

@@ -98,3 +98,32 @@ test("the phone moves the caret and the thought step with the active block", () 
         await until(() => line()?.label === "Thinking" && !row("second").writing);
         expect(line().step).toBeUndefined();
     }), 30_000);
+
+test("a thought opened from a sub-agent belongs to that agent while its session is idle", () =>
+    inChat(async (p, id, update) => {
+        const turnId = p.views.get("session").turns.at(-1);
+        const agent = "child";
+        update([{ op: "agent", agent: {
+            id: agent, turnId, description: "Check", agentType: "explore", status: "running", startedAt: 1, toolCount: 0, tokens: 0,
+            blocks: [{ t: "thinking", id: "a", text: "First" }],
+        } }]);
+        p.tell("open", "child", "agent", JSON.stringify({ id, agent }));
+        const rows = () => p.views.get("child")?.rows ?? [];
+        const step = () => rows().find((r: any) => r.k === "live")?.step;
+        await until(() => step() === "a");
+        expect(rows().map((r: any) => r.k)).toEqual(["live"]);
+        p.tell("open", "detail", "step", JSON.stringify({ session: id, ids: [step()] }));
+        const detail = () => p.views.get("detail");
+        await until(() => detail()?.parts?.[0]?.text === "First");
+        expect(detail().live).toBe(true);
+        update([{ op: "agent.append", id: agent, blockId: "a", field: "text", text: " update" }]);
+        await until(() => detail()?.parts[0].text === "First update");
+        expect(detail().live).toBe(true);
+        update([{ op: "agent.patch", id: agent, patch: { status: "waiting" } }]);
+        await until(() => !step() && detail()?.live === undefined);
+        update([{ op: "agent.patch", id: agent, patch: { status: "running" } }]);
+        await until(() => step() === "a" && detail()?.live);
+        update([{ op: "agent.patch", id: agent, patch: { status: "done" } }]);
+        await until(() => !step() && rows().some((r: any) => r.id === "a"));
+        expect(detail().live).toBeUndefined();
+    }), 30_000);

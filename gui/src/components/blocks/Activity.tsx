@@ -35,7 +35,7 @@ import {
     Wrench,
     X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
 import type { AgentRun, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
-import { duration, plural, sleepSeconds, stripAnsi } from "../../lib/format";
+import { duration, plural, sleepSeconds, stripAnsi, turnDuration } from "../../lib/format";
 import { commandDescription, editFailure, isLive, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel, askedOf } from "../../../../src/transcript/tool-words";
 import { commandCut, commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../../src/transcript/command-row";
 import { firstLine, highlightShell, type ShellToken } from "../../lib/shell-highlight";
@@ -56,7 +56,7 @@ import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
-import { agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
+import { agentElapsed, agentGroup, agentLine, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
 import { answersOf, type Card } from "../../../../src/transcript/cards";
 import { Answers } from "./Answers";
 
@@ -213,14 +213,12 @@ export function Stat(p: { added?: number; removed?: number }) {
 // The rows of a run: a plain line per call; sub-agents get their own row; the
 // call running now shimmers.
 
-export const elapsed = (ms: number) => duration(Math.max(0, ms)).replace(/^(\d+)ms$/, "0s");
-
 /** How long a running call has run; a wait, against how long it waits. */
 export function liveTime(t: ToolBlock): string | undefined {
     if (!t.startedAt) return undefined;
-    const ran = elapsed(now() - t.startedAt);
+    const ran = turnDuration(now() - t.startedAt);
     const wait = t.name === "Bash" && t.status === "running" ? sleepSeconds(t.input?.command) : undefined;
-    return wait ? `${ran} of ${elapsed(wait * 1000)}` : ran;
+    return wait ? `${ran} of ${turnDuration(wait * 1000)}` : ran;
 }
 
 type GroupProps = {
@@ -414,35 +412,21 @@ function ActivityGroupContent(p: GroupProps) {
     );
 }
 
-export function agentElapsed(a: AgentRun): string {
-    return duration(Math.max(0, (a.endedAt ?? (agentLive(a) ? now() : a.startedAt)) - a.startedAt)).replace(/^(\d+)ms$/, "0s");
-}
-
 /** A row like a call's ("Ran 2 sub-agents", then what's worth knowing and how long), opening into a row per agent that
  * opens its own view. */
 export function SubAgentsRow(p: { runs: AgentRun[] }) {
-    const [open, setOpen] = createSignal(p.runs.some(agentLive));
+    const group = createMemo(() => agentGroup(p.runs));
+    const [open, setOpen] = createSignal(group().live);
     // Who runs each: its model's provider, else its parent's, else the session's.
     const folds = useCardFolds();
     const view = () => handleFor(folds.sessionId)?.view;
     const providerOf = (a: AgentRun) => agentProvider(a, view()?.state.model?.provider, view()?.agents);
     createEffect(on(findReveal, (r) => r && p.runs.some((a) => a.id === r.part) && setOpen(true)));
-    const live = () => p.runs.some(agentLive);
     const span = () => {
         const start = Math.min(...p.runs.map((a) => a.startedAt));
-        const end = live() ? now() : Math.max(...p.runs.map((a) => a.endedAt ?? a.startedAt));
-        return duration(Math.max(0, end - start)).replace(/^(\d+)ms$/, "0s");
+        const end = group().live ? now() : Math.max(...p.runs.map((a) => a.endedAt ?? a.startedAt));
+        return turnDuration(end - start);
     };
-    // At its end, only what the verb doesn't say (no "done" once all are, no "working" while they run), and how long.
-    const meta = () =>
-        (["waiting", "done", "failed", "stopped"] as const)
-            .map((s) => {
-                const k = p.runs.filter((a) => a.status === s).length;
-                return k && (s !== "done" || live()) ? `${k} ${s === "waiting" ? "needs you" : s}` : "";
-            })
-            .concat(span())
-            .filter(Boolean)
-            .join(" · ");
     return (
         // One agent: its row alone, which opens it. Several: how many and how they're doing, opening into a row each.
         <Show when={p.runs.length > 1} fallback={<div class="agents subagents single"><div class="agents-list"><Show when={p.runs[0]} keyed>{(a) => <AgentRow a={a} providerOf={providerOf} />}</Show></div></div>}>
@@ -451,8 +435,8 @@ export function SubAgentsRow(p: { runs: AgentRun[] }) {
                 <div class="tool-head">
                     <button class="tool-row tool-line ag-head" aria-expanded={open()} onClick={() => setOpen(!open())}>
                         <span class="tool-icon"><ToolIcon name="Task" size={14} /></span>
-                        <span class="tool-verb">{`${live() ? "Running" : "Ran"} ${plural(p.runs.length, "sub-agent")}`}</span>{" "}
-                        <span class="tool-meta num">{meta()}</span>
+                        <span class="tool-verb">{group().verb}</span>{" "}
+                        <span class="tool-meta num">{[group().meta, span()].filter(Boolean).join(" · ")}</span>
                         <ChevronRight size={13} class="chev" data-open={open() || undefined} />
                     </button>
                 </div>
@@ -487,7 +471,7 @@ function AgentRow(p: { a: AgentRun; providerOf: (a: AgentRun) => string | undefi
                     {agentLine(a)}
                 </span>
             </span>
-            <span class="agent-when num">{agentElapsed(a)}</span>
+            <span class="agent-when num">{agentElapsed(a, now)}</span>
         </button>
     );
 }
@@ -630,7 +614,7 @@ function ToolRowContent(p: ToolRowProps) {
                     </Show>
                     <span class="tool-meta" data-find-skip={isLive(p.tool) || undefined}>
                         <Show when={p.activity && isLive(p.tool) && p.tool.job}>
-                            {(job) => <span class="wjob num" data-find-skip>started {elapsed(now() - job().startedAt)} ago</span>}
+                            {(job) => <span class="wjob num" data-find-skip>started {turnDuration(now() - job().startedAt)} ago</span>}
                         </Show>
                         <Show when={p.activity && isLive(p.tool) && liveTime(p.tool)}>
                             {(time) => <span class="wtime num" data-find-skip>{time()}</span>}
@@ -980,7 +964,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
     // Its time: a background task's own (so far, or how long it ran), else the call's.
     const time = () => {
         const tk = task();
-        if (tk) return tk.status === "running" ? elapsed(now() - tk.startedAt) : tk.endedAt !== undefined ? duration(tk.endedAt - tk.startedAt) : undefined;
+        if (tk) return tk.status === "running" ? turnDuration(now() - tk.startedAt) : tk.endedAt !== undefined ? duration(tk.endedAt - tk.startedAt) : undefined;
         return live() ? liveTime(t()) : t().durationMs !== undefined && t().durationMs! >= 1000 ? duration(t().durationMs!) : undefined;
     };
     // What became of its background task, as its tag and footer say it.

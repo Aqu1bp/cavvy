@@ -192,6 +192,7 @@ on:
       - gui/src/lib/session-status.ts
       - mobile/core/src/standing.ts
       - mobile/core/src/views/sessions.ts
+      - gui/src/components/Agents.tsx
       - gui/src/components/TurnView.tsx
       - gui/src/components/blocks/Activity.tsx
       - gui/src/components/blocks/Notices.tsx

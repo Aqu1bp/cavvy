@@ -21,7 +21,7 @@ import { signInCardFor, signInPressed } from "../../../../gui/src/lib/card-keys"
 import { contextView } from "../../../../gui/src/lib/context";
 import { effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../../../../gui/src/lib/effort";
 import { duration, plural } from "../../../../gui/src/lib/format";
-import { createLiveLine, liveLine, type LiveLineState, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
+import { createAgentLine, liveLine, liveThoughtId, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
 import { listedSchedules } from "../../../../src/transcript/notices";
 import { showSteps, stepsLine } from "../../../../gui/src/lib/plan-chat";
 import { queueRow } from "../../../../gui/src/lib/queue";
@@ -38,7 +38,7 @@ import { boxView } from "../composer";
 import { short } from "../paths";
 import { pace } from "../pace";
 import { diffOf, itemRows, liveStep, runRows, saidLive, todos, words, type Row, type Where } from "../rows";
-import { groupBlocks } from "../../../../gui/src/lib/activity";
+import { agentLive, agentResult, agentWriting, groupBlocks } from "../../../../gui/src/lib/activity";
 import { outsideWords } from "../outside";
 import { watchTurns } from "../turns";
 import { view } from "../view";
@@ -259,33 +259,25 @@ view<{ id: string }>("work", (p) => {
 view<{ id: string; agent: string }>("agent", (p) => {
     let asked = false;
     const run = createMemo(() => handleFor(p.id)?.view.agents.find((x) => x.id === p.agent));
-    const busy = createMemo(() => run()?.status === "running");
-    const activeLine = createLiveLine(() => busy() ? run()?.blocks ?? [] : undefined, () => {
+    const line = createAgentLine(run, () => {
         const cwd = handleFor(p.id)?.view.state.cwd;
-        return { interactions: [], showThinking: prefs.showThinking, cwd, home: cwd && homeIn(cwd) };
+        return { showThinking: prefs.showThinking, cwd, home: cwd && homeIn(cwd) };
     });
-    // Being written while nothing has come after it: once a step has, all of it is shown.
-    const last = createMemo(() => {
-        const end = busy() ? run()?.blocks?.at(-1) : undefined;
-        // Asked something more, what it ended on before is said already.
-        return end?.t === "text" && end.id !== run()?.turnAfter ? end.id : undefined;
-    });
+    const last = createMemo(() => agentWriting(run()));
     const paced = pace((id) => run()?.blocks?.find((b): b is TextBlock => b.id === id && b.t === "text")?.text ?? "", (id) => last() === id);
     return () => {
         const h = handleFor(p.id);
-        const a = h?.view.agents.find((x) => x.id === p.agent);
+        const a = run();
         if (!h || !a) return null;
         if (!asked) (asked = true), queueMicrotask(() => void loadAgent(h, a.id));
-        const live = a.status === "running" || a.status === "waiting";
-        const w: Where = { session: p.id, state: h.view.state, agents: h.view.agents, writing: last(), hideLive: live, paced: (id) => paced(id, live) };
+        const live = agentLive(a);
+        const now = line();
+        const w: Where = { session: p.id, state: h.view.state, agents: h.view.agents, writing: last(), thought: liveThoughtId(now, a.blocks), hideLive: live, paced: (id) => paced(id, live) };
         const rows: Row[] = [];
         for (const s of workSegments(groupBlocks(a.blocks ?? []))) rows.push(...(s.kind === "work" ? runRows(w, s.items) : itemRows(w, s.item)));
-        const report = live ? undefined : a.report?.trim();
-        // What it handed back, unless that's the words it ended on (a hook's note can come after them).
-        const spoke = a.blocks?.findLast((b) => b.t !== "notice");
-        if (report && !(spoke?.t === "text" && spoke.id !== a.turnAfter && spoke.text.trim() === report)) rows.push({ k: "text", id: "report", md: words(w, report) });
-        const now = a.status === "waiting" ? { key: "wait", kind: "wait", label: "Waiting for you" } : activeLine();
-        if (now && !("toolId" in now && saidLive(rows, now.toolId as string))) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: "toolId" in now || now.kind === "think" ? liveStep(now as LiveLineState, a.blocks ?? []) : undefined });
+        const result = agentResult(a);
+        if (result && !result.block) rows.push({ k: "text", id: "report", md: words(w, result.text) });
+        if (now && !saidLive(rows, now.toolId)) rows.push({ k: "live", id: "live", ...now, steps: undefined, opens: undefined, step: liveStep(now, a.blocks ?? []) });
         const took = duration(Math.max(0, (a.endedAt ?? a.startedAt) - a.startedAt));
         return { name: a.description?.trim() || "Sub-agent", status: a.status, provider: agentProvider(a, h.view.state.model?.provider, h.view.agents), model: a.model && shortModelRef(a.model), prompt: a.prompt, since: live ? a.startedAt : undefined, time: live ? undefined : a.status === "failed" ? `Failed after ${took}` : a.status === "stopped" ? `Stopped after ${took}` : took, rows, stops: (live && a.taskId) || undefined };
     };
