@@ -11,7 +11,10 @@ import { runHooks } from "../agent/hooks";
 import { redact } from "../util/redact";
 import { RpcError } from "./rpc-error";
 import type { CreateWorktreeParams, RemoveWorktreeResult, WorktreeInfo } from "./protocol";
+import { defaultFolder, WORKTREES } from "../util/worktree-path";
 import { recordSessionWorktree } from "../config/shared-local";
+
+export { defaultFolder } from "../util/worktree-path";
 
 type WorktreeRecord = Omit<WorktreeInfo, "current" | "exists" | "main" | "managed"> & { bare: boolean };
 
@@ -58,7 +61,7 @@ function isDir(path: string): boolean {
 }
 
 /** Where Cavvy (like Claude Code) keeps a repository's worktrees, under its main worktree. */
-export const WORKTREES_DIR = join(".claude", "worktrees");
+export const WORKTREES_DIR = join(WORKTREES);
 
 /** Strictly inside <main>/.claude/worktrees/ once symlinks are resolved; a folder that's gone is judged by the path Git recorded. */
 function isManaged(main: string, path: string, exists: boolean): boolean {
@@ -191,10 +194,6 @@ export function checkFolder(folder: string): string {
     if (folder.startsWith("-")) throw bad("it can't start with “-”.");
     if (CONTROL.test(folder)) throw bad("it can't contain control characters.");
     return folder;
-}
-
-export function defaultFolder(branch: string): string {
-    return branch.replaceAll("/", "-");
 }
 
 function lexists(path: string): boolean {

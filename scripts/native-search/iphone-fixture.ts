@@ -9,6 +9,7 @@ import { usageReply } from "./usage";
 import { reviewReply, savedReview } from "./review";
 import { branchReply } from "./branches";
 import { publishReply } from "./publish";
+import { planPreview } from "./plan";
 import { approvalEvent } from "./approval";
 import { inPhone, thoughtMs } from "./steering";
 import { terminalProbe } from "./terminal";
@@ -32,7 +33,7 @@ function pair(fixture: Fixture, draft: string) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply, archive: typeof archiveReply, mcp: typeof mcpReply, terminal: typeof terminalProbe) {
+function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply, archive: typeof archiveReply, mcp: typeof mcpReply, terminal: typeof terminalProbe, previewPlan: typeof planPreview) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -67,6 +68,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
     let dashboard: { view: string; cost?: boolean; unallocated?: boolean; at?: number } | undefined;
     let files: { view: string; at: number } | undefined;
     let gitPicker = false;
+    let plan: ReturnType<typeof planPreview> | undefined;
     const openView = phone.open;
     phone.open = (view: string, name: string, params: string) => {
         if (name === "page:plugins") catalog = { reads: 0 };
@@ -78,6 +80,12 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
         if (name === "page:git") gitPicker = true;
         openView(view, name, params);
         const target = shown;
+        // Rewind normally leaves the chat unchanged. Give the one behind
+        // that sheet a plan to read and save when the sheet is dismissed.
+        if (name === "page:rewind" && target && JSON.parse(params).id === target.id) {
+            const preview = plan = previewPlan(target.id);
+            setTimeout(() => phone.socket(target.socket, "message", preview.event()), 0);
+        }
         if (name !== "worked" || !target || JSON.parse(params).session !== target.id) return;
         setTimeout(() => {
             const message = approval(target.id, 1);
@@ -125,7 +133,7 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
         if (list && json.includes('"git.branches"')) branchReads++;
         const listing = catalog && plugins(json);
         if (listing && catalog) catalog.reads++;
-        const answer = listing ?? list ?? mcp(json) ?? archive(json) ?? preview(json) ?? review(json) ?? usage(json) ?? (providers ? provider(json) : undefined);
+        const answer = plan?.reply(json) ?? listing ?? list ?? mcp(json) ?? archive(json) ?? preview(json) ?? review(json) ?? usage(json) ?? (providers ? provider(json) : undefined);
         if (answer) return void setTimeout(() => phone.socket(socket, "message", answer), 0);
         if (json.includes('"session.open"') || json.includes('"session.find"')) {
             const call = JSON.parse(json);
@@ -348,7 +356,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply}, ${archiveReply}, ${mcpReply}, ${terminalProbe});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply}, ${archiveReply}, ${mcpReply}, ${terminalProbe}, ${planPreview});${inPhone}`);
     return path;
 }
 
