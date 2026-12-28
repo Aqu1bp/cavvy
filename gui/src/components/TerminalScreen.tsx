@@ -69,18 +69,10 @@ export default function TerminalScreen(p: { tab: Tab; visible: boolean; onEnded?
         reset: (done) => term.write("\x18\x1bc", done),
         close: (id) => p.onClose(id),
         replace: (next, previous) => p.onRestart(next, previous),
-        loginEnded(login) {
-            // A server's sign-in: the server is asked how it stands now. This machine's own: its account is. Another
-            // machine's (the user's computer, in a window on a server): what shows it reads it again.
-            if (login.server) terminalActions.serverSignedIn?.(login.server);
-            else if (link !== rpc) void link.call("accounts.list", { provider: login.provider, refresh: true }).then(() => terminalActions.accountsChanged?.()).catch(reportError);
-            else {
-                // Setting up, its tile says how it went: signed in, the terminal has nothing more to show.
-                const setup = terminalActions.loginEnded?.(login.provider, login.accountId);
-                if (setup) void setup.then((signedIn) => signedIn && !disposed && p.onSignedIn?.());
-                else void link.call("accounts.list", { provider: login.provider, refresh: true }).then(refreshProviders).catch(reportError);
-            }
-        },
+        serverSignedIn: (server) => terminalActions.serverSignedIn?.(server),
+        setupLogin: (provider, account) => link === rpc ? terminalActions.loginEnded?.(provider, account) : undefined,
+        signedIn: () => p.onSignedIn?.(),
+        accountsChanged: () => link === rpc ? refreshProviders() : terminalActions.accountsChanged?.(),
     });
     const { ended, away, restarting } = shell;
     const restart = () => shell.restart();

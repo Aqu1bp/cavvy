@@ -50,6 +50,7 @@ on:
       - mobile/core/src/page.ts
       - gui/src/components/TerminalPanel.tsx
       - gui/src/components/TerminalScreen.tsx
+      - gui/src/state/setup.ts
       - gui/src/lib/terminal*.ts
       - gui/src/lib/side-chat.ts
       - gui/src/components/SideChatPane.tsx

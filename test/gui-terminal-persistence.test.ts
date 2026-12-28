@@ -141,7 +141,14 @@ import { frameDrag } from "../gui/src/lib/drag";
 import { terminalFontSize } from "../gui/src/lib/text-size";
 import { fakeFrames } from "./helpers/frames";
 
-function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string; saved?: SavedTabs; script?: SavedTabs["tabs"][number]["script"]; fresh?: boolean; login?: { provider: string; accountId: string; name: string }; cwd?: string; terminalKey?: (e: KeyboardEvent) => string; quitsApp?: (e: KeyboardEvent) => boolean; setPrefs?: (key: string, value: unknown) => void; setTerminalDrag?: (h: number | undefined) => void; frames?: ReturnType<typeof fakeFrames>; visible?: boolean; panelHold?: () => unknown; props?: Record<string, unknown>; open?: boolean } = {}) {
+function mounted(name: "TerminalPanel" | "TerminalScreen", opts: {
+    conn?: string; saved?: SavedTabs; script?: SavedTabs["tabs"][number]["script"]; fresh?: boolean;
+    login?: SavedTabs["tabs"][number]["login"]; holdCheck?: boolean; signedIn?: () => void;
+    loginActions?: { loginEnded?: (provider: string, accountId: string) => Promise<boolean> | undefined; serverSignedIn?: (name: string) => void };
+    cwd?: string; terminalKey?: (e: KeyboardEvent) => string; quitsApp?: (e: KeyboardEvent) => boolean;
+    setPrefs?: (key: string, value: unknown) => void; setTerminalDrag?: (h: number | undefined) => void;
+    frames?: ReturnType<typeof fakeFrames>; visible?: boolean; panelHold?: () => unknown; props?: Record<string, unknown>; open?: boolean;
+} = {}) {
     const [conn, setConn] = solid.createSignal(opts.conn ?? "open");
     const [panelOpen, setPanelOpen] = solid.createSignal(opts.open ?? false);
     const calls: { method: string; params: any; resolve: (v: any) => void; reject: (e: any) => void }[] = [];
@@ -174,7 +181,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
             if (conn() !== "open") return Promise.reject(new RpcError("Offline", "disconnected"));
             const pending = Promise.withResolvers<any>();
             calls.push({ method, params, ...pending });
-            if (!["terminal.list", "terminal.attach", "terminal.open", "scripts.run", "terminal.close"].includes(method)) pending.resolve(null);
+            if (!["terminal.list", "terminal.attach", "terminal.open", "scripts.run", "terminal.close"].includes(method) && !(opts.holdCheck && method === "accounts.list")) pending.resolve(null);
             return pending.promise;
         },
         onEvent(fn: any) { events.add(fn); return () => events.delete(fn); },
@@ -198,7 +205,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
     const deps = {
         renderer, ...solid, rpc, app: { get conn() { return conn(); } }, connOn: () => conn(), machine: undefined, setTerminalLogin() {}, RpcError, MAX_TABS, tabLabel, tabScript, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
         loadTabs: () => opts.saved ?? { tabs: [], next: 1, open: false }, restoreTabs, saveTabs: (value: SavedTabs, at?: string) => (saved.push(value), savedAt.push(at)),
-        terminalOpen: panelOpen, setTerminalOpen: setPanelOpen, terminalActions: {}, prefs: { terminalHeight: 200, fontSize: 14 }, terminalFontSize, setPrefs: opts.setPrefs ?? (() => {}),
+        terminalOpen: panelOpen, setTerminalOpen: setPanelOpen, terminalActions: opts.loginActions ?? {}, prefs: { terminalHeight: 200, fontSize: 14 }, terminalFontSize, setPrefs: opts.setPrefs ?? (() => {}),
         setTerminalDrag: opts.setTerminalDrag ?? (() => {}), frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames: opts.frames ?? fakeFrames() }),
         basename: (v: string) => v, tildify: (v: string) => v, withShortcut: (label: string) => label, terminalKey: opts.terminalKey ?? (() => "shell"), quitsApp: opts.quitsApp ?? (() => false), toast() {}, reportError() {}, refreshProviders() {}, setSettingsTab() {}, setupObscured: () => false, trustRequest: () => undefined,
         Play: noop, Plus: noop, RotateCw: noop, TerminalIcon: noop, X: noop, ChevronDown: noop, PanelBottomClose: noop, KeyRound: noop, Maximize2: noop, Minimize2: noop,
@@ -221,7 +228,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
         // Props as given, getters too (a prop that changes).
         component(name === "TerminalPanel" ? Object.defineProperties({ cwd: opts.cwd ?? "/p" }, Object.getOwnPropertyDescriptors(opts.props ?? {})) : {
             tab: { id: "tab", terminal: "shell", cwd: "/p", number: 1, attach: !opts.fresh, script: opts.script, login: opts.login }, visible: !!opts.visible,
-            onClose: (id: string) => closed.push(id),
+            onClose: (id: string) => closed.push(id), onSignedIn: opts.signedIn,
             onRestart: async (_next: string, previous?: string) => { if (previous) await rpc.call("terminal.close", { id: previous }); },
         });
     });
@@ -413,6 +420,83 @@ test("restored login tab uses server metadata, is visible without a project, and
     expect(restoreTabs({ tabs: [], open: false, next: 1 }, [{ id: "login", cwd: "/home", login }]).tabs[0]?.login).toEqual(login);
 });
 
+
+test("an exited sign-in is checked once when reattached, including an unsuccessful exit", async () => {
+    const login = { provider: "example", accountId: "work", name: "Work" };
+    const m = mounted("TerminalScreen", { login, fresh: true });
+    try {
+        m.calls[0]!.resolve({ id: "shell", cwd: "/p" }); await tick();
+        m.event({ type: "terminal.exit", id: "shell", exitCode: 1 });
+        await tick();
+        m.connection("reconnecting"); m.connection("open");
+        m.calls.find((c) => c.method === "terminal.attach")!.resolve({ id: "shell", cwd: "/p", login, exitCode: 1 });
+        await tick();
+        expect(m.calls.filter((c) => c.method === "accounts.list").map((c) => c.params)).toEqual([{ provider: "example", refresh: true }]);
+    } finally { m.dispose(); }
+});
+
+test("a failed login check can refresh on reconnect", async () => {
+    const login = { provider: "example", accountId: "work", name: "Work" };
+    const m = mounted("TerminalScreen", { login, fresh: true, holdCheck: true });
+    try {
+        m.calls[0]!.resolve({ id: "shell", cwd: "/p" }); await tick();
+        m.event({ type: "terminal.exit", id: "shell", exitCode: 0 });
+        m.calls.find((c) => c.method === "accounts.list")!.reject(new Error("Disconnected"));
+        await tick();
+        m.connection("reconnecting"); m.connection("open");
+        m.calls.find((c) => c.method === "terminal.attach")!.resolve({ id: "shell", cwd: "/p", login, exitCode: 0 });
+        await tick();
+        const checks = m.calls.filter((c) => c.method === "accounts.list");
+        expect(checks).toHaveLength(2);
+        checks[1]!.resolve([]);
+        await tick();
+    } finally { m.dispose(); }
+});
+
+test("setup finishing after Restart never closes a replacement login", async () => {
+    const login = { provider: "example", accountId: "work", name: "Work" };
+    const first = Promise.withResolvers<boolean>(), calls: string[][] = [];
+    let closed = 0;
+    const m = mounted("TerminalScreen", {
+        login, fresh: true, signedIn: () => { closed++; },
+        loginActions: { loginEnded(provider, accountId) {
+            calls.push([provider, accountId]);
+            return calls.length === 1 ? first.promise : Promise.resolve(true);
+        } },
+    });
+    try {
+        m.calls[0]!.resolve({ id: "shell", cwd: "/p" }); await tick();
+        m.event({ type: "terminal.exit", id: "shell", exitCode: 0 });
+        await tick();
+        expect(calls).toEqual([["example", "work"]]);
+        m.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm").props.onClick(); await tick();
+        m.calls.find((c) => c.method === "terminal.close")!.resolve(null); await tick();
+        m.terminals[0]!.drain(); await tick();
+        const next = m.calls.filter((c) => c.method === "terminal.open")[1]!;
+        expect(next.params.id).not.toBe("shell");
+        next.resolve({ id: next.params.id, cwd: "/p" });
+        first.resolve(true); await tick();
+        expect(closed).toBe(0);
+        m.event({ type: "terminal.exit", id: next.params.id, exitCode: 0 });
+        await tick();
+        expect(closed).toBe(1);
+        expect(calls).toEqual([["example", "work"], ["example", "work"]]);
+        expect(m.calls.some((c) => c.method === "accounts.list")).toBe(false);
+    } finally { first.resolve(false); m.dispose(); }
+});
+
+test("a login through a server updates that server alone", async () => {
+    const login = { provider: "example", accountId: "work", name: "Work", server: "box" };
+    const servers: string[] = [];
+    const m = mounted("TerminalScreen", { login, fresh: true, loginActions: { serverSignedIn: (name) => servers.push(name) } });
+    try {
+        m.calls[0]!.resolve({ id: "shell", cwd: "/p" }); await tick();
+        m.event({ type: "terminal.exit", id: "shell", exitCode: 0 });
+        await tick();
+        expect(servers).toEqual(["box"]);
+        expect(m.calls.some((c) => c.method === "accounts.list")).toBe(false);
+    } finally { m.dispose(); }
+});
 
 test("a running login can explicitly restart for a new prompt after reconnect, closing the original first", async () => {
     const login = { provider: "claude-code", accountId: "work", name: "Work" };
