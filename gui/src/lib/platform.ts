@@ -1,6 +1,7 @@
 // Where the GUI runs: the desktop app (Electron, or the Tauri one it replaces) or a browser tab opened by
 // `cavvy gui`. Everything that differs between the two lives here.
 
+import type { SidecarInfo } from "../../../src/server/sidecar";
 import { canOpenExternal } from "../../../src/util/web-url";
 import { createWindowKey, MACHINE_KEY, tagId } from "./platform-state";
 import type { Credentials } from "./rpc";
@@ -17,7 +18,7 @@ export interface QuitAsk {
 
 /** The Electron desktop app's bridge (desktop-electron/src/preload.ts). */
 export interface ElectronBridge {
-    sidecarInfo(): Promise<{ port: number; token: string }>;
+    sidecarInfo(): Promise<SidecarInfo>;
     windowReady(): void;
     /** Loads the window again with its picture kept on screen until the new page is ready (going to another machine). */
     reloadHeld?(): void;
@@ -142,7 +143,7 @@ export async function credentials(): Promise<Credentials | undefined> {
         return { url: `ws://127.0.0.1:${info.port}/ws`, token: info.token };
     }
     if (isTauri) {
-        const info = await tauriInvoke<{ port: number; token: string }>("sidecar_info");
+        const info = await tauriInvoke<SidecarInfo>("sidecar_info");
         return { url: `ws://127.0.0.1:${info.port}/ws`, token: info.token };
     }
     const devUrl = import.meta.env.VITE_CAVVY_URL as string | undefined;
