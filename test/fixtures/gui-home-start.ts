@@ -54,7 +54,16 @@ const cards = () => app.toasts.filter((t) => t.level === "error").map((t) => t.m
 
 // Each folder's own, and each machine's.
 home("/a");
+const folder = { path: "/a", name: "a", exists: true, git: true, trusted: true, needsTrust: [] };
+app.rememberHomeInspection(app.homeKey("/a", undefined), folder);
+assert.equal(app.homeOwnOffered(), false);
+assert.equal(app.homeStartsFrom(), undefined);
+app.rememberHomeInspection(app.homeKey("/a", undefined), { ...folder, ownWorktree: true, project: "/a", worktreeFrom: "origin/main", startMode: "plan" });
+assert.equal(app.homeStartsFrom(), "refs/remotes/origin/main");
+assert.equal(app.homeStartMode(), "plan");
 app.pickStart("/a", undefined, "refs/heads/release");
+assert.equal(app.homeStartsFrom(), "refs/heads/release");
+app.setHomeInspected(undefined);
 app.pickStart("/b", undefined, "refs/heads/develop");
 assert.deepEqual([picked("/a"), picked("/b"), picked("/a", "box"), picked("/c")], ["refs/heads/release", "refs/heads/develop", undefined, undefined]);
 

@@ -8,7 +8,7 @@
 import { createEffect, createResource, createSignal, For, lazy, onCleanup, Show, Suspense, type Component } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ChevronDown, FolderOpen, ShieldQuestion } from "lucide-solid";
-import { app, homeKey, homeOn, homeProject, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, setupUi, trustRequest } from "../state/app";
+import { app, homeKey, homeOn, homeProject, homeProjects, homeSettings, noModel, refreshProjects, rememberHomeInspection, reportError, rpcFor, serversUi, setupUi, trustRequest } from "../state/app";
 import { chooseProject, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { gitDialog, homeHeld, paneDock, requestComposerFocus, setHomeHeld, setupOpen } from "../state/ui";
 import { compareOption } from "../lib/comparison";
@@ -110,7 +110,7 @@ export function Home() {
     createEffect(() => {
         const i = info();
         if (inspected.loading || !app.homeCwd || !i) return;
-        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), from: i.worktreeFrom, mode: i.startMode, project: i.project });
+        rememberHomeInspection(homeKey(app.homeCwd, homeOn()), i);
     });
     // The default mode, or whether Bypass can be chosen, changed in Settings, the trust dialog was answered (a
     // message sent before the folder was trusted asks there), or the branch dialog closed: what the folder needs, its

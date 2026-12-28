@@ -144,7 +144,8 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     get rpcFor() { return (sessionId?: string) => ({ call: (method: string, params: unknown) => (askedFor.push([sessionId, session()]), this.rpc.call(method, params)) }); },
     connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
     // Home's "Starts from".
-    homeStartsFrom: () => startsFrom, pickStart: (_cwd: string, _on: string | undefined, ref?: string) => { startsFrom = ref; },
+    homeStartsFrom: () => startsFrom, startPicked: () => startsFrom,
+    clearHomeChoice: (_cwd: string, _on: string | undefined, sent: { start?: string }) => { if (startsFrom === sent.start) startsFrom = undefined; },
     rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "session.draft") return; if (method === "suggestions.find") return []; if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
     window: { innerHeight: 800, matchMedia: () => ({ matches: narrow }) },
     document: { get activeElement() { return focused; }, querySelector: () => modal ? {} : undefined, documentElement: { getBoundingClientRect: () => ({ top: 0, bottom: 800 }) } },
@@ -562,14 +563,17 @@ for (const results of [[failure, failure], [success, success], [success, failure
 assert.equal(sends, sessionSends); // Multi-model sends never use session.send.
 await Bun.sleep(2);
 setComparePicks(models);
+startsFrom = "release/2";
 input("Pending comparison");
 key("Enter");
 input("Newer Home draft");
+startsFrom = "picked-later";
 runs.at(-1)!.response.resolve({ results: [success] });
 await Bun.sleep(0);
 runSheet.close();
 await Bun.sleep(0);
 assert.equal(ta.props.value, "Newer Home draft", "late run completion preserves the textarea");
+assert.equal(startsFrom, "picked-later", "late run completion preserves a newer worktree choice");
 assert.equal(persisted().draft("home"), "Newer Home draft", "late run completion preserves storage");
 assert.equal(persisted().history("home").at(-1), "Pending comparison");
 // A known mismatch stops every model. Change the selection and resend the same draft.

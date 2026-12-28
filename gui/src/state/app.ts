@@ -20,7 +20,7 @@ import { listChanges } from "../lib/list-changes";
 import { paths } from "./filelinks";
 import { repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
 export type { Toast } from "../lib/toasts";
-import { projectFolder } from "../lib/home-project";
+import { projectFolder, worktreeRemote } from "../lib/home-project";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
@@ -1569,6 +1569,9 @@ export function clearHomeChoice(cwd: string, on: string | undefined, sent: { own
  * picked, and the project a worktree belongs to (an older one says none of them).
  */
 export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; from?: string; mode?: PermissionModeId; project?: string }>();
+export function rememberHomeInspection(key: string, info: ProjectInfo) {
+    setHomeInspected({ key, own: Boolean(info.ownWorktree), from: info.worktreeFrom, mode: info.startMode, project: info.project });
+}
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
 /** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
@@ -1603,7 +1606,7 @@ export const homeOwnWorktree = () => homeOwnOffered() && asksOwnWorktree(app.hom
 export function homeStartsFrom(): string | undefined {
     if (!homeOwnWorktree()) return undefined;
     const usual = inspectedAt(app.homeCwd, homeOn())?.from;
-    return startPicked(app.homeCwd, homeOn()) ?? (usual && `refs/remotes/${usual}`);
+    return startPicked(app.homeCwd, homeOn()) ?? worktreeRemote(usual);
 }
 
 /**

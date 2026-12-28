@@ -10,7 +10,7 @@ import { compareOption } from "../gui/src/lib/comparison";
 import { cliListedBefore, listCli } from "../gui/src/state/home-ahead";
 import { cliKey, terminalList } from "../gui/src/lib/cli-sessions";
 import { ago, agoText } from "../gui/src/lib/format";
-import { branchName, projectFolder } from "../gui/src/lib/home-project";
+import { branchName, projectFolder, usualStart } from "../gui/src/lib/home-project";
 import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../gui/src/lib/limits";
 
 const node = (tag: any, props: Record<string, any> | null, ...children: any[]): any => (typeof tag === "function" ? tag({ ...(props ?? {}), children: children.length === 1 ? children[0] : children }) : { tag, props: props ?? {}, children });
@@ -215,7 +215,7 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], projectsLoaded: o.projectsLoaded ?? true, sessionsLoaded: o.sessionsLoaded ?? true, models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
         Dynamic: tagged("Dynamic"), setupOpen: () => o.setupOpen ?? false,
         setupUi: () => ({ then: (f: (m: { default: string }) => void) => f({ default: "Setup" }) }),
-        compareOption, refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
+        compareOption, refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, rememberHomeInspection: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
         createEffect: (fn: () => void) => (effects.push(fn), fn()), isElectron: false, motionMs: () => 0, machine: o.machine,
@@ -437,7 +437,7 @@ function picker(cwd: string, listed: { path: string; on?: string; worktrees: unk
         createResource: () => [Object.assign(() => listed, { loading }), { refetch: stub }],
         ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", GitBranch: "GitBranch",
         app: { conn: "open", sessions: [], archived: [] }, homeOn: () => on, rpcFor: () => ({}), openGit: stub, machine: undefined,
-        homeKey, homeInspected: () => (own.unknown ? undefined : { key: homeKey(cwd, on) }), startPicked: () => own.start, pickStart: (...s: unknown[]) => void starts.push(s), branchName, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
+        homeKey, homeInspected: () => (own.unknown ? undefined : { key: homeKey(cwd, on) }), startPicked: () => own.start, pickStart: (...s: unknown[]) => void starts.push(s), branchName, usualStart, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
         openProject: async (path: string) => void opened.push(path),
         requestComposerFocus: stub, basename: (p: string) => p.split("/").pop(),
         // The dialogs and the menu are fetched when first wanted (lazy): each stands in as the name its loader picks.
@@ -491,6 +491,18 @@ test("the branch a worktree of its own starts from is picked in the card, by its
     p.startMenu.onPick(undefined);
     expect(p.starts).toEqual([["/work/a", undefined, "refs/remotes/origin/main"], ["/work/a", undefined, undefined]]);
     expect(picker("/work/a", undefined, false, undefined, { ...own, base: "origin/main" }).startMenu.usual).toEqual({ name: "origin/main", note: "Default", is: "refs/remotes/origin/main" });
+});
+
+test("a detached checkout names the current worktree or shows its short commit", () => {
+    const own = { offered: true, chosen: true, branch: undefined };
+    const path = "/work/example";
+    const checkout = { path, current: true, exists: true, head: "123abc456def" };
+    for (const [main, name] of [[false, "example"], [true, "123abc4"]] as const) {
+        const p = picker(path, { path, worktrees: [{ ...checkout, main }] }, false, undefined, own);
+        expect(p.startMenu.usual).toEqual({ name, note: "Current commit" });
+    }
+    expect(usualStart()).toEqual({ name: "Current commit", note: "" });
+    expect(usualStart("upstream/main", "local")).toEqual({ name: "upstream/main", note: "Default", is: "refs/remotes/upstream/main" });
 });
 
 // ---- The limit pill ---------------------------------------------------------------------------------

@@ -5,12 +5,12 @@ import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "so
 import type { ProjectInfo } from "@shared/protocol";
 import { cliKey, terminalList } from "../../../../gui/src/lib/cli-sessions";
 import { ago, basename } from "../../../../gui/src/lib/format";
-import { branchName, recentProjects } from "../../../../gui/src/lib/home-project";
-import { findStart, startRows, type UsualStart } from "../../../../gui/src/lib/start-rows";
+import { branchName, recentProjects, usualStart } from "../../../../gui/src/lib/home-project";
+import { findStart, startRows } from "../../../../gui/src/lib/start-rows";
 import { findWorktrees, worktreeRows } from "../../../../gui/src/lib/worktree-rows";
 import { composerStorage } from "../../../../gui/src/lib/drafts";
 import { continueCliSession, openProject, trustAndContinue } from "../../../../gui/src/state/actions";
-import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, modelsFor, pickStart, providersFor, rpcFor, setHomeDirect, setHomeInspected, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
+import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, modelsFor, pickStart, providersFor, rememberHomeInspection, rpcFor, setHomeDirect, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
 import { serverTouched } from "../../../../gui/src/state/servers";
 import { comparison } from "../../../../gui/src/state/comparison";
@@ -39,16 +39,11 @@ const [answered, setAnswered] = createSignal<string>();
 /** The folder asked about again: it was trusted, or went to another branch. */
 export const homeAgain = () => setRound((n) => n + 1);
 
-/** What a worktree made for the next chat starts from with no branch picked (WorktreePicker.tsx usual). */
-const usualStart = (p: ProjectInfo): UsualStart =>
-    p.worktreeFrom ? { name: p.worktreeFrom, note: "Default", is: `refs/remotes/${p.worktreeFrom}` }
-    : p.branch ? { name: p.branch, note: "Current branch", is: `refs/heads/${p.branch}` }
-    : { name: "Current commit", note: "" };
 /** What it starts from, as it stands. None: it isn't one of its own, or its server is too old to be told. */
 const startName = (p: ProjectInfo | undefined) => {
     if (!p?.project || !homeOwnWorktree()) return undefined;
     const picked = startPicked(app.homeCwd, homeOn());
-    return picked ? branchName(picked) : p.branch || p.worktreeFrom ? usualStart(p).name : "the current commit";
+    return picked ? branchName(picked) : p.branch || p.worktreeFrom ? usualStart(p.worktreeFrom, p.branch).name : "the current commit";
 };
 
 view("home", () => {
@@ -72,7 +67,7 @@ view("home", () => {
                     if (!live) return;
                     setInfo({ key, info: i });
                     if (!trusting.on) setAnswered();
-                    setHomeInspected({ key, own: Boolean(i.ownWorktree), from: i.worktreeFrom, mode: i.startMode, project: i.project });
+                    rememberHomeInspection(key, i);
                 },
                 (e: Error) => live && (setInfo({ key, error: e.message }), setAnswered()),
             );
@@ -212,28 +207,47 @@ page("worktrees", () => {
     };
 });
 
+let worktreePage = 0;
+
 /** The branch the next chat's own worktree starts from. */
 page("start-from", () => {
     const cwd = app.homeCwd!;
     const where = homeOn();
     const key = homeKey(cwd, where);
-    const list = asked(() => rpcFor(undefined).call("git.branches", { cwd }));
+    const link = rpcFor(undefined);
+    const { current } = worktreeHome(link, where, cwd);
+    const list = asked(() => link.call("git.branches", { cwd }));
     const [q, setQ] = createSignal("");
-    act({ "start.find": (p) => void setQ(p.text) });
+    const seq = ++worktreePage, search = "start.find:" + seq, choose = "home.start:" + seq;
+    act({
+        [search]: (p) => void setQ(p.text),
+        [choose]: (p) => { if (current()) pickStart(cwd, where, p.ref); },
+    });
+    const project = () => info()?.key === key ? info() : undefined;
+    // Sort once per listing. Typing filters it, and changing the selection just moves the tick.
+    const rows = createMemo(() => {
+        const p = project()?.info;
+        return p ? startRows(list.get(), usualStart(p.worktreeFrom, p.branch)) : [];
+    });
+    const found = createMemo(() => findStart(rows(), q()));
     // Switched in a terminal since the folder was looked at: what's shown of it is asked for again.
-    createEffect(on(list.get, (l) => l && info()?.key === key && info()!.info && l.current !== info()!.info!.branch && homeAgain(), { defer: true }));
+    createEffect(on(list.get, (l) => {
+        const p = project()?.info;
+        if (l && p && current() && l.current !== p.branch) homeAgain();
+    }, { defer: true }));
     return () => {
-        const p = info()?.key === key ? info()!.info : undefined;
+        const p = project();
+        const here = current();
+        const error = here ? p?.error ?? list.error() : "This folder is no longer open";
         const picked = startPicked(cwd, where);
         return {
-            title: "Starts from", error: list.error(), loading: !p || (!list.get() && !list.error()), empty: "No branches match.",
-            search: { text: q(), placeholder: "Search branches", do: ["start.find"] },
-            sections: [{ rows: p ? findStart(startRows(list.get(), usualStart(p)), q()).map((r): PageRow => ({ k: "row", id: r.ref ?? "usual", label: r.name, mono: true, value: r.note || undefined, on: r.ref === picked, do: ["home.start", { cwd, on: where, ref: r.ref }], closes: true })) : [] }],
+            title: "Starts from", error, loading: !error && (!p?.info || !list.get()), empty: "No branches match.",
+            search: { text: q(), placeholder: "Search branches", do: [search] },
+            sections: [{ rows: here ? found().map((r): PageRow => ({ k: "row", id: r.ref ?? "usual", label: r.name, mono: true, value: r.note || undefined, on: r.ref === picked, do: [choose, { ref: r.ref }], closes: true })) : [] }],
         };
     };
 });
 
-let worktreePage = 0;
 page<{ cwd: string; main: string; base: string; on?: string }>("new-worktree", (r) => {
     const link = rpcFor(undefined);
     const home = worktreeHome(link, r.on, r.cwd);
@@ -329,7 +343,6 @@ async function workIn(path: string) {
 }
 act({
     "home.workIn": (p) => workIn(p.path),
-    "home.start": (p) => pickStart(p.cwd, p.on, p.ref),
     "home.again": homeAgain,
     async "home.trust"(p) {
         // Away at once: on a slow connection the answer takes a while to get there. Back if it doesn't.
