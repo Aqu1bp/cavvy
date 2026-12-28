@@ -753,6 +753,33 @@ describe("connecting", () => {
         }
     });
 
+    test("Git waits for a CLI workflow, but a monitor can stay up during a commit", async () => {
+        const { engine, c, cwd, id, rt } = await engineWithSession();
+        const git = commitRepo(cwd);
+        const head = git("rev-parse", "HEAD");
+        writeFileSync(join(cwd, "selected.txt"), "new\n");
+        const request = { id, paths: ["selected.txt"], message: "feat: selected file" };
+        try {
+            await rt.ready;
+            const task = { id: "task", provider: "claude-code", label: "Work", startedAt: 1, status: "running" as const, stoppable: true };
+            rt.agent!.backgroundTasks = () => [{ ...task, kind: "workflow" }];
+            expect(rt.idle).toBe(false);
+            expect(await rt.workingForGit()).toBe(true);
+            await expect(engine.handle(c, "session.gitCommit", request)).rejects.toMatchObject({ code: "busy" });
+            await expect(engine.handle(c, "session.gitPublishInfo", { id })).rejects.toMatchObject({ code: "busy" });
+            expect(git("rev-parse", "HEAD")).toBe(head);
+            rt.agent!.backgroundTasks = () => [{ ...task, kind: "monitor" }];
+            expect(rt.idle).toBe(false);
+            expect(await rt.workingForGit()).toBe(false);
+            await engine.handle(c, "session.gitCommit", request);
+            expect(git("show", "HEAD:selected.txt")).toBe("new\n");
+            rt.agent!.backgroundTasks = () => [];
+            expect(rt.idle).toBe(true);
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("commit RPC refuses a branch different from the dialog snapshot", async () => {
         const { engine, c, cwd, id, rt } = await engineWithSession();
         const git = commitRepo(cwd);

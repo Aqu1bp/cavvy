@@ -94,6 +94,7 @@ import { admitSteers, steeringBatch } from "../agent/steering";
 import { followUpDefault, loadQueue, saveQueue, type FollowUp } from "../agent/queue-store";
 import { RpcError } from "./rpc-error";
 import { fileDiff, textOf as bufText, trimInput } from "./diffs";
+import { gitBusy, gitTrust, hasRunningShell, hasRunningTask, type GitAction } from "./git-availability";
 import { gitChanges, gitLog, replyLines } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
 import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
@@ -5739,10 +5740,10 @@ export class Runtime {
         if (this.restoring) throw new RpcError("Wait for the files to be restored before starting more work.", "busy");
     }
 
-    private checkGitCommit(action = "committing") {
-        if (!this.ws.trusted) throw new RpcError(action === "committing" ? "Trust this folder before committing: Git commits run the repository's hooks." : "Trust this folder before publishing: Git transports can run configured programs.", "needs_trust", this.ws.cwd);
+    private checkGitCommit(action: GitAction = "committing") {
+        if (!this.ws.trusted) throw new RpcError(gitTrust(action), "needs_trust", this.ws.cwd);
         if (this.closed) throw new RpcError("This session was closed.", "busy");
-        if (!this.settled(false)) throw new RpcError(`This session is still working. Wait for its responses, questions, shells, and tasks to finish before ${action}.`, "busy");
+        if (!this.settled(false)) throw new RpcError(gitBusy(action), "busy");
     }
 
     /** Still at work (a turn, a question, a shell, a task): its folder's branch and files mustn't change under it. */
@@ -6199,9 +6200,9 @@ export class Runtime {
     /** Idle, except that running monitors may be left out: they watch, and a commit needn't wait out their half hour. */
     private settled(monitors: boolean): boolean {
         if (this.busy || this.committing || this.nextQueued() || this.pending.size || this.switching || this.goal.pending()) return false;
-        if ([...this.toolState.shells.values()].some((s) => s.exitCode === null && (monitors || !s.monitor))) return false;
+        if (hasRunningShell(this.toolState.shells.values(), monitors)) return false;
         // What an agent CLI runs in the background (Claude Code's sub-agents, shells, monitors): closing the session would stop it.
-        if ((this.agent?.backgroundTasks() ?? []).some((t) => t.status === "running" && (monitors || t.kind !== "monitor"))) return false;
+        if (hasRunningTask(this.agent?.backgroundTasks(), monitors)) return false;
         // One that ended with its report still to be told doesn't count: the session's log keeps that (Session.heldReports).
         return !this.delegating;
     }

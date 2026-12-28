@@ -50,6 +50,30 @@ async function controls(m: Awaited<ReturnType<typeof startMachine>>, p: ReturnTy
     return { m, p, id, info, drafts, pushes, page, row, run, open };
 }
 
+test("a workflow that starts on the open form stops both publishing actions until it finishes", async () => {
+    await publishing(async ({ p, id, pushes, row, run }) => {
+        await run(row("sure"), { on: true });
+        const pr = row("pr"), push = row("push");
+        expect(pr.off || push.off).toBeFalse();
+        const socket = [...p.sockets].find(([, w]) => !w.watch && !w.lane)![0];
+        let seq = 10_000;
+        const task = (status: string) => {
+            const work = { id: "task", kind: "workflow", label: "Build", provider: "claude-code", status, startedAt: 1, stoppable: false };
+            p.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id,
+                ops: [{ op: "state", patch: { backgroundTasks: [work] } }], seq: ++seq } }));
+        };
+        task("running");
+        await until(() => row("push").off);
+        expect(row("pr").off).toBeTrue();
+        await run(push);
+        await run(pr);
+        expect(pushes).toHaveLength(0);
+        task("stopped");
+        await until(() => !row("pr").off);
+        expect(row("push").off).toBeFalse();
+    });
+}, 15_000);
+
 test("a disabled or repeated phone tap cannot publish, and a late failure leaves the next form alone", async () => {
     await publishing(async ({ p, pushes, id, info, row, run, open }) => {
         const pr = row("pr"), push = row("push");
