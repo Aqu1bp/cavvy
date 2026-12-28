@@ -4,6 +4,8 @@
 
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
 import { Check, ChevronDown, ChevronRight, CircleAlert, Folder, Laptop, Server, TriangleAlert, X } from "lucide-solid";
+import { suggestionChoices, suggestionSource } from "../../../../src/agent/suggest-start";
+import { LOADING_MODELS, startBlocked, startOffline } from "../../lib/suggestion-form";
 import { turnAt } from "../../../../src/transcript/position";
 import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionFrom, SuggestionStarted, SuggestionState, Turn } from "@shared/protocol";
@@ -13,7 +15,7 @@ import { setFolderPickerOpen } from "../../state/ui";
 import { sp } from "../../state/prefs";
 import { tildify } from "../../lib/format";
 import { machine as windowMachine } from "../../lib/platform";
-import { awayKey, boxName, chooseEffort, chooseModel, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice, type StartCalls } from "../../state/suggestions";
+import { awayKey, boxName, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice, type StartCalls } from "../../state/suggestions";
 import { pickerSlot } from "../../lib/picker-slot";
 import { Menu } from "../ui/Menu";
 import { Spinner, Toggle } from "../ui/bits";
@@ -94,8 +96,6 @@ export default function SuggestCard(p: { suggestion: SuggestionState; sessionId:
     );
 }
 
-/** What the card says while the target machine's models aren't listed yet. */
-const LOADING_MODELS = "Loading models…";
 /** About a dozen lines of the prompt show; a longer one scrolls. */
 const PROMPT_LINES = 12;
 /** Room the model picker wants below the bar, in px at text size 14; with less, it opens up. */
@@ -201,13 +201,7 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
     const s = () => p.suggestion;
     const draft = drafts.get(p.key) ?? {};
     drafts.set(p.key, draft);
-    /** The suggesting session, as it's open here, or as the page read it. */
-    const from = (): (SuggestionFrom & { effort?: EffortLevel }) | undefined => {
-        const v = handleFor(p.sessionId)?.view.state;
-        const read = p.place?.from;
-        // The folder as the page read it: with the session's worktree gone, the project it was made from.
-        return v ? { title: v.title ?? "", cwd: read?.cwd ?? v.cwd, model: v.model?.ref, effort: v.effort, git: read?.git ?? Boolean(v.branch) } : read;
-    };
+    const from = () => suggestionSource(handleFor(p.sessionId)?.view.state, p.place?.from);
     const suggesterOn = () => machineOf(p.sessionId);
 
     // The page has no field for the title: one emptied in the chat's card is the task's own there.
@@ -222,8 +216,6 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
 
     /** The machine it starts on: the suggesting session's, unless another is picked. */
     const on = () => (target() ? target()!.machine : suggesterOn());
-    // The suggesting session's folder on its own machine; on another, one picked there.
-    const cwd = () => folder() ?? (on() === suggesterOn() ? (from()?.cwd ?? "") : "");
     const models = createMemo(() => modelsOf(on()));
     // Start waits for the target's list of models, so the model and its effort are resolved from it. Another machine's
     // is asked for here when it isn't known yet (once: a failure is said, and the picker's Refresh asks again).
@@ -233,15 +225,14 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
         if (k === undefined || modelsKnownOn(k) || listFailed() === k) return;
         void loadMachine(k).then(() => setListFailed(undefined), () => setListFailed(k));
     });
-    const model = createMemo(() =>
-        chooseModel({ picked: pickedModel(), hint: s().hint?.model, suggester: from()?.model, targetDefault: defaultsOf(on())?.model, models: models() }),
-    );
-    const modelInfo = () => models().find((m) => m.ref === model());
-    const effort = createMemo(() =>
-        chooseEffort(modelInfo(), { picked: pickedEffort(), hint: s().hint?.effort, suggester: model() === from()?.model ? from()?.effort : undefined, targetDefault: defaultsOf(on())?.effort }),
-    );
-    // In a new worktree by default where the session's folder is a Git repository (it has a branch).
-    const inWorktree = () => worktree() ?? Boolean(from()?.git);
+    const picks = createMemo(() => suggestionChoices({
+        home: suggesterOn(), on: on(), from: from(), hint: s().hint, models: models(), defaults: defaultsOf(on()),
+        picked: { model: pickedModel(), effort: pickedEffort(), cwd: folder(), worktree: worktree() },
+    }));
+    const model = () => picks().ref;
+    const effort = () => picks().effort;
+    const cwd = () => picks().cwd;
+    const inWorktree = () => picks().worktree;
 
     // Starting: this window's Start under way, or the suggestion claimed (in this window or another).
     // Kept by suggestion, as the attempts are: a card drawn again mid-Start still shows it starting.
@@ -279,7 +270,7 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
         setProblem(undefined);
         setChanged(true);
     };
-    const message = () => (offline() ? undefined : problem()?.message || (changed() ? undefined : s().failed));
+    const message = () => (offline() || offlineOn(suggesterOn()) ? undefined : problem()?.message || (changed() ? undefined : s().failed));
 
     // The machines to pick from: asked for the first time the menu opens.
     let machineBtn: HTMLButtonElement | undefined;
@@ -295,7 +286,7 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
     // An open connection to it now says more than the list asked for when the menu opened.
     const offlineOn = (name: string | undefined) => {
         const state = connOn(awayKey(name));
-        return state !== "open" && ((name !== undefined && Boolean(servers()?.find((m) => m.name === name)?.offline)) || ["reconnecting", "unavailable", "unauthorized"].includes(state));
+        return startOffline(state, state !== "open" && name !== undefined && servers()?.find((m) => m.name === name)?.offline);
     };
     const offline = () => offlineOn(on());
     const pickMachine = (name: string | undefined) => {
@@ -346,16 +337,10 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
         const w = whyLine(s());
         return w && visible(w);
     };
-    const blocked = (): string | undefined => {
-        if (offline()) return `${boxName(on())} isn't connected.`;
-        if (!modelsKnownOn(awayKey(on()))) return listFailed() === awayKey(on()) ? `${boxName(on())} didn't answer.` : LOADING_MODELS;
-        if (!title().trim()) return "Give it a title.";
-        if (!prompt().trim()) return "Write what to do.";
-        if (prompt().trim().length > START_LIMITS.prompt) return "Shorten the prompt.";
-        if (!model() || !modelInfo()) return "Pick a model.";
-        if (!cwd()) return "Choose a folder.";
-        return undefined;
-    };
+    const blocked = createMemo(() => {
+        const k = awayKey(on());
+        return startBlocked(picks(), title(), prompt(), { known: modelsKnownOn(k), failed: k !== undefined && listFailed() === k }, offlineOn, boxName);
+    });
 
     /** Starts so far, kept with the card's drafts (it may be drawn again meanwhile): only the latest one's outcome counts. */
     const attempts = () => attemptsOf.get(p.key) ?? 0;

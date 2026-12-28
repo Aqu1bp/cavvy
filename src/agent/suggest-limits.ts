@@ -21,3 +21,6 @@ export const SUGGEST_LIMITS = {
     /** Remembered across all repositories. */
     known: 300,
 };
+
+/** The user can expand or combine agent prompts before starting a task. */
+export const START_LIMITS = { title: SUGGEST_LIMITS.title, prompt: 100_000 };

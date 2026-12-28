@@ -6,6 +6,9 @@ import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
+import { suggestionChoices, suggestionSource } from "../src/agent/suggest-start";
+import { START_LIMITS } from "../src/agent/suggest-limits";
+import { LOADING_MODELS, startBlocked, startOffline } from "../gui/src/lib/suggestion-form";
 import { turnAt } from "../src/transcript/position";
 
 const source = readFileSync(new URL("../gui/src/components/blocks/SuggestCard.tsx", import.meta.url), "utf8")
@@ -29,7 +32,7 @@ function createStore<T extends Record<string, any>>(init: T) {
     return [new Proxy({}, { get: (_t, k) => at(String(k))[0]() }), (k: string, v: any) => at(k)[1](() => v)] as const;
 }
 
-function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: string; git: boolean }; start?: (pick: any) => Promise<any> } = {}) {
+function card(o: { machine?: string; status?: (on?: string) => string; folder?: string; cwd?: string; page?: { title: string; cwd: string; git: boolean }; start?: (pick: any) => Promise<any> } = {}) {
     const nodes: Node[] = [];
     const resolve = (value: any): any => (typeof value === "function" ? resolve(value()) : value);
     const renderer = {
@@ -72,7 +75,7 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
         ...solid,
         createStore,
         app: { hello: { servers: 1, homeDir: "/home/me" } },
-        connOn: () => "open",
+        connOn: o.status ?? (() => "open"),
         handleFor: () => ({ view: { state: { cwd: o.cwd ?? "/home/me/repo", title: "Fix the docs", mode: "default", branch: "main", model: { ref: "mock:a" } } } }),
         loadEarlier: async () => true,
         turnAt,
@@ -85,7 +88,7 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
         modelsKnownOn: () => true,
         chooseFolder: async (ask: any) => {
             folderAsks.push(ask);
-            return undefined;
+            return o.folder;
         },
         setFolderPickerOpen: (ask: any) => {
             folderAsks.push(ask);
@@ -95,11 +98,10 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
         windowMachine: undefined,
         awayKey: (on: string | undefined) => (on === undefined ? undefined : on),
         boxName: (on: string | undefined) => on ?? "This Mac",
-        chooseEffort: () => undefined,
-        chooseModel: (x: any) => x.picked ?? x.suggester,
+        suggestionSource, suggestionChoices, startBlocked, startOffline, LOADING_MODELS,
         defaultsOf: () => ({}),
         HERE: "This Mac",
-        START_LIMITS: { title: 80, prompt: 100_000 },
+        START_LIMITS,
         linkOn: async () => ({}),
         listServers: async () => [],
         modelsOf: () => models,
@@ -256,6 +258,29 @@ test("a server session's card moved to this computer opens the folder picker at 
         for (let i = 0; i < 50 && !c.folderAsks.length; i++) await Bun.sleep(1);
         expect(c.folderAsks[0]?.start).toBe("~");
         expect(c.folderAsks[0]?.link).toBeUndefined();
+    } finally {
+        c.dispose();
+    }
+});
+
+test("Start on this computer still needs to claim the task on the original machine", async () => {
+    const [connected, connect] = solid.createSignal(false);
+    const c = card({ machine: "box", folder: "/local", status: (on) => on === "box" && !connected() ? "reconnecting" : "open" });
+    try {
+        c.byClass("menu-item")!.props.onClick();
+        c.byClass("sg-folder")!.props.onClick();
+        await Bun.sleep(0);
+        expect(c.byClass("sg-folder")!.props["data-tip"]).toBe("/local");
+        const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
+        expect(start.props.disabled).toBe(true);
+        start.props.onClick();
+        expect(c.starts).toHaveLength(0);
+        connect(true);
+        expect(start.props.disabled).toBe(false);
+        start.props.onClick();
+        expect(c.starts).toHaveLength(1);
+        expect(c.starts[0]).toMatchObject({ cwd: "/local", from: { on: "box" } });
+        expect(c.starts[0].on).toBeUndefined();
     } finally {
         c.dispose();
     }

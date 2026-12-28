@@ -1,11 +1,13 @@
 // A task the agent suggested, as a row: the same choices, checks and words as the window's card
 // (gui/src/components/blocks/SuggestCard.tsx), started by the same code (gui/src/state/suggestions.ts).
 
+import { suggestionChoices, suggestionSource } from "../../../src/agent/suggest-start";
+import { startBlocked, startOffline } from "../../../gui/src/lib/suggestion-form";
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionCard, SuggestionRow, SuggestionStarted, SuggestionState } from "@shared/protocol";
-import { app, connOn, handleFor, machineOf, toast } from "../../../gui/src/state/app";
-import { awayKey, chooseEffort, chooseModel, defaultsOf, linkOn, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, START_LIMITS, startedOn, startSuggestion, visible, whyLine, windowCalls } from "../../../gui/src/state/suggestions";
+import { connOn, handleFor, machineOf, toast } from "../../../gui/src/state/app";
+import { awayKey, defaultsOf, linkOn, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, START_LIMITS, startedOn, startSuggestion, visible, whyLine, windowCalls } from "../../../gui/src/state/suggestions";
 import { cardOf, combinedTask, keyOf as rowKey, startedFrom, togetherCalls } from "../../../gui/src/state/suggested";
 import { setFolderPickerOpen } from "../../../gui/src/state/ui";
 import { plural } from "../../../gui/src/lib/format";
@@ -57,22 +59,13 @@ const later = (fn: () => void) => queueMicrotask(fn);
 /** What it would start with now, from what was picked and what the agent and its session say. */
 function picks(session: string, s: SuggestionState, key: string) {
     const d = cards[key]?.draft ?? {};
-    const open = handleFor(session)?.view.state, page = read[key]?.card.from;
-    // The folder as the page read it: with the session's worktree gone, the project it was made from.
-    const from = open ? { title: open.title ?? "", cwd: page?.cwd ?? open.cwd, model: open.model?.ref, effort: open.effort, git: page?.git ?? Boolean(open.branch) } : page;
+    const from = suggestionSource(handleFor(session)?.view.state, read[key]?.card.from);
     const home = machineOf(session);
     const on = d.on ?? home;
-    const models = modelsOf(on);
-    const own = from?.model;
-    const ref = chooseModel({ picked: d.model, hint: s.hint?.model, suggester: own, targetDefault: defaultsOf(on)?.model, models });
-    const model = models.find((m) => m.ref === ref);
     return {
-        on, home, models, ref, model,
+        ...suggestionChoices({ home, on, from, hint: s.hint, models: modelsOf(on), defaults: defaultsOf(on), picked: d }),
         title: d.title ?? visible(s.title),
         prompt: d.prompt ?? visible(s.prompt ?? "", true),
-        cwd: d.cwd ?? (on === home ? (from?.cwd ?? "") : ""),
-        effort: chooseEffort(model, { picked: d.effort, hint: s.hint?.effort, suggester: ref === own ? from?.effort : undefined, targetDefault: defaultsOf(on)?.effort }),
-        worktree: d.worktree ?? Boolean(from?.git),
         resume: d.resume,
         from: from?.title ?? "",
     };
@@ -80,14 +73,7 @@ function picks(session: string, s: SuggestionState, key: string) {
 
 function blockedBy(p: ReturnType<typeof picks>, card: Card | undefined): string | undefined {
     const k = awayKey(p.on);
-    // Where it was found is asked first, wherever it runs.
-    for (const on of [p.home, p.on]) if (["reconnecting", "unavailable", "unauthorized"].includes(connOn(awayKey(on)))) return `${boxOf(on)} isn't connected.`;
-    if (!modelsKnownOn(k)) return card?.unlisted === (k ?? "") ? `${boxOf(p.on)} didn't answer.` : "Loading models…";
-    if (!p.title.trim()) return "Give it a title.";
-    if (!p.prompt.trim()) return "Write what to do.";
-    if (p.prompt.trim().length > START_LIMITS.prompt) return "Shorten the prompt.";
-    if (!p.model) return "Pick a model.";
-    return p.cwd ? undefined : "Choose a folder.";
+    return startBlocked(p, p.title, p.prompt, { known: modelsKnownOn(k), failed: card?.unlisted === (k ?? "") }, (on) => startOffline(connOn(awayKey(on))), boxOf);
 }
 
 const card = (key: string) => {

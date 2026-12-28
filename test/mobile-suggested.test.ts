@@ -141,3 +141,57 @@ test("Ask and Start as one require the full selection, on one project, in the or
         await m.stop();
     }
 }, 15_000);
+
+test("the card uses the task's project, model and effort and checks edits before claiming", async () => {
+    const m = await startMachine(undefined, { models: () => [
+        { id: "first", provider: "mock", name: "First", effortLevels: ["low", "max"] },
+        { id: "second", provider: "mock", name: "Second", effortLevels: ["medium", "high"] },
+    ] });
+    const p = startPhone(m);
+    const id = m.session, task = "a";
+    const handle = m.engine.handle;
+    const starts: string[] = [];
+    m.engine.handle = async (client, method, params) => {
+        if (method === "suggestions.list") return { rows: [{ session: id, id: task, title: "Review", project: m.cwd, at: 1 }], silent: [] } as never;
+        if (method === "session.suggestionCard") return {
+            suggestion: { id: task, title: "Review", prompt: "Review it", why: "Check", state: "pending", at: 1, hint: { model: "mock:second", effort: "high" } },
+            from: { title: "Original", cwd: m.cwd, git: true, model: "mock:first", effort: "max" },
+        } as never;
+        if (method === "session.suggestion" || method === "tasks.start") {
+            starts.push(method);
+            throw new Error("Unexpected start");
+        }
+        return handle.call(m.engine, client, method, params);
+    };
+    const card = () => p.views.get("card");
+    const edit = (patch: object) => p.run("suggest.edit", { id, task, patch });
+    try {
+        await until(() => p.views.get("list")?.rows?.some((r: any) => r.id === id));
+        p.tell("open", "tasks", "suggested", "{}");
+        await until(() => p.views.get("tasks")?.total === 1);
+        p.tell("open", "why", "suggested-task", JSON.stringify({ key: id + "#" + task }));
+        await until(() => p.views.get("why")?.text);
+        p.tell("open", "card", "suggestion", JSON.stringify({ id, task }));
+        await until(() => card()?.groups?.length);
+        expect(card()).toMatchObject({ title: "Review", titleMax: 80, cwd: m.cwd, ref: "mock:second", effort: "high", worktree: true });
+        expect(card().blocked).toBeUndefined();
+        await edit({ model: "mock:first", worktree: false });
+        expect(card()).toMatchObject({ ref: "mock:first", effort: "max", worktree: false });
+        await edit({ effort: "low", title: "   " });
+        expect(card().effort).toBe("low");
+        expect(card().blocked).toBe("Give it a title.");
+        await edit({ title: "Fixed", prompt: "  " });
+        expect(card().blocked).toBe("Write what to do.");
+        await edit({ prompt: "x".repeat(100_001) });
+        expect(card().blocked).toBe("Shorten the prompt.");
+        await p.run("suggest.start", { id, task, page: true });
+        expect(starts).toEqual([]);
+        await edit({ prompt: "x".repeat(100_000) + "  ", cwd: "" });
+        expect(card().blocked).toBe("Choose a folder.");
+        await edit({ cwd: m.cwd });
+        expect(card().blocked).toBeUndefined();
+    } finally {
+        p.end();
+        await m.stop();
+    }
+}, 20_000);
