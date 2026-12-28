@@ -13,37 +13,15 @@ import { machine as windowMachine, os } from "../lib/platform";
 import { ago, tildify } from "../lib/format";
 import { openExternal } from "../lib/platform";
 import { logoFor } from "../lib/avatars";
-import { categoryOf, logoOwner, type CategoryIcon } from "../lib/plugins";
+import { canInstallHere, categoryOf, countsText, isInstalled, logoOwner, pluginIndex, pluginSearchText, SCOPE_DONE, SCOPES, SUGGESTED, uninstallText, whereText, type CategoryIcon } from "../lib/plugins";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Dialog } from "./ui/Dialog";
 import { Menu } from "./ui/Menu";
 import { Segmented, Spinner, Toggle } from "./ui/bits";
 
-/** Offered when no marketplace is added yet. */
-export const SUGGESTED = "anthropics/claude-plugins-official";
-
 type View = "installed" | "discover" | "marketplaces";
 type Act = (key: string, params: PluginActionParams, done?: () => void) => Promise<void>;
 type Confirm = { title: string; body: string; label: string; run: () => Promise<void> };
-
-export const SCOPES: { value: PluginScope; label: string; title: (project?: string) => string }[] = [
-    { value: "user", label: "For me", title: () => "On in every project, just for you" },
-    { value: "project", label: "This project", title: (p) => `Shared with everyone in ${p ?? "the project"}` },
-    { value: "local", label: "Just me, here", title: (p) => `Only you, only in ${p ?? "this project"}` },
-];
-export const SCOPE_DONE: Record<PluginScope, string> = { user: "for me", project: "for this project", local: "just for me, here" };
-
-export function countsText(c: NonNullable<PluginInfo["installed"]>["counts"]): string {
-    const parts: string[] = [];
-    const add = (n: number, one: string) => n && parts.push(`${n} ${one}${n === 1 ? "" : "s"}`);
-    add(c.commands, "command");
-    add(c.agents, "agent");
-    add(c.skills, "skill");
-    add(c.hooks, "hook");
-    add(c.mcpServers, "MCP server");
-    add(c.lspServers, "language server");
-    return parts.join(", ");
-}
 
 const projectName = (cwd?: string) => (cwd ? (cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd) : undefined);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -173,21 +151,16 @@ export function Plugins() {
     const install = (pl: PluginInfo, scope: PluginScope = "user", done?: () => void) => act(`install:${pl.id}`, { action: "install", id: pl.id, scope }, done);
 
     const markets = () => info()?.marketplaces ?? [];
-    const match = (p: PluginInfo) => {
-        const q = query().trim().toLowerCase();
-        return !q || `${p.name} ${p.description ?? ""} ${p.author ?? ""} ${p.marketplace} ${categoryOf(p.category).name}`.toLowerCase().includes(q);
-    };
-    const installed = createMemo(() => (info()?.plugins ?? []).filter((p) => p.installed || p.missing));
-    const available = createMemo(() => (info()?.plugins ?? []).filter((p) => !p.installed && !p.missing));
-    /** Discover's categories, in a stable order (most plugins first), each with what the search leaves in it. */
-    const categories = createMemo(() => {
-        const counts = new Map<string, number>();
-        for (const p of available()) counts.set(categoryOf(p.category).name, (counts.get(categoryOf(p.category).name) ?? 0) + 1);
-        return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name]) => ({ name, hue: categoryOf(available().find((p) => categoryOf(p.category).name === name)?.category).hue, n: available().filter((p) => categoryOf(p.category).name === name && match(p)).length }));
+    const installed = createMemo(() => (info()?.plugins ?? []).filter(isInstalled));
+    const available = createMemo(() => (info()?.plugins ?? []).filter((p) => !isInstalled(p)));
+    const index = createMemo(() => view() === "discover" ? pluginIndex(available()) : undefined);
+    const found = createMemo(() => index()?.(query()) ?? { matches: [], groups: [] });
+    const discovered = createMemo(() => category() ? found().groups.find((c) => c.name === category())?.items ?? [] : found().matches);
+    const installedShown = createMemo(() => {
+        const q = view() === "installed" && query().trim().toLowerCase();
+        return q ? installed().filter((p) => pluginSearchText(p).includes(q)) : installed();
     });
-    const discovered = () => available().filter((p) => (!category() || categoryOf(p.category).name === category()) && match(p));
-    const installedShown = () => installed().filter(match);
-    const projectScopes = () => Boolean(info()?.cwd && info()?.trusted);
+    const projectScopes = () => canInstallHere(info());
     const project = () => projectName(info()?.cwd);
 
     const show = (v: View) => {
@@ -307,15 +280,15 @@ export function Plugins() {
                             }
                         >
                             <Show when={available().length} fallback={<Blank title="Everything here is installed" />}>
-                                <Show when={categories().length > 1}>
+                                <Show when={found().groups.length > 1}>
                                     <div class="chips" role="radiogroup" aria-label="Category">
                                         <button class="chip" role="radio" aria-checked={!category()} onClick={() => setCategory(undefined)}>
-                                            All <span class="chip-n num">{available().filter(match).length}</span>
+                                            All <span class="chip-n num">{found().matches.length}</span>
                                         </button>
-                                        <For each={categories().filter((c) => c.n || c.name === category())}>
+                                        <For each={found().groups.filter((c) => c.items.length || c.name === category())}>
                                             {(c) => (
                                                 <button class="chip" role="radio" aria-checked={category() === c.name} onClick={() => setCategory(category() === c.name ? undefined : c.name)}>
-                                                    {c.name} <span class="chip-n num">{c.n}</span>
+                                                    {c.name} <span class="chip-n num">{c.items.length}</span>
                                                 </button>
                                             )}
                                         </For>
@@ -488,19 +461,6 @@ function PluginDetails(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]
             </div>
         </Dialog>
     );
-}
-
-/** Where an installed plugin is on: "On for you everywhere", "Off here". */
-export function whereText(pl: PluginInfo): string {
-    if (!pl.enabled) return "Off here";
-    const on = (["local", "project", "user"] as const).find((s) => pl.scopes[s]);
-    return on === "local" ? "On just for you here" : on === "project" ? "On for everyone in this project" : "On for you everywhere";
-}
-
-/** What uninstalling takes it out of: the settings it's set in (as the server removes it: every scope that names it, on or off). */
-export function uninstallText(pl: PluginInfo): string {
-    const here = pl.scopes.project !== undefined || pl.scopes.local !== undefined;
-    return here && pl.scopes.user !== undefined ? "It's removed from this project and from your own settings." : here ? "It's removed from this project." : "It's removed from your own settings.";
 }
 
 function PluginRow(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]; busy?: string; working?: string; act: Act; confirm: (c: Confirm) => void; details: () => void; sameName?: boolean }) {

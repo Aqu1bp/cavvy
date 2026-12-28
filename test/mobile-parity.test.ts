@@ -25,11 +25,15 @@ test("every method is asked by the phone or left out on purpose", () => {
     expect(Object.keys(NOT_ON_PHONE).filter((m) => !methods.includes(m) || asked(m))).toEqual([]);
 });
 
-// Existing imports of helpers that still live beside desktop views. Move a
-// helper to lib or state when touching it, and remove that edge here.
-test("phone and shared state acquire no new desktop view dependencies", () => {
-    const edges = bundle.components.map((edge) => edge.replaceAll("\\", "/")).sort().filter((edge) => !edge.includes("(from gui/src/components/"));
-    expect(edges).toEqual([
-        "components/Plugins (from mobile/core/src/views/plugins.ts)",
-    ]);
+test("the phone highlighter builds under the same import rules", async () => {
+    const entry = join(root, "mobile/core/src/paint.ts");
+    const paint = await buildCore({ entry, outdir: dir, name: "paint.js" });
+    expect(paint.bytes).toBeGreaterThan(0);
+}, 30_000);
+
+test("phone builds reject desktop views, including helpers in the components directory", async () => {
+    for (const file of ["components/git-dialogs.ts", "lib/tags.tsx"]) {
+        const entry = join(root, "gui/src", file);
+        await expect(buildCore({ entry, outdir: dir, name: "rejected.js" })).rejects.toThrow("Phone bundle imports desktop view");
+    }
 });

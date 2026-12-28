@@ -15,6 +15,7 @@ const { Engine } = await import("../src/server/engine");
 const { Session } = await import("../src/agent/session");
 const { findSessionAnywhere } = await import("../src/agent/session");
 const { SUGGEST_LIMITS } = await import("../src/agent/suggestions");
+import { sentTags } from "../gui/src/lib/message-tags";
 import type { SuggestionCard, SuggestionRow } from "../src/server/protocol";
 
 const row = (session: string, id: string, extra: Partial<SuggestionRow> = {}): SuggestionRow => ({ session, id, title: `Task ${id}`, at: 1, project: "/p/a", ...extra });
@@ -208,7 +209,7 @@ test("over the most kept: what was dismissed goes before what waits", async () =
 
 test("a sent message's tags: every quoted one, and a file only where it was attached under that very name", () => {
     const source = readFileSync(join(import.meta.dir, "../gui/src/lib/tags.tsx"), "utf-8");
-    const sentText = component(source.replace(/^import .*$/gm, "").replace(/^export /gm, ""), "sentText", { tagKey: (s: string) => s });
+    const sentText = component(source.replace(/^import .*$/gm, "").replace(/^export /gm, ""), "sentText", { sentTags });
     const drawn = (said: string, ...notices: string[]) => {
         const root = node("root");
         const dispose = renderer.render(() => sentText(said, notices), root);
