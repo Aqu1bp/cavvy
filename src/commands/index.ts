@@ -80,6 +80,7 @@ import { clockTime, limitLines, limitPlanTitle } from "../backends/limits";
 import { reportedOf } from "../server/plan-meter";
 import { planLimitKey } from "../server/protocol";
 import { describeJob, shortTime } from "../agent/schedule";
+import { scheduleControls, schedulePhase } from "../agent/schedule-info";
 import { NO_SCHEDULES } from "../agent/schedule-host";
 import { approvalMeaning, maskConfigValues, McpApprovalError, visible } from "../mcp/approval";
 import { mcpChoices, offerCounts, offers, transportName } from "../mcp/presentation";
@@ -1947,12 +1948,15 @@ async function schedulesCommand(app: App, args: string) {
         const dialog = new SelectDialog<ScheduleAction>({
             title: "Schedules",
             header: [theme.muted("They run in this session while it's idle. Recurring ones stop after 7 days.")],
-            items: jobs.map((j, i) => ({
-                label: truncate(j.prompt.replace(/\s+/g, " "), 48),
-                value: { do: "pause", id: j.id, index: i },
-                description: describeJob(j) + (j.durable ? theme.subtle(" · saved") : ""),
-                detail: j.paused ? theme.warning("paused") : j.due ? theme.accent("due") : j.nextAt ? `next ${shortTime(j.nextAt, now)}` : "",
-            })),
+            items: jobs.map((j, i) => {
+                const phase = schedulePhase(j);
+                return {
+                    label: j.kind === "resume" ? "Continue after the usage limit resets" : truncate(j.prompt.replace(/\s+/g, " "), 48),
+                    value: { do: "pause" as const, id: j.id, index: i },
+                    description: describeJob(j) + (j.durable ? theme.subtle(" · saved") : ""),
+                    detail: phase === "due" ? theme.accent("due") : phase === "paused" ? theme.warning("paused") : phase === "next" ? `next ${shortTime(j.nextAt!, now)}` : "",
+                };
+            }),
             initial: Math.min(index, jobs.length - 1),
             numbers: false,
             hint: "enter pause or resume · r run now · d delete · esc close",
@@ -1971,7 +1975,12 @@ async function schedulesCommand(app: App, args: string) {
         index = pick.index;
         const job = jobs.find((j) => j.id === pick.id);
         if (!job) continue;
-        const verb = pick.do === "pause" ? (job.paused ? "resume" : "pause") : pick.do;
+        const controls = scheduleControls(job);
+        const verb = pick.do === "pause" ? controls.toggle : pick.do;
+        if (!verb || (verb === "run" && !controls.canRun)) {
+            app.notice(job.kind === "resume" ? "Press d to cancel the automatic resume." : "That schedule is already due.");
+            continue;
+        }
         const r = app.schedules.manage(`${verb} ${job.id}`);
         if (r) app.notice(r.text, r.level ?? "info");
         // Running one closes the list: its turn starts.

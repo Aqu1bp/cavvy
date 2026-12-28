@@ -2,6 +2,8 @@
 // that only words can say. Plain functions of the block and the time (no DOM, so they're tested from test/).
 
 import { stoppedText, switchWord, type Block, type NoticeBlock, type NoticeLimit, type ScheduleInfo } from "../server/protocol";
+import { schedulePhase } from "../agent/schedule-info";
+import { untilText } from "../util/time";
 import { resetLabel, resetsBrief } from "../backends/limit-time";
 import { answerReads, staysInTurn } from "./cards";
 
@@ -56,6 +58,13 @@ export function listedSchedules(schedules: ScheduleInfo[], lastTurn: Block[] | u
 /** "3:40 PM" today, "Thu 3:40 PM" on another day. */
 export function untilLabel(ms: number, now: number): string {
     return resetsBrief(resetLabel(ms, now, true));
+}
+
+/** A limit card shows a clock time until the job is waiting for the current turn. */
+export function continuationLabel(s: ScheduleInfo & { nextAt: number }, now: number, countdown = false): string {
+    if (schedulePhase(s) === "due") return "Continues when this turn ends";
+    const time = `Continues at ${untilLabel(s.nextAt, now)}`;
+    return countdown && s.nextAt - now >= 60_000 ? `${time} · in ${untilText(s.nextAt, now)}` : time;
 }
 
 /** A window's name in a sentence: "5-hour", "weekly". */

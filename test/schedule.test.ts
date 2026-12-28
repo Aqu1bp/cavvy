@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { scheduleControls, schedulePhase } from "../src/agent/schedule-info";
+import { jobLine } from "../src/agent/schedule-tools";
 import { describeJob, intervalText, MAX_JOBS, parseInterval, parseLoopArgs, Scheduler, validJob, type Clock, type ScheduledJob } from "../src/agent/schedule";
 
 let tz: string | undefined;
@@ -221,6 +223,26 @@ describe("Scheduler", () => {
         expect(fired.length).toBe(1);
     });
 
+    test("asking twice for the same run keeps its place behind the current turn", () => {
+        const { s, clock, fired, setBusy } = setup();
+        const a = s.add({ kind: "loop", prompt: "first", everyMs: HOUR });
+        const b = s.add({ kind: "loop", prompt: "second", everyMs: HOUR });
+        s.setPaused(a.id, true);
+        setBusy(true);
+        s.runNow(a.id);
+        clock.advance(10);
+        s.runNow(b.id);
+        clock.advance(10);
+        s.runNow(a.id);
+        expect(schedulePhase(s.get(a.id)!)).toBe("due");
+        expect(scheduleControls(s.get(a.id)!)).toMatchObject({ toggle: "resume", canRun: false });
+        expect(jobLine(s.get(a.id)!, clock.now())).toContain("due now");
+        setBusy(false);
+        clock.advance(0);
+        expect(fired.map((j) => j.prompt)).toEqual(["first", "second"]);
+        expect(s.list().find((j) => j.id === a.id)).toMatchObject({ paused: true, runs: 1 });
+    });
+
     test("run now while busy: waits for the turn, without spinning a timer", () => {
         const { s, clock, fired, setBusy } = setup();
         const j = s.add({ kind: "loop", prompt: "x", everyMs: HOUR });
@@ -372,6 +394,20 @@ describe("restore (durable jobs, the app was closed)", () => {
         const { s } = setup();
         s.restore([savedJob({ durable: undefined }), { ...savedJob({ id: "ffff0000" }), cron: "nope" }, { junk: true } as never, savedJob({ id: "../x" })]);
         expect(s.size).toBe(0);
+    });
+
+    test("Run now once on a restored, paused schedule leaves it available to resume", () => {
+        const { s, fired, clock } = setup();
+        const job = savedJob({ paused: true, expiresAt: clock.now() + 3 * DAY });
+        s.restore([job]);
+        s.runNow(job.id);
+        clock.advance(0);
+        expect(fired).toHaveLength(1);
+        expect(s.get(job.id)).toMatchObject({ paused: true, runs: 1, durable: true });
+        expect(clock.timers.size).toBe(0);
+        s.setPaused(job.id, false);
+        clock.advance(DAY);
+        expect(fired).toHaveLength(2);
     });
 
     test("a paused job stays paused and quiet", () => {

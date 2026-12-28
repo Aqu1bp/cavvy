@@ -91,13 +91,15 @@ private struct SchedulesView: View {
         Watch(name: "schedules", params: ["id": id]) { v in
             ScrollView { VStack(alignment: .leading, spacing: 0) { ForEach(v.rows.list, id: \.id.str) { s in
                 HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) { Text(s.text.str).font(.ui(16)).foregroundStyle(s.paused.bool ? p.fg3 : p.fg).lineLimit(3); if let w = s.when.string { Text(s.paused.bool ? "Paused" : w).font(.ui(14)).foregroundStyle(s.due.bool ? p.warn : p.fg3) } }
+                    VStack(alignment: .leading, spacing: 3) { Text(s.text.str).font(.ui(16)).foregroundStyle(s.paused.bool ? p.fg3 : p.fg).lineLimit(3); if let w = s.when.string { Text(w).font(.ui(14)).foregroundStyle(s.due.bool ? p.warn : p.fg3) } }
                     Spacer(minLength: 4)
                     Menu {
-                        if s.kind.str != "resume" { Button(s.paused.bool ? "Resume" : "Pause", systemImage: s.paused.bool ? "play" : "pause") { act(s, s.paused.bool ? "resume" : "pause") } }
-                        if s.kind.str != "resume" { Button("Run now", systemImage: "bolt") { act(s, "run") } }
-                        Button(s.kind.str == "resume" ? "Don't continue" : "Delete", systemImage: "trash", role: .destructive) { act(s, "delete") }
-                    } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 44, height: 44) }.accessibilityLabel("Actions")
+                        if let toggle = s.toggle.string {
+                            Button(toggle == "resume" ? "Resume" : "Pause", systemImage: toggle == "resume" ? "play" : "pause") { act(s, toggle) }
+                            Button("Run now", systemImage: "bolt") { act(s, "run") }.disabled(!s.canRun.bool)
+                        }
+                        Button(s.remove.str, systemImage: "trash", role: .destructive) { act(s, "delete") }
+                    } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.fg3).frame(width: 44, height: 44) }.disabled(s.busy.bool).accessibilityLabel("Actions")
                 }.padding(.vertical, 10)
                 Rectangle().fill(p.line).frame(height: 1)
             } }.padding(.horizontal, 24).padding(.top, 8) }.overlay { if v.rows.exists, v.rows.list.isEmpty { Text("Nothing scheduled").font(.ui(16)).foregroundStyle(p.fg3) } }.background(p.card.ignoresSafeArea()).navigationTitle("Scheduled")

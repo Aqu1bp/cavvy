@@ -7,6 +7,8 @@
 
 import type { PermissionInfo, PermissionOption, ToolCategory } from "../permissions/approval-info";
 export type { PermissionOption } from "../permissions/approval-info";
+import type { ScheduleAction, ScheduleInfo } from "../agent/schedule-info";
+export type { ScheduleAction, ScheduleInfo } from "../agent/schedule-info";
 import type { NotifyKind } from "../agent/turn-end";
 import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
@@ -903,23 +905,6 @@ export type QueuedMode = "steer" | "queue" | "turn" | "held";
 
 /** What a message sent while a turn runs does (the followUpBehavior setting, or the opposite key). */
 export type FollowUpMode = "steer" | "queue";
-/** A schedule as a list shows it (src/agent/schedule.ts keeps the jobs). */
-export interface ScheduleInfo {
-    id: string;
-    kind: "loop" | "cron" | "resume";
-    prompt: string;
-    /** "every 10m", "weekdays at 9:00 AM", "once, Tue 21 Oct, 2:30 PM". */
-    when: string;
-    recurring: boolean;
-    durable: boolean;
-    paused: boolean;
-    nextAt?: number;
-    expiresAt?: number;
-    lastRunAt?: number;
-    runs: number;
-    /** Came due while the session was busy: runs as soon as it isn't. */
-    due: boolean;
-}
 
 /** A /goal set in the session (src/agent/goal.ts): it keeps working, turn after turn, until a check finds the condition holds. */
 export interface GoalState {
@@ -3310,7 +3295,7 @@ export interface Methods {
     "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean; box?: ImageBox }; result: { images: { mediaType: string; data: string; copy?: true }[] } };
     "session.toolImage": { params: { id: string; key: string; thumb?: boolean; box?: ImageBox }; result: { mediaType: string; data: string; copy?: true } };
     /** One of the session's schedules: pause, resume, run now, or delete. `found` false: it's gone already. */
-    "session.schedule": { params: { id: string; scheduleId: string; action: "pause" | "resume" | "run" | "delete" }; result: { found: boolean } };
+    "session.schedule": { params: { id: string; scheduleId: string; action: ScheduleAction }; result: { found: boolean } };
     /** Pick up again by itself once the usage limit that stopped the last turn resets (after "Don't continue"). Refused, with why, when it can't. */
     "session.resumeAfterLimit": { params: { id: string }; result: null };
     /** By the message's id (queueIds). With `edit`, the message comes back to put in the input box, images and files too. */
