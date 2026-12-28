@@ -126,6 +126,34 @@ final class SearchTest: XCTestCase {
         }
     }
 
+    @MainActor func testFileDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openPanels(app)
+        let files = app.buttons["Files"].firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 10))
+        files.tap()
+        let file = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "team guide.md")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 15))
+        file.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        let input = app.textViews.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue((input.value as? String)?.contains("Team guide") == true)
+        input.tap()
+        input.typeText("draft")
+        XCTAssertTrue((input.value as? String)?.contains("draft") == true)
+        app.buttons["Discard"].firstMatch.tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertEqual((input.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), "# Team guide")
+    }
+
     @MainActor func testProjectSearch() {
         continueAfterFailure = false
         let app = XCUIApplication()

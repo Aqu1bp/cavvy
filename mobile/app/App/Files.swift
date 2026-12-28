@@ -13,7 +13,7 @@ struct FilesScreen: View {
                 ForEach(v.rows.list, id: \.path.str) { r in
                     let d = CGFloat(r.d.int ?? 0) * 18
                     if r.note.exists && !r.folder.bool && r.name.str.isEmpty { if r.note.str.isEmpty { Late { Waiting(size: 14) }.padding(.leading, 46 + d).frame(height: 40).plainRow() } else { Text(r.note.str).font(.ui(15)).foregroundStyle(p.fg3).padding(.leading, 46 + d).frame(minHeight: 40).plainRow() } }
-                    else { Button { tap(r) } label: {
+                    else { Button { tap(r, key: v.key.str) } label: {
                         HStack(spacing: 10) {
                             if r.folder.bool { Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .bold)).foregroundStyle(p.fg3).rotationEffect(.degrees(r.open.bool ? 90 : 0)).frame(width: 14) } else { Color.clear.frame(width: 14, height: 1) }
                             if r.note.str != "more" { Image(systemName: r.folder.bool ? "folder" : icon(r.name.str)).font(.system(size: 14)).foregroundStyle(r.folder.bool ? p.accentText : p.fg3).frame(width: 20) }
@@ -24,14 +24,17 @@ struct FilesScreen: View {
                 }
                 if v.capped.bool { Text("Only the first ones are shown.").font(.ui(14)).foregroundStyle(p.fg3).padding(16).plainRow() }
             }.listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 0).animation(.smooth(duration: 0.25), value: v.rows.list.count)
-                .refreshable { await store.run("files.refresh"); try? await Task.sleep(for: .seconds(0.4)) }
+                .refreshable { await store.run("files.refresh:\(v.key.str)"); try? await Task.sleep(for: .seconds(0.4)) }
                 .toolbar { ToolbarItem(placement: .principal) { Text(v.cwd.str.split(separator: "/").last.map(String.init) ?? "Files").font(.ui(17, .semibold)).foregroundStyle(p.fg).lineLimit(1) }; ToolbarItem(placement: .topBarTrailing) { Button("Search in project", systemImage: "text.magnifyingglass") { nav.go(.search(id)) } } }
-        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).searchable(text: $q, prompt: "Find a file").task(id: q) { store.tell("files.filter", ["text": q]) }
+                .task(id: "\(v.key.str):\(q)") {
+                    if let key = v.key.string { store.tell("files.filter:\(key)", ["text": q]) }
+                }
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).searchable(text: $q, prompt: "Find a file")
             .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
-    private func tap(_ r: J) {
-        if r.note.str == "more" { store.act("files.more", ["dir": String(r.path.str.dropLast())]) }
-        else if r.folder.bool { if q.isEmpty { store.act("files.toggle", ["dir": r.path.str]) } else { store.act("files.reveal", ["dir": r.path.str]); q = "" } }
+    private func tap(_ r: J, key: String) {
+        if r.note.str == "more" { store.act("files.more:\(key)", ["dir": String(r.path.str.dropLast())]) }
+        else if r.folder.bool { if q.isEmpty { store.act("files.toggle:\(key)", ["dir": r.path.str]) } else { store.act("files.reveal:\(key)", ["dir": r.path.str]); q = "" } }
         else { nav.go(.file(id, r.path.str, nil)) }
     }
     private func icon(_ n: String) -> String { let e = n.split(separator: ".").last?.lowercased() ?? ""; return ["png", "jpg", "jpeg", "gif", "webp", "svg", "ico"].contains(e) ? "photo" : ["md", "txt", "mdx"].contains(e) ? "doc.text" : ["json", "yml", "yaml", "toml", "lock"].contains(e) ? "curlybraces" : "doc" }
@@ -45,12 +48,12 @@ struct FileScreen: View {
     @Environment(\.nav) private var nav
     @State private var text = ""
     @State private var editing = false
-    private func act(_ n: String, _ q: [String: Any] = [:]) { store.act("file.\(n):\(path)", q) }
+    private func act(_ key: String, _ n: String, _ q: [String: Any] = [:]) { store.act("file.\(n):\(key)", q) }
     var body: some View {
         Watch(name: "file", params: ["path": path].merging(id.map { ["id": $0] } ?? [:]) { a, _ in a }.merging(line.map { ["line": $0] } ?? [:]) { a, _ in a }) { v in
             let e = v.editing
             Group {
-                if editing { TextEditor(text: $text.said { store.tell("file.typed:\(path)", ["text": $0]) }).font(.code(14)).foregroundStyle(p.fg).tint(p.accent).scrollContentBackground(.hidden).textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 10).disabled(e.saving.bool) }
+                if editing { TextEditor(text: $text.said { store.tell("file.typed:\(v.key.str)", ["text": $0]) }).font(.code(14)).foregroundStyle(p.fg).tint(p.accent).scrollContentBackground(.hidden).textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 10).disabled(e.saving.bool) }
                 else if let n = v.error.string ?? v.note.string { Text(n).font(.ui(16)).foregroundStyle(p.fg3).multilineTextAlignment(.center).padding(40).frame(maxHeight: .infinity) }
                 else if v.kind.str == "image", let im = picture(v) { ScrollView { Image(uiImage: im).resizable().scaledToFit().clipShape(.rect(cornerRadius: 12)).padding(16).onTapGesture { Viewer.show(im) } } }
                 else if v.blocks.exists { ScrollView { Prose(md: v.blocks).equatable().padding(.horizontal, 20).padding(.vertical, 14) }.environment(\.session, id ?? "") }
@@ -61,16 +64,16 @@ struct FileScreen: View {
                 .toolbar {
                     ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text(v.name.string ?? String(path.split(separator: "/").last ?? "")).font(.ui(16, .semibold)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.middle); if let d = v.dir.string, !d.isEmpty { Text(d).font(.ui(12.5)).foregroundStyle(p.fg3).lineLimit(1).truncationMode(.head) } }.frame(maxWidth: 200) }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if editing { Button("Discard", systemImage: "xmark") { act("discard") }.disabled(e.saving.bool); if e.saving.bool { Waiting(text: "Saving") } else { Button("Save", systemImage: "checkmark") { act("save", ["text": text]) } } }
+                        if editing { Button("Discard", systemImage: "xmark") { act(v.key.str, "discard") }.disabled(e.saving.bool); if e.saving.bool { Waiting(text: "Saving") } else { Button("Save", systemImage: "checkmark") { act(v.key.str, "save", ["text": text]) } } }
                         else {
-                            if v.editable.bool { Button("Edit", systemImage: "pencil") { act("edit") } }
+                            if v.editable.bool { Button("Edit", systemImage: "pencil") { act(v.key.str, "edit") } }
                             Menu {
-                                if v.md.bool { Button(v.raw.bool ? "Show formatted" : "Show source", systemImage: "text.alignleft") { act("raw", ["on": !v.raw.bool]) } }
+                                if v.md.bool { Button(v.raw.bool ? "Show formatted" : "Show source", systemImage: "text.alignleft") { act(v.key.str, "raw", ["on": !v.raw.bool]) } }
                                 Button("Mention in message", systemImage: "at") { store.act("mention", ["path": path].merging(id.map { ["id": $0] } ?? [:]) { a, _ in a }); nav.back() }
-                                Button("Copy path", systemImage: "square.on.square") { act("copyPath") }
+                                Button("Copy path", systemImage: "square.on.square") { act(v.key.str, "copyPath") }
                                 if let t = v.text.string { Button("Copy all", systemImage: "doc.on.doc") { UIPasteboard.general.string = t }; ShareLink(item: t) }
-                                if let m = v.mac.string { Button("Open on \(m)", systemImage: "arrow.up.forward.app") { act("editor") } }
-                                Button("Refresh", systemImage: "arrow.clockwise") { act("refresh") }
+                                if let m = v.mac.string { Button("Open on \(m)", systemImage: "arrow.up.forward.app") { act(v.key.str, "editor") } }
+                                Button("Refresh", systemImage: "arrow.clockwise") { act(v.key.str, "refresh") }
                             } label: { Image(systemName: "ellipsis") }.accessibilityLabel("File actions")
                         }
                     }
