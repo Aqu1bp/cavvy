@@ -4,7 +4,7 @@ import { agentProvider } from "../lib/agent-marks";
 import { editInFolder } from "../lib/edit-folder";
 import { firstChangedLine } from "../lib/format";
 import { cardShape, incompleteLine, placeRows, sharedLine, workers, type OwnPlace } from "../lib/turn-places";
-import { app, handleFor, handleVersion, loadTurn } from "./app";
+import { app, handleFor, handleVersion, loadTurn, rowOf } from "./app";
 import { changedOutside, fetchGitChanges, gitRefreshGen, lastEnded, sessionReadReady, type GitView } from "./changes";
 import { prefs } from "./prefs";
 
@@ -114,6 +114,6 @@ export function changesOf(p: ChangesProps) {
     /** What it changed isn't known, and it ran something that may have: a reply alone has no card. */
     const cut = () => ok() && !snapshotDiff() && p.turn.blocks.some((b) => b.t === "tool" && b.status !== "denied");
     // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
-    const shared = () => sharedLine(places(), (id) => [...app.sessions, ...app.archived].find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
+    const shared = () => sharedLine(places(), (id) => rowOf(id)?.title, snapshotDiff() ? ok()?.others : undefined);
     return [ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared, cut] as const;
 }

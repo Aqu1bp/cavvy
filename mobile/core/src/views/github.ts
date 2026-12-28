@@ -9,7 +9,7 @@ import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/f
 import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, isPull, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, otherPull, PULL_VIEWS, pullGroups, refOf, repoAt, reviewed, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
-import { app, connOn, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
+import { app, connOn, homeAt, homeOn, linkFor, machineOf, rpc, toast } from "../../../../gui/src/state/app";
 import * as gh from "../../../../gui/src/state/github";
 import type { Entry, Failure, Place } from "../../../../gui/src/state/github";
 import { setFolderPickerOpen } from "../../../../gui/src/state/ui";
@@ -76,9 +76,8 @@ function placed(at: () => At | undefined, shown?: () => Shown[]) {
 const trouble = (e: Failure | undefined, a: At | undefined) => e && {
     text: e.text, code: e.code, folder: e.folder,
     // Signed in from a session's card where there's one on that machine, else in a terminal there.
-    signIn: e.code === "sign_in" ? { session: app.activeId !== undefined && a && machineOfSession(app.activeId) === a.on ? app.activeId : undefined } : undefined,
+    signIn: e.code === "sign_in" ? { session: app.activeId !== undefined && a && machineOf(app.activeId) === a.on ? app.activeId : undefined } : undefined,
 };
-const machineOfSession = (id: string) => (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.machine;
 const STUCK = /^(sign_in|gh_missing|needs_trust|not_github|not_found|invalid)$/;
 
 // ---- the lists
@@ -144,8 +143,8 @@ act({
     async "gh.enter"(p) {
         if (p.session) {
             const at = gh.inView(p.session);
-            const machine = at?.at.there?.on ?? machineOfSession(p.session);
-            if (at && machine !== undefined) return goHere({ on: machine, cwd: at.cwd });
+            const machine = at?.at.there?.on ?? machineOf(p.session);
+            return goHere(at && machine !== undefined ? { on: machine, cwd: at.cwd } : undefined);
         }
         const was = here();
         const known = (k: string | undefined) => k !== undefined && machineList().some((m) => m.key === k);

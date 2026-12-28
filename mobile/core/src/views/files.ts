@@ -6,7 +6,7 @@ import type { ProjectSearchResult } from "@shared/protocol";
 import { mentionOf } from "../../../../gui/src/lib/file-view";
 import { dirOf, nameOf } from "../../../../gui/src/lib/inspector";
 import { linePath } from "../../../../gui/src/lib/live-line";
-import { app, handleFor, homeOn, rpcFor, toast } from "../../../../gui/src/state/app";
+import { app, handleFor, homeOn, machineOf, rpcFor, toast } from "../../../../gui/src/state/app";
 import { openOutside, projectKey, unsaved } from "../../../../gui/src/state/file-panel";
 import { FILES_PAGE, fileFilter, projectFiles } from "../../../../gui/src/state/project-files";
 import { act } from "../act";
@@ -93,7 +93,7 @@ view<At & { path: string; line?: number; project?: string }>("file", ({ id, path
         const cwd = cwdOf(id)!;
         const path = linePath(given, { cwd });
         const files = projectFiles(cwd, id);
-        const box = machineOfKey(id === undefined ? homeOn() : (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.machine);
+        const box = machineOfKey(id === undefined ? homeOn() : machineOf(id));
         const mac = box && !box.via && /^(darwin|macos)$/.test(box.platform) ? box.name : undefined;
         const doc = files.document(() => path, given);
         // Swift owns the text while editing. Send the starting copy once, including after leaving and coming back.

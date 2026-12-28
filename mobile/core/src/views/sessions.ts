@@ -7,7 +7,7 @@ import { asking } from "../../../../gui/src/lib/rail";
 import { compareSessions, dayOf, isSnoozed } from "../../../../gui/src/lib/session-order";
 import { wakeTime } from "../../../../gui/src/lib/format";
 import { snoozeChoices } from "../../../../gui/src/lib/snooze";
-import { app, connFor, connOn, isUnread, problemFor } from "../../../../gui/src/state/app";
+import { app, connFor, connOn, isUnread, machineOf, problemFor } from "../../../../gui/src/state/app";
 import { cutOff, finishList, machineList, machineOfKey, moreComing, onMachines, overviewOf, waitingAt } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { act } from "../act";
@@ -29,7 +29,7 @@ export const reachable = (key: string | undefined) => (rev(), key !== undefined 
 export const isAway = (key: string | undefined) => { rev(); const s = key === undefined ? undefined : overviewOf(key); return s === undefined ? !machineList().some((m) => m.key === key) : s !== "connected" && s !== "connecting"; };
 /** Why a session isn't being heard from, as its screens say it (undefined: it is, or it's too soon to say). */
 export function awayLine(id: string): string | undefined {
-    const machine = (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.machine;
+    const machine = machineOf(id);
     if (rev(), cutOff(machine) && !machineOfKey(machine)?.removed) return "Waiting for connection";
     // Its machine's, whether or not it could be opened there.
     const conn = machine === undefined ? connFor(id) : connOn(machine);

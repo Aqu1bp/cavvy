@@ -44,11 +44,12 @@ const fetchGitChanges = async (...args: unknown[]) => {
     return { repo: true, turnId: args[4], snapshotAvailable: !incomplete || unsaved, incomplete: incomplete || unsaved, notes: extraNotes ?? (incomplete ? ["Couldn't read the snapshot."] : []), setAside, more: 0, places, others: alsoHere, editsSeen, files: fileList ?? (ownFiles ? [{ path: "src/a.ts", status: "modified", added: 3, removed: 1, hunks: [hunk] }] : []) };
 };
 const stub = () => node("widget");
+const app = { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] };
 const ChangesCard = component(source, "ChangesCard", {
     RenderBoundary: boundary(), fetchGitChanges, firstChangedLine, plural, basename, tildify, openReview: (...args: unknown[]) => void reviews.push(args), openInEditor() {}, editorReaches: () => true, openFileLabel: () => "Open in editor",
     openWorktreeReview: (...args: unknown[]) => void worktreeReviews.push(args),
     handleFor: () => { handleVersion(); return { epoch: handleEpoch() }; }, sessionReadReady: () => true, handleVersion, gitRefreshGen, prefs,
-    ...turnPlaces, agentProvider, editInFolder, app: { hello: { homeDir: "/home/u" }, sessions: [{ id: "s2", title: "Port the home screen" }], archived: [] },
+    ...turnPlaces, agentProvider, editInFolder, app, rowOf: (id: string) => app.sessions.find((s) => s.id === id),
     // The card's "+a −d" (blocks/DiffView.tsx Counts): only the sides that changed.
     Counts: (p: { added?: number; removed?: number }) => { const n = node("counts"); n.text = [p.added ? `+${p.added}` : "", p.removed ? `−${p.removed}` : ""].filter(Boolean).join(" "); return n; },
     // The design's "+a −d" (blocks/Activity.tsx Stat), as Counts above.

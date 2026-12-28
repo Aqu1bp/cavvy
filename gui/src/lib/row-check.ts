@@ -11,7 +11,7 @@ import { createEffect, createMemo, createRoot, onCleanup } from "solid-js";
 import { machine } from "./platform";
 import { reportProblem } from "./problems";
 import { far } from "../state/actions";
-import { app, awayMachine, handleFor, rpc, rpcFor } from "../state/app";
+import { app, awayMachine, handleFor, rowOf, rpc, rpcFor } from "../state/app";
 
 /** Being told takes under a second (a few on a slow link): different for this long, one of them was left behind. */
 export const ROW_DISAGREES_MS = 10_000;
@@ -42,8 +42,6 @@ export function rowProblem(f: RowFacts): string {
 
 const ASK_MS = 5000;
 const asked = <T>(p: Promise<T>): Promise<T | undefined> => Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, ASK_MS))]);
-
-const rowOf = (id: string) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
 
 /**
  * What the row of the session on screen says and what the session says, while they differ. Not while the session's
