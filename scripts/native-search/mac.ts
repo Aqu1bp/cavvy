@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkWorktree } from "./worktree";
+import { checkUsage, usageReply } from "./usage";
 import { checkReview, reviewReply } from "./review";
 import { checkProjectSearch } from "./project-search";
 import { branchReply, checkBranches } from "./branches";
@@ -99,6 +100,9 @@ try {
     const review = await client.send("Runtime.evaluate", { expression: `(${checkReview})(${reviewReply})`, awaitPromise: true, returnByValue: true });
     if (review.exceptionDetails || !Number.isFinite(review.result?.value)) throw new Error(review.exceptionDetails?.exception?.description ?? "No review files");
     console.log("Mac review files", review.result.value);
+    const usage = await client.send("Runtime.evaluate", { expression: `(${checkUsage})(${usageReply})`, awaitPromise: true, returnByValue: true });
+    if (usage.exceptionDetails || !Number.isFinite(usage.result?.value)) throw new Error(usage.exceptionDetails?.exception?.description ?? "No usage breakdown");
+    console.log("Mac usage switch", usage.result.value);
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"}, ${checkWorktree})`, awaitPromise: true, returnByValue: true });
     if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
     console.log("Mac model selection", median(picks.result.value));

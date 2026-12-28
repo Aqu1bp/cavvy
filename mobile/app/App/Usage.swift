@@ -58,7 +58,7 @@ struct UsageScreen: View {
                 VStack(spacing: 0) { ForEach(v.sources.list, id: \.id.str) { s in line { Circle().fill(color(s.id.str)).frame(width: 9, height: 9); Text(s.name.str) } value: { s } } }
                 group("Models") { ForEach(Array(v.models.list.prefix(12).enumerated()), id: \.offset) { _, m in line { AgentMark(agent: m.source.str == "api" ? "" : m.source.str, size: 15); Text(m.name.str).lineLimit(1).truncationMode(.middle) } value: { m } } }
                 if !v.accounts.list.isEmpty { group("Accounts") { ForEach(Array(v.accounts.list.enumerated()), id: \.offset) { _, a in line { AgentMark(agent: a.source.str, size: 15); Text(a.name.str).lineLimit(1).truncationMode(.middle) } value: { a } } } }
-                group("Kinds of token") { ForEach(v.types.list, id: \.name.str) { t in line { Text(t.name.str) } value: { t } } }
+                group(v.metric.str == "tokens" ? "Kinds of token" : "Cost breakdown") { ForEach(v.types.list, id: \.name.str) { t in line { Text(t.name.str) } value: { t } } }
                 if let s = v.saved.string { Text("Caching saved \(s).").font(.ui(15)).foregroundStyle(p.fg3) }
                 ForEach(v.notes.strings, id: \.self) { Text($0).font(.ui(14)).foregroundStyle(p.fg3) }
             }

@@ -1,4 +1,7 @@
-import type { UsageAccountRow, UsageBucket, UsageSource, UsageTotals } from "@shared/protocol";
+import type { UsageAccountRow, UsageBucket, UsageSource, UsageSummary, UsageTotals } from "@shared/protocol";
+import { tokens } from "./format";
+import { usd } from "./usage-limits";
+
 export const processed = (v: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens">) => v.inputTokens + v.outputTokens + v.cacheReadTokens + v.cacheWriteTokens;
 export const share = (value: number, total: number) => total > 0 ? Math.max(0, Math.min(100, value / total * 100)) : 0;
 export function periodLabel(at: number, hourly: boolean) {
@@ -65,4 +68,35 @@ export function byAccount(rows: UsageAccountRow[]): AccountTotal[] {
         out.set(key, a);
     }
     return [...out.values()];
+}
+
+export type Metric = "cost" | "tokens";
+export const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
+/** Counted by provider, not by account: a key's usage, and a plan CLI's that Cavvy recorded itself. */
+export const byProvider = (s: UsageSource) => s === "api" || s === "plans";
+export const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
+/** A cost as a figure: "$X+" when part of it had no price, "—" when none did, "~$X" when part is at an estimated price. Never "$0" for unpriced usage. */
+export const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
+export const figure = (r: Parameters<typeof amount>[0] & { unknown: boolean }, m: Metric) => (m === "tokens" ? tokens(processed(r)) : costFigure(r));
+
+export const totalFigure = (t: UsageTotals, m: Metric) => m === "tokens" ? `${tokens(processed(t), 3)} tokens` : costFigure(t);
+export const usageSources = (d: UsageSummary) => d.sources.filter((s) => processed(s) > 0 || s.cost > 0);
+// Unlisted models have no price to wait for.
+export const unpricedModels = (d: UsageSummary) => [...new Set(d.rows.filter((r) => r.unknown && !r.unlisted).map((r) => r.model))];
+export const noKnownCost = (t: UsageTotals, m: Metric) => m === "cost" && t.cost === 0 && t.unknown;
+export const usageByModel = (d: UsageSummary, m: Metric) => d.rows.slice().sort((a, b) => amount(b, m) - amount(a, m));
+
+export const unsplitCost = "Unallocated costs include web searches and charges without a token breakdown.";
+
+/** Neither web searches nor an unitemized charge has a token count. */
+export function usageTypes(t: UsageTotals, m: Metric) {
+    const cost = m === "cost" ? t.costByType : undefined;
+    const rows: [name: string, detail: string, value: number][] = [
+        ["Cache reads", "Earlier context, read back from the cache", cost ? cost.cacheRead : t.cacheReadTokens],
+        ["Cache writes", "New context, stored in the cache", cost ? cost.cacheWrite : t.cacheWriteTokens],
+        ["Uncached input", "New context sent without caching", cost ? cost.input : t.inputTokens],
+        ["Output", "What the models wrote", cost ? cost.output : t.outputTokens],
+    ];
+    if (cost?.unallocated) rows.push(["Unallocated", unsplitCost, cost.unallocated]);
+    return rows;
 }

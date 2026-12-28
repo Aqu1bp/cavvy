@@ -3,7 +3,7 @@ import { machine as windowMachine } from "../lib/platform";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Info, KeyRound, RotateCw } from "lucide-solid";
 import { creditLabel } from "@shared/plan-credits";
-import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary, type UsageTotals } from "@shared/protocol";
+import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary } from "@shared/protocol";
 import { app, checkLimits, noModel, refreshLimits, rpc } from "../state/app";
 import { setSettingsTab } from "../state/ui";
 import { now } from "../lib/clock";
@@ -11,7 +11,7 @@ import { plural, tokens } from "../lib/format";
 import { meterOf, planTitle, resetsBrief, windowTone } from "../lib/limits";
 import { costText, emptyText, liftsAt, rangeLabel, usd } from "../lib/usage-limits";
 import { scopedSummary, windowRow } from "../lib/rail-plans";
-import { axisTicks, byAccount, pct, periodName, processed, share, sourceOf, SOURCES, type AccountTotal } from "../lib/usage";
+import { amount, axisTicks, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, processed, share, SHORT, sourceOf, SOURCES, totalFigure, unpricedModels, usageByModel, usageSources, usageTypes, type Metric, type AccountTotal } from "../lib/usage";
 import { Segmented } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
 const RANGES = [1, 7, 30, 90].map(v => ({ value: String(v), label: v === 1 ? "24h" : `${v}d` }));
@@ -107,15 +107,6 @@ function PlanLimitsGroup() {
 }
 
 
-type Metric = "cost" | "tokens";
-export const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
-/** Counted by provider, not by account: a key's usage, and a plan CLI's that Cavvy recorded itself. */
-export const byProvider = (s: UsageSource) => s === "api" || s === "plans";
-export const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
-/** A cost as a figure: "$X+" when part of it had no price, "—" when none did, "~$X" when part is at an estimated price. Never "$0" for unpriced usage. */
-export const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
-export const figure = (r: Parameters<typeof amount>[0] & { unknown: boolean }, m: Metric) => (m === "tokens" ? tokens(processed(r)) : costFigure(r));
-
 /**
  * Kept separate from loading so the actual dashboard can also be rendered in tests. One total, split the same
  * way three times (bar, names, numbers); what the tokens were; a stacked chart per period whose top line reads the
@@ -127,17 +118,13 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
     const [hl, setHl] = createSignal<UsageSource>();
     const m = () => p.metric;
     const total = () => amount(p.data.totals, m());
-    const sources = () => p.data.sources.filter((s) => processed(s) > 0 || s.cost > 0);
-    // Not one that has no price to find (`unlisted`): its row says so, and there's nothing to wait for.
-    const unpriced = () => [...new Set(p.data.rows.filter((r) => r.unknown && !r.unlisted).map((r) => r.model))];
+    const sources = createMemo(() => usageSources(p.data));
+    const unpriced = createMemo(() => unpricedModels(p.data));
     const accounts = createMemo(() => byAccount(p.data.accounts));
     const accountCount = (s: UsageSource) => accounts().filter((a) => a.source === s).length;
-    // Cost, and nothing used has a price: there's no figure, split or chart to draw, so say that once.
-    const noCost = () => m() === "cost" && p.data.totals.cost === 0 && p.data.totals.unknown;
-    const types = () => (m() === "tokens"
-        ? [["Cache reads", "Earlier context, read back from the cache", p.data.totals.cacheReadTokens], ["Cache writes", "New context, stored in the cache", p.data.totals.cacheWriteTokens], ["Uncached input", "New context sent without caching", p.data.totals.inputTokens], ["Output", "What the models wrote", p.data.totals.outputTokens]] as const
-        : [["Cache reads", "Earlier context, read back from the cache", p.data.totals.costByType.cacheRead], ["Cache writes", "New context, stored in the cache", p.data.totals.costByType.cacheWrite], ["Uncached input", "New context sent without caching", p.data.totals.costByType.input], ["Output", "What the models wrote", p.data.totals.costByType.output], ...(p.data.totals.costByType.unallocated ? [["Unallocated", "Cost the provider reported without a split", p.data.totals.costByType.unallocated] as const] : [])] as const);
-    const biggest = () => Math.max(0, ...types().map((t) => t[2]));
+    const noCost = () => noKnownCost(p.data.totals, m());
+    const types = createMemo(() => usageTypes(p.data.totals, m()));
+    const biggest = createMemo(() => Math.max(...types().map((t) => t[2])));
     return <div class="usage-dashboard" aria-label="Usage dashboard" data-hl={hl() ?? ""}>
         <Show when={!noCost()} fallback={<Blank title="No cost to show"><Show when={unpriced().length}><p class="usage-blank-sub">No price is known for {unpriced().join(", ")}.</p></Show></Blank>}><>
         <Section title="Total" sub={<>
@@ -145,7 +132,7 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
             <Show when={m() === "cost" && unpriced().length}> No price is known for {unpriced().join(", ")}, so {unpriced().length === 1 ? "its" : "their"} usage isn't in the cost.</Show>
         </>}>
             <div class="card set-card usage-total">
-                <p class="usage-figure num">{m() === "tokens" ? `${tokens(processed(p.data.totals), 3)} tokens` : costFigure(p.data.totals)}</p>
+                <p class="usage-figure num">{totalFigure(p.data.totals, m())}</p>
                 <div class="usage-split" role="img" aria-label={sources().map((s) => `${SHORT[s.source]} ${pct(amount(s, m()), total())}`).join(", ")}>
                     <For each={sources()}>{(s) => <i data-source={s.source} data-src={s.source} data-on={hl() === s.source || undefined} style={{ "flex-grow": share(amount(s, m()), total()) }} />}</For>
                 </div>
@@ -300,7 +287,7 @@ function UsageTable(p: { data: UsageSummary; metric: Metric; by: string; hl: (s?
     const hourly = () => p.data.interval === "hour";
     const last = () => p.data.series.length - 1;
     const periods = () => p.data.series.map((b, i) => ({ b, i })).filter((x) => x.b.sessions > 0 || processed(x.b) > 0).reverse();
-    const rows = () => p.data.rows.slice().sort((a, b) => amount(b, p.metric) - amount(a, p.metric));
+    const rows = () => usageByModel(p.data, p.metric);
     return <div class="card set-card usage-table-card" tabindex="0" role="region" aria-label="Usage breakdown table">
         <table class="usage-table"><caption class="sr-only">{p.by === "model" ? "Models" : "UTC periods"}: sessions, processed tokens and combined estimates</caption>
             <thead><tr><th scope="col" aria-sort={p.by === "model" ? undefined : "descending"}>{p.by === "model" ? "Model" : `${hourly() ? "Hour" : "Day"} (UTC)`}</th><th scope="col" class="r">Sessions</th><th scope="col" class="r" aria-sort={p.by === "model" && p.metric === "tokens" ? "descending" : undefined}>Tokens</th><th scope="col" class="r" aria-sort={p.by === "model" && p.metric === "cost" ? "descending" : undefined}>Cost</th><th scope="col" class="r">Share</th></tr></thead>
