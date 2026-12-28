@@ -2346,7 +2346,7 @@ async function goalCommand(app: App, args: string, draft?: Draft) {
             const { prompt, display } = goal.set(c.condition);
             const note = goal.selfCheckNotice(app.model?.name, "Set smallModel (/config) to another provider's model for an independent check.");
             if (note) app.notice(note, "info");
-            await app.startTurn(prompt, { display, kind: "command", draft, goal: true });
+            await app.startTurn(prompt, { display, kind: "command", draft, goal: "set" });
             return;
         }
     }
