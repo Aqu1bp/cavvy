@@ -14,7 +14,7 @@ import { noteScheduleIndex, readScheduleIndex } from "../agent/schedule-host";
 import { lazyServerSetup, type ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { localSignInHost } from "../agent/sign-in-host";
-import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
+import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, isAccountProvider, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
 import { GitHandles, redactedError } from "./git-handles";
 import { sameRepository, sessionWorktree } from "./session-worktrees";
@@ -2135,7 +2135,7 @@ export class Engine {
             const dir = sideChatDir(id);
             mkdirSync(dir, { recursive: true, mode: 0o700 });
             const session = new Session({ id, cwd: parent.session.meta.cwd, createdAt: Date.now(), version: APP_VERSION, system: parent.session.meta.system }, { file: join(dir, `${id}.jsonl`) });
-            for (const provider of ["claude-code", "codex"]) session.setAccount(provider, parent.session.accountId(provider));
+            for (const provider of ACCOUNT_PROVIDERS) session.setAccount(provider, parent.session.accountId(provider));
             if (parent.model) session.setModel(modelRef(parent.model));
             if (parent.session.fastMode !== undefined) session.setFastMode(parent.session.fastMode);
             if (parent.session.workdir) session.setWorkdir(parent.session.workdir);
@@ -5379,7 +5379,7 @@ export class Engine {
                     }
                     // Seen by removals in other Cavvy processes too, until the login process exits. A CLI without
                     // accounts (OpenCode, Grok, Antigravity) signs in its one, which nothing removes.
-                    const managed = (ACCOUNT_PROVIDERS as readonly string[]).includes(provider);
+                    const managed = isAccountProvider(provider);
                     if (!managed && (!agentCli(provider) || accountId !== "default")) throw new RpcError("Invalid login selector", "invalid");
                     const release = managed ? holdLogin(provider, accountId) : () => {};
                     try {

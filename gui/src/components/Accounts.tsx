@@ -13,7 +13,8 @@ import { Dialog } from "./ui/Dialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { Spinner } from "./ui/bits";
 import { EnvDialog, InstanceDialog } from "./CliEnv";
-import { accountProblem, accountStatus, instanceMeta, isDefaultAccount, mainAccount, nameError, planLabel } from "../lib/accounts";
+import { accountProblem, accountStatus, instanceMeta, isDefaultAccount, mainAccount, planLabel } from "../lib/accounts";
+import { accountForm } from "../state/account-form";
 import { removedToast } from "../lib/reset-toast";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -35,19 +36,14 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
     const rpc = at.link;
     const refreshProviders = at.refresh;
     const [adding, setAdding] = createSignal(false);
-    const [name, setName] = createSignal("");
-    const [folder, setFolder] = createSignal("");
     const [advanced, setAdvanced] = createSignal(false);
-    const [error, setError] = createSignal<{ field: "name" | "folder" | "form"; message: string }>();
     const [actionError, setActionError] = createSignal<string>();
-    const [busy, setBusy] = createSignal(false);
+    const [working, setBusy] = createSignal(false);
     const [refreshing, setRefreshing] = createSignal(false);
     /** The open menu: "" for the provider's, else an account's id. */
     const [menu, setMenu] = createSignal<string>();
     const [help, setHelp] = createSignal(false);
     const [editing, setEditing] = createSignal<string>();
-    const [newName, setNewName] = createSignal("");
-    const [renameError, setRenameError] = createSignal<string>();
     const [removing, setRemoving] = createSignal<AccountInfo>();
     const [removeError, setRemoveError] = createSignal<string>();
     const [envOpen, setEnvOpen] = createSignal(false);
@@ -72,13 +68,26 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
     };
     onMount(() => { if (installed() && (p.provider.configured || accounts().length > 1)) void refresh().catch((e) => setActionError(message(e))); });
     let section: HTMLElement | undefined;
+    // A server's: the CLI's sign-in there, in a terminal here, where its link is opened.
+    const login = (a: AccountInfo) => terminalActions.loginAccount?.(p.provider.id, a.id, [p.provider.name, at.server && a.id === "default" ? undefined : a.name, at.server].filter(Boolean).join(" · "), at.server);
+    // In a terminal on the machine these are on, as signing in is: a web page would install nothing there.
+    const install = () => terminalActions.installCli?.(p.provider.id, ["Install", p.provider.name, at.server].filter(Boolean).join(" · "), at.server);
+    const form = accountForm(at, p.provider.id, login, (e) => setActionError(message(e)));
+    const { name, folder, problem: error } = form;
+    const busy = () => working() || form.busy();
+    const renameError = () => error()?.message;
+    const openAdd = () => {
+        if (busy()) return;
+        setActionError(undefined);
+        form.reset();
+        setAdding(true);
+    };
     // "Add account…" in the model picker: open the form here, in view.
     createEffect(() => {
-        if (at.server || addAccountFor() !== p.provider.id) return;
+        if (at.server || addAccountFor() !== p.provider.id || busy()) return;
         setAddAccountFor(undefined);
-        if (!installed()) return;
-        setActionError(undefined);
-        setAdding(true);
+        if (!installed() || adding()) return;
+        openAdd();
         requestAnimationFrame(() => section?.scrollIntoView({ block: "nearest" }));
     });
     const work = async (fn: () => Promise<void>, fail = setActionError) => {
@@ -90,41 +99,22 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
         setRefreshing(true);
         try { await refresh(); } finally { setRefreshing(false); }
     });
-    // A server's: the CLI's sign-in there, in a terminal here, where its link is opened.
-    const login = (a: AccountInfo) => terminalActions.loginAccount?.(p.provider.id, a.id, [p.provider.name, at.server && a.id === "default" ? undefined : a.name, at.server].filter(Boolean).join(" · "), at.server);
-    // In a terminal on the machine these are on, as signing in is: a web page would install nothing there.
-    const install = () => terminalActions.installCli?.(p.provider.id, ["Install", p.provider.name, at.server].filter(Boolean).join(" · "), at.server);
     const cancelAdd = () => {
         if (busy()) return;
-        setAdding(false); setName(""); setFolder(""); setError(undefined); setAdvanced(false);
+        setAdding(false); form.reset(); setAdvanced(false);
         providerMenu?.focus();
     };
     const escape = (e: KeyboardEvent, close: () => void) => {
         if (e.key !== "Escape") return;
         e.preventDefault(); e.stopPropagation(); close();
     };
+    createEffect(() => {
+        if (adding() && error()?.field === "folder") setAdvanced(true);
+    });
     const add = async () => {
-        if (busy()) return;
-        setError(undefined);
-        const invalidName = nameError(name());
-        if (invalidName) { setError({ field: "name", message: invalidName }); return; }
-        if (folder() && (!folder().startsWith("/") || folder().length > 1024 || !/^[a-zA-Z0-9 /_.-]+$/.test(folder()) || folder().split("/").includes(".."))) {
-            setAdvanced(true); setError({ field: "folder", message: "Use an absolute folder with plain characters and no '..'." }); return;
-        }
-        setBusy(true);
-        try {
-            const a = await rpc.call("accounts.add", { provider: p.provider.id, id: crypto.randomUUID(), name: name(), ...(folder() ? { folder: folder() } : {}) });
-            setAdding(false); setName(""); setFolder(""); setAdvanced(false);
-            login(a);
-            // Creation has succeeded: a refresh failure must not offer to create it again.
-            await refreshProviders().catch((e) => setActionError(message(e)));
-            void at.changed().catch((e) => setActionError(message(e)));
-        } catch (e) {
-            const detail = message(e);
-            const field = /name/i.test(detail) ? "name" : folder() && /folder|director|project|symlink/i.test(detail) ? "folder" : "form";
-            if (field === "folder") setAdvanced(true);
-            setError({ field, message: detail });
-        } finally { setBusy(false); }
+        if (busy() || !await form.submit()) return;
+        setAdding(false);
+        setAdvanced(false);
     };
     const choose = (fn: () => void) => { setMenu(undefined); fn(); };
     /** An account's own actions: in its row's menu, or in the provider's when it's the only one. */
@@ -132,7 +122,7 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
         <button class="menu-item" role="menuitem" disabled={busy()} onClick={() => choose(() => login(a))}>{a.signedIn ? "Sign in again" : "Sign in"}</button>
         <Show when={!isDefault(a)}><button class="menu-item" role="menuitem" disabled={busy()} onClick={() => choose(() => void work(async () => { await rpc.call("accounts.setDefault", { provider: p.provider.id, id: a.id }); await refreshProviders(); }))}>Make default</button></Show>
         <Show when={a.id !== "default"}>
-            <button class="menu-item" role="menuitem" disabled={busy()} onClick={() => choose(() => { setEditing(a.id); setNewName(a.name); setRenameError(undefined); })}>Rename…</button>
+            <button class="menu-item" role="menuitem" disabled={busy()} onClick={() => choose(() => { form.reset(a.name); setEditing(a.id); })}>Rename…</button>
             <button class="menu-item danger" role="menuitem" disabled={busy()} onClick={() => choose(() => { setRemoveError(undefined); setRemoving(a); })}>Remove…</button>
         </Show>
     </>;
@@ -144,13 +134,11 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
         </>}>
             <form id={`${uid}-rename-${a.id}`} class="dlg-form" aria-label={`Rename ${a.name}`} onKeyDown={(e) => escape(e, close)} onSubmit={(e) => {
                 e.preventDefault();
-                const invalid = nameError(newName());
-                if (invalid) { setRenameError(invalid); return; }
-                void work(async () => { await rpc.call("accounts.rename", { provider: p.provider.id, id: a.id, name: newName() }); setEditing(undefined); await refreshProviders().catch((e) => setActionError(message(e))); }, setRenameError);
+                if (!busy()) void form.submit(a.id).then((saved) => { if (saved) setEditing(undefined); });
             }}>
                 <label class="field">
                     <span class="field-label">Name</span>
-                    <input class="input" autofocus ref={(el) => queueMicrotask(() => { if (el.isConnected) el.focus(); })} aria-label="New account name" aria-invalid={!!renameError()} aria-describedby={renameError() ? `${uid}-rename-error` : undefined} maxLength={64} disabled={busy()} value={newName()} onInput={(e) => { setNewName(e.currentTarget.value); setRenameError(undefined); }} />
+                    <input class="input" autofocus ref={(el) => queueMicrotask(() => { if (el.isConnected) el.focus(); })} aria-label="New account name" aria-invalid={!!renameError()} aria-describedby={renameError() ? `${uid}-rename-error` : undefined} maxLength={64} disabled={busy()} value={name()} onInput={(e) => form.edit("name", e.currentTarget.value)} />
                     <Show when={renameError()}><span id={`${uid}-rename-error`} class="field-error" role="alert">{renameError()}</span></Show>
                 </label>
             </form>
@@ -206,7 +194,7 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
                         <button ref={providerMenu} class="icon-btn icon-btn-sm" aria-label={`${p.provider.name} actions`} aria-haspopup="menu" aria-expanded={menu() === ""} onClick={() => setMenu(menu() === "" ? undefined : "")}><Ellipsis size={14} /></button>
                         <Menu open={menu() === ""} anchor={() => providerMenu} onClose={() => setMenu(undefined)} label={`${p.provider.name} actions`} width={220} align="end">
                             <Show when={cli()?.multiAccount !== false}>
-                                <button class="menu-item" role="menuitem" disabled={busy() || adding()} onClick={() => choose(() => { setActionError(undefined); setAdding(true); })}>Add account…</button>
+                                <button class="menu-item" role="menuitem" disabled={busy() || adding()} onClick={() => choose(openAdd)}>Add account…</button>
                             </Show>
                             <Show when={single()} keyed>{(a) => accountItems(a)}</Show>
                             <Show when={p.provider.configured}>
@@ -277,14 +265,14 @@ export function Accounts(p: { provider: ProviderInfo; connecting?: boolean; onCo
             <form id={`${uid}-add`} class="dlg-form account-form" aria-label="Add account" noValidate aria-busy={busy()} onKeyDown={(e) => escape(e, cancelAdd)} onSubmit={(e) => { e.preventDefault(); void add(); }}>
                 <label class="field" for={`${uid}-name`}>
                     <span class="field-label">Name</span>
-                    <input id={`${uid}-name`} class="input" autofocus ref={(el) => queueMicrotask(() => { if (el.isConnected) el.focus(); })} aria-label="Account name" aria-invalid={error()?.field === "name"} aria-describedby={error()?.field === "name" ? `${uid}-name-error` : undefined} value={name()} maxLength={64} disabled={busy()} onInput={(e) => { setName(e.currentTarget.value); setError(undefined); }} placeholder="Work" />
+                    <input id={`${uid}-name`} class="input" autofocus ref={(el) => queueMicrotask(() => { if (el.isConnected) el.focus(); })} aria-label="Account name" aria-invalid={error()?.field === "name"} aria-describedby={error()?.field === "name" ? `${uid}-name-error` : undefined} value={name()} maxLength={64} disabled={busy()} onInput={(e) => form.edit("name", e.currentTarget.value)} placeholder="Work" />
                     <Show when={error()?.field === "name"}><span id={`${uid}-name-error`} class="field-error" role="alert">{error()?.message}</span></Show>
                 </label>
                 <details class="account-advanced" open={advanced()} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
                     <summary><ChevronRight size={14} class="chev" />Use an existing folder</summary>
                     <label class="field">
                         <span class="field-label">Folder</span>
-                        <input id={`${uid}-folder`} class="input mono" aria-label="Account folder" aria-invalid={error()?.field === "folder"} aria-describedby={`${uid}-folder-help${error()?.field === "folder" ? ` ${uid}-folder-error` : ""}`} value={folder()} maxLength={1024} disabled={busy()} onInput={(e) => { setFolder(e.currentTarget.value); setError(undefined); }} placeholder="/path/to/cli-home" />
+                        <input id={`${uid}-folder`} class="input mono" aria-label="Account folder" aria-invalid={error()?.field === "folder"} aria-describedby={`${uid}-folder-help${error()?.field === "folder" ? ` ${uid}-folder-error` : ""}`} value={folder()} maxLength={1024} disabled={busy()} onInput={(e) => form.edit("folder", e.currentTarget.value)} placeholder="/path/to/cli-home" />
                         <span id={`${uid}-folder-help`} class="field-hint">Used as it is, without Default's settings and history</span>
                         <Show when={error()?.field === "folder"}><span id={`${uid}-folder-error`} class="field-error" role="alert">{error()?.message}</span></Show>
                     </label>

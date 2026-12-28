@@ -74,7 +74,7 @@ import { checkAgentCli, vendorOf, type AgentCliStatus } from "../backends/index"
 import { findCli } from "../backends/cli";
 import { agentCli, baseCli } from "../backends/defs";
 import { acpAgent } from "../backends/acp/agents";
-import { account, accountSharingWarning, addAccount, holdLogin, listAccounts } from "../providers/accounts";
+import { ACCOUNT_PROVIDERS, account, accountSharingWarning, addAccount, holdLogin, isAccountProvider, listAccounts } from "../providers/accounts";
 import { loginCommand as accountLoginCommand } from "../backends/account-login";
 import { clockTime, limitLines, limitPlanTitle } from "../backends/limits";
 import { reportedOf } from "../server/plan-meter";
@@ -354,7 +354,7 @@ async function modelCommand(app: App, args: string) {
 
 async function loginCommand(app: App, args: string) {
     const accountArgs = args.trim().split(/\s+/);
-    if ((accountArgs[0] === "claude-code" || accountArgs[0] === "codex") && accountArgs.length > 1) {
+    if (isAccountProvider(accountArgs[0]) && accountArgs.length > 1) {
         const provider = accountArgs[0];
         if (accountArgs[1] === "add" && accountArgs.length === 2) return addCliAccount(app, provider);
         if (accountArgs.length === 2) return signInCliAccount(app, provider, accountArgs[1]!);
@@ -555,17 +555,16 @@ async function addCliAccount(app: App, provider: string) {
 
 async function accountCommand(app: App, args: string) {
     const parts = args.trim().split(/\s+/).filter(Boolean);
-    const providers = ["claude-code", "codex"];
     if (parts.length) {
-        const provider = providers.includes(parts[0]!) ? parts.shift()! : baseCli(app.model?.provider);
-        if (!provider || !providers.includes(provider) || parts.length > 1) throw new Error("Use /account [claude-code|codex] [account-id].");
+        const provider = isAccountProvider(parts[0]) ? parts.shift()! : baseCli(app.model?.provider);
+        if (!isAccountProvider(provider) || parts.length > 1) throw new Error("Use /account [claude-code|codex] [account-id].");
         if (parts.length) return app.setAccount(provider, parts[0]!);
         return pickAccount(app, [provider]);
     }
-    return pickAccount(app, providers);
+    return pickAccount(app, ACCOUNT_PROVIDERS);
 }
 
-async function pickAccount(app: App, providers: string[]) {
+async function pickAccount(app: App, providers: readonly string[]) {
     const items = providers.flatMap((provider) => listAccounts(provider).map((a) => ({
         label: a.name, value: `${provider}:${a.id}`, group: getProvider(provider)!.name,
         description: a.folder || "The CLI's normal configuration", detail: app.session.accountId(provider) === a.id ? "current" : undefined,

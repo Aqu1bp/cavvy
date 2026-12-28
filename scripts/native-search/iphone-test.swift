@@ -69,6 +69,31 @@ final class SearchTest: XCTestCase {
         XCUIDevice.shared.press(.home)
     }
 
+    @MainActor func testProviderAccount() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let list = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
+        XCTAssert(list.waitForExistence(timeout: 60))
+        for text in ["Menu", "Settings", "Mac", "Providers", "Sample provider", "Add account"] {
+            let button = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+            XCTAssert(button.waitForExistence(timeout: 15), "Missing \(text)")
+            button.tap()
+        }
+        let field = app.textFields.firstMatch
+        XCTAssert(field.waitForExistence(timeout: 15))
+        field.tap()
+        field.typeText("Bad!")
+        let save = app.buttons["Create and sign in"].firstMatch
+        XCTAssert(save.waitForExistence(timeout: 10))
+        save.tap()
+        let warning = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "plain characters")).firstMatch
+        XCTAssert(warning.waitForExistence(timeout: 10))
+        XCTAssertEqual(field.value as? String, "Bad!")
+        XCUIDevice.shared.press(.home)
+    }
+
     @MainActor func testProviderVariables() {
         continueAfterFailure = false
         let app = XCUIApplication()

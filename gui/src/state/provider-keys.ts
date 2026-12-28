@@ -18,12 +18,12 @@ const [changing, setChanging] = createSignal<ReadonlySet<string>>(new Set());
 const slot = (at: KeyStore, provider = "") => `${at.server ?? ""}\0${provider}`;
 export const providerBusy = (at: KeyStore, provider?: string) => changing().has(slot(at, provider));
 
-async function change(at: KeyStore, provider: string | undefined, run: () => Promise<void>) {
+export async function changeProvider<T>(at: KeyStore, provider: string | undefined, run: () => Promise<T>) {
     const id = slot(at, provider);
     if (changing().has(id)) return;
     setChanging((ids) => new Set(ids).add(id));
     try {
-        await run();
+        return await run();
     } finally {
         setChanging((ids) => {
             const left = new Set(ids);
@@ -55,7 +55,7 @@ export function providerKey(at: KeyStore, o: {
         if (o.provider && (!p?.requiresKey || p.source?.startsWith("$"))) return;
         const id = p?.id, name = p?.name, mine = revision;
         const current = () => !closed && mine === revision;
-        await change(at, id, async () => {
+        await changeProvider(at, id, async () => {
             let saved;
             try {
                 saved = await at.link.call("providers.setKey", id ? { provider: id, key } : { key });
@@ -82,7 +82,7 @@ export async function removeProvider(at: KeyStore, p: ProviderInfo) {
     const { id, name, agentCli } = p;
     if (!p.configured || (!agentCli && (!p.requiresKey || p.source?.startsWith("$")))) return;
     const signedIn = !agentCli?.accounts || agentCli.accounts.some((a) => a.signedIn);
-    await change(at, id, async () => {
+    await changeProvider(at, id, async () => {
         const result = await at.link.call("providers.removeKey", { provider: id });
         await at.changed();
         toast(agentCli ? `Turned off ${name}${signedIn ? "; it stays signed in" : ""}` : `Removed the ${name} key`);

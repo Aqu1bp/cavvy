@@ -6,10 +6,11 @@ import type { AccountInfo, AgentInstanceInfo, ProviderInfo } from "@shared/proto
 import { planLimitKey } from "@shared/protocol";
 import { readPlanLimits } from "../../../../gui/src/lib/limits";
 import { providerCredits } from "@shared/plan-credits";
-import { accountProblem, accountStatus, instanceMeta, isDefaultAccount, mainAccount, nameError, planLabel } from "../../../../gui/src/lib/accounts";
+import { accountProblem, accountStatus, instanceMeta, isDefaultAccount, mainAccount, planLabel } from "../../../../gui/src/lib/accounts";
 import { createEnvEditor, instanceFields, valueHint, type EnvEditorState } from "../../../../gui/src/lib/cli-env";
 import { now } from "../../../../gui/src/lib/clock";
 import { plural } from "../../../../gui/src/lib/format";
+import { accountForm } from "../../../../gui/src/state/account-form";
 import { providerBusy, providerKey, removeProvider, type KeyStore } from "../../../../gui/src/state/provider-keys";
 import { removedToast, resetToast, shortName } from "../../../../gui/src/lib/reset-toast";
 import { linkFor, machineReady, reportError, toast } from "../../../../gui/src/state/app";
@@ -199,40 +200,23 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
 
 /** An account added or renamed. */
 page<{ key: string; provider: string; id?: string; name?: string }>("account", ({ key, provider, id, name: was }) => {
-    const [name, setName] = createSignal(was ?? "");
-    const [folder, setFolder] = createSignal("");
-    const [error, setError] = createSignal<string>();
-    const [busy, setBusy] = createSignal(false);
+    const form = accountForm(keyStore(key), provider, (a) => loginOn(key, { provider, accountId: a.id, name: a.name }));
+    form.reset(was);
+    const action = formActions();
+    const [nameAck, setNameAck] = createSignal(0);
+    const [folderAck, setFolderAck] = createSignal(0);
     act({
-        "account.name": (p) => void setName(p.text),
-        "account.folder": (p) => void setFolder(p.text),
-        async "account.save"() {
-            const invalid = nameError(name());
-            if (invalid) return void setError(invalid);
-            setBusy(true);
-            setError(undefined);
-            try {
-                if (id) await call(key, "accounts.rename", { provider, id, name: name() });
-                else {
-                    const a: AccountInfo = await call(key, "accounts.add", { provider, id: crypto.randomUUID(), name: name(), ...(folder().trim() ? { folder: folder().trim() } : {}) });
-                    loginOn(key, { provider, accountId: a.id, name: a.name });
-                }
-                void changed(key).catch(reportError);
-                return { close: 1 };
-            } catch (e) {
-                setError(said(e));
-            } finally {
-                setBusy(false);
-            }
-        },
+        [action("account.name")]: (p) => { form.edit("name", p.text); setNameAck(p.edit ?? 0); },
+        [action("account.folder")]: (p) => { form.edit("folder", p.text); setFolderAck(p.edit ?? 0); },
+        [action("account.save")]: async () => (await form.submit(id)) ? { close: 1 } : undefined,
     });
     return () => ({
         title: id ? "Rename account" : "Add account",
         sections: [
-            { rows: [{ k: "field", id: "name", label: "Name", value: name(), placeholder: "Work", draft: true, do: ["account.name"] }, error() && { k: "note", id: "error", label: error(), tone: "danger" }] },
-            !id && { foot: "An existing folder is used as it is, without Default's settings and history.", rows: [{ k: "field", id: "folder", label: "Folder", value: folder(), placeholder: "Optional", mono: true, draft: true, do: ["account.folder"] }] },
+            { rows: [{ k: "field", id: "name", label: "Name", value: form.name(), ack: nameAck(), off: form.saving(), placeholder: "Work", draft: true, do: [action("account.name")] }, form.problem() && { k: "note", id: "error", label: form.problem()!.message, tone: "danger" }] },
+            !id && { foot: "An existing folder is used as it is, without Default's settings and history.", rows: [{ k: "field", id: "folder", label: "Folder", value: form.folder(), ack: folderAck(), off: form.saving(), placeholder: "Optional", mono: true, draft: true, do: [action("account.folder")] }] },
         ],
-        buttons: [{ k: "button", id: "save", label: id ? "Rename" : "Create and sign in", busy: busy(), off: busy() || !name().trim(), do: ["account.save"] }],
+        buttons: [{ k: "button", id: "save", label: id ? "Rename" : "Create and sign in", busy: form.saving(), off: form.busy() || form.saving() || !form.name().trim(), do: [action("account.save")] }],
     });
 });
 

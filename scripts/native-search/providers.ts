@@ -82,6 +82,23 @@ export async function checkProviders(reply: typeof providerReply, proposed: bool
                 throw new Error("Wrong lock or duplicate warning");
         }
         (await wait(".dlg-close")).click();
+        (await wait('button[aria-label="Sample provider actions"]')).click();
+        (await wait(".menu-item", "Add account…")).click();
+        const account = await wait('[aria-label="Account name"]') as HTMLInputElement;
+        const folder = await wait('[aria-label="Account folder"]') as HTMLInputElement;
+        const attempt = (label: string, path: string) => {
+            account.value = label;
+            account.dispatchEvent(new Event("input", { bubbles: true }));
+            folder.value = path;
+            folder.dispatchEvent(new Event("input", { bubbles: true }));
+            account.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        };
+        attempt("Bad..name", "");
+        await wait('.account-form input[aria-label="Account name"][aria-invalid="true"]');
+        attempt("Office", "relative");
+        await wait('.account-form details[open] input[aria-invalid="true"]');
+        if (account.value !== "Office" || folder.value !== "relative") throw new Error("Account draft lost");
+        (await wait(".dlg-close")).click();
         (await wait('[aria-label="Close settings"]')).click();
         return +times.slice(2).sort((a, b) => a - b)[5]!.toFixed(3);
     } finally { WebSocket.prototype.send = send; }
