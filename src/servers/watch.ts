@@ -6,6 +6,7 @@
 // It never starts or sets up anything there: a server that's stopped, or that needs the user's word, is left as it
 // is and said to be so.
 
+import { isSnoozeTime, snoozeBlocked, snoozeRequestProblem } from "../server/snooze-rules";
 import { RPC_PATH, socketProtocols } from "../server/socket-wire";
 import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionLists, SessionSummary } from "../server/protocol";
 import { SUGGEST_LIMITS } from "../agent/suggest-limits";
@@ -35,6 +36,7 @@ function pendingChange(v: unknown): PendingChange | undefined {
     const method = [...QUEUED, "session.restore" as const].find((m) => m === o.method);
     const params = o.params && typeof o.params === "object" && !Array.isArray(o.params) ? (o.params as Record<string, unknown>) : undefined;
     if (!method || typeof params?.id !== "string" || !/^[\w.-]{1,120}$/.test(params.id)) return undefined;
+    if (method === "session.snooze" && snoozeRequestProblem(params.until)) return undefined;
     return { method, params: params as PendingChange["params"], ...((o as { tried?: unknown }).tried === true ? { tried: true as const } : {}) };
 }
 
@@ -55,7 +57,8 @@ function changed(s: SessionSummary, c: PendingChange): SessionSummary {
         case "session.neverSettle":
             return p.on === true ? { ...s, neverSettle: true } : { ...s, neverSettle: undefined };
         case "session.snooze":
-            return typeof p.until === "number" && Number.isFinite(p.until) ? { ...s, snoozedUntil: p.until } : { ...s, snoozedUntil: undefined };
+            if (p.until === null) return { ...s, snoozedUntil: undefined };
+            return isSnoozeTime(p.until) && !snoozeBlocked(s.status, s.archived) ? { ...s, snoozedUntil: p.until, woke: undefined } : s;
         case "session.delete":
         case "session.restore":
             return s;
@@ -161,7 +164,7 @@ export function heardSession(v: unknown, kept = false): SessionSummary | undefin
         archived: s.archived === true,
         settled: s.settled === true,
         live: s.live === true,
-        ...(typeof s.snoozedUntil === "number" && Number.isFinite(s.snoozedUntil) ? { snoozedUntil: s.snoozedUntil } : {}),
+        ...(isSnoozeTime(s.snoozedUntil) ? { snoozedUntil: s.snoozedUntil } : {}),
         ...(s.woke === true ? { woke: true as const } : {}),
         // As kept here (MachineWatch.resting), read back: not a server's to say.
         ...(kept && (s.away === "reconnecting" || s.away === "offline") ? { away: s.away } : {}),
@@ -540,6 +543,10 @@ export class MachineWatch {
      */
     call(method: (typeof RELAYED_SESSION_METHODS)[number] | typeof RELAYED_ARCHIVE_OFFER, params: Record<string, unknown>): Promise<unknown> {
         const id = typeof params.id === "string" ? params.id : "";
+        if (method === "session.snooze") {
+            const problem = snoozeRequestProblem(params.until);
+            if (problem) return Promise.reject(new Error(problem));
+        }
         // Deleted here while the server was away, and brought back (Undo) before it was sent: it never goes.
         const undone = method === "session.restore" ? this.pending.find((c) => c !== this.sending && c.method === "session.delete" && c.params.id === id) : undefined;
         if (undone) {
@@ -553,6 +560,11 @@ export class MachineWatch {
         // done here now, and there once it's back. Archiving from here never removes a worktree, so there's nothing to ask first.
         const queued = QUEUED.find((m) => m === method);
         if ((queued || method === "session.archiveOffer") && this.sessions.has(id) && (!this.isConnected() || this.pending.length)) {
+            if (queued === "session.snooze" && params.until !== null) {
+                const row = this.shown(this.sessions.get(id)!);
+                const problem = snoozeBlocked(row.status, row.archived);
+                if (problem) return Promise.reject(new Error(problem));
+            }
             if (queued && this.pending.length >= MAX_PENDING) return Promise.reject(new Error(`${this.name} isn't connected.`));
             if (queued) this.queue({ method: queued, params: { ...params, id } });
             return Promise.resolve(null);

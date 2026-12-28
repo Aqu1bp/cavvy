@@ -3,7 +3,7 @@
 import { batch } from "solid-js";
 import type { EffortLevel, InteractionResponse, MachineCardInfo, PermissionModeId, SignInAction } from "@shared/protocol";
 import { changeSchedule, continueAfterLimit } from "../../../gui/src/state/schedules";
-import { neverSettle, regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/state/row-actions";
+import { neverSettle, regenerateTitle, wakeSessions } from "../../../gui/src/state/row-actions";
 import { signInPressed } from "../../../gui/src/lib/card-keys";
 import { composerDrafts } from "../../../gui/src/lib/composer-draft";
 import { composerStorage } from "../../../gui/src/lib/drafts";
@@ -171,7 +171,6 @@ act({
         if (plan.settle.length) void settleSessions(plan.settle, true);
         else if (plan.unsettle.length) void settleSessions(plan.unsettle, false);
     },
-    snooze: (p) => snoozeSessions([p.id], p.at),
     wake: (p) => wakeSessions([p.id]),
     neverSettle: (p) => neverSettle(p.id, p.on),
     stopRow: async (p) => (await opened(p.id), interrupt(p.id)),

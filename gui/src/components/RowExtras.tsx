@@ -6,8 +6,9 @@ import "../styles/snooze.css";
 import { createSignal, For, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { AlarmClock, AlarmClockOff, Anchor, Archive, ArchiveRestore, Check, CheckCheck, Ellipsis, Plus, Sparkles, Trash2, Undo2, X } from "lucide-solid";
+import { isSnoozed } from "../lib/session-order";
 import type { SessionSummary } from "@shared/protocol";
-import { activeSummary, neverSettle, regenerateTitle, snoozeSessions, wakeSessions } from "../state/row-actions";
+import { activeSummary, neverSettle, regenerateTitle, snoozeProblem, snoozeSessions, wakeSessions } from "../state/row-actions";
 import { sessionCount, type BulkPlan } from "../lib/rail-select";
 import { archiveSessions, deleteSessions, newSession, settleSessions } from "../state/actions";
 import { customProblem, fromLocalInput, localInput, nextMorning, snoozeChoices } from "../lib/snooze";
@@ -134,10 +135,12 @@ function KeepItem(p: { id: string; close: () => void }) {
 }
 
 function SnoozeItems(p: { ids: readonly string[]; close: () => void }) {
-    const rows = () => p.ids.map(activeSummary).filter((s): s is SessionSummary => s !== undefined);
-    // Not one waiting for you (it's asking now), nor an archived one (it's out of the list already).
-    const snoozable = () => rows().length > 0 && rows().every((s) => !s.archived && s.status !== "waiting");
-    const snoozed = () => rows().length > 0 && rows().every((s) => s.snoozedUntil !== undefined);
+    const every = (accept: (row: SessionSummary) => boolean) => p.ids.length > 0 && p.ids.every((id) => {
+        const row = activeSummary(id);
+        return !!row && accept(row);
+    });
+    const snoozable = () => every((s) => !snoozeProblem(s.id, s));
+    const snoozed = () => every(isSnoozed);
     const choose = (at: number) => {
         p.close();
         void snoozeSessions(p.ids, at);

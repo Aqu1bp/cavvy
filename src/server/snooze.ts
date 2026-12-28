@@ -16,15 +16,7 @@ export interface SnoozeStore {
     woke?: string[];
 }
 
-/** The furthest ahead a session can be snoozed. */
-export const MAX_SNOOZE_MS = 366 * 24 * 3600_000;
-
-/** Checked by the window's clock, a minute's leeway for one a little behind the server's. */
-export function checkSnoozeUntil(until: unknown, now: number): number | undefined {
-    if (typeof until !== "number" || !Number.isFinite(until)) return undefined;
-    if (until < now - 60_000 || until > now + MAX_SNOOZE_MS) return undefined;
-    return Math.max(until, now);
-}
+export { checkSnoozeUntil, MAX_SNOOZE_MS } from "./snooze-rules";
 
 /** The sessions whose time has come. */
 export function dueWakes(store: SnoozeStore, now: number): string[] {

@@ -121,7 +121,7 @@ private struct PageRow: View, Equatable {
         case "meter":
             VStack(spacing: 7) { HStack { Text(r.label.str).foregroundStyle(p.fg2); Spacer(); if let v = r.value.string { Text(v).foregroundStyle(r.tone.exists ? ink : p.fg) }; if let d = r.detail.string { Text(d).foregroundStyle(p.fg3) } }.font(.ui(14.5)).monospacedDigit(); Bar(share: (r.pct.double ?? 0) / 100, tone: r.tone.str) }.padding(.vertical, 9)
         case "date":
-            DatePicker("", selection: .init(get: { Date(timeIntervalSince1970: (r.pct.double ?? 0) / 1000) }, set: { store.perform(r["do"], ["value": $0.timeIntervalSince1970 * 1000], in: nav) }), in: Date()..., displayedComponents: [.date, .hourAndMinute]).labelsHidden().tint(p.accent).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+            DatePicker("", selection: .init(get: { Date(timeIntervalSince1970: (r.pct.double ?? 0) / 1000) }, set: { store.perform(r["do"], ["value": $0.timeIntervalSince1970 * 1000], in: nav) }), in: Date()..., displayedComponents: [.date, .hourAndMinute]).disabled(r.off.bool).labelsHidden().tint(p.accent).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
         default: EmptyView()
         }
     }

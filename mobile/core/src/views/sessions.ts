@@ -6,7 +6,7 @@ import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, usualBranch } from "../
 import { asking } from "../../../../gui/src/lib/rail";
 import { compareSessions, dayOf, isSnoozed } from "../../../../gui/src/lib/session-order";
 import { wakeTime } from "../../../../gui/src/lib/format";
-import { snoozeChoices } from "../../../../gui/src/lib/snooze";
+import { snoozeBlocked } from "../../../../src/server/snooze-rules";
 import { app, connFor, connOn, isUnread, machineOf, problemFor } from "../../../../gui/src/state/app";
 import { cutOff, finishList, machineList, machineOfKey, moreComing, onMachines, overviewOf, waitingAt } from "../hub";
 import { prefs } from "../../../../gui/src/state/prefs";
@@ -81,6 +81,7 @@ function rowFor(s: SessionSummary, active: boolean) {
         status, off: off && AWAY_WORDS[off], ask: status === "needs" ? asking(s) : undefined, allows: (status === "needs" && s.waitingKind === "permission") || undefined,
         word: wordOf(s, status, unread), live: isLive(s, status, unread) || undefined,
         fresh: unread || undefined, provider: model?.split(":")[0], model, pinned: s.pinned || undefined, settled: s.settled || undefined, neverSettle: s.neverSettle || undefined, making: s.making || undefined,
+        noSnooze: snoozeBlocked(s.status, s.archived) ? true : undefined,
         at: status === "working" && s.turnStartedAt ? s.turnStartedAt : s.updatedAt, snoozed: isSnoozed(s) ? wakeTime(s.snoozedUntil!, Date.now()) : undefined, run: s.run && { id: s.run.id, model: s.run.modelName, label: s.run.label },
     };
 }
@@ -181,4 +182,3 @@ view("archived", () => {
         return { loading, rows: app.archived.map((s) => ({ ...sessionRow(s), day: dayOf(s, Date.now()) })) };
     };
 });
-view("snooze", () => () => ({ choices: snoozeChoices(Date.now()) }));

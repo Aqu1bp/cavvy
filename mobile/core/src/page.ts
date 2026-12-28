@@ -9,7 +9,7 @@ import { view } from "./view";
 export type Do = [name: string, params?: Record<string, unknown>];
 export interface PageRow {
     /** `row`: a line that may do or open something. `field`: typed in, sent as it's submitted (`draft`: as it's typed). */
-    k: "row" | "toggle" | "pick" | "field" | "button" | "note" | "meter" | "code" | "md" | "wait";
+    k: "row" | "toggle" | "pick" | "field" | "button" | "note" | "meter" | "code" | "md" | "wait" | "date";
     id: string;
     label?: string;
     detail?: string;
