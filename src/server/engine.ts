@@ -53,7 +53,7 @@ import { commandSources, loadCustomCommands, pluginCommandFor, type CustomComman
 import { sessionCommands } from "../agent/commands";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";
 import { offerCounts } from "../mcp/presentation";
-import { McpManager, SignInReplaced } from "../mcp/manager";
+import { McpManager, SignInReplaced, waitForMcp } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
 import { APP_NAME } from "../config/name";
 import { approvalMeaning, McpApprovalError, visible } from "../mcp/approval";
@@ -985,7 +985,7 @@ export class Engine {
         this.projectBrowsers.clear();
         // What this Cavvy signed in on its servers ends with it.
         await Promise.race([this.serverLinks?.stopAll(), new Promise((r) => setTimeout(r, 3000))]);
-        await Promise.race([Promise.all([...this.workspaces.values()].map((w) => w.mcp.closeAll().catch(() => undefined))), new Promise((r) => setTimeout(r, 1500))]);
+        await waitForMcp(Promise.all([...this.workspaces.values()].map((w) => w.mcp.closeAll().catch(() => undefined))));
         await Promise.race([this.checkingPlans, new Promise((r) => setTimeout(r, 1500))]);
         await limitChecksStopped;
         this.unregisterAccountRoots();

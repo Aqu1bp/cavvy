@@ -21,7 +21,7 @@ import type { ScheduledJob } from "../agent/schedule";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
 import { wakeTurn } from "../agent/wake-turn";
-import { WakeQueue, WatcherMap, stopWatchers, type Wake } from "../agent/wakes";
+import { WakeQueue, WatcherMap, type Wake } from "../agent/wakes";
 import { turnDuration } from "../util/duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join } from "path";
@@ -62,7 +62,7 @@ import { partialInput, PARTIAL_SCAN } from "../tools/partial-input";
 import { formatSkill } from "../agent/skills";
 import { cliRunsSkill } from "../backends/native-skills";
 import { loadsPluginsNatively, onlyPluginHooks, runsPluginCommand, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
-import { killAllShells } from "../tools/bash";
+import { disposeSessionTools, stopToolEvents } from "../agent/session-tools";
 import { userShell } from "../tools/user-shell";
 import { stoppedMonitorNote } from "../tools/monitor";
 import type { Tool, ToolResult, ToolState } from "../tools/types";
@@ -6324,11 +6324,9 @@ export class Runtime {
         this.commitAbort?.abort();
         this.titleAbort?.abort();
         this.cancelInteractions();
-        this.toolState.secrets?.clear();
+        stopToolEvents(this.toolState);
         this.signIns.dispose();
         clearTimeout(this.replyTimer);
-        stopWatchers(this.toolState);
-        this.toolState.wakes?.dispose();
         if (this.shellTimer) clearInterval(this.shellTimer);
         clearTimeout(this.findForget);
         this.flush();
@@ -6344,10 +6342,7 @@ export class Runtime {
             this.ws.absent ? undefined : this.hook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000)),
             // Its live CLI processes too, and what they run in the background.
             this.agent?.dispose(),
-            killAllShells({ state: this.toolState }),
-            this.toolState.lsp?.dispose(),
-            this.toolState.browser?.dispose(),
-            this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(),
+            disposeSessionTools(this.toolState),
             commit,
         ]);
         try {

@@ -148,6 +148,18 @@ export class SignInReplaced extends McpError {
     }
 }
 
+/** A short wait on shutdown, longer when starting servers for a one-shot run.
+ * Clear the timer as soon as they're done so it can't hold an SDK process open. */
+export async function waitForMcp(work: Promise<unknown>, ms = 1500) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((done) => { timer = setTimeout(done, ms); });
+    try {
+        await Promise.race([work, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 export class McpManager {
     servers = new Map<string, ServerState>();
     onChange?: () => void;

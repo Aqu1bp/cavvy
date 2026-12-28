@@ -3,7 +3,7 @@
 
 import { stepText } from "../transcript/steps";
 import { wakeTurn } from "../agent/wake-turn";
-import { WakeQueue, WatcherMap, stopWatchers, type Wake } from "../agent/wakes";
+import { WakeQueue, WatcherMap, type Wake } from "../agent/wakes";
 import { spawnSync } from "bun";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "fs";
 import { join } from "path";
@@ -46,7 +46,7 @@ import { diskPeers } from "../agent/peers";
 import { SESSION_READ_TOOLS } from "../tools/session-tools";
 import { shortTime } from "../agent/schedule";
 import { appendPromptHistory, loadPromptHistory } from "../agent/session";
-import { resetToolState, rewindTargets } from "../agent/checkpoints";
+import { rewindTargets } from "../agent/checkpoints";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { addMemoryNote } from "../agent/memory";
 import type { Effort, Settings } from "../config/settings";
@@ -60,11 +60,12 @@ import { PLAN_APPROVALS, type PlanMode } from "../permissions/plan";
 import { permissionPrompt } from "../permissions/approval";
 import { toolStatus } from "../permissions/outcome";
 import type { PermissionOption } from "../permissions/approval-info";
-import { McpManager } from "../mcp/manager";
+import { McpManager, waitForMcp } from "../mcp/manager";
 import { builtinsFor } from "../tools/index";
 import type { Tool, ToolDisplay, ToolResult, ToolState, TodoItem } from "../tools/types";
 import { isShellTool } from "../tools/types";
-import { killAllShells, childEnv } from "../tools/bash";
+import { disposeSessionTools, stopToolEvents, switchSessionTools } from "../agent/session-tools";
+import { childEnv } from "../tools/bash";
 import { userShell } from "../tools/user-shell";
 import { listAllModels, cachedListings, resolveModelInfo, type ProviderListing } from "../providers/models";
 import { initialModel, startupNotice } from "../providers/model-choice";
@@ -513,8 +514,7 @@ export class App {
         this.abort?.abort();
         this.signIns.dispose();
         this.dropSignIns();
-        stopWatchers(this.toolState);
-        this.toolState.wakes?.dispose();
+        stopToolEvents(this.toolState);
         if (this.backgroundTimer) clearInterval(this.backgroundTimer);
         this.backgroundTimer = undefined;
         const disposed = this.agent?.dispose();
@@ -528,7 +528,7 @@ export class App {
         this.screen.flushNow();
         // SessionEnd hooks get at most 5 seconds; the last turn's closing snapshot, which goes on after the turn, as long.
         const ended = this.sessionHook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000));
-        await Promise.all([ended, disposed, this.agent?.turnSnapshots?.stop(), killAllShells({ state: this.toolState }), this.toolState.lsp?.dispose(), this.toolState.browser?.dispose(),this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(), Promise.race([this.mcp.closeAll(), new Promise((r) => setTimeout(r, 1500))])]);
+        await Promise.all([ended, disposed, this.agent?.turnSnapshots?.stop(), disposeSessionTools(this.toolState), waitForMcp(this.mcp.closeAll())]);
         if (finishWorktree) {
             for (const line of await finishWorktree().catch((e: Error) => [theme.error(`Couldn't remove the worktree: ${redact(e.message)}`)])) this.screen.print(line);
             this.screen.flushNow();
@@ -873,15 +873,6 @@ export class App {
         return true;
     }
 
-    /** Another conversation doesn't get the last one's browser tabs or app windows: the tabs close, and it looks for itself. */
-    private leaveBrowser() {
-        this.toolState.computer?.dispose();
-        this.toolState.computer = undefined;
-        const browser = this.toolState.browser;
-        this.toolState.browser = undefined;
-        void browser?.dispose().catch(() => undefined);
-    }
-
     newSession() {
         const prev = this.session;
         this.leaveHeld();
@@ -890,12 +881,7 @@ export class App {
         prev.release();
         this.bindBackground();
         this.dropSignIns();
-        stopWatchers(this.toolState);
-        this.toolState.wakes?.clear();
-        this.toolState.fileState.clear();
-        this.toolState.todos = [];
-        this.toolState.secrets?.clear();
-        this.leaveBrowser();
+        switchSessionTools(this.toolState, this.session.messages);
         this.checker.resetSession();
         this.makeAgent();
         this.schedules.switchSession();
@@ -921,11 +907,7 @@ export class App {
         prev?.release();
         this.bindBackground();
         this.dropSignIns();
-        stopWatchers(this.toolState);
-        this.toolState.wakes?.clear();
-        resetToolState(this.toolState, this.session.messages);
-        this.toolState.secrets?.clear();
-        this.leaveBrowser();
+        switchSessionTools(this.toolState, this.session.messages);
         this.checker.resetSession();
         if (this.agent) this.makeAgent();
         this.replayTranscript();
