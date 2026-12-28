@@ -224,6 +224,7 @@ on:
       - gui/src/components/blocks/SuggestCard.tsx
       - gui/src/lib/suggestion-form.ts
       - gui/src/state/suggestions.ts
+      - gui/src/state/suggestion-starts.ts
       - mobile/core/src/suggest.ts
       - src/config/effort.ts
       - gui/src/lib/effort.ts

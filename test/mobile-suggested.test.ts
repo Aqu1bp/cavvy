@@ -195,3 +195,92 @@ test("the card uses the task's project, model and effort and checks edits before
         await m.stop();
     }
 }, 20_000);
+
+test("a stale claim on the phone permits a single retry even if Start is tapped twice", async () => {
+    const m = await startMachine(undefined, { models: () => [{ id: "first", provider: "mock", name: "First" }] });
+    const p = startPhone(m);
+    const id = m.session, task = "a";
+    const handle = m.engine.handle;
+    const gate = Promise.withResolvers<void>();
+    const timers: number[] = [];
+    let claims = 0;
+    const starts: { worktree?: boolean; resume?: string }[] = [];
+    let state = "starting", claimedAt = 4_000_000;
+    p.allowTimer = (ms, key) => {
+        if (ms < 60_000 || ms > 60_100) return true;
+        timers.push(key);
+        return false;
+    };
+    m.engine.handle = async (c, method, params) => {
+        if (method === "suggestions.list") return { rows: [{ session: id, id: task, title: "Review", project: m.cwd, at: 1 }], silent: [] } as never;
+        if (method === "session.suggestionCard") return {
+            suggestion: { id: task, title: "Review", prompt: "Check", why: String(claimedAt), state, claimedAt, at: 1 },
+            from: { title: "Original", cwd: m.cwd, git: true, model: "mock:first" },
+        } as never;
+        if (method === "session.suggestion") {
+            if ((params as { action: string }).action === "claim") {
+                claims++;
+                await gate.promise;
+            }
+            return { claimedAt } as never;
+        }
+        if (method === "tasks.start") {
+            starts.push(params as { worktree?: boolean; resume?: string });
+            return { failed: { code: "blocked", message: "Edit first" }, worktree: { path: "/previous" } } as never;
+        }
+        return handle.call(m.engine, c, method, params);
+    };
+    const read = async () => {
+        p.tell("open", "why", "suggested-task", JSON.stringify({ key: id + "#" + task }));
+        await until(() => p.views.get("why")?.text === String(claimedAt));
+        p.tell("close", "why");
+    };
+    const card = () => p.views.get("card");
+    const start = () => p.run("suggest.start", { id, task, page: true });
+    try {
+        await until(() => p.views.get("list")?.rows?.some((r: any) => r.id === id));
+        p.tell("open", "tasks", "suggested", "{}");
+        await until(() => p.views.get("tasks")?.total === 1);
+        await read();
+        p.tell("open", "card", "suggestion", JSON.stringify({ id, task }));
+        await until(() => card()?.starting && timers.length > 0);
+        const first = timers.at(-1)!;
+        p.idle();
+        claimedAt++;
+        await read();
+        await until(() => timers.at(-1) !== first);
+        const second = timers.at(-1)!;
+        p.idle();
+        p.idle();
+        p.tell("fire", first);
+        expect(card().starting).toBe(true);
+        p.idle();
+        p.tell("fire", second);
+        await until(() => !card().starting);
+        const attempt = start();
+        await until(() => claims === 1);
+        expect(card().starting).toBe(true);
+        const extra = start();
+        gate.resolve();
+        await Promise.all([attempt, extra]);
+        expect(claims).toBe(1);
+        expect(starts).toHaveLength(1);
+        expect(starts[0]?.worktree).toBe(true);
+        expect(card().message).toBe("Edit first");
+        await p.run("suggest.edit", { id, task, patch: { worktree: false } });
+        await start();
+        expect(starts).toHaveLength(2);
+        expect(starts[1]?.worktree).toBeUndefined();
+        expect(starts[1]?.resume).toBeUndefined();
+        state = "dismissed";
+        claimedAt++;
+        await read();
+        expect(card().state).toBe("dismissed");
+        await start();
+        expect(claims).toBe(2);
+    } finally {
+        gate.resolve();
+        p.end();
+        await m.stop();
+    }
+}, 20_000);
