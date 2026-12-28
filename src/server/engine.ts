@@ -65,7 +65,7 @@ import { bindModel, initialModel, resolveTarget } from "../providers/model-choic
 import { clearModelSettings, type ModelSetting } from "../providers/model-refs";
 import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, saveAgentConfig, SEARCH_PROVIDERS } from "../providers/registry";
 import { WholeTurnsOnly } from "../backends/one-off";
-import { agentEnvInfo, saveAgentEnv, turnOffAgent } from "../providers/agent-env";
+import { agentEnvInfo, saveAgentEnv } from "../providers/agent-env";
 import { addInstance, listInstances, removeInstance, updateInstance, type InstanceInput } from "../providers/instances";
 
 import { checkAgentPlan, checkPlanLimits, vendorOf, type AgentCliStatus } from "../backends/index";
@@ -74,8 +74,8 @@ import { reportedOf } from "./plan-meter";
 import { AppUpdates } from "./app-update";
 import { findCli, stopTiming } from "../backends/cli";
 import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
-import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials";
-import { detectKeyProvider, validateKey } from "../auth/detect";
+import { forgetCachedKeys, getKey } from "../auth/credentials";
+import { addProviderKey, ProviderKeyError, removeProviderAccess } from "../auth/provider-key";
 import { FileIndex } from "../agent/mentions";
 import { gitRoot, gitBranch, mainOfWorktree, withoutCommits } from "../util/git";
 import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
@@ -4322,29 +4322,10 @@ export class Engine {
     }
 
     private async addKey(providerId: string | undefined, key: string): Promise<{ provider: string; masked: string; warning?: string; model?: string }> {
-        const value = key.trim();
-        if (!value) throw new RpcError("Paste a key first.");
-        if (/\s/.test(value)) throw new RpcError("That doesn't look like a single key.");
-        let id = providerId?.toLowerCase();
-        if (id && !getProvider(id) && !SEARCH_PROVIDERS.some((s) => s.id === id)) throw new RpcError(`Unknown provider "${id}"`);
-        if (!id) {
-            const guesses = detectKeyProvider(value);
-            if (guesses.length !== 1) throw new RpcError(guesses.length ? `The key could belong to ${guesses.map((g) => g.name ?? g.id).join(" or ")}; pick the provider.` : "Couldn't tell which provider this key is for; pick the provider.", "ambiguous");
-            id = guesses[0]!.id;
-        }
-        const def = getProvider(id);
-        let warning: string | undefined;
-        if (def) {
-            const r = await validateKey(def, value);
-            if (!r.ok && r.definitive) throw new RpcError(`${def.name} rejected the key (${redact(r.reason)}). Nothing was saved.`);
-            if (!r.ok) warning = `Couldn't verify the key (${redact(r.reason)}); saved anyway.`;
-        }
-        await setKey(id, value);
-        forgetClient(id);
-        const eff = await getKey(id);
-        if (eff?.source === "env") warning = `$${eff.envVar} is set and takes precedence over the saved key.`;
-        await this.afterKeyChange(id);
-        return { provider: id, masked: maskKey(value), warning, model: this.adoptDefaultModel(id) };
+        const r = await addProviderKey(providerId, key).catch(keyError);
+        await this.afterKeyChange(r.provider);
+        const warning = r.overriddenBy ? `$${r.overriddenBy} is set and takes precedence over the saved key.` : r.warning;
+        return { provider: r.provider, masked: r.masked, warning, model: this.adoptDefaultModel(r.provider) };
     }
 
     /**
@@ -6677,21 +6658,10 @@ export class Engine {
                 this.unforward(client, `${str(p.name, "name")}:${Number(p.port)}`);
                 return null;
             case "providers.removeKey": {
-                const id = str(p.provider, "provider");
-                if (getProvider(id)?.auth === "cli") {
-                    // Keep account folders registered and protected until explicitly removed.
-                    if ((readAgentConfig(id)?.accounts?.length ?? 0) > 0) throw new RpcError("Remove named accounts before turning off this CLI", "invalid");
-                    // Turns it off here; the CLI stays signed in.
-                    await turnOffAgent(id);
-                    this.stopLimitChecks(id);
-                    forgetClient(id);
-                    await this.afterKeyChange(id);
-                    return this.providerRemoved(id);
-                }
-                const k = await getKey(id);
-                if (k?.source === "env") throw new RpcError(`The ${id} key comes from $${k.envVar}; unset it in your shell.`);
-                await removeKey(id);
-                forgetClient(id);
+                const id = str(p.provider, "provider").toLowerCase();
+                if (getProvider(id)?.auth === "gcloud") throw new RpcError("Use cavvy auth remove vertex to remove the Vertex AI setup.", "invalid");
+                const { auth } = await removeProviderAccess(id).catch(keyError);
+                if (auth === "cli") this.stopLimitChecks(id);
                 await this.afterKeyChange(id);
                 return this.providerRemoved(id);
             }
@@ -7172,6 +7142,11 @@ const whereIs = (s: { destination: string; port?: number }) => (s.port ? `${s.de
 
 function fingerprints(v: unknown): string[] | undefined {
     return Array.isArray(v) && v.length > 0 && v.length <= 8 && v.every((x) => typeof x === "string" && x.length <= 200) ? (v as string[]) : undefined;
+}
+
+function keyError(e: unknown): never {
+    if (e instanceof ProviderKeyError) throw new RpcError(e.message, e.code);
+    throw e;
 }
 
 function str(v: unknown, name: string): string {

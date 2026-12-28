@@ -27,7 +27,6 @@ import {
     readAgentConfig,
     readProvidersFileForUpdate,
     readVertexConfig,
-    removeVertexConfig,
     resolveBaseUrl,
     saveAgentConfig,
     saveVertexConfig,
@@ -40,15 +39,14 @@ import {
     type VertexConfig,
     type WireKind,
 } from "../providers/registry";
-import { turnOffAgent } from "../providers/agent-env";
 import { GcloudError } from "../providers/vertex";
 import { checkVertex, enableVertexApi, gcloudAccounts, gcloudProjects, type VertexCheck } from "../auth/gcloud";
 import { forgetClient, defaultModelFrom, type ProviderListing } from "../providers/models";
 import { forgetRemovedProvider, resetNote } from "../providers/model-refs";
 import { modelRef, parseModelRef, type ModelInfo } from "../providers/types";
 import { formatCost, formatPrice, formatTokens, formatUsd } from "../providers/pricing";
-import { getKey, removeKey, setKey, storageDescription } from "../auth/credentials";
-import { detectKeyProvider, validateKey } from "../auth/detect";
+import { getKey, storageDescription } from "../auth/credentials";
+import { addProviderKey, keyProblem, keyTarget, removeProviderAccess, storeProviderKey } from "../auth/provider-key";
 import { maskKey, redact } from "../util/redact";
 import { listSessions, findSession, type Session } from "../agent/session";
 import { forkSession, forkTargets } from "../agent/fork";
@@ -364,21 +362,17 @@ async function loginCommand(app: App, args: string) {
     }
     let providerId: string | undefined = args.trim().toLowerCase() || undefined;
     if (providerId === "custom") return addCustomProvider(app);
-    if (providerId && getProvider(providerId)?.auth === "gcloud") return vertexLogin(app);
-    if (providerId && getProvider(providerId)?.auth === "cli") return agentLogin(app, providerId);
-    const known = (id: string) => getProvider(id) ?? SEARCH_PROVIDERS.find((s) => s.id === id);
-    if (providerId && !known(providerId)) {
-        app.notice(`Unknown provider "${providerId}". Known: ${[...allProviders().map((p) => p.id), ...SEARCH_PROVIDERS.map((s) => s.id)].join(", ")}, or "custom".`, "error");
+    const explicit = providerId ? getProvider(providerId) : undefined;
+    if (explicit?.auth === "gcloud") return vertexLogin(app);
+    if (explicit?.auth === "cli") return agentLogin(app, explicit.id);
+    if (explicit?.local && !explicit.requiresKey) {
+        app.notice(`${explicit.name} runs locally and needs no key. Start it, then pick a model with /model.`);
         return;
     }
+    const target = providerId ? keyTarget(providerId, true) : undefined;
     const storage = await storageDescription();
-    const target = providerId ? known(providerId)! : undefined;
-    if (target && "local" in target && target.local && !target.requiresKey) {
-        app.notice(`${target.name} runs locally and needs no key. Start it, then pick a model with /model.`);
-        return;
-    }
     const header = target
-        ? [theme.muted(`Create one at ${(target as { keyUrl?: string }).keyUrl ?? "your provider's dashboard"}.`)]
+        ? [theme.muted(`Create one at ${target.keyUrl ?? "your provider's dashboard"}.`)]
         : [
               theme.muted("Paste a key from any supported provider; it's recognized automatically:"),
               theme.muted("  Anthropic · OpenAI · Google Gemini · OpenRouter · Groq · DeepSeek · xAI · Mistral"),
@@ -393,16 +387,12 @@ async function loginCommand(app: App, args: string) {
             header,
             secret: true,
             placeholder: "Paste the key (input is hidden)",
-            validate: (v) => (v.trim() ? (/\s/.test(v.trim()) ? "That doesn't look like a single key (it contains spaces)." : undefined) : "Paste a key, or press esc to cancel."),
+            validate: keyProblem,
         }),
     );
     if (!key) return;
-    const value = key.trim();
-
-    if (!providerId) {
-        const guesses = detectKeyProvider(value);
-        if (guesses.length === 1) providerId = guesses[0]!.id;
-        else {
+    const saved = await addProviderKey(providerId, key, {
+        choose: async (guesses, masked) => {
             const ids = new Set(guesses.map((g) => g.id));
             const items: SelectItem<string>[] = [
                 ...guesses.map((g) => ({ label: g.name, value: g.id, description: "matches this key's format" })),
@@ -411,35 +401,20 @@ async function loginCommand(app: App, args: string) {
                     .map((p) => ({ label: p.name, value: p.id, description: p.custom ? "custom" : undefined })),
                 ...SEARCH_PROVIDERS.filter((s) => !ids.has(s.id)).map((s) => ({ label: s.name, value: s.id, description: "web search" })),
             ];
-            const pick = (await app.showDialog(
-                new SelectDialog<string>({ title: "Which provider is this key for?", header: [theme.muted(`Key: ${maskKey(value)}`)], items, searchable: true }),
+            return (await app.showDialog(
+                new SelectDialog<string>({ title: "Which provider is this key for?", header: [theme.muted(`Key: ${masked}`)], items, searchable: true }),
             )) as string | undefined;
-            if (!pick) return;
-            providerId = pick;
-        }
-    }
-    const def = getProvider(providerId);
-    const name = def?.name ?? SEARCH_PROVIDERS.find((s) => s.id === providerId)?.name ?? providerId;
-
-    if (def) {
-        const res = await withProgress(app, [theme.permission(bold(`Checking the key with ${name}…`)), theme.muted(`GET ${resolveBaseUrl(def)} (model listing)`)], (signal) => validateKey(def, value, signal));
-        if (!res) return;
-        if (!res.ok) {
-            if (res.definitive) {
-                app.notice(`${name} rejected this key: ${redact(res.reason)}. Nothing was saved.`, "error");
-                return;
-            }
-            const save = await confirm(app, "Couldn't verify the key", [theme.warning(redact(res.reason)), "", "Save it anyway?"], "Save anyway", "Cancel");
-            if (!save) return;
-        }
-    }
-    const source = await setKey(providerId, value);
-    forgetClient(providerId);
+        },
+        checking: (def, check) => withProgress(app, [theme.permission(bold(`Checking the key with ${def.name}…`)), theme.muted(`GET ${resolveBaseUrl(def)} (model listing)`)], check),
+        confirmUnverified: (reason) => confirm(app, "Couldn't verify the key", [theme.warning(reason), "", "Save it anyway?"], "Save anyway", "Cancel"),
+    });
+    if (!saved) return;
+    providerId = saved.provider;
+    const { name, source } = saved;
     await app.keyChanged(providerId);
-    app.print(["", `${theme.success("✔")} Saved ${bold(name)} key ${theme.muted(maskKey(value))} to ${source === "keychain" ? (await storageDescription()) : `${paths.credentialsFile()} (chmod 600)`}`]);
-    const effective = await getKey(providerId);
-    if (effective?.source === "env") app.notice(`Note: $${effective.envVar} is set in your environment and takes precedence over the saved key.`, "warn");
-    if (!def) {
+    app.print(["", `${theme.success("✔")} Saved ${bold(name)} key ${theme.muted(saved.masked)} to ${source === "keychain" ? (await storageDescription()) : `${paths.credentialsFile()} (chmod 600)`}`]);
+    if (saved.overriddenBy) app.notice(`Note: $${saved.overriddenBy} is set in your environment and takes precedence over the saved key.`, "warn");
+    if (saved.search) {
         app.notice(`${name} will be used by the WebSearch tool.`);
         return;
     }
@@ -811,8 +786,8 @@ async function addCustomProvider(app: App) {
             .filter(Boolean),
     });
     writeProvidersFile(pf);
-    if (key.trim()) await setKey(id, key.trim());
-    forgetClient(id);
+    if (key.trim()) await storeProviderKey(id, key.trim());
+    else forgetClient(id);
     await app.keyChanged(id);
     app.print(["", `${theme.success("✔")} Added provider ${bold(nameIn.trim())} (${id}) → ${baseUrl.trim()}`]);
     const listings = await withProgress(app, [theme.permission(bold("Loading models…"))], () => app.refreshListings());
@@ -864,16 +839,7 @@ async function logoutCommand(app: App, args: string) {
         app.notice(`The ${row.name} key comes from $${row.envVar}. Unset it in your shell (and any .env loaded by ${APP_TITLE}) to remove it.`, "warn");
         return;
     }
-    if (row.source === "gcloud" || row.source === "cli") {
-        try {
-            if (row.source === "gcloud") removeVertexConfig();
-            else await turnOffAgent(id);
-        } catch (e) {
-            app.notice(redact((e as Error).message), "error");
-            return;
-        }
-    } else await removeKey(id);
-    forgetClient(id);
+    await removeProviderAccess(id);
     const signOut = agentCli(id)?.cli.signOut ?? "";
     app.print([
         "",
