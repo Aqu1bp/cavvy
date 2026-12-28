@@ -1,6 +1,6 @@
 // Who drafted a commit message, pull request text or branch name, as Generate's and Suggest's tooltips name it.
 import { expect, test } from "bun:test";
-import { defaultRef, favoriteModels, modelSearch, pickerGroups } from "../gui/src/lib/model-catalog";
+import { defaultRef, favoriteModels, modelSearch, pickerGroups, reviewerGroups, unlistedModel } from "../gui/src/lib/model-catalog";
 import { readFileSync } from "fs";
 
 function load(groups: { provider: string; providerName: string; models: { ref: string; id: string; name?: string }[] }[]) {
@@ -57,4 +57,21 @@ test("search keeps provider order and full aliases while favorite rows keep save
     expect(refs("🌿")).toEqual([]);
     expect(favoriteModels(available, ["Second:auto", "First:old", "Second:old", "First:auto"]).map((m) => m.ref))
         .toEqual(["Second:auto", "First:old", "First:auto"]);
+});
+
+test("a saved reviewer that can no longer be selected keeps its name even if the model is still listed", () => {
+    const groups = ["claude-code@router", "api", "gone"].map((provider) => ({
+        provider, providerName: provider, billing: "api" as const, status: "ok" as const,
+        models: [{ provider, ref: `${provider}:sample`, name: "Example", id: "sample" }],
+    }));
+    expect(reviewerGroups(groups, undefined)).toEqual([]);
+    const choices = reviewerGroups(groups, [
+        { id: "claude-code", name: "CLI", kind: "agent", configured: true, requiresKey: false },
+        { id: "api", name: "API", kind: "responses", configured: true, requiresKey: true },
+    ]);
+    expect(choices).toEqual([groups[1]!]);
+    expect(unlistedModel("api:sample", choices, groups)).toBeUndefined();
+    expect(unlistedModel("claude-code@router:sample", choices, groups)).toEqual({ name: "Example", provider: "claude-code@router" });
+    expect(unlistedModel("gone:sample", choices, groups)).toEqual({ name: "Example", provider: "gone" });
+    expect(unlistedModel("removed:other", choices, groups)?.unavailable).toBe(true);
 });

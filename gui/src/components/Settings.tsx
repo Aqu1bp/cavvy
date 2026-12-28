@@ -36,7 +36,7 @@ import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
 import { ModeIcon } from "./ModePicker";
 import { enabledModes } from "../lib/permission-modes";
-import { modelName, refLabel } from "../lib/model-catalog";
+import { modelName, REVIEW_DEFAULT, reviewerGroups, unlistedModel } from "../lib/model-catalog";
 import { autoSettleDays, DEFAULT_AUTO_SETTLE_DAYS, defaultEfforts, editorOptions, FOLLOW_UP_OPTIONS, followUpChange, followUpFor, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../lib/general-settings";
 import { savedEffort } from "../lib/saved-effort";
 import { SidebarFrame } from "./Sidebar";
@@ -183,13 +183,9 @@ function ComputerUse() {
 const SEL_W = 264;
 
 function ModelSelect(p: { value?: string; onChange: (v: string) => void; empty: string; label: string; apiOnly?: boolean }) {
-    // Claude Code and Codex run whole turns: they can't answer a one-off request.
-    const groups = () => (p.apiOnly ? app.models.filter((g) => app.providers.find((x) => x.id === g.provider.split("@")[0])?.kind !== "agent") : app.models);
-    const provider = () => (p.value ? app.models.find((g) => g.models.some((m) => m.ref === p.value)) : undefined);
-    // Saved but not listed (its provider removed or turned off, or a model typed by hand): shown as such, never blank or as its id.
-    const unlisted = () => (p.value && app.models.length && !provider() ? refLabel(p.value, app.models) : undefined);
+    const groups = createMemo(() => p.apiOnly ? reviewerGroups(app.models, app.providers) : app.models);
     const options = (): SelectOption[] => {
-        const u = unlisted();
+        const u = app.models.length ? unlistedModel(p.value, groups(), app.models) : undefined;
         return [
             { value: "", label: p.empty },
             ...(u ? [{ value: p.value!, label: u.provider ? `${u.name} · ${u.provider}` : u.name, disabled: true }] : []),
@@ -317,7 +313,7 @@ function General() {
                     <ModelSelect label="Small model" value={s().smallModel} empty="Provider's small default" onChange={(v) => void update({ smallModel: v })} />
                 </Row>
                 <Row title="Auto-mode reviewer" desc="Checks API models' actions in Auto">
-                    <ModelSelect apiOnly label="Auto-mode reviewer" value={s().reviewModel} empty="Sonnet 5.5, or the session's model" onChange={(v) => void update({ reviewModel: v })} />
+                    <ModelSelect apiOnly label="Auto-mode reviewer" value={s().reviewModel} empty={REVIEW_DEFAULT} onChange={(v) => void update({ reviewModel: v })} />
                 </Row>
                 <Row title="Permission mode" desc="Shift-Tab cycles it in the composer">
                     <Select

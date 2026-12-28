@@ -1,11 +1,11 @@
 // Settings: the phone's own, and each machine's, over that machine's connection. What each setting says and offers is
 // as the window's Settings has it (gui/src/components/Settings.tsx).
 
-import { createEffect, onCleanup, untrack } from "solid-js";
+import { createEffect, createMemo, onCleanup, untrack } from "solid-js";
 import { type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
 import { IDLE_COMPACTION, idleChange, idleChoice } from "../../../../src/config/idle-compaction";
 import { WEB_SEARCH } from "../../../../src/config/web-search";
-import { modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
+import { listedModel, modelName, REVIEW_DEFAULT, reviewerGroups, unlistedModel } from "../../../../gui/src/lib/model-catalog";
 import { autoSettleDays, defaultEfforts, editorOptions, FOLLOW_UP_OPTIONS, followUpChange, followUpFor, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../../../../gui/src/lib/general-settings";
 import { savedEffort } from "../../../../gui/src/lib/saved-effort";
 import { agoText } from "../../../../gui/src/lib/format";
@@ -116,17 +116,19 @@ function settingsOf(key: string) {
     };
     return { ...got, update };
 }
-const modelOptions = (models: ProviderModels[], value: string | undefined, empty: string) => {
-    const known = !value || models.some((g) => g.models.some((m) => m.ref === value));
-    return [{ id: "", label: empty }, ...(known ? [] : [{ id: value!, label: refLabel(value!, models).name, off: true }]), ...models.flatMap((g) => g.models.map((m) => ({ id: m.ref, label: modelName(m), detail: g.providerName })))];
+const modelOptions = (models: ProviderModels[], value: string | undefined, empty: string, all = models) => {
+    const missing = unlistedModel(value, models, all);
+    return [{ id: "", label: empty }, ...(missing ? [{ id: value!, label: missing.name, off: true }] : []), ...models.flatMap((g) => g.models.map((m) => ({ id: m.ref, label: modelName(m), detail: g.providerName })))];
 };
 
 page<{ key: string }>("defaults", ({ key }) => {
     const s = settingsOf(key);
     const models = asked<ProviderModels[]>(async () => (await linkFor(key)).call("models.list", {}));
     const providers = asked(async () => (await linkFor(key)).call("providers.list", {}));
+    const reviewers = createMemo(() => reviewerGroups(models.get() ?? [], providers.get()));
     const set = formActions()("defaults.set");
     act({ [set]: (p) => {
+        if (p.name === "reviewModel" && p.value && !listedModel(p.value, reviewers())) return;
         const was = s.get()?.effort;
         if (p.value === "persistent" && was !== "persistent") setPrefs("effortBefore", "new", was);
         return s.update({ [p.name]: p.name === "effort" && !p.value ? "" : p.value } as GuiSettings);
@@ -135,9 +137,8 @@ page<{ key: string }>("defaults", ({ key }) => {
         const v = s.get();
         const all = models.get() ?? [];
         const effort = savedEffort(all, v ?? {});
-        const api = all.filter((g) => providers.get()?.find((x) => x.id === g.provider.split("@")[0])?.kind !== "agent");
         return {
-            title: "New sessions", sub: nameOn(key), loading: !v && !s.error(), error: s.error(),
+            title: "New sessions", sub: nameOn(key), loading: !v && !s.error(), error: s.error() ?? models.error() ?? providers.error(),
             sections: !v ? [] : [
                 {
                     rows: [
@@ -149,7 +150,7 @@ page<{ key: string }>("defaults", ({ key }) => {
                 {
                     rows: [
                         { k: "pick", id: "small", label: "Small model", detail: "Titles, summaries and git drafts", value: v.smallModel ?? "", options: modelOptions(all, v.smallModel, "Provider's small default"), do: [set, { name: "smallModel" }] },
-                        { k: "pick", id: "review", label: "Auto-mode reviewer", detail: "Checks API models' actions in Auto", value: v.reviewModel ?? "", options: modelOptions(api, v.reviewModel, "Sonnet 5.5, or the session's model"), do: [set, { name: "reviewModel" }] },
+                        { k: "pick", id: "review", label: "Auto-mode reviewer", detail: "Checks API models' actions in Auto", value: v.reviewModel ?? "", options: modelOptions(reviewers(), v.reviewModel, REVIEW_DEFAULT, all), do: [set, { name: "reviewModel" }] },
                     ],
                 },
             ],

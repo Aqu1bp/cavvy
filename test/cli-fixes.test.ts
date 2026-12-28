@@ -49,6 +49,30 @@ function useClient(app: InstanceType<typeof App>, answer: (n: number) => Assista
 
 // ---------------------------------------------------------------------------
 
+test("/config keeps CLI models in Small model and out of the auto-mode reviewer", async () => {
+    const { SelectDialog } = await import("../src/ui/dialogs");
+    const { app } = testApp();
+    const cli = getProvider("claude-code")!;
+    // The instance and the API provider have disappeared since the last model list.
+    app.listings = [cli, { ...cli, id: "claude-code@router" }, getProvider("anthropic")!, { ...getProvider("anthropic")!, id: "gone" }].map((provider) => ({
+        provider, status: "ok", models: [{ provider: provider.id, id: "demo:latest" }],
+    }));
+    const menus = ["reviewModel", "smallModel"];
+    const shown: Record<string, string[]> = {};
+    app.showDialog = async (dialog) => {
+        if (!(dialog instanceof SelectDialog)) throw new Error("Expected a choice of settings or models");
+        if (dialog.title === "Settings") dialog.choose(menus.shift());
+        else {
+            shown[dialog.title!] = dialog.list.items.map((item) => item.value);
+            dialog.cancel();
+        }
+        return dialog.done;
+    };
+    await runCommand(app, "/config");
+    expect(shown["Auto-mode reviewer"]).toEqual(["", "anthropic:demo:latest"]);
+    expect(shown["Small model"]?.sort()).toEqual(["", "anthropic:demo:latest", "claude-code:demo:latest", "claude-code@router:demo:latest", "gone:demo:latest"]);
+});
+
 describe("/doctor", () => {
     test("settings files with comments and trailing commas parse, as they do when loaded; real errors are still reported", async () => {
         const proj = tempDir();

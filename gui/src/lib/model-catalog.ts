@@ -1,4 +1,5 @@
-import type { GuiSettings, ModelSummary, ProviderModels } from "@shared/protocol";
+import type { GuiSettings, ModelSummary, ProviderInfo, ProviderModels } from "@shared/protocol";
+import { DEFAULT_REVIEW_NAME, reviewerFilter } from "../../../src/providers/review-model";
 import { fuzzyMatch } from "../../../src/util/fuzzy";
 
 /** What a parenthesis holds when it's an id ("claude-opus-5-5", "openai/gpt-6"), not words ("recommended"). */
@@ -43,6 +44,17 @@ export function listedModel(ref: string | undefined, groups: readonly ProviderMo
 export function defaultRef(settings: Pick<GuiSettings, "model" | "autoModel">, groups: readonly ProviderModels[]) {
     const ref = settings.model;
     return ref && (!groups.length || !refLabel(ref, groups).unavailable) ? ref : (settings.autoModel ?? ref);
+}
+
+export const REVIEW_DEFAULT = `${DEFAULT_REVIEW_NAME}, or the session's model`;
+
+export function reviewerGroups(models: readonly ProviderModels[], providers: readonly ProviderInfo[] | undefined) {
+    return models.filter(reviewerFilter(providers));
+}
+
+/** Show a saved choice that can't be selected, using its listed name when available. */
+export function unlistedModel(ref: string | undefined, choices: readonly ProviderModels[], all = choices) {
+    return ref && !listedModel(ref, choices) ? refLabel(ref, all) : undefined;
 }
 
 /** Always keep the current model visible, even when deprecated. */
