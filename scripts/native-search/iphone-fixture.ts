@@ -43,7 +43,10 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent) {
     const rows: Row[] = [], waiting = new Map<number, () => void>();
     let ready = false, last = 0, now: { text: string; at: number; busy?: boolean; done?: boolean } | undefined;
     const picker: number[] = [];
-    let commitAt: number | undefined;
+    let commitAt: number | undefined, commit: { view: string; commitOpenMs: number; ack: number; edits: number } | undefined;
+    // Swift echoes edits locally. Also check that the core sent back each
+    // checkpoint in order, including the delete and retype.
+    const messages = ["My", "My message", "My messag", "My message"];
     // Load just the latest turn. Even after the five-second delay, keep
     // the older match back until XCTest has seen the local count.
     let findAt: number | undefined, localMs: number | undefined, seenMs: number | undefined;
@@ -195,8 +198,16 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent) {
         if (commitAt !== undefined && json.includes('"What changed"')) {
             const page = JSON.parse(json);
             if (page.title === "Commit" && !page.loading && page.sections?.some((s: any) => s.rows?.some((r: any) => r.k === "row" && r.on))) {
-                native.store("commit", JSON.stringify({ commitOpenMs: Date.now() - commitAt }));
+                commit = { view, commitOpenMs: Date.now() - commitAt, ack: 0, edits: 0 };
+                native.store("commit", JSON.stringify({ commitOpenMs: commit.commitOpenMs, edits: 0 }));
                 commitAt = undefined;
+            }
+        } else if (commit && view === commit.view && commit.edits < messages.length) {
+            const field = JSON.parse(json).sections?.flatMap((s: any) => s.rows).find((r: any) => r.id === "message");
+            if (field?.ack > commit.ack && field.value === messages[commit.edits]) {
+                commit.ack = field.ack;
+                commit.edits++;
+                native.store("commit", JSON.stringify({ commitOpenMs: commit.commitOpenMs, edits: commit.edits }));
             }
         }
         if (findAt !== undefined && json.includes('"label"')) {
@@ -298,6 +309,7 @@ async function report(dir: string) {
         console.log("iPhone", side, "startup", load);
         const drafts = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-commit.json`)).json()));
         if (drafts.some((r) => !Number.isFinite(r.commitOpenMs))) throw new Error("Missing Commit measurement");
+        if (drafts.some((r) => r.edits !== 4)) throw new Error("Missing Commit edit acknowledgement");
         console.log("iPhone", side, "Commit", drafts);
         const updates = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-rows.json`)).json()));
         console.log("iPhone", side, "session title update ms", updates.map(medianUpdate));

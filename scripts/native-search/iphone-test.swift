@@ -28,17 +28,22 @@ final class SearchTest: XCTestCase {
         let submit = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "Commit [0-9]+ files?")).firstMatch
         XCTAssert(submit.waitForExistence(timeout: 10))
         XCTAssertFalse(submit.isEnabled)
-        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
+        let editors = app.descendants(matching: .any).matching(NSPredicate(format: "elementType == %d OR elementType == %d", XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue))
+        let field = editors.firstMatch
         XCTAssert(field.waitForExistence(timeout: 10))
         XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 10))
         field.tap()
         // Separate typing from the delete and retype. FieldEdits tests rapid
         // edits whose acknowledgements arrive together.
         func expectMessage(_ text: String, after step: String) {
-            let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: field)
-            if XCTWaiter.wait(for: [match], timeout: 10) != .completed {
-                let length = (field.value as? String)?.count ?? -1
-                XCTFail("Commit after \(step) expected \(text.count) characters. Got \(length), submit enabled \(submit.isEnabled), keyboards \(app.keyboards.count)")
+            // Ask for a fresh match after each keystroke, then check the editor
+            // we typed in. Keep diagnostics free of the contents of the field.
+            let match = editors.matching(NSPredicate(format: "value == %@", text)).firstMatch
+            let found = match.waitForExistence(timeout: 10)
+            let actual = field.value as? String
+            if !found || actual != text {
+                let prefix = zip(actual ?? "", text).prefix { $0.0 == $0.1 }.count
+                XCTFail("Commit after \(step) expected \(text.count) characters. Got \(actual?.count ?? -1), prefix \(prefix), found \(found), submit enabled \(submit.isEnabled), keyboards \(app.keyboards.count)")
             }
         }
         field.typeText("My")
@@ -53,7 +58,9 @@ final class SearchTest: XCTestCase {
         expectMessage("My message", after: "retype")
         generate.tap()
         let changed = NSPredicate(format: "value != %@ AND value != nil AND value != ''", "My message")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: field)], timeout: 20), .completed)
+        XCTAssert(editors.matching(changed).firstMatch.waitForExistence(timeout: 20))
+        let generated = field.value as? String
+        XCTAssert(generated?.isEmpty == false && generated != "My message")
         let undo = app.buttons["Undo"].firstMatch
         XCTAssert(undo.waitForExistence(timeout: 10), "No Undo for the old message")
         undo.tap()
