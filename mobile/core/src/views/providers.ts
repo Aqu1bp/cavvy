@@ -1,13 +1,12 @@
 // A machine's accounts and keys (gui/src/components/Accounts.tsx, Settings.tsx ProviderRow, CliEnv.tsx), over its
 // connection. A sign-in runs in a terminal there, as from the Mac.
 
-import { createEffect, createSignal, on } from "solid-js";
+import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { AccountInfo, AgentInstanceInfo, ProviderInfo } from "@shared/protocol";
 import { planLimitKey } from "@shared/protocol";
 import { providerCredits } from "@shared/plan-credits";
-import { looksSecret } from "@shared/env-names";
-import { accountStatus, nameError, planLabel } from "../../../../gui/src/components/Accounts";
-import { envProblems, envRows, envVars, lines, type EnvRow } from "../../../../gui/src/components/CliEnv";
+import { accountProblem, accountStatus, instanceMeta, isDefaultAccount, mainAccount, nameError, planLabel } from "../../../../gui/src/lib/accounts";
+import { createEnvEditor, instanceFields, valueHint, type EnvEditorState } from "../../../../gui/src/lib/cli-env";
 import { now } from "../../../../gui/src/lib/clock";
 import { plural } from "../../../../gui/src/lib/format";
 import { removedToast, resetToast, shortName } from "../../../../gui/src/lib/reset-toast";
@@ -27,7 +26,7 @@ async function changed(key: string) {
     setTouched((n) => n + 1);
     await machineReady(key, await linkFor(key));
 }
-const isDefault = (p: ProviderInfo, a: AccountInfo) => a.id === (p.agentCli?.defaultAccount ?? "default");
+
 
 page<{ key: string }>("providers", ({ key }) => {
     void learnHome(key);
@@ -56,8 +55,8 @@ page<{ key: string }>("providers", ({ key }) => {
         const cli = p.agentCli;
         const a = cli?.accounts ?? [];
         const one = a.length === 1 ? a[0] : undefined;
-        const main = a.find((x) => isDefault(p, x)) ?? a[0];
-        const bad = one && p.configured ? (one.invalid ? "Unavailable" : one.signedIn === false ? "Not signed in" : undefined) : undefined;
+        const main = mainAccount(p);
+        const bad = one && p.configured ? accountProblem(one) : undefined;
         const detail = cli
             ? cli.installed === false ? (cli.installing ? "Installing…" : cli.installError ? "Couldn't install" : "Not installed") : !p.configured ? "Not set up" : a.length > 1 ? plural(a.length, "account") : (bad ?? (one?.free ? "Free models" : (one?.email ?? (one?.signedIn ? "Signed in" : undefined))))
             : (p.masked ?? (!p.configured ? "Not set up" : p.local ? "Running" : "Connected"));
@@ -156,7 +155,7 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
     const account = (p: ProviderInfo, a: AccountInfo): PageRow => {
         const status = accountStatus(a);
         const plan = limits.get()?.find((l: { provider: string; accountId: string }) => planLimitKey(l.provider, l.accountId) === planLimitKey(id, a.id));
-        const main = isDefault(p, a);
+        const main = isDefaultAccount(p, a);
         return {
             k: "row", id: a.id, label: a.name, detail: [a.email, planLabel(a.plan), plan?.creditBalance && providerCredits(a, plan, now())].filter(Boolean).join(" · ") || (a.free ? "Free models" : undefined), value: status ?? (main && (p.agentCli?.accounts?.length ?? 0) > 1 ? "Default" : undefined), tone: a.invalid || a.signedIn === false ? "danger" : undefined,
             do: a.signedIn === false && !a.invalid ? ["provider.signin", { account: a.id }] : undefined,
@@ -194,7 +193,7 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
                     title: "Accounts", foot: cli.accounts!.some((a) => a.sharing) ? `Some of your ${p.name} setup isn't shared with every account.` : undefined,
                     rows: [...cli.accounts!.map((a) => account(p, a)), cli.multiAccount !== false && { k: "row", id: "add", icon: "plus", label: "Add account…", go: ["account", { key, provider: id }] }, p.configured && wrong],
                 },
-                installed && Boolean(cli.instances?.length) && { title: "Other setups", rows: cli.instances!.map((i): PageRow => ({ k: "row", id: i.id, label: i.name, detail: [i.env.length && plural(i.env.length, "variable"), i.models?.length && `${i.models.length} more ${i.models.length === 1 ? "model" : "models"}`].filter(Boolean).join(" · "), go: ["instance", { key, provider: id, instance: i }], more: [{ label: "Remove…", tone: "danger", do: ["instance.remove", { instance: i.id, name: i.name }], sure: { title: `Remove ${i.name}?`, text: "Sessions using it will need another model.", yes: "Remove" } }] })) },
+                installed && Boolean(cli.instances?.length) && { title: "Other setups", rows: cli.instances!.map((i): PageRow => ({ k: "row", id: i.id, label: i.name, detail: instanceMeta(i), go: ["instance", { key, provider: id, instance: i }], more: [{ label: "Remove…", tone: "danger", do: ["instance.remove", { instance: i.id, name: i.name }], sure: { title: `Remove ${i.name}?`, text: "Sessions using it will need another model.", yes: "Remove" } }] })) },
                 installed && { rows: [p.configured && { k: "row", id: "env", label: "Environment variables", value: cli.env?.length ? String(cli.env.length) : undefined, go: ["cli-env", { key, provider: id }] }, { k: "row", id: "another", label: `Add another ${p.name}…`, go: ["instance", { key, provider: id }] }, { k: "button", id: "refresh", label: "Refresh status", busy: busy() === "refresh", off: busy() !== undefined, do: ["provider.refresh"] }, p.configured && { k: "button", id: "off", label: "Turn off", tone: "danger", do: ["provider.off"], sure: { title: `Turn off ${p.name}?`, text: "Its models leave the picker. Your sign-in stays.", yes: "Turn off" } }] },
             ],
         };
@@ -240,99 +239,106 @@ page<{ key: string; provider: string; id?: string; name?: string }>("account", (
     });
 });
 
-/** Name and value rows, as the window's editor has them. */
-function variables(rows: () => EnvRow[], setRows: (r: EnvRow[]) => void) {
-    const set = (key: number, patch: Partial<EnvRow>) => setRows(rows().map((r) => (r.key === key ? { ...r, ...patch } : r)));
+// Each form owns its actions until the page closes. A late save cannot reach
+// a different provider or another machine's copy of the same setup.
+let form = 0;
+function variableForm(key: string, env: EnvEditorState) {
+    const [error, setError] = createSignal<string>();
+    const [busy, setBusy] = createSignal(false);
+    let closed = false;
+    onCleanup(() => { closed = true; });
+    const seq = ++form;
+    const action = (name: string) => `${name}:${seq}`;
+    const save = async (write: () => Promise<void>) => {
+        if (closed || busy() || env.blocked()) return;
+        setBusy(true);
+        setError(undefined);
+        try {
+            await write();
+            void changed(key).catch(reportError);
+            if (!closed) return { close: 1 };
+        } catch (e) {
+            if (closed) reportError(e);
+            else setError(said(e));
+        } finally {
+            setBusy(false);
+        }
+    };
     act({
-        "env.name": (p) => { const r = rows().find((x) => x.key === p.row)!; set(p.row, { name: p.text, ...(r.auto ? { secret: looksSecret(p.text.trim()) } : {}) }); },
-        "env.value": (p) => set(p.row, { value: p.text }),
-        "env.secret": (p) => set(p.row, { secret: p.on, auto: false, ...(p.on ? {} : { saved: false }) }),
-        "env.remove": (p) => setRows(rows().filter((r) => r.key !== p.row)),
-        "env.add": () => setRows([...rows(), ...envRows(undefined)]),
+        [action("env.name")]: (p) => { if (!busy()) env.rename(p.row, p.text); },
+        [action("env.value")]: (p) => { if (!busy()) env.value(p.row, p.text); },
+        [action("env.secret")]: (p) => { if (!busy()) env.secret(p.row, p.on); },
+        [action("env.remove")]: (p) => { if (!busy()) env.remove(p.row); },
+        [action("env.add")]: () => { if (!busy()) env.add(); },
     });
-    return () => {
-        const bad = envProblems(rows());
+    const vars = () => {
+        const bad = env.problems();
+        const off = busy() || undefined;
         return [
-            ...rows().map((r, i) => ({
+            ...env.rows().map((r, i) => ({
                 title: i ? undefined : "Variables",
                 foot: bad.get(r.key),
                 rows: [
-                    { k: "field", id: `${r.key}n`, label: "Name", value: r.name, placeholder: "NAME", mono: true, draft: true, do: ["env.name", { row: r.key }] },
-                    { k: "field", id: `${r.key}v`, label: "Value", value: r.value, placeholder: r.secret && r.saved ? "Saved" : "value", mono: true, secret: r.secret, draft: true, do: ["env.value", { row: r.key }] },
-                    { k: "toggle", id: `${r.key}s`, label: "Keep secret", on: r.secret, do: ["env.secret", { row: r.key }] },
-                    { k: "button", id: `${r.key}x`, label: "Remove", tone: "danger", do: ["env.remove", { row: r.key }] },
+                    { k: "field", id: `${r.key}n`, label: "Name", value: r.name, placeholder: "NAME", mono: true, draft: true, off, do: [action("env.name"), { row: r.key }] },
+                    { k: "field", id: `${r.key}v`, label: "Value", value: r.value, placeholder: valueHint(r), mono: true, secret: r.secret, draft: true, off, do: [action("env.value"), { row: r.key }] },
+                    { k: "toggle", id: `${r.key}s`, label: "Keep secret", on: r.secret, off, do: [action("env.secret"), { row: r.key }] },
+                    { k: "button", id: `${r.key}x`, label: "Remove", tone: "danger", off, do: [action("env.remove"), { row: r.key }] },
                 ] as PageRow[],
             })),
-            { rows: [{ k: "row", id: "add", icon: "plus", label: "Add variable", do: ["env.add"] }] as PageRow[] },
+            { rows: [{ k: "row", id: "add", icon: "plus", label: "Add variable", off, do: [action("env.add")] }] as PageRow[] },
         ];
     };
+    return { action, save, busy, error, vars };
 }
 
 page<{ key: string; provider: string }>("cli-env", ({ key, provider }) => {
-    const [rows, setRows] = createSignal<EnvRow[]>([]);
-    const [error, setError] = createSignal<string>();
-    const [busy, setBusy] = createSignal(false);
-    const list = asked<ProviderInfo[]>(async () => { const l: ProviderInfo[] = await call(key, "providers.list", {}); setRows(envRows(l.find((p) => p.id === provider)?.agentCli?.env)); return l; });
-    const vars = variables(rows, setRows);
+    const env = createEnvEditor();
+    const { action, save, busy, error, vars } = variableForm(key, env);
+    const list = asked(async () => {
+        const all: ProviderInfo[] = await call(key, "providers.list", {});
+        const p = all.find((p) => p.id === provider);
+        if (!p?.agentCli) throw new Error("Provider unavailable");
+        env.reset(p.agentCli.env);
+        return p;
+    });
+    const blocked = () => busy() || !list.get() || env.blocked();
     act({
-        async "env.save"() {
-            setBusy(true);
-            setError(undefined);
-            try {
-                await call(key, "providers.setEnv", { provider, vars: envVars(rows()) });
-                toast("Saved. Applies from the next message.", "success");
-                void changed(key).catch(reportError);
-                return { close: 1 };
-            } catch (e) {
-                setError(said(e));
-            } finally {
-                setBusy(false);
-            }
-        },
+        [action("env.save")]: () => !list.get() ? undefined : save(async () => {
+            await call(key, "providers.setEnv", { provider, vars: env.vars() });
+            toast("Saved. Applies from the next message.", "success");
+        }),
     });
     return () => ({
-        title: "Environment", sub: list.get()?.find((p) => p.id === provider)?.name, loading: !list.get() && !list.error(), error: list.error(),
-        sections: [...vars(), error() && { rows: [{ k: "note", id: "error", label: error(), tone: "danger" }] }],
-        buttons: [{ k: "button", id: "save", label: "Save", busy: busy(), off: busy() || !list.get() || envProblems(rows()).size > 0, do: ["env.save"] }],
+        title: "Environment", sub: list.get()?.name, loading: !list.get() && !list.error(), error: list.error(),
+        sections: [...(list.get() ? vars() : []), error() && { rows: [{ k: "note", id: "error", label: error(), tone: "danger" }] }],
+        buttons: [{ k: "button", id: "save", label: "Save", busy: busy(), off: blocked(), do: [action("env.save")] }],
     });
 });
 
 /** A named setup of a CLI: its name, program, arguments, variables and models. */
 page<{ key: string; provider: string; instance?: AgentInstanceInfo }>("instance", ({ key, provider, instance: i }) => {
     const [f, setF] = createSignal({ name: i?.name ?? "", path: i?.path ?? "", args: (i?.args ?? []).join("\n"), models: (i?.models ?? []).join("\n") });
-    const [rows, setRows] = createSignal(envRows(i?.env));
-    const [error, setError] = createSignal<string>();
-    const [busy, setBusy] = createSignal(false);
-    const vars = variables(rows, setRows);
+    const env = createEnvEditor(i?.env);
+    const { action, save, busy, error, vars } = variableForm(key, env);
+    const blocked = () => busy() || !f().name.trim() || env.blocked();
     act({
-        "instance.set": (p) => void setF((v) => ({ ...v, [p.name]: p.text })),
-        async "instance.save"() {
-            setBusy(true);
-            setError(undefined);
-            const v = f();
-            const fields = { name: v.name.trim(), path: v.path.trim() || undefined, args: lines(v.args), env: envVars(rows()), models: lines(v.models) };
-            try {
-                const r = i ? await call(key, "providers.updateInstance", { id: i.id, ...fields }) : (await call(key, "providers.addInstance", { base: provider, ...fields }), undefined);
-                toast(i ? "Saved. Applies from the next message." : `Added ${shortName(fields.name)}`, "success");
-                if (r) resetToast(r.reset);
-                void changed(key).catch(reportError);
-                return { close: 1 };
-            } catch (e) {
-                setError(said(e));
-            } finally {
-                setBusy(false);
-            }
-        },
+        [action("instance.set")]: (p) => { if (!busy()) setF((v) => ({ ...v, [p.name]: p.text })); },
+        [action("instance.save")]: () => !f().name.trim() ? undefined : save(async () => {
+            const fields = instanceFields(f(), env);
+            const r = i ? await call(key, "providers.updateInstance", { id: i.id, ...fields }) : (await call(key, "providers.addInstance", { base: provider, ...fields }), undefined);
+            toast(i ? "Saved. Applies from the next message." : `Added ${shortName(fields.name)}`, "success");
+            if (r) resetToast(r.reset);
+        }),
     });
     return () => ({
         title: i ? i.name : "Another setup",
         sections: [
-            { rows: [{ k: "field", id: "name", label: "Name", value: f().name, placeholder: "OpenRouter", draft: true, do: ["instance.set", { name: "name" }] }] },
+            { rows: [{ k: "field", id: "name", label: "Name", value: f().name, placeholder: "OpenRouter", draft: true, off: busy() || undefined, do: [action("instance.set"), { name: "name" }] }] },
             ...vars(),
-            { title: "Models", rows: [{ k: "field", id: "models", value: f().models, placeholder: "More models, one per line", lines: 3, mono: true, draft: true, do: ["instance.set", { name: "models" }] }] },
-            { title: "Program", rows: [{ k: "field", id: "path", label: "Path", value: f().path, placeholder: "From PATH", mono: true, draft: true, do: ["instance.set", { name: "path" }] }, { k: "field", id: "args", value: f().args, placeholder: "Arguments, one per line", lines: 2, mono: true, draft: true, do: ["instance.set", { name: "args" }] }] },
+            { title: "Models", rows: [{ k: "field", id: "models", value: f().models, placeholder: "More models, one per line", lines: 3, mono: true, draft: true, off: busy() || undefined, do: [action("instance.set"), { name: "models" }] }] },
+            { title: "Program", rows: [{ k: "field", id: "path", label: "Path", value: f().path, placeholder: "From PATH", mono: true, draft: true, off: busy() || undefined, do: [action("instance.set"), { name: "path" }] }, { k: "field", id: "args", value: f().args, placeholder: "Arguments, one per line", lines: 2, mono: true, draft: true, off: busy() || undefined, do: [action("instance.set"), { name: "args" }] }] },
             error() && { rows: [{ k: "note", id: "error", label: error(), tone: "danger" }] },
         ],
-        buttons: [{ k: "button", id: "save", label: i ? "Save" : "Add", busy: busy(), off: busy() || !f().name.trim() || envProblems(rows()).size > 0, do: ["instance.save"] }],
+        buttons: [{ k: "button", id: "save", label: i ? "Save" : "Add", busy: busy(), off: blocked(), do: [action("instance.save")] }],
     });
 });
