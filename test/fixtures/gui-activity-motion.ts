@@ -23,7 +23,7 @@ import { MarkdownRenderer } from "../../gui/src/lib/markdown";
 import { BuiltFromEnd, createReveal, DrawnAgain } from "../../gui/src/lib/reveal";
 import { codeTitle } from "../../src/transcript/code";
 import { linesOf } from "../../gui/src/lib/code-metrics";
-import { applyOp } from "../../src/server/timeline";
+import { applyOp, toolLive } from "../../src/server/timeline";
 
 const source = (file: string) => readFileSync(new URL(`../../gui/src/components/${file}.tsx`, import.meta.url), "utf8").replace(/^import [\s\S]*?;\n/gm, "");
 // An optional historical source makes the same workload measurable before the fix.
@@ -56,7 +56,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     const stops: [string, string[]][] = [];
     const icon = () => { icons++; return node("icon"); };
     const scope = {
-        ...format, ...toolWords, stepText, ...liveLine, ...runSummary, ...response, ...notices, ...commandRow, ...shellHighlight, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
+        ...format, toolLive, ...toolWords, stepText, ...liveLine, ...runSummary, ...response, ...notices, ...commandRow, ...shellHighlight, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
         // The session the rows are in: its background tasks, and Stop on one (recorded).
         handleFor: () => ({ view }), loadTurn: (_h: unknown, id: string) => { turnLoads.push(id); return Promise.resolve(); }, stopBackground: (id: string, ids: string[]) => { stops.push([id, ids]); }, now: clock, motionMs: () => 0, prefs: { expandActivity: expanded, showThinking: true }, findReveal: reveal,
         CodeBlock: (p: any) => { const n = node("code"); solid.createRenderEffect(() => n.text = p.code); return n; },

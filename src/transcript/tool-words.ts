@@ -401,9 +401,6 @@ const ARRIVING: Record<string, string> = {
     Agent: "Starting agent",
 };
 
-/** Still under way: arriving, waiting its turn, running, or waiting for the user. */
-export const isLive = (t: ToolBlock) => t.status === "running" || t.status === "streaming" || t.status === "queued" || t.status === "awaiting";
-
 /** What a call still under way is doing, in a word or two: "Reading", "Writing", "Waiting for approval". */
 export function runningVerb(t: ToolBlock): string {
     if (t.status === "awaiting") return t.name === "AskUserQuestion" || t.name === "ExitPlanMode" ? RUNNING[t.name]! : "Waiting for approval";

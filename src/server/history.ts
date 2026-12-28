@@ -18,7 +18,7 @@ import { redact, redactedJson } from "../util/redact";
 import { attachedPrompt } from "./attachments";
 import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
-import { unfinishedAgent } from "./timeline";
+import { toolLive, unfinishedAgent } from "./timeline";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
 import { promptText, STEERING } from "../agent/history-digest";
@@ -1122,7 +1122,7 @@ function restoredBlock(b: Block, o: ReplayInput): Block {
 
 /** A call that was still open when the log last saw it: nothing runs after a reopen. */
 function ended<B extends Block>(b: B): B {
-    return b.t === "tool" && (b.status === "running" || b.status === "streaming" || b.status === "queued" || b.status === "awaiting") ? { ...b, status: "error" } : b;
+    return b.t === "tool" && toolLive(b) ? { ...b, status: "error" } : b;
 }
 
 function applyResult(b: ToolBlock | undefined, p: ToolResultPart, ui: UiLog) {

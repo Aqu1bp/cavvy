@@ -152,7 +152,7 @@ import type {
     NoticeData,
 } from "./protocol";
 import type { PeerBlock, SessionFindMatch } from "./protocol";
-import { agentListing, agentLive, unfinishedAgent, applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
+import { agentListing, agentLive, unfinishedAgent, pendingToolResult, toolLive, applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
 import { planName } from "./plans";
 import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
@@ -1755,7 +1755,7 @@ export class Runtime {
             if (b && !all && (b.id === this.openText || b.id === this.openThinking || (b.t === "tool" && b.status === "streaming"))) continue;
             // Under way: each flush's progress would be serialized again (and compared); once logged, again only a while
             // later. It stays to write: its end goes at once.
-            const live = b?.t === "tool" && (b.status === "queued" || b.status === "running" || b.status === "awaiting");
+            const live = b?.t === "tool" && pendingToolResult(b.status);
             const wrote = this.liveStepAt.get(id);
             if (live && !all && wrote !== undefined && Date.now() - wrote < LIVE_STEP_MS) continue;
             if (live) this.liveStepAt.set(id, Date.now());
@@ -3485,7 +3485,7 @@ export class Runtime {
         // Tool calls that never finished (interrupted, or not run after a denial).
         for (const b of turn?.blocks ?? []) {
             if (b.t === "tool" && b.status === "running" && background.has(b.id)) continue;
-            if (b.t === "tool" && (b.status === "running" || b.status === "streaming" || b.status === "queued" || b.status === "awaiting")) {
+            if (b.t === "tool" && toolLive(b)) {
                 this.patchBlock(b.id, { status: reason === "aborted" ? "error" : "error", summary: reason === "aborted" ? "Interrupted" : "Not run", progress: undefined, receiving: undefined }, turnId);
                 // Never ended, so never recorded: what it was about is kept for a reopen all the same.
                 if (b.job) this.ui.write({ t: "tool", id: b.id, job: b.job, at: Date.now() });
@@ -3499,7 +3499,7 @@ export class Runtime {
             for (const b of [...earlier.blocks]) {
                 if (b.t !== "tool" || (b.status === "running" && background.has(b.id))) continue;
                 if (b.status === "streaming") this.op({ op: "block.remove", turnId: earlier.id, blockId: b.id });
-                else if (b.status === "running" || b.status === "queued" || b.status === "awaiting") this.patchBlock(b.id, { status: "error", summary: reason === "aborted" ? "Interrupted" : "Not run", progress: undefined }, earlier.id);
+                else if (pendingToolResult(b.status)) this.patchBlock(b.id, { status: "error", summary: reason === "aborted" ? "Interrupted" : "Not run", progress: undefined }, earlier.id);
                 else continue;
                 changed = true;
             }
@@ -6101,7 +6101,7 @@ export class Runtime {
             if (t.kind !== "agent" || t.status !== "stopped" || !(t.withProcess || t.lost) || !t.toolUseId) continue;
             const a = this.view.agents.find((x) => x.id === t.toolUseId && agentLive(x) && (t.endedAt === undefined || x.startedAt <= t.endedAt));
             if (!a) continue;
-            for (const b of a.blocks) if (b.t === "tool" && (b.status === "running" || b.status === "streaming" || b.status === "queued" || b.status === "awaiting")) this.op({ op: "agent.block.patch", id: a.id, blockId: b.id, patch: { status: "error", summary: "Stopped with its process", progress: undefined } });
+            for (const b of a.blocks) if (b.t === "tool" && toolLive(b)) this.op({ op: "agent.block.patch", id: a.id, blockId: b.id, patch: { status: "error", summary: "Stopped with its process", progress: undefined } });
             this.agentEnded(a.id, "aborted");
         }
     }

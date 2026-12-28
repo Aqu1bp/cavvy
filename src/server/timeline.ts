@@ -3,7 +3,7 @@
 // a Solid store's produce(), so only what changed re-renders). Pure: no Bun,
 // Node or DOM imports.
 
-import type { AgentRun, AgentsMore, Block, PlanLimits, SessionOp, SessionState, ToolBlock, Turn } from "./protocol";
+import type { AgentRun, AgentsMore, Block, PlanLimits, SessionOp, SessionState, ToolBlock, ToolStatus, Turn } from "./protocol";
 
 export interface SessionView {
     state: SessionState;
@@ -19,6 +19,14 @@ export interface SessionView {
      */
     gap?: { after: string; count: number };
 }
+
+/** All arguments are in and the call isn't finished yet. Its target is
+ * ready to search, and the step log can record it ahead of its result. */
+export const pendingToolResult = (status: ToolStatus) =>
+    status === "running" || status === "queued" || status === "awaiting";
+
+/** The live line and interrupted histories also count unfinished arguments. */
+export const toolLive = ({ status }: Pick<ToolBlock, "status">) => status === "streaming" || pendingToolResult(status);
 
 /** Keep the steps of a running agent, including while it waits for an answer. */
 export const unfinishedAgent = (a: Pick<AgentRun, "status">) => a.status === "running" || a.status === "waiting";

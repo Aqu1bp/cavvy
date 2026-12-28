@@ -3,6 +3,7 @@
 // (src/server/find.ts), and both count the same way.
 
 import { foldCase, type Block, type SessionFindMatch, type Turn } from "../server/protocol";
+import { pendingToolResult } from "../server/timeline";
 import { answerReads, answersOf, cardOf } from "./cards";
 import { planTitle } from "./plan";
 import { commandDescription, sameInARow, toolLabel, toolResultLabel } from "./tool-words";
@@ -83,7 +84,7 @@ export function createFindText(decode: (text: string) => string) {
                     return [head, command || undefined, output.trim() ? output : undefined].filter(Boolean).join("\n");
                 }
                 // Still running: its argument, which its live row shows as long as it runs (nothing while the call is still arriving).
-                if (b.status === "running" || b.status === "queued" || b.status === "awaiting") return l.arg;
+                if (pendingToolResult(b.status)) return l.arg;
                 if (b.status === "streaming") return undefined;
                 // As the row reads, a space between each part (ToolRow puts one there): verb, argument, summary.
                 // A card (an edit, a command) doesn't show its verb: it's there for the screen reader only.
