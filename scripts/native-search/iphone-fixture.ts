@@ -33,7 +33,7 @@ function pair(fixture: Fixture, draft: string) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply, archive: typeof archiveReply, mcp: typeof mcpReply, terminal: typeof terminalProbe, previewPlan: typeof planPreview) {
+function probe(cwd: string, update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply, archive: typeof archiveReply, mcp: typeof mcpReply, terminal: typeof terminalProbe, previewPlan: typeof planPreview) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -359,10 +359,11 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
             if (ready) {
                 listView = view;
                 const row = v.rows.find((r: any) => r.title === "Audit the homepage 1");
+                // A title update must keep the project where the review draft was saved.
                 if (row) setTimeout(() => void update(row.id, (s) => phone.socket(listSocket, "message", s), (cb) => {
                     changed = cb;
                     return () => { changed = undefined; };
-                }).then((ms) => native.store("rows", JSON.stringify(ms))), 0);
+                }, cwd).then((ms) => native.store("rows", JSON.stringify(ms))), 0);
             }
         }
         if (!ready || !now || !json.startsWith('{"query":')) return;
@@ -396,7 +397,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply}, ${archiveReply}, ${mcpReply}, ${terminalProbe}, ${planPreview});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${JSON.stringify(fixture.cwd)}, ${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply}, ${archiveReply}, ${mcpReply}, ${terminalProbe}, ${planPreview});${inPhone}`);
     return path;
 }
 

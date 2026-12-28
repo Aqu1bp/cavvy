@@ -292,7 +292,8 @@ final class SearchTest: XCTestCase {
         preview.tap()
         let warning = app.buttons["Delete them and remove"].firstMatch
         XCTAssert(warning.waitForExistence(timeout: 10))
-        XCTAssert(app.staticTexts["keep.tmp"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssert(app.staticTexts["Deletes its ignored files"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssert(app.buttons["keep.tmp"].firstMatch.waitForExistence(timeout: 10))
         let keep = app.buttons["Archive only"].firstMatch
         XCTAssert(keep.waitForExistence(timeout: 10))
         keep.tap()
@@ -557,8 +558,10 @@ final class SearchTest: XCTestCase {
         let save = app.buttons["Add script"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 10))
         XCTAssertFalse(save.isEnabled)
-        let name = app.textFields.element(boundBy: 0)
-        let command = app.textFields.element(boundBy: 1)
+        let name = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "dev")).firstMatch
+        let command = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "bun run dev")).firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertTrue(command.waitForExistence(timeout: 10))
         name.tap()
         name.typeText("Verify")
         command.tap()
@@ -858,6 +861,9 @@ final class SearchTest: XCTestCase {
         }
         let steps = app.buttons.matching(has("Reviewing notes")).firstMatch
         XCTAssert(steps.waitForExistence(timeout: 10), "Missing current step")
+        // Opening Steps ends the synthetic turn. Its live summary then folds into Work log.
+        let summary = app.buttons.matching(has("Read 200 files")).firstMatch
+        XCTAssert(summary.waitForExistence(timeout: 10), "Missing tool summary")
         steps.tap()
         XCTAssert(app.staticTexts.matching(has("Collect notes")).firstMatch.waitForExistence(timeout: 10), "Missing completed step")
         XCTAssert(app.staticTexts.matching(has("Share notes")).firstMatch.exists, "Missing pending step")
@@ -866,10 +872,12 @@ final class SearchTest: XCTestCase {
             XCTAssertFalse(app.staticTexts["Reviewing notes"].firstMatch.exists)
         }
         close.tap()
-        let summary = app.buttons.matching(has("Read 200 files")).firstMatch
-        XCTAssert(summary.waitForExistence(timeout: 10), "Missing tool summary")
-        summary.tap()
-        XCTAssert(close.waitForExistence(timeout: 10), "Missing work log")
+        let work = app.buttons["Work log"].firstMatch
+        XCTAssert(work.waitForExistence(timeout: 10), "Missing completed work log")
+        work.tap()
+        let read = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Read", "0.ts")).firstMatch
+        XCTAssert(read.waitForExistence(timeout: 10), "Missing file read in the work log")
+        XCTAssert(close.waitForExistence(timeout: 10), "Missing work log close button")
         close.tap()
         // A synthetic request. Inspect the card without approving anything.
         XCTAssert(app.staticTexts.matching(has("Review the destination")).firstMatch.waitForExistence(timeout: 10))
