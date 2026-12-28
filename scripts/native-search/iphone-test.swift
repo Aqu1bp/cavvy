@@ -230,7 +230,7 @@ final class SearchTest: XCTestCase {
         inside.typeText("on")
         checkQuery("on")
         guard app.staticTexts["3 of 3+"].firstMatch.waitForExistence(timeout: 5) else {
-            return XCTFail("Local matches hidden, count \(countLabel()), query still on = \(inside.value as? String == "on")")
+            return XCTFail("Local matches hidden, counts \(counts()), query still on = \(inside.value as? String == "on")")
         }
         // Signal that we saw the local count. Find trims its query, so this
         // releases the delayed lookup without starting a new search.
