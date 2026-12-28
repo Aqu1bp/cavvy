@@ -7,6 +7,12 @@ export interface AnswerField {
     placeholder: string;
     send: string;
     attach: boolean;
+    formText?: boolean;
+}
+
+/** Use the same text to enable Answer, decide if a click sends, and submit. */
+export function answerText(text: string, field?: { formText?: boolean }): string {
+    return field?.formText ? text : text.trim();
 }
 
 export function feedbackField(it: PermissionInteraction | PlanInteraction): AnswerField {

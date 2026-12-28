@@ -267,11 +267,26 @@ test("an MCP server's form isn't the agent's question: its answer went to that s
         await until(() => asks(h).length > 0);
         const field = asks(h)[0];
         expect(field.kind).toBe("question");
+        expect(field.formText).toBeUndefined();
         h.rt.respond(field.id, { kind: "question", answers: ["Red"] } as never);
         await turn;
         expect(h.lines().find((l) => l.elicitation)?.elicitation.action).toBe("accept");
         expect(h.rt.session.messages.filter((m) => askedText(m) !== undefined)).toEqual([]);
     }, { env: { FAKE_CODEX_SCENARIO: "elicit", FAKE_ELICIT: "form", FAKE_ELICIT_FIELDS: '{"color":{"type":"string","enum":["red","blue"],"enumNames":["Red","Blue"]}}' } });
+}, 30_000);
+
+test("a Codex MCP text field requests the literal value, without exposing it to the next model", async () => {
+    await withApp("codex", true, async (h) => {
+        h.rt.setMode("default");
+        const turn = h.send("use the probe");
+        await until(() => asks(h).length > 0);
+        const field = asks(h)[0];
+        h.rt.respond(field.id, { kind: "question", answers: ["  Jade  "] } as never);
+        await turn;
+        expect(field).toMatchObject({ kind: "question", formText: true });
+        expect(h.lines().find((l) => l.elicitation)?.elicitation.content).toEqual({ color: "  Jade  " });
+        expect(h.rt.session.messages.filter((m) => askedText(m) !== undefined)).toEqual([]);
+    }, { env: { FAKE_CODEX_SCENARIO: "elicit", FAKE_ELICIT: "form", FAKE_ELICIT_FIELDS: '{"color":{"type":"string","minLength":8,"maxLength":8}}' } });
 }, 30_000);
 
 test("a typed answer with ] and blank lines: whole for the next model, and not shown as the reply's words", async () => {

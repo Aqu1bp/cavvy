@@ -669,7 +669,7 @@ export class McpManager {
         if (!this.interactive) return undefined;
         return mcpInput(visibleName(st.name), {
             ...asker,
-            askQuestion: asker.askQuestion && ((q, options, multi) => asker.askQuestion!(maskConfigValues(q, st.config), options.map((o) => ({ ...o, label: maskConfigValues(o.label, st.config), ...(o.description ? { description: maskConfigValues(o.description, st.config) } : {}) })), multi)),
+            askQuestion: asker.askQuestion && ((q, options, multi, formText) => asker.askQuestion!(maskConfigValues(q, st.config), options.map((o) => ({ ...o, label: maskConfigValues(o.label, st.config), ...(o.description ? { description: maskConfigValues(o.description, st.config) } : {}) })), multi, formText)),
         });
     }
 

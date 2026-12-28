@@ -4,6 +4,7 @@
 // sees, reads or stores their credentials; it starts the official program,
 // sends it the prompt, shows what it does and answers its permission prompts.
 
+import type { UserQuestion } from "../agent/question";
 import type { ReportedCompactAt } from "./compact-at";
 import type { AgentEvent, TurnEndReason } from "../agent/agent";
 import type { NativeGoal } from "../agent/goal";
@@ -134,11 +135,7 @@ export type PermissionAnswer =
           fromUser?: boolean;
       };
 
-export interface BackendQuestion {
-    question: string;
-    header?: string;
-    options: { label: string; description?: string }[];
-    multiSelect?: boolean;
+export interface BackendQuestion extends UserQuestion {
     /**
      * The agent's own question, not an MCP server's form: its answer can carry what the user attached, named in it as
      * text, and goes in the conversation for the next model (src/agent/asked.ts). A form's goes to its server only.

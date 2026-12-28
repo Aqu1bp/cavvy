@@ -111,6 +111,95 @@ test("the phone updates the same request and shows each new permission and plan 
         await until(() => !card());
     }), 15_000);
 
+test("a phone answer preserves an MCP text field exactly, including a delimiter made of spaces", () =>
+    onPhone(async (p, machine) => {
+        const { mcpInput } = await import("../src/mcp/elicitation");
+        const id = machine.session, box = () => p.views.get("box");
+        const rt = machine.engine.runtimes.get(id)!;
+        const form = mcpInput("demo", rt.mcpAsker())!;
+        p.tell("open", "box", "box", JSON.stringify({ id }));
+        await until(() => box()?.draft);
+        await p.run("typed", { id, text: "unsent" });
+        const sessionMessages = rt.session.messages.length;
+        let refuse = true;
+        const handle = machine.engine.handle;
+        machine.engine.handle = async (client, name, params) => {
+            if (name === "session.respond" && refuse) {
+                refuse = false;
+                throw new Error("Try again");
+            }
+            return handle.call(machine.engine, client, name, params);
+        };
+        for (const text of ["  Jade  ", "   ", "default", undefined]) {
+            const field = { type: "string", minLength: text?.length, maxLength: text?.length, default: "default" };
+            const requestedSchema = { type: "object", properties: { delimiter: field }, required: ["delimiter"] };
+            const result = form.elicit!({ mode: "form", message: "Delimiter?", requestedSchema }, new AbortController().signal);
+            const ask = await until(() => box().answering?.id);
+            expect(box().answering.formText).toBe(true);
+            const target = { id, ask, draft: box().draft };
+            const pick = () => p.run("pickAnswer", { id, it: ask, label: "default" });
+            if (text === undefined) {
+                await p.run("typed", { ...target, text: "not for the chat" });
+                await p.run("respond", { id, it: ask, response: { kind: "question" } });
+            } else if (text === "default") await pick();
+            else {
+                await p.run("typed", { ...target, text });
+                if (refuse) {
+                    expect((await p.run("submit", target)).how).toBe("kept");
+                    await until(() => box().text === text && !box().sending);
+                } else {
+                    // A click with spaces in the box picks and unpicks instead of sending at once.
+                    await pick();
+                    await until(() => box().picked?.length === 1);
+                    await pick();
+                    await until(() => !box().picked?.length);
+                }
+                expect((await p.run("submit", target)).how).toBe("sent");
+            }
+            expect(await result).toEqual(text === undefined ? { action: "decline" } : { action: "accept", content: { delimiter: text } });
+            await until(() => !box().answering);
+            expect(box().text).toBe("unsent");
+        }
+        expect(rt.session.messages.length).toBe(sessionMessages);
+    }), 15_000);
+
+test("an answer that arrived elsewhere keeps a form value out of the phone chat, even when a refusal arrives late", () =>
+    onPhone(async (p, machine, update) => {
+        const id = machine.session, box = () => p.views.get("box");
+        p.tell("open", "box", "box", JSON.stringify({ id }));
+        await until(() => box()?.draft);
+        await p.run("typed", { id, text: "message" });
+        const q: QuestionInteraction = { kind: "question", id: "field", question: "Value?", multi: false, options: [], formText: true };
+        let refuse: (() => void) | undefined;
+        const handle = machine.engine.handle;
+        machine.engine.handle = async (client, name, params) => {
+            if (name !== "session.respond") return handle.call(machine.engine, client, name, params);
+            await new Promise<void>((resolve) => { refuse = resolve; });
+            throw new Error("Already answered");
+        };
+        update([q]);
+        await until(() => box().answering?.id === q.id);
+        const target = { id, ask: q.id, draft: box().draft };
+        await p.run("typed", { ...target, text: "  form only  " });
+        const pending = p.run("submit", target);
+        await until(() => refuse);
+        update([]);
+        await until(() => !box().answering);
+        refuse!();
+        expect((await pending).how).toBe("kept");
+        await p.run("typed", { ...target, text: "a late edit" });
+        expect(box().text).toBe("message");
+        expect(box().stashes ?? []).toEqual([]);
+
+        // An ordinary answer still comes back when the card goes away.
+        update([{ ...q, id: "ordinary", formText: undefined }]);
+        await until(() => box().answering?.id === "ordinary");
+        await p.run("typed", { id, text: "ordinary reply" });
+        update([]);
+        await until(() => !box().answering);
+        expect(box().text).toContain("ordinary reply");
+    }), 15_000);
+
 test("the phone keeps a rejected answer, sends picks with text and files, and isolates other prompts", () =>
     onPhone(async (p, machine, update) => {
         const id = machine.session, box = () => p.views.get("box");

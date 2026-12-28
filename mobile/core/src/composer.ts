@@ -7,7 +7,7 @@ import { cutOff } from "./hub";
 import { fromBefore } from "./saved";
 import { came, lastOf, marked, still, unsentOf, unwait, wait, waited, type Unsent } from "./unsent";
 import type { Interaction } from "@shared/protocol";
-import { composerFileProblem, feedbackField, permissionAnswer, planFeedback } from "../../../gui/src/lib/card-input";
+import { answerText, composerFileProblem, feedbackField, permissionAnswer, planFeedback } from "../../../gui/src/lib/card-input";
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
 import { extensionOf, formatSize, fromBase64, isLongPaste, pastedText, readAttachment, tintOf, type Attachment } from "../../../gui/src/lib/attachments";
 import { plural } from "../../../gui/src/lib/format";
@@ -88,17 +88,21 @@ function makeBox(session: string | undefined) {
         const [rev, setRev] = createSignal(0);
         const [sending, setSending] = createSignal(false);
         const [picked, setPicked] = createSignal<string[]>([]);
+        // A form value belongs only to its field. Remember that while the draft
+        // is shown, since the interaction is gone by the time the box switches.
+        let formText = untrack(() => card()?.formText);
         // An answer being written as its card went (answered elsewhere, or by a button here), and what was written before a
         // new session had a machine: moved while its draft is still the one shown, and only then is the next one.
         createEffect(on(due, (k) => {
-            const was = untrack(key), card = session !== undefined && was.includes(CARD);
+            const was = untrack(key), wasCard = session !== undefined && was.includes(CARD);
             // Its session let go of for now says nothing of its card.
-            if (k === was || (card && !untrack(() => handleFor(session)))) return;
-            if (card ? was !== answered && gone(was) : was === HOME && k.startsWith(`${HOME}@`)) {
+            if (k === was || (wasCard && !untrack(() => handleFor(session)))) return;
+            if (wasCard ? !formText && was !== answered && gone(was) : was === HOME && k.startsWith(`${HOME}@`)) {
                 if (was === HOME) before = { key: k, text: composerStorage.draft(k) };
                 hand(untrack(() => ({ text: draft.text(), attachments: draft.attachments() })));
                 if (was === HOME) draft.edit(HOME, () => ({ text: "", attachments: [] }));
             }
+            formText = card()?.formText;
             setKey(k);
         }));
         const cardIn = (k: string | undefined) => (k?.includes(CARD) ? k.slice(k.indexOf(CARD) + CARD.length) : undefined);
@@ -339,7 +343,7 @@ function answer(b: Box, it: Interaction, text: string, files: Attachment[]): Pro
     const id = b.session!;
     if (it.kind === "permission") return respond(id, it.id, permissionAnswer("no", text));
     if (it.kind === "plan") return respond(id, it.id, planFeedback(text));
-    if (it.kind === "question") return respond(id, it.id, questionAnswer(b.picked(), text, files));
+    if (it.kind === "question") return respond(id, it.id, questionAnswer(b.picked(), text, files, it));
     return Promise.resolve(false);
 }
 
@@ -392,7 +396,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
     const { text, attachments } = at.draft;
     // They wait: a command doesn't take them.
     const comments = session && !card && takesComments(text) ? [...reviewComments.list(session)] : [];
-    if (b.sending() || !(text.trim() || attachments.length || comments.length || (card && b.picked().length))) return { how: "kept" };
+    if (b.sending() || !(answerText(text, card) || attachments.length || comments.length || (card && b.picked().length))) return { how: "kept" };
     const blocked = attachmentProblem(b, attachments);
     if (blocked) return toast(blocked, "warn"), { how: "kept" };
     const busy = Boolean(b.state()?.busy);
@@ -409,7 +413,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
             if (where() !== was) return toast("Not sent: you had left"), { how: "kept" };
         }
         const ok = card
-            ? await answer(b, it!, text.trim(), [...attachments]).catch(() => false)
+            ? await answer(b, it!, text, [...attachments]).catch(() => false)
             : await send(message, attachments, {
                   followUp: busy ? followUp(b, o.opposite) : undefined,
                   sent: () => clear(),
@@ -427,7 +431,13 @@ export async function submit(session: string | undefined, o: { text?: string; op
         if (ok) clear(ok === "command");
         // The window goes to what it made. Here the screen it was sent from does, if it's still the one up.
         if (!session && made !== undefined && app.activeId === made) setApp("activeId", undefined);
-        if (card) ok ? b.setPicked([]) : (b.answering(), b.unanswered(at));
+        if (card) {
+            if (ok) b.setPicked([]);
+            else {
+                b.answering();
+                if (!card.formText) b.unanswered(at);
+            }
+        }
         // /new, /clear: the window went to a new session's screen.
         return { how: ok === "command" ? "command" : ok ? "sent" : "kept", id: made, home: (ok === "command" && session !== undefined && app.activeId === undefined) || undefined };
     } finally {

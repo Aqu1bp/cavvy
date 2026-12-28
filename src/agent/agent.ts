@@ -2795,7 +2795,7 @@ export class Agent {
                             answered.push(answeredQuestion(q.question, r.answers, r.attached));
                             continue;
                         }
-                        const a = await ask(q.question, q.options, Boolean(q.multiSelect));
+                        const a = await ask(q.question, q.options, Boolean(q.multiSelect), q.formText);
                         if (!a) return undefined;
                         kept.answers = a.map(redact);
                         out.push(a.map(redact));
