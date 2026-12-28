@@ -10,7 +10,6 @@ import { freeRail } from "./ui";
 
 export const activeSummary = (id: string) => app.sessions.find((s) => s.id === id);
 
-/** Its row moves at once, not when the server answers; `back` puts it where it was. */
 function setUntil(ids: readonly string[], until: (id: string) => number | undefined) {
     batch(() => {
         freeRail();
@@ -18,12 +17,54 @@ function setUntil(ids: readonly string[], until: (id: string) => number | undefi
     });
 }
 
+interface SnoozeChange {
+    before: number | undefined;
+    sent?: Promise<number | undefined>;
+    error?: unknown;
+}
+const pendingSnoozes = new Map<string, SnoozeChange>();
+
+/** The rows move immediately, even those still waiting for a free worker.
+ * A newer choice replaces a queued one. For a write already sent, wait for
+ * its result so Undo and rollback use the last time the server accepted. */
+async function changeSnooze(ids: readonly string[], until: (id: string) => number | undefined) {
+    const changes = new Map<string, SnoozeChange>();
+    for (const id of ids) {
+        const previous = pendingSnoozes.get(id);
+        const change = previous ? { before: previous.before, sent: previous.sent } : { before: activeSummary(id)?.snoozedUntil };
+        changes.set(id, change);
+        pendingSnoozes.set(id, change);
+    }
+    const current = (id: string) => pendingSnoozes.get(id) === changes.get(id);
+    setUntil(ids, until);
+    const result = await eachSession(ids, async (id) => {
+        if (!current(id)) return;
+        const change = changes.get(id)!;
+        if (change.sent) {
+            change.before = await change.sent;
+            if (!current(id)) return;
+        }
+        const at = until(id);
+        const send = rpc.call("session.snooze", { id, until: at ?? null });
+        change.sent = send.then(() => at, (error) => {
+            change.error = error;
+            return change.before;
+        });
+        await send;
+    });
+    const done = result.done.filter(current);
+    const failed = result.failed.filter(current);
+    for (const id of ids) if (current(id)) pendingSnoozes.delete(id);
+    const before = (id: string) => changes.get(id)?.before;
+    if (failed.length) setUntil(failed, before);
+    // The first rejection in the batch may belong to a replaced choice.
+    const error = failed.length ? changes.get(failed[0]!)?.error : undefined;
+    return { done, failed, error, before };
+}
+
 /** Snoozed until `at`; the toast's Undo puts back what each was before (awake, or snoozed until another time). */
 export async function snoozeSessions(ids: readonly string[], at: number) {
-    const before = new Map(ids.map((id) => [id, activeSummary(id)?.snoozedUntil]));
-    setUntil(ids, () => at);
-    const r = await eachSession(ids, (id) => rpc.call("session.snooze", { id, until: at }));
-    setUntil(r.failed, (id) => before.get(id));
+    const r = await changeSnooze(ids, () => at);
     if (r.failed.length) reportError(r.error);
     if (!r.done.length) return;
     unselect(r.done);
@@ -33,15 +74,14 @@ export async function snoozeSessions(ids: readonly string[], at: number) {
         run: async () => {
             // One whose old time has passed meanwhile is just woken.
             const was = (id: string) => {
-                const t = before.get(id);
+                const t = r.before(id);
                 return t !== undefined && t > Date.now() ? t : undefined;
             };
-            setUntil(left, was);
-            const back = await eachSession(left, (id) => rpc.call("session.snooze", { id, until: was(id) ?? null }));
+            // An older Undo must leave any newer snooze or wake alone.
+            const back = await changeSnooze(left.filter((id) => activeSummary(id)?.snoozedUntil === at), was);
             if (back.failed.length) {
                 // Retry only the sessions whose Undo has not succeeded yet.
                 left = back.failed;
-                setUntil(left, () => at);
                 throw back.error;
             }
         },
@@ -50,10 +90,7 @@ export async function snoozeSessions(ids: readonly string[], at: number) {
 
 /** Back in the list now. */
 export async function wakeSessions(ids: readonly string[]) {
-    const before = new Map(ids.map((id) => [id, activeSummary(id)?.snoozedUntil]));
-    setUntil(ids, () => undefined);
-    const r = await eachSession(ids, (id) => rpc.call("session.snooze", { id, until: null }));
-    setUntil(r.failed, (id) => before.get(id));
+    const r = await changeSnooze(ids, () => undefined);
     if (r.failed.length) reportError(r.error);
     unselect(r.done);
 }
