@@ -114,7 +114,13 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
     const runScript = (cwd: string, script: { id: string; name: string }, setup?: SetupRun): void => {
         // A new worktree's setup run that can't start: the worktree is there, and the script can be run by hand.
         // Run tries it again as a plain script run: then a failure says why.
-        const cant = (plain: string): void => (setup ? toast("Setup script didn't run", "warn", { label: "Run", run: () => runScript(cwd, script) }) : toast(plain, "error"));
+        const cant = (plain: string): void => {
+            if (!setup) return toast(plain, "error");
+            toast("Setup script didn't run", "warn", { label: "Run", run: () => {
+                if (!setup.current() || terminalActions.runScript !== runScript) return toast("Open the worktree to run its setup script.", "warn");
+                runScript(cwd, script);
+            } });
+        };
         if (!restored()) return cant("Terminal tabs are reconnecting. Try again in a moment.");
         if (conn() !== "open") return cant(`Not connected to Cavvy server, so “${script.name}” can't start.`);
         if (full()) return cant(`${MAX_TABS} terminals are open, counting other projects. Close one to run “${script.name}”.`);

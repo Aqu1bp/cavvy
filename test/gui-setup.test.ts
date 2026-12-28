@@ -12,7 +12,7 @@ import { setupObscured, setSettingsTab, setPaletteOpen } from "../gui/src/state/
 
 const script = { id: "install", name: "Install", command: "printf ready > ready" };
 type Script = typeof script;
-const setup = { ticket: "a".repeat(32), label: "Setup · feature", command: script.command };
+const setup = { ticket: "a".repeat(32), label: "Setup · feature", command: script.command, current: () => true };
 type Setup = typeof setup;
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
@@ -245,6 +245,19 @@ test("a full window refuses another setup tab with a recoverable warning", async
     expect(p.notices[1]!.text).toContain("12 terminals");
 });
 
+test("a setup retry after disconnect can't reach a newly selected terminal panel", async () => {
+    const p = await panel();
+    p.app.conn = "closed";
+    p.run();
+    p.app.conn = "open";
+    let other = 0;
+    p.terminalActions.runScript = () => { other++; };
+    p.notices.at(-1)!.action!.run();
+    expect(other).toBe(0);
+    expect(p.tabs()).toHaveLength(0);
+    expect(p.notices.at(-1)!.text).toContain("worktree");
+});
+
 test("disconnect before tab creation or before shell start never runs setup", async () => {
     const p = await panel();
     p.app.conn = "closed";
@@ -272,7 +285,8 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
     const steps: string[] = [];
     const runs: any[][] = [];
     const notices: string[] = [];
-    const app = { homeCwd: "/project" };
+    const app = { homeCwd: "/project", on: undefined as string | undefined };
+    let retry: (() => void) | undefined;
     const inspecting = Promise.withResolvers<{ exists: boolean }>();
     let trusted = options.trusted ?? true;
     let event: ((event: { type: string }) => void) | undefined;
@@ -286,7 +300,7 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
         onCleanup() {}, app, createWorktreeForm, createWorktreeRemoval, setupTabLabel, setupObscured, trustRequest: () => undefined,
         composerStorage: { draft: () => "" }, homeDraftKey: () => "home", tildify: (path: string) => path,
         // Home on the window's own machine: its connection is the window's.
-        homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeDirect() {}, rpcFor: (): unknown => dependencies.rpc, setFolderPickerOpen() {},
+        homeOn: () => app.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeDirect() {}, rpcFor: (): unknown => dependencies.rpc, setFolderPickerOpen() {},
         rpc: {
             onEvent: (callback: typeof event) => { event = callback; return () => {}; },
             call: async (method: string, params: any) => {
@@ -313,7 +327,12 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
         },
         openProject: async (path: string) => { steps.push("opened"); if (!options.openFails) app.homeCwd = path; },
         terminalActions: options.terminalMissing ? {} : { runScript: (...args: any[]) => { steps.push("setup"); runs.push(args); } },
-        requestComposerFocus() {}, toast: (text: string, _kind?: string, action?: { label: string }) => notices.push(action ? `${text} [${action.label}]` : text), reportError: (error: Error) => { throw error; },
+        requestComposerFocus() {},
+        toast(text: string, _kind?: string, action?: { label: string; run(): void }) {
+            retry = action?.run;
+            notices.push(action ? `${text} [${action.label}]` : text);
+        },
+        reportError: (error: Error) => { throw error; },
     };
     const code = (path: string) => readFileSync(new URL("../gui/src/" + path, import.meta.url), "utf8")
         .replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
@@ -341,7 +360,7 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
         request: { cwd: "/project", main: "/project", base: "main" }, onClose() {},
     });
     handlers.setBranch("feature");
-    return { ...handlers, app, remove, inspecting, calls, steps, runs, notices, previews, checkout, changed: () => event!({ type: "scripts.changed" }) };
+    return { ...handlers, app, retry: () => retry!(), remove, inspecting, calls, steps, runs, notices, previews, checkout, changed: () => event!({ type: "scripts.changed" }) };
 }
 
 test("removal remembers the main worktree after the picker closes and respects later navigation", async () => {
@@ -370,8 +389,24 @@ test("the worktree dialog requests setup and opens the created worktree before s
     expect(d.calls.find((call) => call.method === "projects.createWorktree")!.params.setup).toBe(true);
     expect(d.calls.find((call) => call.method === "projects.createWorktree")!.params.setupScript).toEqual({ id: script.id, command: script.command });
     expect(d.steps).toEqual(["created", "opened", "setup"]);
-    expect(d.runs).toEqual([["/project/feature", script, setup]]);
+    expect(d.runs).toEqual([["/project/feature", script, { ...setup, current: expect.any(Function) }]]);
+    expect(d.runs[0]![2].current()).toBeTrue();
+    d.app.homeCwd = "/elsewhere";
+    expect(d.runs[0]![2].current()).toBeFalse();
     expect(d.calls.some((call) => call.method === "projects.trust")).toBe(false);
+});
+
+test("Run in the setup warning is a plain script run, and can't follow Home to a second machine", async () => {
+    for (const away of [false, true]) {
+        const d = worktreeDialog({ openFails: true });
+        await flush();
+        await d.create();
+        expect(d.notices).toContain("Setup script didn't run [Run]");
+        if (away) d.app.on = "other";
+        d.retry();
+        expect(d.runs).toEqual(away ? [] : [["/project/feature", script]]);
+        if (away) expect(d.notices.at(-1)).toContain("worktree");
+    }
 });
 
 test("Settings or another overlay opened during checkout skips setup with recovery", async () => {

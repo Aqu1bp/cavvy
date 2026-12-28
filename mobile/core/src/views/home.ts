@@ -9,7 +9,6 @@ import { branchName, recentProjects } from "../../../../gui/src/lib/home-project
 import { findStart, startRows, type UsualStart } from "../../../../gui/src/lib/start-rows";
 import { findWorktrees, worktreeRows } from "../../../../gui/src/lib/worktree-rows";
 import { composerStorage } from "../../../../gui/src/lib/drafts";
-import { setupTabLabel } from "../../../../gui/src/lib/setup";
 import { continueCliSession, openProject, trustAndContinue } from "../../../../gui/src/state/actions";
 import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, modelsFor, pickStart, providersFor, rpcFor, setHomeDirect, setHomeInspected, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
@@ -17,7 +16,6 @@ import { serverTouched } from "../../../../gui/src/state/servers";
 import { comparison } from "../../../../gui/src/state/comparison";
 import { defaultRef } from "../../../../gui/src/lib/model-catalog";
 import { compareLabel, compareOption } from "../../../../gui/src/lib/comparison";
-import { terminalActions } from "../../../../gui/src/state/ui";
 import { createWorktreeForm, createWorktreeRemoval } from "../../../../gui/src/lib/worktree-form";
 import { worktreeHome } from "../../../../gui/src/state/worktree-home";
 import { act, formActions } from "../act";
@@ -249,13 +247,7 @@ page<{ cwd: string; main: string; base: string; on?: string }>("new-worktree", (
         if (preview() !== rev) return;
         const made = await submit(trust);
         if (!made) return;
-        const opened = await home.created(made.path);
-        const setup = made.setup;
-        if (setup && opened && terminalActions.runScript) {
-            terminalActions.runScript(made.path, setup.script, { ticket: setup.ticket, label: setupTabLabel(made.path), command: setup.script.command });
-        }
-        if (made.setupError || (setup && (!opened || !terminalActions.runScript))) toast("Worktree created. Setup didn't run.", "warn");
-        else toast("Created worktree " + made.branch, "success");
+        await home.created(made);
         return { close: 2 };
     };
     const seq = ++worktreePage;

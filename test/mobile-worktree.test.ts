@@ -166,3 +166,86 @@ test("removal through a symlink returns Home to the main folder and only the cur
         expect(row("base")?.value).toBe("main");
     } finally { p.end(); await m.stop(); }
 }, 30_000);
+
+for (const during of ["restoring tabs", "waiting for the screen", "opening the shell", "staying here"] as const) {
+    test(`worktree setup checks Home while ${during}`, async () => {
+        const m = await startMachine(undefined, { project: initProject });
+        const p = startPhone(m);
+        const gate = Promise.withResolvers<void>();
+        let restoring = false;
+        const calls: string[] = [];
+        let setup: string | undefined;
+        const handle = m.engine.handle;
+        m.engine.handle = async (client, method, params) => {
+            if (method === "terminal.list") {
+                restoring = true;
+                if (during === "restoring tabs") await gate.promise;
+            }
+            // Record the first-shell protocol. No command is sent to a real shell.
+            if (method === "scripts.run" || method === "terminal.arm" || method === "terminal.close") {
+                calls.push(method);
+                if (method === "scripts.run") {
+                    setup = (params as { setup: string }).setup;
+                    if (during === "opening the shell") await gate.promise;
+                }
+                return {} as never;
+            }
+            return handle.call(m.engine, client, method, params);
+        };
+        try {
+            await m.handle("projects.trust", { path: m.cwd, trust: true });
+            await m.handle("scripts.save", { cwd: m.cwd, name: "Setup", command: "echo ready", runOnWorktreeCreate: true });
+            p.tell("open", "sheets", "sheets", "{}");
+            p.tell("open", "toasts", "toasts", "{}");
+            const terminal = () => p.views.get("sheets")?.up.find((s: any) => s.page === "terminal");
+            const warning = () => p.views.get("toasts")?.some((t: any) => t.text.includes("didn't run"));
+            const { home, row, button, run } = await worktrees(p);
+            p.tell("open", "form", "page:new-worktree", JSON.stringify(row("new", "work").go[1]));
+            await until(() => row("setup")?.on);
+            await run(row("branch"), { text: "next", edit: 1 });
+            const next = join(m.cwd, ".claude", "worktrees", "next");
+            expect(button().off).toBeFalsy();
+            expect(await run(button())).toMatchObject({ close: 2 });
+            await until(() => restoring && home()?.cwd === next);
+            expect(existsSync(next)).toBeTrue();
+            const leave = async () => {
+                await p.run("project", { path: m.cwd });
+                await until(() => home()?.cwd === m.cwd);
+            };
+            if (during === "restoring tabs") {
+                await leave();
+                gate.resolve();
+                await until(() => warning() || terminal());
+                expect(terminal()).toBeUndefined();
+                expect(warning()).toBeTrue();
+                expect(calls).toEqual([]);
+                return;
+            }
+            const { tab, cwd, on } = (await until(terminal)).params;
+            expect(cwd).toBe(next);
+            p.tell("open", "panel", "terminals", JSON.stringify({ cwd, on }));
+            await until(() => p.views.get("panel")?.tabs?.length);
+            expect(p.views.get("panel").tabs[0]).toMatchObject({ id: tab, label: "Setup · next" });
+            if (during === "waiting for the screen") await leave();
+            await p.run("term.size", { tab, cols: 80, rows: 24 });
+            if (during === "opening the shell") {
+                await until(() => calls.length);
+                await leave();
+                gate.resolve();
+            }
+            await until(() => calls.length > 1 || p.views.get("panel").tabs[0]?.ended);
+            if (during === "waiting for the screen") {
+                expect(calls).toEqual([]);
+            } else {
+                expect(calls).toEqual(["scripts.run", during === "staying here" ? "terminal.arm" : "terminal.close"]);
+                expect(setup).toBeTruthy();
+                expect(JSON.stringify(p.storage)).not.toContain(setup!);
+            }
+            if (during !== "staying here") expect(p.views.get("panel").tabs[0].ended).toContain("didn't run");
+        } finally {
+            gate.resolve();
+            p.end();
+            await m.stop();
+        }
+    }, 30_000);
+}

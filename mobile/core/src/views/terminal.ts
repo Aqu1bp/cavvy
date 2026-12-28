@@ -123,12 +123,12 @@ class Machine {
         if (this.ready()) saveTabs({ tabs: this.shells().map((s) => s.tab), next: this.next, open: false, selected: this.selected, closed: this.closes.ids }, this.on);
     }
     /** Another tab: its shell starts once its screen is up. Undefined when it can't be, which was said. */
-    add({ ticket, signIn, line, ...tab }: NewTab): string | undefined {
+    add({ ticket, setupCurrent, signIn, line, ...tab }: NewTab): string | undefined {
         if (!this.ready() || connOn(this.on) !== "open") return void toast("Reconnecting. Try again in a moment.", "warn");
         if (this.shells().length >= MAX_TABS) return void toast(`${MAX_TABS} terminals are open. Close one first.`, "warn");
         const id = crypto.randomUUID();
         this.selected = id;
-        this.setShells((l) => [...l, shell(this, { id, terminal: id, number: this.next++, ...tab }, { ticket, signIn, line })]);
+        this.setShells((l) => [...l, shell(this, { id, terminal: id, number: this.next++, ...tab }, { ticket, setupCurrent, signIn, line })]);
         this.save();
         return id;
     }
@@ -153,11 +153,15 @@ async function up(on: string | undefined, tab: NewTab): Promise<boolean> {
     const m = machineAt(on);
     // Its tabs are on their way: a moment, or it's said that it can't.
     for (let i = 0; i < 50 && !m.ready(); i++) await new Promise((r) => setTimeout(r, 100));
+    if (tab.setupCurrent?.() === false) {
+        toast("Worktree created. Setup didn't run.", "warn");
+        return false;
+    }
     const id = m.add(tab);
     if (id) batch(() => (setSettingsTab(undefined), setTerminalUp({ on, cwd: tab.cwd, tab: id })));
     return id !== undefined;
 }
-terminalActions.runScript = (cwd, script, setup) => void up(placeOf(app.activeId).on, { cwd, script: tabScript(script, setup), ticket: setup?.ticket });
+terminalActions.runScript = (cwd, script, setup) => void up(placeOf(app.activeId).on, { cwd, script: tabScript(script, setup), ticket: setup?.ticket, setupCurrent: setup?.current });
 /** A sign-in card's command, in a terminal where its session is. False: none could be opened, which was said. */
 export async function signInAt(session: string, interaction: string): Promise<boolean> {
     const at = placeOf(session);
