@@ -17,6 +17,7 @@ import { checkScripts, checkTerminal, terminalProbe } from "./terminal";
 import { checkCommit } from "./commit";
 import { checkMachines } from "./machines";
 import { inSidebar, medianUpdate } from "./rows";
+import { checkSideChat } from "./side-chat";
 import { planInWindow } from "./plan";
 import { approvalInWindow } from "./approval";
 import { inWindow, thoughtMs } from "./steering";
@@ -132,6 +133,9 @@ try {
     const shell = await client.send("Runtime.evaluate", { expression: `(${checkTerminal})(${terminalProbe})`, awaitPromise: true, returnByValue: true });
     if (shell.exceptionDetails || shell.result?.value !== true) throw new Error(shell.exceptionDetails?.exception?.description ?? "Terminal didn't close");
     console.log("Mac terminal drew both shells");
+    const side = await client.send("Runtime.evaluate", { expression: `(${checkSideChat})(${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
+    if (side.exceptionDetails || side.result?.value !== true) throw new Error(side.exceptionDetails?.exception?.description ?? "Side chat didn't come back");
+    console.log("Mac side chat attached and restored");
 } finally {
     client?.close();
     app.kill();

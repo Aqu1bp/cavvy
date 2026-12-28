@@ -194,7 +194,11 @@ struct Asked: Identifiable, Equatable {
     private(set) var asideAsked: Set<String> = []
     func askAside(_ id: String) {
         guard let q = asideText[id], asideAsked.insert(id).inserted else { return }
-        Task { let ok = await run("aside.ask", ["id": id, "text": q]).bool; if ok { asideText[id] = nil }; asideAsked.remove(id) }
+        Task {
+            let clear = await run("aside.ask", ["id": id, "text": q]).bool
+            if clear, asideText[id] == q { asideText[id] = nil }
+            asideAsked.remove(id)
+        }
     }
     /// The new-session screen that's up: a message sent from an earlier one doesn't take it along.
     @ObservationIgnored var writingOn = 0

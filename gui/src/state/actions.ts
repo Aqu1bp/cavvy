@@ -320,7 +320,8 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
     // leaves Home as it was.
     const plain = !attachments.length && !slashName(text);
     const carry = (to: string) => created && cwd && handOver.pages?.(to, cwd, at?.there?.on);
-    if (!opts.literal && text.startsWith("/") && clientCommand(id, text)) return "command";
+    const literal = opts.literal || Boolean(id && handleFor(id)?.view.state.sideOf);
+    if (!literal && text.startsWith("/") && clientCommand(id, text)) return "command";
     /** Its session made and sent to: once Home is left, so the card doesn't change on the way out. */
     const left = () => { if (created && cwd) clearHomeChoice(cwd, at?.there?.on, { own, start }); };
     const unknown = (said: string) => {
@@ -344,7 +345,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             }
             if (!opts.to) own = asksOwnWorktree(cwd, at?.there?.on);
             // Check before creating a session, so a typo on Home doesn't start one.
-            const command = opts.literal ? undefined : slashName(text);
+            const command = literal ? undefined : slashName(text);
             const home = at ?? {};
             if (command) await (home.there?.link ?? rpc).call("commands.list", { cwd, command });
             const h = await createIn(cwd, home, own ? { about: text, from: start } : undefined);
@@ -360,7 +361,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         const forkOf = forkMakingOf(id);
         if (plain) await carry(id);
         try {
-            await rpc.call("session.send", { id, text, ...wire, literal: opts.literal || undefined, ...(opts.followUp ? { mode: opts.followUp } : {}) });
+            await rpc.call("session.send", { id, text, ...wire, literal: literal || undefined, ...(opts.followUp ? { mode: opts.followUp } : {}) });
         } catch (e) {
             const back = forkOf && !handleFor(id) ? handleFor(forkOf) : undefined;
             if (!back) throw e;
@@ -370,7 +371,7 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
         opts.accepted?.(id);
         if (!plain) void carry(id);
         // /btw from Home (the one client command that gets this far): asked in the new session's side chat, shown.
-        if (created && !opts.literal && clientAction(text)) void openSideChat(id);
+        if (created && !literal && clientAction(text)) void openSideChat(id);
         // A final server refusal leaves the original Home composer and its draft in place.
         if (created && stillHome()) setApp("activeId", id);
         left();

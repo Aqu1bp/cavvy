@@ -4578,6 +4578,13 @@ export class Runtime {
         if (after !== undefined && this.movedOn(after)) throw new RpcError("The conversation went on since.", "moved");
         this.checkCommitting();
         if (this.closed) throw new Error("This session was closed.");
+        // A discarded chat stays in memory for Undo. A late message must not
+        // restart it there, even after waiting for a model switch above.
+        if (this.side) {
+            if (this.engine.runtimes.get(this.side.of)?.sideChat !== this.id) throw new RpcError("That side chat is gone.", "not_found");
+            // Also covers the question supplied directly with /btw and older clients.
+            literal = true;
+        }
         // No await between this check and queueing/dispatch: a switch must not change the model we checked.
         this.checkPdfs(attachments);
         const trimmed = text.trim();

@@ -94,18 +94,22 @@ struct AsideScreen: View {
                         if talk.live.v.card.exists { RequestCard(session: talk.id, c: talk.live.v.card, compact: typing, picked: talk.box.v.picked.strings).putAway(tight && typing).id(talk.live.v.card.id.str) }
                         Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing, sent: { talk.sends += 1 }).putAway(tight && talk.live.v.card.exists && !typing)
                     }), pill: nil).environment(\.aside, true)
+                } else if let error = v.error.string {
+                    VStack(spacing: 12) {
+                        Text(error).font(.ui(17)).foregroundStyle(p.fg2)
+                        Button("Retry") { store.perform(v.retry, in: nav) }
+                    }.padding(20)
                 } else {
                     VStack { Spacer(); if asking || v.opening.bool && !v.away.exists { Waiting(text: "Opening") } else if v.opening.bool { EmptyView() } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
                         .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); first }.padding(.horizontal, 12).padding(.bottom, 6) }
                 }
             }
             .onChange(of: v.id.string, initial: true) { _, n in if let n { if talk?.id != n { talk = Talk(n) }; kept(n) } else { talk = nil } }
-            .onChange(of: asking) { if let talk { kept(talk.id) } }
             .toolbar {
                 ToolbarItem(placement: .principal) { VStack(spacing: 1) { Text("Side chat").font(.ui(17, .semibold)).foregroundStyle(p.fg); if let a = v.away.string { Text(a).font(.ui(12.5)).foregroundStyle(p.warn) } } }
                 if v.id.exists { ToolbarItem(placement: .topBarTrailing) { Menu {
-                    Button("Bring the answer to the session", systemImage: "arrow.turn.up.left") { store.act("aside.bring", ["id": id]); nav.back() }.disabled(!v.answer.bool)
-                    Button("End side chat", systemImage: "xmark", role: .destructive) { store.act("aside.close", ["id": id]); nav.back() }
+                    Button("Bring the answer to the session", systemImage: "arrow.turn.up.left") { store.act("aside.bring", ["id": id, "chat": v.id.str]); nav.back() }.disabled(!v.answer.bool)
+                    Button("End side chat", systemImage: "xmark", role: .destructive) { store.act("aside.close", ["id": id, "chat": v.id.str]); nav.back() }
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Side chat actions") } }
             }
         }.background { Floor() }.navigationBarTitleDisplayMode(.inline).roomToType($tight).onAppear { if talk == nil { typing = true } }

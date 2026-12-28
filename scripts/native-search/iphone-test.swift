@@ -552,6 +552,43 @@ final class SearchTest: XCTestCase {
         XCUIDevice.shared.press(.home)
     }
 
+    @MainActor func testSideChat() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openPanels(app)
+        let side = app.buttons["Side chat"].firstMatch
+        XCTAssertTrue(side.waitForExistence(timeout: 10))
+        side.tap()
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        let input = app.textFields["Ask anything"].exists ? app.textFields["Ask anything"] : app.textViews.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("/help with this line")
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        send.tap()
+        let answer = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "quick overview")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        let actions = app.buttons["Side chat actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 20))
+        actions.tap()
+        let bring = app.buttons["Bring the answer to the session"].firstMatch
+        XCTAssertTrue(bring.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        bring.tap()
+        let remove = app.buttons["Remove Side chat answer"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 10))
+        remove.tap()
+        app.buttons["Panels"].firstMatch.tap()
+        XCTAssertTrue(side.waitForExistence(timeout: 10))
+        side.tap()
+        XCTAssertTrue(actions.waitForExistence(timeout: 10))
+        actions.tap()
+        app.buttons["End side chat"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Panels"].firstMatch.waitForExistence(timeout: 10))
+    }
+
     @MainActor func testTerminal() {
         continueAfterFailure = false
         let app = XCUIApplication()

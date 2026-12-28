@@ -2130,6 +2130,7 @@ export class Engine {
         if (parent.side) throw new RpcError("A side chat can't have a side chat of its own.", "invalid");
         if (parent.guest) throw new RpcError("This session can't have a side chat.", "invalid");
         let rt = parent.sideChat ? this.runtimes.get(parent.sideChat) : undefined;
+        const fresh = !rt;
         if (!rt) {
             // A new one: the one closed a moment ago can't be brought back any more.
             this.dropClosedSideChat(parent.id);
@@ -2158,9 +2159,17 @@ export class Engine {
                 throw e;
             }
             this.runtimes.set(id, rt);
-            await rt.ready.catch(() => undefined);
+            // Reserve it before yielding. A second client can already be opening
+            // this parent's chat, or the parent can close during model setup.
+            parent.sideChat = id;
+        }
+        await rt.ready.catch(() => undefined);
+        if (parent.sideChat !== rt.id || this.runtimes.get(parent.id) !== parent || this.runtimes.get(rt.id) !== rt) {
+            throw new RpcError("That side chat is gone.", "not_found");
+        }
+        if (fresh) {
             if (parent.effort) rt.setEffort(parent.effort);
-            parent.sideChatChanged(id, rt.status);
+            parent.sideChatChanged(rt.id, rt.status);
         }
         if (text?.trim()) await rt.send(text.trim());
         return rt;
@@ -2186,9 +2195,11 @@ export class Engine {
     }
 
     /** The side chat closed a moment ago, back in its tab. */
-    reopenSideChat(parent: Runtime): string {
+    reopenSideChat(parent: Runtime, chat?: string): string {
         const closed = this.closedSideChats.get(parent.id);
-        if (!closed || parent.sideChat || this.runtimes.get(closed.rt.id) !== closed.rt) throw new RpcError("That side chat is gone.", "not_found");
+        if (!closed || parent.sideChat || this.runtimes.get(closed.rt.id) !== closed.rt || (chat !== undefined && chat !== closed.rt.id)) {
+            throw new RpcError("That side chat is gone.", "not_found");
+        }
         clearTimeout(closed.timer);
         this.closedSideChats.delete(parent.id);
         if (closed.woken) closed.rt.toolState.wakes?.resume();
@@ -5796,11 +5807,12 @@ export class Engine {
             }
             case "session.closeSideChat": {
                 const parent = this.runtimes.get(str(p.id, "id"));
+                if (p.chat !== undefined && p.chat !== parent?.sideChat) throw new RpcError("That side chat is gone.", "not_found");
                 if (parent) this.closeSideChat(parent);
                 return null;
             }
             case "session.reopenSideChat":
-                return { id: this.reopenSideChat(this.runtime(p.id)) };
+                return { id: this.reopenSideChat(this.runtime(p.id), p.chat) };
             case "session.shown": {
                 client.shown = typeof p.id === "string" ? p.id : null;
                 client.reading = new Set(Array.isArray(p.reading) ? p.reading.filter((x): x is string => typeof x === "string").slice(0, 4) : client.shown ? [client.shown] : []);

@@ -6,7 +6,7 @@ import type { Item } from "../../../../gui/src/lib/activity";
 import { END_TEXT, sameLog, stoppedText, turnItems, wakeNotice, workLog } from "../../../../gui/src/lib/turn-layout";
 import { changesOf, FILES_SHOWN, reviewable } from "../../../../gui/src/state/turn-changes";
 import { formatSize } from "../../../../gui/src/lib/attachments";
-import { basename, plural, promptTime, shortPrompt } from "../../../../gui/src/lib/format";
+import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../../../gui/src/lib/format";
 import { createLiveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
 import { hasErrorCard, onlyLimit, quietWake } from "../../../../src/transcript/notices";
 import { commandLead } from "../../../../gui/src/lib/commands";
@@ -20,7 +20,6 @@ import { isOpen, setOpen } from "../folds";
 import { pace } from "../pace";
 import { here, itemRows, liveStep, peerRow, runRows, saidLive, type Row, type Where } from "../rows";
 import { homeIn } from "../paths";
-import { asides } from "../composer";
 import { fromBefore } from "../saved";
 import { watchTurns } from "../turns";
 import { view } from "../view";
@@ -45,22 +44,22 @@ export function tagged(text: string, said: readonly string[] = [], command?: boo
     return tags.length ? { text: out + text.slice(from), tags } : { text };
 }
 
-function promptOf(session: string, t: Turn): Record<string, unknown> | undefined {
+function promptOf(session: string, t: Turn, sideOf?: string): Record<string, unknown> | undefined {
     const p = t.prompt;
     if (!p || quietWake(p)) return undefined;
     if (p.from) return { peer: peerRow({ session }, { id: `${t.id}:prompt`, from: p.from, text: p.text }) };
     if (p.wake) return undefined;
     const { text: written, comments } = splitComments(p.text);
-    const shell = written.startsWith("!");
+    const shell = shellPrompt(written, sideOf);
     const { text, tags } = shell ? { text: written, tags: undefined } : tagged(written, t.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : [])), p.command);
     return {
         text: shell ? text.slice(1) : text, tags, copy: tags && written, shell: shell || undefined, short: (shortPrompt(text) && !comments.length) || undefined,
-        long: text.split("\n").length > 14 || text.length > 1400 || undefined, steered: p.steered || undefined, scheduled: p.scheduled,
+        long: longPrompt(text) || undefined, steered: p.steered || undefined, scheduled: p.scheduled,
         images: p.images ? { n: p.images, key: p.imagesKey, sizes: p.imageSizes, pos: t.pos } : undefined,
         files: p.files?.map((f) => ({ name: f.name, size: f.from === "side-chat" && f.lines !== undefined ? plural(f.lines, "line") : formatSize(f.size) })),
         comments: comments.length ? comments.map((c) => ({ path: c.path, at: `${c.path.split("/").pop()}:${linesLabel(c)}`, text: c.text })) : undefined,
         // A side chat isn't rewound: that's its session's.
-        rewind: p.index != null && !t.archived && !asides.has(session) ? p.index : undefined,
+        rewind: p.index != null && !t.archived && !sideOf ? p.index : undefined,
     };
 }
 
@@ -205,7 +204,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
         if (over && t.prompt) {
             if (END_TEXT[t.status] && !(t.status === "error" && hasErrorCard(t.blocks))) rows.push({ k: "end", id: `${t.id}:end`, text: t.status === "aborted" ? stoppedText(t, state()) : END_TEXT[t.status], how: t.status });
             const said = t.blocks.some((b) => b.t === "text" && b.text.trim());
-            const forks = !t.archived && !asides.has(session) && forkAnchor(h()!.view.turns, at()) !== undefined;
+            const forks = !t.archived && !state().sideOf && forkAnchor(h()!.view.turns, at()) !== undefined;
             if (said || (!onlyLimit(t.blocks) && (forks || t.endedAt))) rows.push({ k: "foot", id: `${t.id}:foot`, copy: said || undefined, fork: forks || undefined, time: t.endedAt && promptTime(t.endedAt) });
         }
         const l = line();
@@ -213,7 +212,7 @@ view<{ session: string; turn: string }>("turn", (p) => {
             const step = stepOf(l.steps);
             rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since, step: liveStep(l, t.blocks, w.thought) });
         }
-        return { id: t.id, prompt: promptOf(session, t), rows, live: live() || undefined, archived: t.archived || undefined, imported: t.imported || undefined };
+        return { id: t.id, prompt: promptOf(session, t, state().sideOf), rows, live: live() || undefined, archived: t.archived || undefined, imported: t.imported || undefined };
     };
 });
 export type { Block, ToolBlock };
