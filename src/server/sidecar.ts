@@ -1,12 +1,9 @@
 // Line protocol between the desktop app and its own `serve --handshake`
 // process. The GUI gets the connection details only, over the app bridge.
-export interface SidecarInfo {
-    port: number;
-    token: string;
-}
+import type { SocketAddress } from "./socket-wire";
 
 type SidecarMessage =
-    | ({ type: "ready"; version?: string; build?: string } & SidecarInfo)
+    | ({ type: "ready"; version?: string; build?: string } & SocketAddress)
     | { type: "quit-for-update" };
 
 export function sidecarLine(message: SidecarMessage): string {

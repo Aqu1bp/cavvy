@@ -7,6 +7,7 @@
 // a server that's working, a copy) says so in what it returns, and the
 // window calls again with the answer.
 
+import { localCredentials, socketProtocols } from "../server/socket-wire";
 import { PROTOCOL_VERSION, type AddResult, type ConnectResult, type MachineOverview, type ServerCheck, type ServerProblem, type ServerSummary, type ServerSyncItemResult, type UnknownHost, type UpdateResult } from "../server/protocol";
 import { existsSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from "fs";
 import { dirname, join, relative, sep } from "path";
@@ -100,6 +101,11 @@ interface Linked {
     opening?: boolean;
     /** Callers waiting for it to say where it stands next (it's coming back by itself). */
     waiting?: Set<() => void>;
+}
+
+/** After signIn has both parts of the local connection. */
+function connectedTo(link: Linked): ConnectResult {
+    return { status: "connected", ...localCredentials({ port: link.localPort!, token: link.token! }) };
 }
 
 /**
@@ -483,16 +489,15 @@ export class ServerLinks {
 
     private async reach(name: string, o: { retry?: boolean; renew?: boolean; quiet?: boolean }): Promise<ConnectResult> {
         const had = this.links.get(name);
-        const here = (l: Linked): ConnectResult => ({ status: "connected", url: `ws://127.0.0.1:${l.localPort}/ws`, token: l.token! });
         const up = (l: Linked) => l.link.state.state === "connected" && l.token !== undefined && l.localPort !== undefined;
         if (had && up(had)) {
-            if (!o.renew && Date.now() - (had.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS)) return here(had);
+            if (!o.renew && Date.now() - (had.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS)) return connectedTo(had);
             try {
                 const pairing = await had.link.pair();
                 had.token = await exchangeCode(had.localPort!, pairing.code);
                 had.run = pairing.run;
                 had.signedAt = Date.now();
-                return here(had);
+                return connectedTo(had);
             } catch {
                 // Not through this connection: made again below.
             }
@@ -506,7 +511,7 @@ export class ServerLinks {
             }
             await this.changed(had, 20_000);
             if (this.links.get(name) === had) {
-                if (up(had)) return here(had);
+                if (up(had)) return connectedTo(had);
                 const s = had.link.state;
                 if (s.state === "reconnecting") return { status: "failed", problem: problemOf(s.error) };
             }
@@ -552,7 +557,7 @@ export class ServerLinks {
             }
             await this.signIn(made, s);
             made.opening = false;
-            return { status: "connected", url: `ws://127.0.0.1:${made.localPort}/ws`, token: made.token! };
+            return connectedTo(made);
         };
         /** Nothing of a failed attempt is left running: its tunnel may be up though the sign-in failed. */
         const end = async () => {
@@ -855,7 +860,7 @@ export class ServerLinks {
 
     /** Opens a short-lived WebSocket to run syncAllTo when no MachineWatch is already connected (e.g. CLI `cavvy servers sync`). */
     private async syncOverDirectWs(url: string, token: string, sync: (ask: (method: string, params: Record<string, unknown>) => Promise<unknown>) => Promise<SyncRunResult | undefined>) {
-        const ws = new WebSocket(url, ["cavvy.v1", `auth.${token}`]);
+        const ws = new WebSocket(url, socketProtocols(token));
         let nextId = 1;
         const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
         await new Promise<void>((resolve, reject) => {

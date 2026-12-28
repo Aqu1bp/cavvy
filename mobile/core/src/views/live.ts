@@ -1,6 +1,7 @@
 // The session's browser and simulator: where each stands, and what's asked of it. The pictures don't come through here:
 // Swift opens the machine's picture socket itself (`stream`), as the window's panes do (BrowserPane, SimulatorPane).
 
+import { loopbackSocket, socketProtocols, STREAM_PATH, type SocketAddress } from "../../../../src/server/socket-wire";
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { BrowserState, SimulatorState } from "@shared/protocol";
 import { latestScreen, workTurns } from "../../../../gui/src/lib/agent-screen";
@@ -133,8 +134,8 @@ act({
     async stream(p) {
         const m = machineAt(p.id);
         if (!m) throw new Error("That machine was removed.");
-        const r = await ask<{ port: number; token: string }>("connect", { id: m.id, relay: m.relay, brings: m.brings });
-        return { url: `ws://127.0.0.1:${r.port}/browser-stream`, protocols: ["cavvy.v1", `auth.${r.token}`, `window.${windowKey()}`] };
+        const r = await ask<SocketAddress>("connect", { id: m.id, relay: m.relay, brings: m.brings });
+        return { url: loopbackSocket(r.port, STREAM_PATH), protocols: socketProtocols(r.token, windowKey()) };
     },
     async "browser.do"(p) {
         try {

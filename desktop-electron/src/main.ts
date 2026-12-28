@@ -4,7 +4,8 @@
 // (Contents/MacOS/cavvy, where the Tauri app kept it); run from the repo (`bun run desktop:dev`), it's the TypeScript
 // source with `bun`, so server changes need no rebuild.
 
-import { CANCEL_RESTART, QUIT, readSidecarMessages, type SidecarInfo } from "../../src/server/sidecar";
+import { loopbackSocket, socketProtocols, type SocketAddress } from "../../src/server/socket-wire";
+import { CANCEL_RESTART, QUIT, readSidecarMessages } from "../../src/server/sidecar";
 import { canOpenExternal } from "../../src/util/web-url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -63,8 +64,8 @@ protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: 
 // The server
 
 let server: ChildProcessWithoutNullStreams | undefined;
-let info: SidecarInfo | undefined;
-let infoWaiters: ((i: SidecarInfo) => void)[] = [];
+let info: SocketAddress | undefined;
+let infoWaiters: ((i: SocketAddress) => void)[] = [];
 let quitting = false;
 /** The user already chose to quit (the crash dialog's Quit): sessions that are working don't ask again. */
 let quitAsked = false;
@@ -120,7 +121,7 @@ function startServer() {
     });
 }
 
-function sidecarInfo(): Promise<SidecarInfo> {
+function sidecarInfo(): Promise<SocketAddress> {
     if (info) return Promise.resolve(info);
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("Cavvy server didn't start in time")), 25_000);
@@ -153,7 +154,7 @@ function quitCost(): Promise<{ unsaved: number; working: number }> {
         };
         const timer = setTimeout(() => done(none), 1500);
         try {
-            ws = new WebSocket(`ws://127.0.0.1:${i.port}/ws`, ["cavvy.v1", `auth.${i.token}`]);
+            ws = new WebSocket(loopbackSocket(i.port), socketProtocols(i.token));
         } catch {
             return done(none);
         }
