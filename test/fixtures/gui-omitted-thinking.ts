@@ -3,6 +3,7 @@
 // (Turn.folded) is filled in where it is when it's asked for whole (session.turn), its sub-agents with it: asked for as
 // the pointer or focus comes to its "Worked for", and a click before it's come shows its rows at once.
 import assert from "node:assert/strict";
+import { thoughtFor } from "../../gui/src/lib/activity";
 import { tip } from "../../gui/src/lib/tip";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
@@ -98,7 +99,7 @@ try {
         enterRow() {},
         motionMs: () => 0,
         STAGGER_MS: 0,
-        duration: (ms: number) => `${ms / 1000}s`,
+        thoughtFor,
         useCardFolds: () => ({ sessionId: "s" }),
         loadBlock,
     });
