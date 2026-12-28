@@ -18,6 +18,7 @@ import { ensureDir, cavvyHome, paths } from "../config/paths";
 import { unreadableMcpApprovals, unreadableSettings, updateSettings, type McpServerConfig, type Settings } from "../config/settings";
 import { expandPath } from "../util/files";
 import { redact } from "../util/redact";
+import { offerCounts } from "./presentation";
 import { visible } from "../util/visible";
 import type { McpApprovalInfo, McpServerInfo, McpServerStatus } from "./info";
 import { baseCli } from "../backends/defs";
@@ -383,9 +384,7 @@ export function describeServer(st: DescribeInput, projectCwd: string): McpServer
         label: show(st.name, LIMITS.label, "the name"),
         source: st.source,
         status: st.status,
-        tools: st.tools.length,
-        ...((st.resources?.length ?? 0) + (st.templates?.length ?? 0) ? { resources: (st.resources?.length ?? 0) + (st.templates?.length ?? 0) } : {}),
-        ...(st.prompts?.length ? { prompts: st.prompts.length } : {}),
+        ...offerCounts(st),
         transport: !remote ? "stdio" : c.type === "sse" ? "sse" : c.type === "ws" || /^wss?:\/\//i.test(String(c.url)) ? "ws" : "http",
     };
     // Masked where it was made (McpManager.start), so not twice.

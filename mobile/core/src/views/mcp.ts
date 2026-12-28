@@ -1,84 +1,46 @@
 // A session's MCP servers: what each runs, whether it's approved, and signing in to one (gui/src/components/McpDialog.tsx).
 // Also what its mode and its context say.
 
-import { createEffect, createMemo, createSignal, on } from "solid-js";
-import type { McpListInfo, McpServerInfo, PermissionModeId } from "@shared/protocol";
-import { plural } from "../../../../gui/src/lib/format";
-import { mergeMcpStatus, statusLabel } from "../../../../gui/src/lib/mcp";
+import type { McpServerInfo, PermissionModeId } from "@shared/protocol";
+import { offers, transportName } from "../../../../src/mcp/presentation";
+import { statusLabel } from "../../../../gui/src/lib/mcp";
+import { mcpPanel, type McpAction } from "../../../../gui/src/state/mcp";
 import { contextView } from "../../../../gui/src/lib/context";
-import { awayMachine, handleFor, homeSettings, homeShownMode, reportError, requestTrust, rpc, rpcFor, toast } from "../../../../gui/src/state/app";
-import { sessionReadReady } from "../../../../gui/src/state/changes";
+import { awayMachine, handleFor, homeSettings, homeShownMode } from "../../../../gui/src/state/app";
 import { act } from "../act";
-import { asked, page, type PageRow, type Section } from "../page";
+import { page, type Do, type PageRow, type Section } from "../page";
 import { short } from "../paths";
 import { openExternal } from "../platform";
 import { modeView } from "./session";
 import { nameOn } from "./sessions";
 
-function serversOf(id: string) {
-    const list = asked<McpListInfo>(() => rpc.call("session.mcp", { id }));
-    const h = () => handleFor(id);
-    const shape = createMemo(() => `${h() && sessionReadReady(h()!)}${JSON.stringify((h()?.view.state.mcp ?? []).map((m) => [m.name, m.approval?.state, m.approval?.reason, m.status === "needs-auth"]))}`);
-    createEffect(on(shape, () => void list.again(), { defer: true }));
-    return { ...list, servers: () => (list.get()?.servers ?? []).map((s) => mergeMcpStatus(s, h()?.view.state.mcp.find((m) => m.name === s.name))) };
+let pageId = 0;
+function serversOf(id: string, focus?: string) {
+    const panel = mcpPanel(() => ({ focus }), () => id, { begin: () => ({ show: openExternal }) });
+    const key = ++pageId;
+    const refresh: Do = [`mcp.refresh:${key}`];
+    const action = `mcp.action:${key}`;
+    act({
+        [refresh[0]]: panel.refresh,
+        [action]: (p) => panel.run(p.what, p.key),
+    });
+    return { ...panel, refresh, action };
 }
 const tone = (s: McpServerInfo): PageRow["tone"] => { const t = statusLabel(s).tone; return t === "err" ? "danger" : t === "warn" ? "warning" : undefined; };
 
 page<{ id: string; focus?: string }>("mcp", ({ id }) => {
     const l = serversOf(id);
-    act({ "mcp.trust": () => requestTrust(handleFor(id)!.view.state.cwd, () => void l.again(), "mcp-approval", undefined, rpcFor(id), awayMachine(id)) });
     return () => ({
-        title: "MCP servers", sub: handleFor(id)?.view.state.projectName, loading: !l.get() && !l.error(), error: l.error(), empty: "No MCP servers. Add one with cavvy mcp add or in .mcp.json.",
-        sections: !l.get()?.servers.length ? [] : [
-            !l.get()!.trusted && { rows: [{ k: "note", id: "untrusted", label: "This folder isn't trusted, so its .mcp.json servers are off.", tone: "warning" }] },
-            { foot: l.get()!.omitted ? `${l.get()!.omitted} more servers aren't listed.` : undefined, rows: l.servers().map((s): PageRow => ({ k: "row", id: s.name, label: s.label, detail: s.source === "project" ? ".mcp.json" : "Settings", value: statusLabel(s).text, tone: tone(s), busy: s.status === "connecting" || s.status === "pending", go: ["mcp-server", { id, name: s.name }] })) },
+        title: "MCP servers", refresh: l.refresh, sub: handleFor(id)?.view.state.projectName, loading: !l.list() && !l.error(), error: l.error(), empty: "No MCP servers. Add one with cavvy mcp add or in .mcp.json.",
+        sections: !l.list()?.servers.length ? [] : [
+            !l.list()!.trusted && { rows: [{ k: "note", id: "untrusted", label: "This folder isn't trusted, so its .mcp.json servers are off.", tone: "warning" }] },
+            { foot: l.list()!.omitted ? `${l.list()!.omitted} more servers aren't listed.` : undefined, rows: l.servers().map((s): PageRow => ({ k: "row", id: s.name, label: s.label, detail: s.source === "project" ? ".mcp.json" : "Settings", value: statusLabel(s).text, tone: tone(s), busy: s.status === "connecting" || s.status === "pending", go: ["mcp-server", { id, name: s.name }] })) },
         ],
     });
 });
 
 page<{ id: string; name: string }>("mcp-server", ({ id, name }) => {
-    const l = serversOf(id);
-    const whole = asked<McpServerInfo | undefined>(async () => (await rpc.call("session.mcp", { id, name })).servers[0]);
-    createEffect(on(l.get, () => void whole.again(), { defer: true }));
-    const [busy, setBusy] = createSignal(false);
-    const [link, setLink] = createSignal<string>();
-    const server = (): McpServerInfo | undefined => {
-        const s = l.servers().find((x) => x.name === name);
-        const f = whole.get();
-        return s && (s.partial && f ? { ...f, status: s.status, tools: s.tools, error: s.error } : s);
-    };
-    const work = async (f: () => Promise<unknown>) => {
-        if (busy()) return;
-        setBusy(true);
-        try {
-            await f();
-        } catch (e) {
-            reportError(e);
-            void l.again();
-        } finally {
-            setBusy(false);
-        }
-    };
-    act({
-        "mcp.approve": () => work(async () => {
-            const s = server()!;
-            const r = await rpc.call("session.mcpApprove", { id, name, fingerprint: s.fingerprint ?? "" });
-            l.set(r.list);
-            if (!r.approved) toast(`Not approved: ${s.label} changed. Review it again.`, "warn");
-        }),
-        "mcp.do": (p) => work(async () => l.set(await rpc.call(p.method as "session.mcpReject", { id, name }))),
-        "mcp.signin": () => work(async () => {
-            const { url } = await rpc.call("session.mcpSignIn", { id, name });
-            if (!/^https?:\/\//i.test(url)) throw new Error("The sign-in link isn't a web page.");
-            // Its page ends by calling a port on the machine it's for: this phone answers there and hands it on.
-            const at = awayMachine(id);
-            if (at) await rpc.call("servers.mcpCallback", { name: at, url });
-            setLink(url);
-            await openExternal(url);
-        }),
-        "mcp.trust": () => requestTrust(handleFor(id)!.view.state.cwd, () => void l.again(), "mcp-approval", undefined, rpcFor(id), awayMachine(id)),
-        "mcp.link": () => openExternal(link()!),
-    });
+    const l = serversOf(id, name);
     const facts = (s: McpServerInfo): Section => {
         const row = (label: string, value: string | undefined, mono = true): PageRow | false => Boolean(value) && { k: mono ? "code" : "row", id: label, label, value };
         const names = (n?: string[]) => (n?.length ? `${n.join(", ")} · values not shown` : undefined);
@@ -86,23 +48,28 @@ page<{ id: string; name: string }>("mcp-server", ({ id, name }) => {
             foot: [s.masked && "Values that look like secrets are masked.", s.hidden && "It contains invisible or control characters, shown as ⟨U+…⟩.", ...(s.cut ?? []).map((c) => `Cut to fit: ${c}.`)].filter(Boolean).join(" ") || undefined,
             rows: [
                 ...(s.transport === "stdio" ? [row("Command", s.command), row("Arguments", s.args?.join("\n")), row("Runs in", s.cwd && short(s.cwd)), row("Environment", names(s.envNames))] : [row("Address", s.url), row("Headers", names(s.headerNames))]),
-                row("Transport", `${s.transport === "stdio" ? "stdio" : s.transport === "sse" ? "SSE" : s.transport === "ws" ? "WebSocket" : "Streamable HTTP"} on ${nameOn(awayMachine(id)) ?? "that machine"}`, false),
-                s.status === "connected" && row("Offers", [plural(s.tools, "tool"), s.resources ? plural(s.resources, "resource") : "", s.prompts ? plural(s.prompts, "prompt") : ""].filter(Boolean).join(", "), false),
+                row("Transport", `${transportName(s.transport)} on ${nameOn(awayMachine(id)) ?? "that machine"}`, false),
+                s.status === "connected" && row("Offers", offers(s), false),
                 row("Declared in", s.declaredIn ? short(s.declaredIn) : "Your settings", false),
             ],
         };
     };
     return () => {
-        const s = server();
-        const list = l.get();
-        if (!s || !list) return { title: name, sections: [], loading: !list && !l.error(), error: l.error(), empty: "Not there any more." };
+        const card = l.card();
+        const error = l.error() ?? l.detailError();
+        if (!card) {
+            const missing = l.list() && !l.list()!.servers.some((s) => s.name === name);
+            return { title: name, sections: [], refresh: l.refresh, loading: !missing && !error, error, empty: "Not there any more." };
+        }
+        const { server: s, list, choices, link, key } = card;
         const state = s.approval?.state;
-        const asks = s.source === "project" && (state === "needs-approval" || state === "rejected");
-        const approved = s.source === "project" && state === "approved";
-        const go = (id2: string, label: string, method: string, tone2?: "danger"): PageRow => ({ k: "button", id: id2, label, tone: tone2, off: busy(), do: ["mcp.do", { method }] });
-        const auth = s.status === "needs-auth";
+        const asks = choices.review;
+        const go = (what: McpAction, label: string, tone?: "danger", disabled = false): PageRow => ({
+            k: "button", id: what, label, tone, off: l.busy() || disabled, busy: l.busy() && (what === "approve" || what === "signin"), do: [l.action, { what, key }],
+        });
+        const auth = choices.signin;
         return {
-            title: s.label, sub: statusLabel(s).text, loading: s.partial && s.command === undefined && s.url === undefined && !whole.error(),
+            title: s.label, sub: statusLabel(s).text, refresh: l.refresh,
             sections: [
                 {
                     rows: [
@@ -116,8 +83,18 @@ page<{ id: string; name: string }>("mcp-server", ({ id, name }) => {
                 { foot: [asks ? list.meaning : undefined, s.approval?.viaAll && "Your settings approve every .mcp.json server, whatever it runs.", s.disabledInFile && "Turned off in .mcp.json."].filter(Boolean).join(" ") || undefined, rows: [] },
                 {
                     rows: asks
-                        ? [list.userTrusted ? { k: "button", id: "approve", label: "Approve and connect", busy: busy(), off: busy() || !s.fingerprint || s.disabledInFile || !list.trusted, do: ["mcp.approve"] } : { k: "button", id: "trust", label: "Trust this folder…", off: busy() || !list.trusted, do: ["mcp.trust"] }, state === "needs-approval" && go("reject", "Reject", "session.mcpReject", "danger")]
-                        : [auth && { k: "button", id: "signin", label: link() ? "Sign in again…" : "Sign in…", busy: busy(), do: ["mcp.signin"] }, auth && Boolean(link()) && { k: "button", id: "link", label: "Open the sign-in page", do: ["mcp.link"] }, (s.status === "failed" || s.status === "connected") && go("reconnect", "Reconnect", "session.mcpReconnect"), s.signedIn && go("signout", "Sign out", "session.mcpSignOut"), approved && !s.approval?.viaAll && go("revoke", "Revoke approval", "session.mcpRevoke"), approved && go("reject", "Reject", "session.mcpReject", "danger")],
+                        ? [
+                            list.userTrusted ? go("approve", "Approve and connect", undefined, !choices.approve || !list.trusted) : go("trust", "Trust this folder…", undefined, !list.trusted),
+                            choices.reject && go("reject", "Reject", "danger"),
+                        ]
+                        : [
+                            auth && go("signin", link ? "Sign in again…" : "Sign in…"),
+                            auth && Boolean(link) && go("link", "Open the sign-in page"),
+                            choices.reconnect && go("reconnect", "Reconnect"),
+                            choices.signout && go("signout", "Sign out"),
+                            choices.revoke && go("revoke", "Revoke approval"),
+                            choices.reject && go("reject", "Reject", "danger"),
+                        ],
                 },
             ],
         };

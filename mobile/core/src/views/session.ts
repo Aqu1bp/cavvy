@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "
 import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
 import { sessionTitle } from "../../../../gui/src/state/session-row";
 import { listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
+import { needsAttention } from "../../../../gui/src/lib/mcp";
 import { permissionModes } from "../../../../gui/src/lib/permission-modes";
 import { goalStatus, nextText, resumeText } from "../../../../gui/src/lib/session-progress";
 import { PLAN_APPROVALS } from "../../../../src/permissions/plan";
@@ -145,6 +146,11 @@ view<{ id: string }>("session", (p) => {
         // Kept from before: what it asked then may have been answered since.
         return items?.[0] && !fromBefore(id) ? cardOf(id, items[0], items.length) : undefined;
     });
+    const mcp = createMemo(() => {
+        const servers = h()?.view.state.mcp;
+        if (!servers?.length) return;
+        return { on: servers.filter((m) => m.status === "connected").length, all: servers.length, bad: servers.filter(needsAttention).length || undefined };
+    });
     const steps = createMemo(() => {
         const view = h()?.view;
         if (!view || !showSteps(view)) return;
@@ -194,7 +200,7 @@ view<{ id: string }>("session", (p) => {
             suggested: (s.suggestions ?? []).filter((x) => x.state === "pending").map((x) => ({ id: x.id, turn: turns.find((t) => t.blocks.some((b) => b.id === x.id))?.id })),
             context: { pct: ctx.pct === undefined ? undefined : Math.round(Math.min(1, ctx.pct) * 100), line: ctx.line, tone: (ctx.pct ?? 0) >= 0.85 ? "danger" : (ctx.pct ?? 0) >= 0.7 ? "warning" : undefined },
             model: modelView(id, s), mode: modeView(s.mode, s.bypassAllowed), forkOf: s.forkOf, sideChat: s.sideChat, secrets: s.secrets?.length ? s.secrets : undefined, accountNeeded: s.accountNeeded, trusted: s.trusted,
-            mcp: s.mcp?.length ? { on: s.mcp.filter((m) => m.status === "connected").length, all: s.mcp.length, bad: s.mcp.filter((m) => m.status === "failed" || m.status === "needs-auth").length || undefined } : undefined,
+            mcp: mcp(),
         };
     };
 });

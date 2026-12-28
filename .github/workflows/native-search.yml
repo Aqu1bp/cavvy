@@ -82,6 +82,12 @@ on:
       - gui/src/state/project-search.ts
       - gui/src/state/file-panel.ts
       - gui/src/state/project-files.ts
+      - gui/src/components/McpDialog.tsx
+      - gui/src/state/mcp.ts
+      - gui/src/lib/mcp.ts
+      - src/mcp/presentation.ts
+      - src/mcp/info.ts
+      - mobile/core/src/views/mcp.ts
       - gui/src/components/FilesPane.tsx
       - gui/src/components/FileFinder.tsx
       - mobile/core/src/views/files.ts
