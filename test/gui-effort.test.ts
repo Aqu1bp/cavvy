@@ -3,7 +3,20 @@
 // (fixtures/gui-effort-bars.ts, real Solid reactivity in an in-memory DOM).
 import { expect, test } from "bun:test";
 import { EFFORTS, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, effortSteps, takesEffort } from "../gui/src/lib/effort";
+import { effortPreferences, EFFORTS as settings, isEffortDepth, listedEfforts, type Effort } from "../src/config/effort";
 import { savedEffort } from "../gui/src/lib/saved-effort";
+
+test("the slider and terminal agree on selectable efforts, including persistent only where supported", () => {
+    expect(EFFORTS.map((e) => e.id)).toEqual(settings);
+    for (const effortLevelsOfModel of [undefined, [], ["max", "low"], ["persistent", "low", "max"]] as (Effort[] | undefined)[]) {
+        const model = { effortLevels: effortLevelsOfModel };
+        const offered = effortPreferences(model).filter((e) => listedEfforts(model).includes(e));
+        expect(effortLevels(model).map((e) => e.id)).toEqual(offered);
+        expect(effortPreferences(model)).toContain("medium");
+        expect(effortPreferences(model).includes("persistent")).toBe(Boolean(effortLevelsOfModel?.includes("persistent")));
+    }
+    expect(settings.filter(isEffortDepth)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+});
 
 const key = (k: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey", boolean>> = {}) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false, ...mods });
 

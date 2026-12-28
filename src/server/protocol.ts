@@ -77,7 +77,7 @@ export interface FileChip {
 import type { PermissionMode as PermissionModeId } from "../permissions/mode-list";
 export type { PermissionModeId };
 /** "persistent": only where a model's effortLevels has it. */
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
+export type EffortLevel = import("../config/effort").Effort;
 export type ToolCategoryId = ToolCategory;
 
 /** A deleted session that session.restore can still put back. */

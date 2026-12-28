@@ -7,7 +7,7 @@
 import { randomUUID } from "crypto";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { checkSuggestion } from "../agent/suggestions";
-import { EFFORT_LEVELS } from "../config/settings";
+import { EFFORT_LEVELS } from "../config/effort";
 import { MCP_SERVER_NAME } from "../config/name";
 import { NOTE_SERVER_TOOLS } from "./suggestion-note-tools";
 import type { Tool, ToolContext } from "./types";

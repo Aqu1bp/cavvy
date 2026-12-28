@@ -14,7 +14,8 @@ import { formatDuration, type SelectItem } from "../ui/components";
 import { renderMarkdown } from "../ui/markdown";
 import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
 import { localFolderOf } from "../config/shared-local";
-import { EFFORT_LEVELS, NOTIFICATION_MODES, notificationMode, notifyAfterMs, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
+import { effortPreferences, listedEfforts } from "../config/effort";
+import { NOTIFICATION_MODES, notificationMode, notifyAfterMs, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
 import { WEB_SEARCH_ORDER } from "../config/web-search";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
 import { modeStyle } from "../ui/mode-style";
@@ -229,15 +230,12 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
 
 function effortLine(m: ModelInfo | undefined, effort: Effort | undefined): string {
     const e = effortFor(m, effort);
-    const levels = m?.effortLevels?.length ? m.effortLevels : EFFORT_LEVELS;
+    const levels = listedEfforts(m);
     return `${theme.muted("Effort:")} ${e ? theme.permission(`◀ ${e} ▶`) : theme.permission("◀ model default ▶")}${m?.effortLevels?.length ? theme.subtle(`  (${m.id} supports ${levels.join(", ")})`) : ""}`;
 }
 
-/** The efforts to pick from for `m`: the steps, and persistent where it lists it. */
-const effortsFor = (m: ModelInfo | undefined): Effort[] => (effortFor(m, "persistent") ? [...EFFORT_LEVELS, "persistent"] : EFFORT_LEVELS);
-
 function cycleEffort(m: ModelInfo | undefined, cur: Effort | undefined, dir: 1 | -1): Effort | undefined {
-    const order: (Effort | undefined)[] = [undefined, ...effortsFor(m)];
+    const order: (Effort | undefined)[] = [undefined, ...effortPreferences(m)];
     const idx = order.indexOf(cur);
     return order[(idx + dir + order.length) % order.length];
 }
@@ -1257,7 +1255,7 @@ async function effortCommand(app: App, args: string) {
         if (["default", "auto", "none", "unset"].includes(a)) return set(undefined);
         if (a === "persistent" && !effortFor(app.model, a)) return app.notice(`${app.model?.name ?? app.model?.id ?? "This model"} doesn't have persistent effort.`, "error");
         if (isEffort(a)) return set(a);
-        app.notice(`Effort must be one of ${effortsFor(app.model).join(", ")} or default.`, "error");
+        app.notice(`Effort must be one of ${effortPreferences(app.model).join(", ")} or default.`, "error");
         return;
     }
     const desc: Record<Effort, string> = {
@@ -1274,7 +1272,7 @@ async function effortCommand(app: App, args: string) {
         new SelectDialog<V>({
             title: "Reasoning effort",
             header: [theme.muted(levels?.length ? `${app.model!.id} supports: ${levels.join(", ")}` : "Applies to models that support reasoning; others ignore it.")],
-            items: [{ label: "Model default", value: "default" as V, description: "let the provider decide" }, ...effortsFor(app.model).map((e) => ({ label: e, value: e as V, description: desc[e], disabled: Boolean(levels?.length && !levels.includes(e)) }))],
+            items: [{ label: "Model default", value: "default" as V, description: "let the provider decide" }, ...effortPreferences(app.model).map((e) => ({ label: e, value: e as V, description: desc[e], disabled: !listedEfforts(app.model).includes(e) }))],
             current: (x) => (x === "default" ? !app.settings.effort : x === app.settings.effort),
             numbers: true,
         }),
