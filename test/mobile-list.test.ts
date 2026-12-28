@@ -137,17 +137,26 @@ test("the list and Lock Screen share row updates and stop watching after the las
     }
 }, 30_000);
 
-test("bulk snooze limits concurrent calls and retries only the outstanding Undo", async () => {
-    const m = await startMachine({ older: 10, archived: 0 });
+async function withSnoozeList(
+    older: number,
+    run: (p: ReturnType<typeof startPhone>, m: Awaited<ReturnType<typeof startMachine>>, hold: PromiseWithResolvers<void>) => Promise<void>,
+) {
+    const m = await startMachine({ older, archived: 0 });
     let phone: ReturnType<typeof startPhone> | undefined;
     const hold = Promise.withResolvers<void>();
     try {
         const build = await buildCore({ entry: join(import.meta.dir, "fixtures/phone-list.ts"), outdir: m.dir, name: "bulk.js" });
         m.script = await Bun.file(build.path).text();
         const p = phone = startPhone(m);
-        const snoozed = () => p.views.get("list")?.snoozed.map((r: any) => r.id).sort();
         p.tell("open", "toasts", "toasts", "{}");
-        await until(() => p.views.get("list")?.rows.length === 11);
+        await until(() => p.views.get("list")?.rows.length === older + 1);
+        await run(p, m, hold);
+    } finally { hold.resolve(); phone?.end(); await m.stop(); }
+}
+
+test("bulk snooze limits concurrent calls and retries only the outstanding Undo", () =>
+    withSnoozeList(10, async (p, m, hold) => {
+        const snoozed = () => p.views.get("list")?.snoozed.map((r: any) => r.id).sort();
         const handle = m.engine.handle;
         let concurrent = 0, peak = 0, retry = false;
         const waking: string[] = [];
@@ -177,5 +186,99 @@ test("bulk snooze limits concurrent calls and retries only the outstanding Undo"
         await p.run("toast.do", { id: action.id });
         expect(waking).toEqual([m.older[2]!]);
         expect(snoozed()).toEqual([]);
-    } finally { hold.resolve(); phone?.end(); await m.stop(); }
-}, 30_000);
+    }), 30_000);
+
+test("a newer choice wins over a queued snooze and stays out of the earlier Undo", () =>
+    withSnoozeList(6, async (p, m, hold) => {
+        const at = Date.now() + 3_600_000, later = at + 60_000;
+        const awake = m.older[4]!, moved = m.older[5]!;
+        const handle = m.engine.handle;
+        const sent: string[] = [];
+        m.engine.handle = async (client, name, params) => {
+            if (name === "session.snooze") {
+                const change = params as { id: string; until: number | null };
+                if (change.until === at) {
+                    sent.push(change.id);
+                    await hold.promise;
+                }
+            }
+            return handle.call(m.engine, client, name, params);
+        };
+        const pending = p.tell("snoozeSessions", m.older, at);
+        await until(() => sent.length === 4);
+        expect(p.views.get("list").snoozed).toHaveLength(6);
+        await p.run("wake", { id: awake });
+        await p.tell("snoozeSessions", [moved], later);
+        hold.resolve();
+        await pending;
+        expect(sent).toEqual(m.older.slice(0, 4));
+        const bulk = p.views.get("toasts").find((t: any) => t.text === "4 sessions snoozed");
+        await p.run("toast.do", { id: bulk.id });
+        const rows: SessionSummary[] = await m.handle("sessions.list", {});
+        expect(rows.find((r) => r.id === awake)?.snoozedUntil).toBeUndefined();
+        expect(rows.find((r) => r.id === moved)?.snoozedUntil).toBe(later);
+        expect(p.views.get("list").snoozed.map((r: any) => r.id)).toEqual([moved]);
+        const next = p.views.get("toasts").find((t: any) => t.text.startsWith("Snoozed until"));
+        await p.run("toast.do", { id: next.id });
+        expect(p.views.get("list").snoozed).toEqual([]);
+    }), 30_000);
+
+test("a second snooze can undo to the first write only if the server accepted it", () =>
+    withSnoozeList(2, async (p, m, hold) => {
+        const first = Date.now() + 3_600_000;
+        const handle = m.engine.handle;
+        let held = 0;
+        m.engine.handle = async (client, name, params) => {
+            if (name === "session.snooze") {
+                const change = params as { id: string; until: number | null };
+                if (change.until === first) {
+                    held++;
+                    await hold.promise;
+                    if (change.id === m.older[1]) throw new Error("First choice refused");
+                }
+            }
+            return handle.call(m.engine, client, name, params);
+        };
+        const initial = p.tell("snoozeSessions", m.older, first);
+        await until(() => held === 2);
+        const newer = p.tell("snoozeSessions", m.older, first + 60_000);
+        hold.resolve();
+        await Promise.all([initial, newer]);
+        const notices = p.views.get("toasts");
+        expect(notices.map((t: any) => t.text)).toEqual(["2 sessions snoozed"]);
+        await p.run("toast.do", { id: notices[0].id });
+        const rows: SessionSummary[] = await m.handle("sessions.list", {});
+        expect(rows.find((r) => r.id === m.older[0])?.snoozedUntil).toBe(first);
+        expect(rows.find((r) => r.id === m.older[1])?.snoozedUntil).toBeUndefined();
+        expect(p.views.get("list").snoozed.map((r: any) => r.id)).toEqual([m.older[0]]);
+    }), 30_000);
+
+test("a bulk failure reports the remaining refusal after another row was rescheduled", () =>
+    withSnoozeList(2, async (p, m, hold) => {
+        const first = Date.now() + 3_600_000;
+        const handle = m.engine.handle;
+        let refused = false;
+        m.engine.handle = async (client, name, params) => {
+            if (name === "session.snooze") {
+                const change = params as { id: string; until: number | null };
+                if (change.until === first) {
+                    if (change.id === m.older[0]) {
+                        refused = true;
+                        throw new Error("First row busy");
+                    }
+                    await hold.promise;
+                    throw new Error("Second row busy");
+                }
+            }
+            return handle.call(m.engine, client, name, params);
+        };
+        const initial = p.tell("snoozeSessions", m.older, first);
+        await until(() => refused);
+        await p.tell("snoozeSessions", [m.older[0]], first + 60_000);
+        hold.resolve();
+        await initial;
+        const messages = p.views.get("toasts").map((t: any) => t.text);
+        expect(messages).toContain("Second row busy");
+        expect(messages).not.toContain("First row busy");
+        expect(p.views.get("list").snoozed.map((r: any) => r.id)).toEqual([m.older[0]]);
+    }), 30_000);
