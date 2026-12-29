@@ -11,7 +11,8 @@ import { app, homeFolderOf, homeProject, machineFor, editorReaches, reportError,
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, toggleSidebar } from "../state/actions";
 import { defaultView, sessionReadReady, useGitChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
-import { agentFocus, gitModule, homeHeld, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
+import { agentFocus, homeHeld, setRewindOpen, openFind, review, setReview, setSettingsTab, settingsTab, shellLayout } from "../state/ui";
+import { gitModule } from "./git-dialogs";
 import { copyText, isDesktop, machine, os } from "../lib/platform";
 import { basename, plural, tildify } from "../lib/format";
 import { asking, inFront, needsLine, needsPlace, needsYou } from "../lib/rail";

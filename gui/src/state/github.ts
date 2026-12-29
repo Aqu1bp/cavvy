@@ -7,7 +7,7 @@ import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles,
 import { RpcError } from "../lib/rpc";
 import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
-import { github, gitModule, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
+import { github, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
 import { draftOf, issuePrompt, jobPrompt, landed, OPEN, reviewParts, type Job } from "../lib/github";
 import { buildComment, type ReviewComment } from "../lib/review-comments";
@@ -338,7 +338,7 @@ export async function workOn(p: Place, pull: GhPull, job: Job, busy?: (on: boole
         busy?.(true);
         try {
             const made = await linkOf(p).call("git.prWorktree", { cwd: p.cwd, pr: pull.url });
-            await (await gitModule()).openPrSession(made, p.at, p.cwd, jobPrompt(job, pull));
+            await (await import("./git-branches")).openPrSession(made, p.at, p.cwd, jobPrompt(job, pull));
             toast(made.reused ? `Opened #${pull.number} in ${made.branch}` : `Checked out #${pull.number} on ${made.branch}`, "success");
         } catch (e) {
             const f = failureOf(e);
