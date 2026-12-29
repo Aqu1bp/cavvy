@@ -50,6 +50,19 @@ export interface AgentCliStatus {
     installHint: string;
 }
 
+/** The command behind a sign-in check, for the terminal's progress line. */
+export function cliStatusCommand(id: string): string {
+    const agent = agentCli(id)!;
+    const bin = agent.cli.command;
+    switch (agent.protocol) {
+        case "claude-stream-json": return `${bin} auth status`;
+        case "codex-app-server": return `${bin} app-server · account/read`;
+        case "acp":
+            if (!acpAgent(id).status) return `${bin} ${(agent.acpArgs ?? []).join(" ")} · initialize`;
+            return baseCli(id) === "opencode" ? `${bin} auth list` : `${bin} models`;
+    }
+}
+
 /**
  * Is the CLI installed, and is it signed in? Both answers come from the CLI
  * (claude auth status, codex app-server account/read); Cavvy reads no

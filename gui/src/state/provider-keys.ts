@@ -15,8 +15,9 @@ export interface KeyStore {
 // A refresh can replace the row before it finishes. Keep the guard across
 // remounts, independently for each machine and provider.
 const [changing, setChanging] = createSignal<ReadonlySet<string>>(new Set());
-const slot = (at: KeyStore, provider = "") => `${at.server ?? ""}\0${provider}`;
-export const providerBusy = (at: KeyStore, provider?: string) => changing().has(slot(at, provider));
+// In a server window, "" targets the user's computer and undefined the server.
+const slot = (at: Pick<KeyStore, "server">, provider = "") => `${at.server ?? "\0"}\0${provider}`;
+export const providerBusy = (at: Pick<KeyStore, "server">, provider?: string) => changing().has(slot(at, provider));
 
 export async function changeProvider<T>(at: KeyStore, provider: string | undefined, run: () => Promise<T>) {
     const id = slot(at, provider);

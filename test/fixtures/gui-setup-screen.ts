@@ -52,7 +52,8 @@ function fixture(o: { providers: any[]; accounts?: Record<string, AccountInfo>; 
     let chosen: string | undefined;
     const noop = async () => {};
     const terminalActions: any = { loginAccount: (...args: unknown[]) => void logins.push(args) };
-    const state = component(source("state/provider-keys.ts") + "\n" + source("state/setup.ts"), "({ clis, cliProviders, accountOf, checkCli, ready, wanted, setWanted, signIn, signInAct, onCliSignIn, install, connectWanted, setupKey, loginEnded, tilesUp })", {
+    const state = component(source("state/provider-keys.ts") + "\n" + source("state/connect.ts") + "\n" + source("state/setup.ts"), "({ clis, cliProviders, accountOf, checkCli, ready, wanted, setWanted, signIn, signInAct, onCliSignIn, install, connectWanted, setupKey, loginEnded, tilesUp })", {
+        windowProviders: { link: rpc, changed: noop }, reportError: (e: unknown) => { throw e; },
         createStore, app, rpc, noModel: () => app.modelsLoaded && app.models.every((g: any) => !g.models.length), toast: (...args: unknown[]) => void toasts.push(args), setTimeout: (f: () => void) => (timers.push(f), timers.length), clearTimeout: (n?: number) => void (n && (timers[n - 1] = () => undefined)), refreshProviders: noop, refreshModels: noop, refreshSettings: noop,
         terminalActions,
     });
