@@ -109,6 +109,21 @@ final class SearchTest: XCTestCase {
         files.tap()
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "file-0.ts")).firstMatch
         XCTAssert(row.waitForExistence(timeout: 15))
+        let finish = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Finish review")).firstMatch
+        XCTAssert(finish.waitForExistence(timeout: 10))
+        finish.tap()
+        let send = app.buttons["Send review"].firstMatch
+        XCTAssert(send.waitForExistence(timeout: 10))
+        XCTAssertTrue(send.isEnabled)
+        if "@BUILD@" == "after" {
+            XCTAssert(app.staticTexts["gone.ts, line 1"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssert(app.staticTexts["Check the old file"].firstMatch.exists)
+            let remove = app.buttons["Remove comment"].firstMatch
+            XCTAssert(remove.waitForExistence(timeout: 10))
+            remove.tap()
+            XCTAssert(remove.waitForNonExistence(timeout: 10))
+            XCTAssertFalse(send.isEnabled)
+        }
     }
 
     @MainActor func testProjectSearch() {

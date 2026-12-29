@@ -6,12 +6,12 @@ import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "
 import type { GhAction, GhActor, GhCheck, GhComment, GhIssue, GhIssueRow, GhLabel, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { plain } from "../../../../gui/src/lib/find-text";
 import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
-import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, readIn, refOf, reviewed, reviewParts, reviewWords, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
+import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, isPull, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, otherPull, PULL_VIEWS, pullGroups, refOf, repoAt, reviewed, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
 import { app, connOn, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
 import * as gh from "../../../../gui/src/state/github";
-import type { Entry, Failure, Place, Verdict } from "../../../../gui/src/state/github";
+import type { Entry, Failure, Place } from "../../../../gui/src/state/github";
 import { setFolderPickerOpen } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { machineList, machineOfKey } from "../hub";
@@ -251,8 +251,6 @@ page<{ kind: Kind }>("gh-projects", () => {
 // ---- one of them
 
 const entryOf = (p: Place, o: One): Entry<GhPull> | Entry<GhIssue> => (o.kind === "pr" ? gh.pullEntry(p, o.number) : gh.issueEntry(p, o.number));
-const isPull = (d: GhPull | GhIssue | undefined): d is GhPull => d !== undefined && "headOid" in d;
-const repoAt = (url: string | undefined) => /^https:\/\/github\.com\/([^/]+\/[^/]+)\//.exec(url ?? "")?.[1] ?? "";
 const words = (text: string, repo: string) => markdown(githubWords(text, repo));
 /** How it's to be merged, as picked by hand; by pull request. */
 const [methods, setMethods] = createSignal<Record<string, GhMergeMethod>>({});
@@ -280,27 +278,6 @@ const threadOf = (t: GhThread, repo: string) => ({
     id: t.id, path: t.path, name: t.path.slice(t.path.lastIndexOf("/") + 1), line: t.line !== undefined ? `${t.startLine ? `${t.startLine}–` : ""}${t.line}` : undefined, outdated: t.outdated || undefined, resolved: t.resolved || undefined, settles: t.canResolve || undefined, answers: t.comments[0]?.databaseId !== undefined || undefined,
     first: `${t.comments[0]?.author.login}: ${plain(t.comments[0]?.body ?? "").trim().split("\n")[0]}`, quote: t.hunk?.split("\n").slice(1).slice(-4), said: t.comments.map((c) => saidOf(c, repo, { review: true })), more: t.more && plural(t.more, "more comment"), url: t.comments[0]?.url,
 });
-
-/** Kept up to date while it's on screen (Item.tsx useLive): again when the app is come back to, and sooner while GitHub is working something out. */
-function live(entry: () => Entry<GhPull> | Entry<GhIssue> | undefined) {
-    createEffect(on(entry, (e) => { if (e && Date.now() - e.at > 5000) void e.load(); }));
-    let tries = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let due = false;
-    createEffect(() => {
-        const e = entry();
-        void e?.at;
-        due = false;
-        const d = e?.data;
-        clearTimeout(timer);
-        if (!e || e.loading || !isPull(d)) return;
-        const wait = d.merge.status === "checking" ? (tries < 6 ? 1500 * 2 ** tries++ : undefined) : ((tries = 0), readIn(d, Date.now()));
-        if (wait !== undefined) timer = setTimeout(() => { if (document.hidden) due = true; else void e.load(); }, wait);
-    });
-    const back = () => { const e = entry(); if (e && !document.hidden && (due || Date.now() - e.at > 15_000)) void e.load(); };
-    document.addEventListener("visibilitychange", back);
-    onCleanup(() => (clearTimeout(timer), document.removeEventListener("visibilitychange", back)));
-}
 
 function mergeOf(v: GhPull, o: One) {
     const f = mergeFacts(v, methods()[oneKey(o)]);
@@ -336,12 +313,11 @@ view<One & { url?: string; either?: boolean }>("gh-item", (o) => {
     const one = createMemo((): One => ({ on: o.on, cwd: o.cwd, kind: kind(), number: o.number }));
     const { place, away } = placed(() => o, () => [entry()]);
     const entry = createMemo(() => { const p = place(); return p && entryOf(p, one()); });
-    live(entry);
+    gh.watchItem(entry);
     const data = () => entry()?.data as GhPull | GhIssue | undefined;
     const top = () => data() ?? (o.url || !place() ? undefined : gh.rowOf(place()!, kind(), o.number));
     createEffect(() => { if (o.either && kind() === "issue" && entry()?.error?.code === "not_found" && !data()) setKind("pr"); });
-    // Its files are what's looked at next, and the slowest to come: read while the rest is.
-    createEffect(on(() => kind() === "pr" && Boolean(top()) && place(), (p) => { if (p) { const f = gh.filesEntry(p, o.number); if (!f.data && !f.error) void f.load(); } }));
+    gh.warmFiles(() => kind() === "pr" && top() ? place() : undefined, () => o.number);
     return () => {
         const d = data();
         const h = top();
@@ -349,7 +325,7 @@ view<One & { url?: string; either?: boolean }>("gh-item", (o) => {
         const error = away() ?? e?.error;
         const at = { ...one() };
         // The same number in another repository is another pull request: that one's is a page.
-        if (o.url && (d ? d.url.toLowerCase() !== o.url.toLowerCase() : error?.code === "not_found")) return { at, elsewhere: o.url };
+        if (o.url && otherPull(o.url, d, error?.code)) return { at, elsewhere: o.url };
         if (!h) return { at, loading: !error || undefined, trouble: trouble(error, o) };
         const p = isPull(d) ? d : undefined;
         const row = kind() === "pr" ? (h as GhPullRow) : undefined;
@@ -614,16 +590,11 @@ page<At>("gh-new", (o) => {
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const fileTag = (f: { from?: string; status?: string }) => (f.from ? `from ${f.from}` : f.status === "added" ? "New" : f.status === "deleted" ? "Deleted" : undefined);
-/** Its files, read when first needed and again when it has new commits or another base (Files.tsx useFiles). */
+/** The entries to reload when this machine reconnects. */
 function filesOf(o: One, more?: () => Shown) {
     const { place, away } = placed(() => o, () => [files(), more?.()]);
     const pull = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
-    const files = createMemo(() => (place() ? gh.filesEntry(place()!, o.number) : undefined));
-    const marks = () => { const p = untrack(place); if (p) void gh.freshMarks(p, o.number); };
-    createEffect(on(files, (f) => { if (!f) return; const v = untrack(pull); if (!f.data || (v && gh.moved(f.data, v))) void f.load(); else marks(); }));
-    const back = () => { if (!document.hidden) marks(); };
-    document.addEventListener("visibilitychange", back);
-    onCleanup(() => document.removeEventListener("visibilitychange", back));
+    const files = gh.useFiles(place, pull, o.number);
     return { place, away, pull, files };
 }
 view<One>("gh-files", (o) => {
@@ -647,7 +618,7 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
     const { place } = placed(() => o);
     const pull = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
     const all = () => (place() ? gh.filesEntry(place()!, o.number).data : undefined);
-    const reviews = gh.fileReviews(place, pull);
+    const ofFile = gh.useFileReview(place, pull, () => o.path);
     const diff = createMemo(() => { const f = all()?.files.find((x) => x.path === o.path); return f && (o.hunks ? { ...f, hunks: o.hunks.map((i) => f.hunks[i]).filter((h) => h !== undefined) } : f); });
     const flat = createMemo(() => (diff()?.hunks ?? []).flatMap((h, hunk) => h.lines.map((l) => ({ l, hunk }))));
     /** Which lines are drawn: the commit's, by where each is in it, and the base's by what they say: it can move without a new name or commit. */
@@ -671,7 +642,7 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
         const lines = flat().map((x) => x.l);
         const repo = repoAt(v.url);
         const on_ = (c: ReviewComment) => { const i = lines.findIndex((l) => { const r = lineRef(l); return r?.side === c.end.side && r.line === c.end.line; }); return i < 0 ? undefined : i; };
-        const review = reviews(d.path);
+        const review = ofFile();
         const threads = (review?.threads ?? []).flatMap((t) => { const c = threadComment(t, d); const i = c && on_(c); return i === undefined ? [] : [{ i, thread: threadOf(t, repo) }]; });
         const drafts = (review?.drafts ?? []).map((c) => ({ i: locate(c, lines), draft: { id: c.id, at: linesLabel(c), md: words(c.text, repo), going: gh.isGoing(c.id) || undefined } }));
         return {
@@ -688,44 +659,39 @@ act({
     },
 });
 
-const VERDICTS: { id: Verdict; label: string; send: string }[] = [{ id: "comment", label: "Comment", send: "Send review" }, { id: "approve", label: "Approve", send: "Approve" }, { id: "changes", label: "Ask for changes", send: "Ask for changes" }];
+let reviewPage = 0;
 page<One>("gh-review", (o) => {
     const { place } = placed(() => o);
-    const v = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
-    const [verdict, setVerdict] = createSignal<Verdict>("comment");
-    /** The commit it was begun on. */
-    let seen: string | undefined;
-    createEffect(() => { seen ??= v()?.headOid; });
-    const [busy, setBusy] = createSignal(false);
+    const pull = () => { const p = place(); return p && gh.pullEntry(p, o.number).data; };
+    const form = gh.reviewForm(place, pull);
+    const loaded = createMemo(() => Boolean(pull()));
+    createEffect(on(loaded, (ready) => { if (ready) form.open(); }));
+    const n = ++reviewPage;
+    const pick = `gh.review.as:${n}`, edit = `gh.review.body:${n}`, remove = `gh.review.remove:${n}`, send = `gh.review.send:${n}`;
     act({
-        "gh.review.as": (p) => void setVerdict(p.verdict),
-        "gh.review.body": (p) => v() && gh.setReviewBody(place()!, v()!, p.text),
-        async "gh.review.send"() {
-            if (busy() || !v()) return;
-            setBusy(true);
-            try {
-                const sent = await gh.sendReview(place()!, v()!, verdict(), seen);
-                if (sent === "moved") seen = v()?.headOid;
-                return sent === true ? { close: 1 } : undefined;
-            } finally {
-                setBusy(false);
-            }
-        },
+        [pick]: (p) => form.choose(p.verdict),
+        [edit]: (p) => form.edit(p.text),
+        [remove]: (p) => form.remove(p.id),
+        [send]: async () => (await form.send()) ? { close: 1 } : undefined,
     });
     return () => {
-        const [p, d] = [place(), v()];
-        if (!p || !d) return { title: "Review", loading: true, sections: [] };
-        const drafts = gh.waitingFor(p, d);
-        const files = gh.filesEntry(p, o.number).data;
-        const body = gh.reviewBody(p, d);
-        const parts = reviewParts(drafts, files?.files ?? [], body);
+        const d = pull();
+        if (!d) return { title: "Review", loading: true, sections: [] };
+        if (form.problem()) return { title: "Review", error: form.problem(), sections: [] };
         return {
             title: "Review", sub: `#${o.number}`,
             sections: [
-                !d.mine && { rows: VERDICTS.map((x): PageRow => ({ k: "row", id: x.id, label: x.label, on: verdict() === x.id, do: ["gh.review.as", { verdict: x.id }] })) },
-                { foot: drafts.length && files ? reviewWords(parts) : undefined, rows: [{ k: "field", id: "body", value: body, placeholder: drafts.length ? "Say something about it all (optional)" : "What do you think?", lines: 4, draft: true, do: ["gh.review.body"] }] },
+                !d.mine && { rows: gh.VERDICTS.map((x): PageRow => ({ k: "row", id: x.id, label: x.label, on: form.choice().id === x.id, off: form.busy(), do: [pick, { verdict: x.id }] })) },
+                { foot: form.note(), rows: [{ k: "field", id: "body", value: form.body(), placeholder: form.placeholder(), lines: 4, draft: true, do: [edit] }] },
+                ...form.unplaced().map((c) => ({
+                    title: c.label,
+                    rows: [
+                        { k: "note", id: c.id, label: c.text, mono: true },
+                        { k: "button", id: `remove:${c.id}`, label: "Remove comment", tone: "danger", off: form.busy(), do: [remove, { id: c.id }] },
+                    ] as PageRow[],
+                })),
             ],
-            buttons: [{ k: "button", id: "send", label: VERDICTS.find((x) => x.id === verdict())!.send, tone: "accent", busy: busy(), off: verdict() !== "approve" && !parts.body && !parts.comments.length, do: ["gh.review.send"] }],
+            buttons: [{ k: "button", id: "send", label: form.choice().send, tone: "accent", busy: form.busy(), off: !form.ready(), do: [send] }],
         };
     };
 });
@@ -757,22 +723,12 @@ view<One>("gh-checks", (o) => {
 // ---- a guide through it
 
 view<One>("gh-guide", (o) => {
-    const { place, away, pull, files } = filesOf(o, () => { const e = entry(); return e && { error: e.error, at: e.at, load: () => read(e) }; });
-    const entry = createMemo(() => { const p = place(); const v = pull(); return p && v && gh.guideEntry(p, gh.asOf(v)); });
-    // One being written when this was left: waited for again.
-    const read = (e: ReturnType<typeof gh.guideEntry>) => e.load().then(() => { if (e.data?.writing) write(); });
-    const [failed, setFailed] = createSignal<string>();
-    const write = () => {
-        const [p, v] = [place(), pull()];
-        if (!p || !v) return;
-        setFailed(undefined);
-        gh.writeGuide(p, gh.asOf(v)).catch((e) => setFailed(gh.failureOf(e).text));
-    };
-    createEffect(on(entry, (e) => { if (!e) return; if (!e.at) void read(e); else if (e.data?.writing) write(); }));
+    const { place, away, pull, files } = filesOf(o, () => entry());
+    const { item: entry, write, failed } = gh.useGuide(place, pull);
     act({
         [`gh.guide.write:${oneKey(o)}`]: write,
         [`gh.guide.read:${oneKey(o)}`]: (p) => { const g = entry()?.data?.guide; if (g && place()) gh.markStep(place()!, o.number, g.at, p.i, p.on); },
-        [`gh.guide.again:${oneKey(o)}`]: () => { const p = place(); const e = entry(); return e ? read(e) : (p && gh.pullEntry(p, o.number).load()); },
+        [`gh.guide.again:${oneKey(o)}`]: () => { const p = place(); const e = entry(); return e ? e.load() : (p && gh.pullEntry(p, o.number).load()); },
     });
     return () => {
         const [p, v, e] = [place(), pull(), entry()];

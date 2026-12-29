@@ -22,9 +22,9 @@ import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
 import { github, type Github } from "./github/api";
 import { actOnGithub, createIssue } from "./github/act";
-import { GUIDE_SYSTEM, guidePrompt, parseGuide } from "./github/guide";
+import { GUIDE_SYSTEM, guidePrompt, parseGuide, ReviewGuides } from "./github/guide";
 import { listGithub, OPEN, readCheckLog, readChoices, readFiles, readIssue, readPull } from "./github/read";
-import { dropKept, githubViews, keepGuide, keepList, keptList, readGuide, saveGithubView } from "./github/store";
+import { dropKept, githubViews, keepGuide, keepList, keptList, saveGithubView } from "./github/store";
 import type { GhGuide } from "./github/types";
 import { planLimitKey, type AccountInfo, type BackgroundTaskInfo, type GitBranchNameInfo, type OthersIn, type StartTaskResult, type SuggestedBy, type SuggestionAction, type SuggestionCard, type SuggestionList, type SuggestionMatch, type SuggestionSort, type SuggestionState, type TurnOther } from "./protocol";
 import { endedText } from "../agent/background";
@@ -5162,19 +5162,7 @@ export class Engine {
         return { branch, model: modelRef(model) };
     }
 
-    /** Guides being written, by repository and number: asked for again (another window, the screen left and come back to), it's the same one. */
-    private guides = new Map<string, Promise<GhGuide>>();
-
-    /** The guide kept for a pull request; `write`: a new one, by the project's model (the user asked for it: it isn't a session's cost). */
-    private async githubGuide(gh: Github, number: number, write: boolean): Promise<{ guide?: GhGuide; writing?: boolean }> {
-        const key = `${gh.repo.toLowerCase()}#${number}`;
-        const under = this.guides.get(key);
-        if (!write) return { guide: readGuide(gh.repo, number), ...(under ? { writing: true } : {}) };
-        if (under) return { guide: await under };
-        const work = this.writeGuide(gh, number).finally(() => this.guides.delete(key));
-        this.guides.set(key, work);
-        return { guide: await work };
-    }
+    private guides = new ReviewGuides();
 
     private async writeGuide(gh: Github, number: number): Promise<GhGuide> {
         const settings = this.workspaces.get(gh.cwd)?.settings ?? loadSettings(gh.cwd, { trusted: isTrusted(gh.cwd) });
@@ -5244,9 +5232,11 @@ export class Engine {
             case "github.createIssue":
                 sameRepo();
                 return createIssue(gh, { title: p.title, body: p.body, labels: p.labels, assignees: p.assignees });
-            case "github.guide":
+            case "github.guide": {
                 sameRepo();
-                return this.githubGuide(gh, number(), p.write === true);
+                const n = number();
+                return this.guides.get(gh.repo, n, p.write === true ? "write" : p.wait === true ? "wait" : "read", () => this.writeGuide(gh, n));
+            }
             case "github.views": {
                 if (p.save === undefined) return githubViews(gh.repo);
                 if (!p.save || typeof p.save !== "object") throw new RpcError("save must be a view", "invalid");

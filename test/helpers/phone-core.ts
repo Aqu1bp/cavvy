@@ -127,7 +127,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
         lanes: () => [...sockets.values()].filter((x) => x.lane),
         windowOpen: (ready: () => void) => ready(),
         timers,
-        allowTimer: (_ms: number) => true,
+        allowTimer: (_ms: number, _id: number) => true,
         /** Time passes only on this phone. Its timers and the server's clock keep running as usual. */
         idle() { if (ctx) runInContext("Date.now = ((now) => () => now() + 20_000)(Date.now)", ctx); },
         run: (name: string, p: object) => new Promise<any>((yes, no) => (calls.set(++n, { yes, no }), tell("call", n, name, JSON.stringify(p)))),
@@ -143,7 +143,7 @@ export function startPhone(m: Awaited<ReturnType<typeof startMachine>>, o: { sto
         log: () => {},
         timer(id: number, ms: number) {
             clearTimer(id);
-            if (!ctx || !phone.allowTimer(ms)) return;
+            if (!ctx || !phone.allowTimer(ms, id)) return;
             timers.set(id, setTimeout(() => {
                 timers.delete(id);
                 tell("fire", id);

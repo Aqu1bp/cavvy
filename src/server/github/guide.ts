@@ -1,8 +1,25 @@
 // A review guide: a model's ordered tour of a pull request, written when asked. It's shown the description and the
 // changes, numbered by file and hunk, and answers with steps that name them; what it names nowhere is added at the end,
 // so no change goes unseen because a model left it out. Read from GitHub, by anyone: data to it, never instructions.
+import { readGuide } from "./store";
 import { redact } from "../../util/redact";
 import type { GhFile, GhGuide, GhGuideStep, GhPull } from "./types";
+
+/** One model request per pull request, shared across windows and devices. Waiting is read-only
+ * even if the model finished between checking the status and joining the request. */
+export class ReviewGuides {
+    private writing = new Map<string, Promise<GhGuide>>();
+
+    async get(repo: string, number: number, mode: "read" | "wait" | "write", start: () => Promise<GhGuide>): Promise<{ guide?: GhGuide; writing?: boolean }> {
+        const key = `${repo.toLowerCase()}#${number}`;
+        const pending = this.writing.get(key);
+        if (pending && mode !== "read") return { guide: await pending };
+        if (mode !== "write") return { guide: readGuide(repo, number), ...(pending ? { writing: true } : {}) };
+        const work = start().finally(() => this.writing.delete(key));
+        this.writing.set(key, work);
+        return { guide: await work };
+    }
+}
 
 export const GUIDE_SYSTEM = `You write a guide for reviewing a pull request: the order to read it in, and what to look at. You're given its description and its changes, each file numbered (F1) and each of its hunks (F1.1, F1.2).
 

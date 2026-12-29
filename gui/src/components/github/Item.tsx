@@ -1,12 +1,12 @@
 // One pull request or issue: what it is, what was said of it, and what to do about it.
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, on, Show, type JSX } from "solid-js";
 import { ArrowRight, ExternalLink, GitPullRequestDraft, Link, MoreHorizontal, Pencil, Play } from "lucide-solid";
 import type { GhIssue, GhIssueRow, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { copyText, openExternal } from "../../lib/platform";
-import { ISSUE_WORDS, PULL_WORDS, readIn, type Job } from "../../lib/github";
+import { ISSUE_WORDS, PULL_WORDS, otherPull, repoAt, type Job } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { github, openGithub, setSettingsTab } from "../../state/ui";
-import { act, doing, filesEntry, issueEntry, pullEntry, rowOf, startIssue, workOn, type Entry, type Place } from "../../state/github";
+import { act, doing, issueEntry, pullEntry, rowOf, startIssue, warmFiles, watchItem, workOn, type Entry, type Place } from "../../state/github";
 import { Counts } from "../blocks/DiffView";
 import { Dialog } from "../ui/Dialog";
 import { Segmented, Spinner } from "../ui/bits";
@@ -19,56 +19,23 @@ import { Checks } from "./Checks";
 import { Guide } from "./Guide";
 import { Bar } from "./Bar";
 
-/** Kept up to date while it's on screen: again when the window is come back to, and sooner while GitHub is working something out. */
-function useLive(entry: () => Entry<any>, soon: () => number | undefined) {
-    // Read a moment ago, as the pointer came to it: that's it.
-    createEffect(on(entry, (e) => { if (Date.now() - e.at > 5000) void e.load(); }));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    /** Its time came while the window was hidden. */
-    let due = false;
-    createEffect(() => {
-        const e = entry();
-        void e.at;
-        due = false;
-        const wait = e.loading ? undefined : soon();
-        clearTimeout(timer);
-        if (wait !== undefined) timer = setTimeout(() => { if (document.hidden) due = true; else void e.load(); }, wait);
-    });
-    const back = () => { if (!document.hidden && (due || Date.now() - entry().at > 15_000)) void entry().load(); };
-    onMount(() => {
-        window.addEventListener("focus", back);
-        document.addEventListener("visibilitychange", back);
-    });
-    onCleanup(() => (clearTimeout(timer), window.removeEventListener("focus", back), document.removeEventListener("visibilitychange", back)));
-}
-
 /** Read again without success: what's shown is from before. */
 const Old = (p: { of: Entry<any> }) => <Show when={p.of.error}>{(x) => <div class="note gh-old" data-tone="amber" role="status"><span class="note-body">{x().text}</span><button class="link-btn" onClick={() => void p.of.load()}>Try again</button></div>}</Show>;
 
 type Tab = "talk" | "files" | "checks" | "guide";
 /** To where a mention was followed from, else to the list. */
 export const goBack = () => openGithub(github().from ?? { page: github().page });
-const repoAt = (url: string | undefined) => /^https:\/\/github\.com\/([^/]+\/[^/]+)\//.exec(url ?? "")?.[1] ?? "";
 export function Pull(p: { place: Place; number: number }) {
     const e = createMemo(() => pullEntry(p.place, p.number));
     const v = () => e().data;
     /** What's known of it so far: all of it, or its row in the list. */
     const top = () => v() ?? (github().url ? undefined : rowOf(p.place, "pr", p.number));
-    // Its files are what's looked at next, and the slowest to come: read while the rest is.
-    createEffect(on(() => top() && p.number, (n) => { if (n) { const f = filesEntry(p.place, n); if (!f.data && !f.error) void f.load(); } }));
-    let tries = 0;
-    createEffect(on(() => p.number, () => (tries = 0)));
-    useLive(e, () => {
-        const d = v();
-        if (!d) return undefined;
-        if (d.merge.status === "checking") return tries < 6 ? 1500 * 2 ** tries++ : undefined;
-        tries = 0;
-        return readIn(d, Date.now());
-    });
+    warmFiles(() => top() ? p.place : undefined, () => p.number);
+    watchItem(e);
     // A session's branch can be pushed to another repository than the project's: the same number there is another pull request.
     createEffect(() => {
         const url = github().url;
-        if (url && (v() ? v()!.url.toLowerCase() !== url.toLowerCase() : e().error?.code === "not_found")) (setSettingsTab(undefined), void openExternal(url));
+        if (url && otherPull(url, v(), e().error?.code)) (setSettingsTab(undefined), void openExternal(url));
     });
     const tab = (): Tab => github().tab ?? "talk";
     const [at, setAt] = createSignal<string>();
@@ -218,7 +185,7 @@ export function Issue(p: { place: Place; number: number }) {
     const e = createMemo(() => issueEntry(p.place, p.number));
     const v = () => e().data;
     const top = () => v() ?? (github().url ? undefined : rowOf(p.place, "issue", p.number));
-    useLive(e, () => undefined);
+    watchItem(e);
     // Named as "#12", it can be a pull request.
     createEffect(() => { if (github().either && e().error?.code === "not_found" && !v()) openGithub({ ...github(), page: "pulls", either: undefined }); });
     const [starting, setStarting] = createSignal(false);

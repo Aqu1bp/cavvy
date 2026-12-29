@@ -5,11 +5,11 @@ import { Check, ChevronRight, Columns2, MessageSquare, Pencil, Rows2, Search, Tr
 import type { FileDiff, GhFile, GhFiles, GhPull } from "@shared/protocol";
 import { unwrap } from "solid-js/store";
 import { DiffView, Counts, type DiffComments } from "../blocks/DiffView";
-import { fileTree, reviewParts, reviewWords, threadComment } from "../../lib/github";
+import { fileTree, threadComment } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
-import { comment, fileReviews, filesEntry, freshMarks, isGoing, moved, reviewBody, sendReview, setReviewBody, setReviewDrafts, setViewed, waitingFor, type Place, type Verdict } from "../../state/github";
+import { comment, isGoing, moved, reviewForm, setReviewDrafts, setViewed, useFileReview, useFiles, VERDICTS, waitingFor, type Place } from "../../state/github";
 import { Thread } from "./Talk";
 import { Drop, Trouble, Waiting, Words, Writer } from "./bits";
 import "../../styles/review.css";
@@ -35,11 +35,11 @@ function DraftCard(p: Parameters<NonNullable<DiffComments["card"]>>[0]) {
 }
 
 /** What a file's diff needs to show threads and take comments. */
-function commentsFor(o: { reviews: ReturnType<typeof fileReviews>; place: Place; pull: () => GhPull; diff: () => FileDiff; head: () => string }): DiffComments {
+function commentsFor(o: { review: ReturnType<typeof useFileReview>; place: Place; pull: () => GhPull; diff: () => FileDiff; head: () => string }): DiffComments {
     const n = () => o.pull().number;
     const list = createMemo(() => {
         const d = o.diff();
-        const review = o.reviews(d.path);
+        const review = o.review();
         if (!review) return [];
         return [...review.threads.flatMap((t) => threadComment(t, d) ?? []), ...review.drafts];
     });
@@ -56,7 +56,7 @@ function commentsFor(o: { reviews: ReturnType<typeof fileReviews>; place: Place;
         edit: (id, text) => change(id, text),
         remove: (id) => change(id),
         card: (c) => {
-            const t = () => o.reviews(o.diff().path)?.threads.find((x) => `t:${x.id}` === c.id);
+            const t = () => o.review()?.threads.find((x) => `t:${x.id}` === c.id);
             return <Show when={c.id.startsWith("t:")} fallback={<DraftCard {...c} />}><Show when={t()}>{(x) => <Thread place={o.place} number={n()} thread={x()} inDiff />}</Show></Show>;
         },
         box: (b) => {
@@ -85,9 +85,9 @@ export function FileCard(p: { place: Place; pull: GhPull; file: GhFile; head: st
         io.observe(el!);
         onCleanup(() => io.disconnect());
     });
-    const reviews = fileReviews(() => p.place, () => p.pull);
-    const threads = createMemo(() => reviews(p.file.path)?.count ?? 0);
-    const comments = commentsFor({ reviews, place: p.place, pull: () => p.pull, diff, head: () => p.head });
+    const review = useFileReview(() => p.place, () => p.pull, () => p.file.path);
+    const threads = createMemo(() => review()?.count ?? 0);
+    const comments = commentsFor({ review, place: p.place, pull: () => p.pull, diff, head: () => p.head });
     return (
         <section ref={(e) => ((el = e), p.ref?.(e))} class="cfile rv-file" classList={{ closed: p.closed, instant: true }} data-path={p.file.path} style={{ "--rows": rows() }} aria-label={p.file.path}>
             <div class="cfile-head">
@@ -117,17 +117,6 @@ export function LayoutPick() {
             <button class="segmented-item" role="radio" aria-checked={reviewSplit()} aria-label="Side by side" title="Side by side" onClick={() => setReviewSplit(true)}><Columns2 size={14} /></button>
         </div>
     );
-}
-
-/** The files as this pull request has them now, read when first needed and again when it has new commits or another base; their marks, whenever they're come back to. */
-export function useFiles(place: () => Place, pull: () => GhPull) {
-    const files = createMemo(() => filesEntry(place(), pull().number));
-    const marks = () => void freshMarks(place(), pull().number);
-    createEffect(on(files, (f) => { if (!f.data || moved(f.data, untrack(pull))) void f.load(); else untrack(marks); }));
-    const back = () => { if (!document.hidden) marks(); };
-    onMount(() => window.addEventListener("focus", back));
-    onCleanup(() => window.removeEventListener("focus", back));
-    return files;
 }
 
 export function Files(p: { place: Place; pull: GhPull; /** A file (and thread) to open on. */ at?: string }) {
@@ -223,35 +212,30 @@ export const MoreFiles = (p: { of?: GhFiles; url: string }) => <Show when={p.of?
 
 /** Ends a review: its verdict, a word, and the comments waiting. */
 export function FinishReview(p: { place: Place; pull: GhPull }) {
-    const [verdict, setVerdict] = createSignal<Verdict>("comment");
-    const [busy, setBusy] = createSignal(false);
-    const drafts = () => waitingFor(p.place, p.pull);
-    const body = () => reviewBody(p.place, p.pull);
-    const files = () => filesEntry(p.place, p.pull.number);
-    const parts = () => reviewParts(drafts(), files().data?.files ?? [], body());
-    const ready = () => verdict() === "approve" || Boolean(parts().body || parts().comments.length);
-    /** The commit it was begun on. */
-    let seen = "";
-    const send = async (close: () => void) => {
-        setBusy(true);
-        const sent = await sendReview(p.place, p.pull, verdict(), seen);
-        if (sent === true) (setVerdict("comment"), close());
-        else if (sent === "moved") seen = p.pull.headOid;
-        setBusy(false);
-    };
-    const OPTIONS: { value: Verdict; label: string }[] = [{ value: "comment", label: "Comment" }, { value: "approve", label: "Approve" }, { value: "changes", label: "Ask for changes" }];
-    const trigger = (): JSX.Element => <>{drafts().length ? "Finish review" : "Review"}<Show when={drafts().length}><span class="gh-count">{drafts().length}</span></Show></>;
+    const form = reviewForm(() => p.place, () => p.pull);
+    const trigger = (): JSX.Element => <>{form.drafts().length ? "Finish review" : "Review"}<Show when={form.drafts().length}><span class="gh-count">{form.drafts().length}</span></Show></>;
     return (
-        <Drop label="Review" class={`btn btn-sm ${drafts().length ? "btn-primary" : ""}`} dialog width={400} trigger={trigger()}>
-            {(close) => (
-                <div class="gh-finish" ref={() => (seen = p.pull.headOid)}>
-                    <Show when={!p.pull.mine}>
-                        <div class="gh-verdicts" role="radiogroup" aria-label="Verdict"><For each={OPTIONS}>{(o) => <button type="button" role="radio" aria-checked={verdict() === o.value} data-verdict={o.value} onClick={() => setVerdict(o.value)}>{o.label}</button>}</For></div>
+        <Drop label="Review" class={`btn btn-sm ${form.drafts().length ? "btn-primary" : ""}`} dialog width={400} trigger={trigger()}>
+            {(close) => {
+                form.open();
+                return (
+                    <Show when={!form.problem()} fallback={<p role="alert">{form.problem()}</p>}>
+                        <div class="gh-finish">
+                            <Show when={!p.pull.mine}>
+                                <div class="gh-verdicts" role="radiogroup" aria-label="Verdict"><For each={VERDICTS}>{(o) => <button type="button" role="radio" aria-checked={form.choice().id === o.id} data-verdict={o.id} disabled={form.busy()} onClick={() => form.choose(o.id)}>{o.label}</button>}</For></div>
+                            </Show>
+                            <Writer value={form.body()} onInput={form.edit} placeholder={form.placeholder()} submit={form.choice().send} rows={4} autofocus ready={form.ready()} busy={form.busy()} onSubmit={() => void form.send().then((sent) => { if (sent) close(); })} />
+                            <Show when={form.note()}>{(note) => <p class="gh-dim gh-finish-note">{note()}</p>}</Show>
+                            <For each={form.unplaced()}>{(c) => (
+                                <div class="gh-finish-comment">
+                                    <div><span class="mono gh-dim">{c.label}</span><button type="button" class="icon-btn icon-btn-sm" title="Remove comment" aria-label={`Remove comment on ${c.label}`} disabled={form.busy()} onClick={() => form.remove(c.id)}><Trash2 size={13} /></button></div>
+                                    <p>{c.text}</p>
+                                </div>
+                            )}</For>
+                        </div>
                     </Show>
-                    <Writer value={body()} onInput={(v) => setReviewBody(p.place, p.pull, v)} placeholder={drafts().length ? "Say something about it all (optional)" : "What do you think?"} submit={verdict() === "approve" ? "Approve" : verdict() === "changes" ? "Ask for changes" : "Send review"} rows={4} autofocus ready={ready()} busy={busy()} onSubmit={() => ready() && void send(close)} />
-                    <Show when={drafts().length && files().data}><p class="gh-dim gh-finish-note">{reviewWords(parts())}</p></Show>
-                </div>
-            )}
+                );
+            }}
         </Drop>
     );
 }

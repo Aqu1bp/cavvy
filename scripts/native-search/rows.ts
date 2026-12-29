@@ -2,7 +2,7 @@
 // to Swift or the title visible in the Mac DOM, before the final paint.
 import type { SessionSummary } from "../../src/server/protocol";
 
-export async function updateTitles(id: string, send: (event: string) => void, watch: (changed: (has: (title: string) => boolean) => void) => () => void) {
+export async function updateTitles(id: string, send: (event: string) => void, watch: (changed: (has: (title: string) => boolean) => void) => () => void, cwd = "/project") {
     const times: number[] = [];
     let title = "", ack: (() => void) | undefined;
     const stop = watch((has) => { if (ack && has(title)) ack(); });
@@ -10,7 +10,7 @@ export async function updateTitles(id: string, send: (event: string) => void, wa
         const createdAt = Date.now();
         for (let i = 0; i <= 9; i++) {
             title = "List update " + i;
-            const session: SessionSummary = { id, title, cwd: "/project", projectName: "project", createdAt, updatedAt: Date.now(), messages: 2,
+            const session: SessionSummary = { id, title, cwd, projectName: "project", createdAt, updatedAt: Date.now(), messages: 2,
                 status: "idle", live: false, pinned: false, archived: false, settled: false };
             const event = JSON.stringify({ event: { type: "sessions.upsert", session } });
             const ms = await new Promise<number>((resolve, reject) => {

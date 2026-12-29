@@ -4,21 +4,21 @@ import { medianUpdate, updateTitles } from "./rows";
 import { pluginsReply } from "./plugins";
 import { providerReply } from "./providers";
 import { usageReply } from "./usage";
-import { reviewReply } from "./review";
+import { reviewReply, savedReview } from "./review";
 import { branchReply } from "./branches";
 import { publishReply } from "./publish";
 import { approvalEvent } from "./approval";
 import { inPhone, thoughtMs } from "./steering";
 import { median } from "./fixture";
 
-type Fixture = { port: number; token: string; id: string };
+type Fixture = { port: number; token: string; id: string; cwd: string };
 type Row = { word: string; ms: number; toSwiftMs: number; right: boolean; count: number; more?: boolean };
 
 // Runs before core.js: one paired Mac, reached at the test server instead of over iroh.
-function pair(fixture: Fixture) {
+function pair(fixture: Fixture, draft: string) {
     const g = globalThis as any, { native, boot } = g, ask = native.ask;
     g.startedAt = Date.now();
-    g.boot = { ...boot, storage: { "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: fixture.id, platform: "darwin" }]) } };
+    g.boot = { ...boot, storage: { "cavvy.github.drafts": draft, "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: fixture.id, platform: "darwin" }]) } };
     const to = JSON.stringify({ port: fixture.port, token: fixture.token });
     const answers: Record<string, [boolean, string]> = { connect: [true, to], lane: [true, to], received: [true, '{"list":0,"window":0}'], machines: [false, '{"message":"no"}'] };
     native.ask = (id: number, op: string, json: string) => {
@@ -29,7 +29,7 @@ function pair(fixture: Fixture) {
 }
 
 // Runs after core.js. Times each search from Swift's call into the core through two main-thread callbacks after the result.
-function probe(update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply) {
+function probe(cwd: string, update: typeof updateTitles, approval: typeof approvalEvent, preview: typeof publishReply, branches: typeof branchReply, review: typeof reviewReply, usage: typeof usageReply, provider: typeof providerReply, plugins: typeof pluginsReply) {
     const { phone, native } = globalThis as any, { call, answer } = phone, emit = native.emit;
     // This test runs in an isolated VM. Track any attempts to find the
     // Mac sidebar in the phone's document from launch through the first tap.
@@ -312,10 +312,11 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
             if (ready) {
                 listView = view;
                 const row = v.rows.find((r: any) => r.title === "Audit the homepage 1");
+                // A title update must keep the project where the review draft was saved.
                 if (row) setTimeout(() => void update(row.id, (s) => phone.socket(listSocket, "message", s), (cb) => {
                     changed = cb;
                     return () => { changed = undefined; };
-                }).then((ms) => native.store("rows", JSON.stringify(ms))), 0);
+                }, cwd).then((ms) => native.store("rows", JSON.stringify(ms))), 0);
             }
         }
         if (!ready || !now || !json.startsWith('{"query":')) return;
@@ -349,7 +350,7 @@ export async function core(checkout: string, out: string, fixture: Fixture) {
     const { buildCore } = await import(join(resolve(checkout), "mobile/core/build.ts"));
     const { path } = await buildCore({ outdir: out });
     await buildCore({ outdir: out, entry: join(resolve(checkout), "mobile/core/src/paint.ts"), name: "paint.js" });
-    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)});\n${await Bun.file(path).text()}\n;(${probe})(${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply});${inPhone}`);
+    await Bun.write(path, `(${pair})(${JSON.stringify(fixture)}, ${JSON.stringify(savedReview("Mac", fixture.cwd))});\n${await Bun.file(path).text()}\n;(${probe})(${JSON.stringify(fixture.cwd)}, ${updateTitles}, ${approvalEvent}, ${publishReply}, ${branchReply}, ${reviewReply}, ${usageReply}, ${providerReply}, ${pluginsReply});${inPhone}`);
     return path;
 }
 
