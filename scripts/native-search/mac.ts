@@ -13,6 +13,7 @@ import { checkProjectSearch } from "./project-search";
 import { branchReply, checkBranches } from "./branches";
 import { checkPublish, publishReply } from "./publish";
 import { checkRewind } from "./rewind";
+import { checkTerminal, terminalProbe } from "./terminal";
 import { checkCommit } from "./commit";
 import { checkMachines } from "./machines";
 import { inSidebar, medianUpdate } from "./rows";
@@ -125,6 +126,9 @@ try {
     if (archive.exceptionDetails || archive.result?.value !== "offer,preview,keep") throw new Error(archive.exceptionDetails?.exception?.description ?? "Archive choices changed");
     const folder = await client.send("Runtime.evaluate", { expression: `(${checkFolderChanges})()`, awaitPromise: true, returnByValue: true });
     if (folder.exceptionDetails || folder.result?.value !== true) throw new Error(folder.exceptionDetails?.exception?.description ?? "Folder change stayed open");
+    const shell = await client.send("Runtime.evaluate", { expression: `(${checkTerminal})(${terminalProbe})`, awaitPromise: true, returnByValue: true });
+    if (shell.exceptionDetails || shell.result?.value !== true) throw new Error(shell.exceptionDetails?.exception?.description ?? "Terminal didn't close");
+    console.log("Mac terminal drew both shells");
 } finally {
     client?.close();
     app.kill();

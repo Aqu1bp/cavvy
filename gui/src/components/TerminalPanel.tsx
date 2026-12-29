@@ -7,7 +7,7 @@ import { machine } from "../lib/platform";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
 import { homeLogin, setHomeLogin, setTerminalLogin, terminalActions, setSettingsTab, type SetupRun } from "../state/ui";
 import { basename, tildify } from "../lib/format";
-import { loadTabs, restoreTabs, saveTabs, TerminalClosures } from "../lib/terminal";
+import { MAX_TABS, loadTabs, restoreTabs, saveTabs, TerminalClosures } from "../lib/terminal";
 import { terminalAsked, terminalScreenCame } from "../lib/terminal-keys";
 import { setupTickets, signInTabs, type Tab } from "../lib/terminal-tabs";
 
@@ -23,7 +23,6 @@ const TerminalScreen = lazy(() => {
  */
 export const preloadTerminal = () => TerminalScreen.preload();
 
-const MAX_TABS = 12;
 /** The terminal is being shown again as the page loads, with the tabs it had: no panel opens a shell for it. */
 let reopening = false;
 /** Opened by the user while the session in view was still connecting to its machine: its panel starts a shell once it can. */
@@ -248,13 +247,7 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
                 {/* `shown` worked out once, owned by the tab: `visible={a() && b()}` makes a memo each time it's read, and the
                     screen reads it from resize frames and after awaits, where nothing owns it: each was kept for good. */}
                 <For each={tabs()}>{(tab) => { const shown = createMemo(() => visible() && active()?.id === tab.id); return <TerminalScreen tab={tab} visible={shown()} link={link} conn={conn} onEnded={(e) => setEndedTabs((all) => ({ ...all, [tab.id]: e }))} onSignedIn={() => close(tab)} onClose={(terminal) => { if (tab.closing) closes.close(terminal); }} onRestart={async (terminal, previous) => {
-                    if (previous) {
-                        try { await link.call("terminal.close", { id: previous }); }
-                        catch (e) {
-                            if (e instanceof RpcError && e.code === "disconnected") closes.close(previous);
-                            if (!(e instanceof RpcError && e.code === "terminal_not_open")) throw e;
-                        }
-                    }
+                    if (previous) await closes.beforeRestart(previous);
                     tab.terminal = terminal; save();
                 }} />; }}</For>
             </div>
