@@ -5,6 +5,8 @@
 // Requests:  client -> { id, method, params }      server -> { id, result } | { id, error }
 // Events:    server -> { event }                   (session timelines, sidebar updates, notifications)
 
+import type { PermissionInfo, PermissionOption, ToolCategory } from "../permissions/approval-info";
+export type { PermissionOption } from "../permissions/approval-info";
 import type { NotifyKind } from "../agent/turn-end";
 import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
@@ -73,7 +75,7 @@ import type { PermissionMode as PermissionModeId } from "../permissions/mode-lis
 export type { PermissionModeId };
 /** "persistent": only where a model's effortLevels has it. */
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
-export type ToolCategoryId = "read" | "edit" | "execute" | "network" | "meta" | "mcp";
+export type ToolCategoryId = ToolCategory;
 
 /** A deleted session that session.restore can still put back. */
 export interface TrashedSessionSummary {
@@ -479,46 +481,14 @@ export interface Turn {
 // ---------------------------------------------------------------------------
 // Interactions: things the agent waits on the user for.
 
-export interface PermissionOption {
-    id: "yes" | "session" | "always" | "session-edits" | "no";
-    label: string;
-    /** Its button's words, when the label says more than a button needs (the project it's saved for): what it allows stays in them. */
-    short?: string;
-}
-
-export interface PermissionInteraction {
+export interface PermissionInteraction extends PermissionInfo {
     kind: "permission";
     id: string;
     toolId?: string;
-    toolName: string;
-    category?: ToolCategoryId;
-    title: string;
-    /** What it is, in a few words: "Run a shell command", "Edit file". */
-    heading: string;
-    /** Where it acts, under the heading: the page a browser call is on, the MCP server a tool is from. */
-    where?: string;
-    command?: string;
-    description?: string;
-    path?: string;
-    url?: string;
-    hosts?: string[];
-    json?: string;
     diff?: FileDiff;
     preview?: string;
-    summary?: string;
-    dangerous?: boolean;
-    reason?: string;
-    classifierReason?: string;
-    /** One plain-English line on what the action does and what makes it risky, written by a model; shown above the command. */
-    plain?: string;
-    /** How to label `plain` so it isn't taken for the command itself ("AI summary"). */
-    plainLabel?: string;
-    agentLabel?: string;
     /** The sub-agent asking (an AgentRun id), when one is. */
     agentId?: string;
-    /** The secrets a command gets in its environment (run_with_secrets), by name. */
-    secrets?: string[];
-    options: PermissionOption[];
 }
 
 export interface QuestionInteraction {

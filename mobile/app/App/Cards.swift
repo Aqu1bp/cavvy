@@ -109,7 +109,7 @@ struct RequestCard: View {
     private var plan: some View { Halves(on: !compact) {
         Button { whole = true } label: { VStack(alignment: .leading, spacing: 6) { head(c.plan.string ?? c.title.str, sub: c.sub.str); if !compact { Prose(md: J(Array(c.md.list.prefix(2)).map { $0.v ?? NSNull() }), size: 15).equatable().frame(maxHeight: 84, alignment: .top).clipped().allowsHitTesting(false) } }.contentShape(.rect) }.buttonStyle(.plain)
     } answers: {
-        if !compact { VStack(spacing: 8) { Button("Read the plan") { whole = true }.buttonStyle(Press(kind: .ink)); pair { Button("Keep planning") { answer(["approved": false]) }.buttonStyle(Press(kind: .quiet, height: 46)); Button("Approve") { answer(["approved": true, "mode": "acceptEdits"]) }.buttonStyle(Press(kind: .quiet, height: 46)) } } }
+        if !compact { VStack(spacing: 8) { Button("Read the plan") { whole = true }.buttonStyle(Press(kind: .ink)); pair { Button("Keep planning") { answer(["approved": false]) }.buttonStyle(Press(kind: .quiet, height: 46)); if let first = c.choices.list.first { Button("Approve") { answer(["approved": true, "mode": first.mode.str]) }.buttonStyle(Press(kind: .quiet, height: 46)) } } } }
     } }
 
     private var confirm: some View { Halves(on: !compact) {
@@ -174,9 +174,10 @@ struct WholeSheet: View {
             .background(p.card)
             .safeAreaBar(edge: .bottom) { Group {
                 if c.kind.str == "plan" { (height == .compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))) {
-                    Button("Approve, auto-accept edits") { answer(["approved": true, "mode": "acceptEdits"]) }.buttonStyle(Press(kind: .ink, height: 50))
-                    Button("Approve, ask for edits") { answer(["approved": true, "mode": "default"]) }.buttonStyle(Press(kind: .quiet, height: 46))
-                    Button("Approve in auto mode") { answer(["approved": true, "mode": "auto"]) }.buttonStyle(Press(kind: .quiet, height: 46))
+                    ForEach(Array(c.choices.list.enumerated()), id: \.offset) { i, choice in
+                        Button(choice.label.str) { answer(["approved": true, "mode": choice.mode.str]) }
+                            .buttonStyle(Press(kind: i == 0 ? .ink : .quiet, height: i == 0 ? 50 : 46))
+                    }
                 } }
                 else { HStack(spacing: 8) { Button("Deny") { answer(["choice": "no"]) }.buttonStyle(Press(kind: .danger, height: 50)); Button("Allow once") { answer(["choice": "yes"]) }.buttonStyle(Press(kind: .ink, height: 50)) } }
             }.padding(.horizontal, 16).padding(.bottom, 4) }

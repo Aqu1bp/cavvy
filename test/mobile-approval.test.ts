@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { startMachine, startPhone, until } from "./helpers/phone-core";
-import type { PermissionInteraction } from "../src/server/protocol";
+import type { PermissionInteraction, PlanInteraction } from "../src/server/protocol";
 import { outsideWords } from "../mobile/core/src/outside";
 import { enabledModes, nextMode, permissionModes } from "../gui/src/lib/permission-modes";
 
@@ -18,7 +18,7 @@ test("the picker explains a disabled bypass, and neither Settings nor Shift-Tab 
     }
 });
 
-test("the phone keeps all details when a short command gains a warning, and removes them again on the same request", async () => {
+test("the phone updates the same request and shows each new permission and plan with its own choices", async () => {
     const machine = await startMachine();
     const p = startPhone(machine);
     try {
@@ -29,7 +29,7 @@ test("the phone keeps all details when a short command gains a warning, and remo
         await until(() => session()?.turns?.length && !session().busy);
         const socket = [...p.sockets].find(([, w]) => w.opens.includes(id))![0];
         let seq = 10_000;
-        const update = (interactions: PermissionInteraction[], bypassAllowed = false) => {
+        const update = (interactions: (PermissionInteraction | PlanInteraction)[], bypassAllowed = false) => {
             const ops = [{ op: "state", patch: { interactions, bypassAllowed } }];
             p.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id, ops, seq: ++seq } }));
         };
@@ -84,6 +84,17 @@ test("the phone keeps all details when a short command gains a warning, and remo
             expect(card().lines).toEqual([...lines]);
             expect(outsideWords(it, card(), 38, 8).it).toBeUndefined();
         }
+        const plan: PlanInteraction = { kind: "plan", id: "review", toolId: "call", plan: "## First\n\nThen test" };
+        update([plan]);
+        await until(() => card()?.id === "review");
+        expect(card()).toMatchObject({ tool: "call", plan: "First" });
+        expect(JSON.stringify(card().md)).not.toContain("First");
+        expect(JSON.stringify(card().md)).toContain("Then test");
+        expect(card().choices.map((c: { mode: string }) => c.mode)).toEqual(["acceptEdits", "default", "auto"]);
+        expect(card().choices.map((c: { label: string }) => c.label)).toEqual(["Approve, auto-accept edits", "Approve, ask for edits", "Approve in auto mode"]);
+        update([{ ...plan, plan: "Introduction\n## More" }]);
+        await until(() => !card().plan);
+        expect(JSON.stringify(card().md)).toContain("More");
         update([]);
         await until(() => !card());
     } finally {

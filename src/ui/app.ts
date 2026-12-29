@@ -1,11 +1,6 @@
 // The interactive terminal app: prompt, transcript rendering, dialogs,
 // permission prompts, and wiring between the agent and the screen.
 
-import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
-import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
-import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
-import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
-import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, type Wake } from "../agent/wakes";
 import { spawnSync } from "bun";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "fs";
@@ -57,10 +52,13 @@ import { modeStyle } from "./mode-style";
 import { canEnterMode, nextMode, type PermissionMode } from "../permissions/modes";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
-import { toolPath } from "../permissions/rules";
+import { PLAN_APPROVALS, type PlanMode } from "../permissions/plan";
+import { permissionPrompt } from "../permissions/approval";
+import { toolStatus } from "../permissions/outcome";
+import type { PermissionOption } from "../permissions/approval-info";
 import { McpManager } from "../mcp/manager";
 import { builtinsFor } from "../tools/index";
-import type { Tool, ToolDisplay, ToolState, TodoItem } from "../tools/types";
+import type { Tool, ToolDisplay, ToolResult, ToolState, TodoItem } from "../tools/types";
 import { isShellTool } from "../tools/types";
 import { killAllShells, runShell, childEnv } from "../tools/bash";
 import { runWebSearch } from "../tools/web-tools";
@@ -86,8 +84,8 @@ import { skillTool } from "../tools/skill-tool";
 import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { displayPath } from "../util/files";
-import { HIDDEN_CHANGE, hidesChange } from "../util/hidden-change";
-import { redact, redactValues } from "../util/redact";
+import { HIDDEN_CHANGE } from "../util/hidden-change";
+import { redact } from "../util/redact";
 import { retryWords } from "../agent/retry-words";
 import { SESSION_VAR } from "../util/session-processes";
 import { SecretStore, secretValueError } from "../agent/secrets";
@@ -102,7 +100,6 @@ import { mergeLimits } from "../backends/limits";
 import { steersMidTurn } from "../backends/defs";
 import type { PlanLimits } from "../server/protocol";
 import { keepAwake } from "../agent/keep-awake";
-import { localFolderOf } from "../config/shared-local";
 
 export interface AppInit {
     cwd: string;
@@ -1507,7 +1504,7 @@ export class App {
         }
     }
 
-    private printToolResult(call: ToolCallPart, result: { content: string; isError?: boolean; display?: ToolDisplay }, durationMs: number) {
+    private printToolResult(call: ToolCallPart, result: ToolResult, durationMs: number) {
         const a = this.active.get(call.id);
         const title = a?.title ?? call.name;
         const tool = a?.tool;
@@ -1516,9 +1513,8 @@ export class App {
         const sub = a?.sub ? { ...a.sub } : undefined;
         const verbose = this.verbose;
         const todos = this.toolState.todos.map((t) => ({ ...t }));
-        const denied = /^The user declined/.test(result.content);
         const content = redact(result.content);
-        const state = denied ? "denied" : result.isError ? "error" : "ok";
+        const state = toolStatus(result);
         const d = result.display && shownDisplay(result.display);
         const max = verbose ? 200 : 4;
         // Laid out again for the new width after a resize, from what was known when it finished.
@@ -1532,7 +1528,7 @@ export class App {
             } else if ((call.name === "Task" || call.name === DELEGATE_TOOL) && sub) {
                 out.push(theme.muted(`  ⎿  ${result.isError ? "Failed" : "Done"} (${sub.count} tool use${sub.count === 1 ? "" : "s"} · ${formatTokens(sub.tokens)} tokens · ${formatDuration(durationMs)})`));
                 if (verbose) out.push(...resultLines(content, cols, 40));
-            } else if (denied) {
+            } else if (state === "denied") {
                 const fb = content.match(/said:\n([\s\S]*)$/)?.[1];
                 out.push(theme.warning(`  ⎿  ${fb ? `Declined: ${truncate(fb.split("\n")[0]!, cols - 18)}` : "Declined by user"}`));
             } else if (result.isError) {
@@ -1608,108 +1604,62 @@ export class App {
     }
 
     private async permissionDialog(req: PermissionRequest): Promise<PermissionResponse> {
-        const { tool, decision } = req;
-        // What's shown never holds a secret; what the answer is about (the file, the rules) stays as asked.
-        const input = redactValues(req.input ?? {}) as Record<string, any>;
-        const preview = req.preview && shownDisplay(req.preview);
-        const [askedTitle, reason, classifierReason, summary] = [req.title, decision.reason, req.classifierReason, req.summary].map((t) => t && redact(t));
+        const { details: card, edit, answer } = permissionPrompt(req, this.cwd, this.toolState.cwd);
         const cols = termCols();
         const header: string[] = [];
-        let title = "Tool use";
-        // Where the rule is saved: a worktree made for a session shares its main checkout's (localFolderOf).
-        const projectName = localFolderOf(this.cwd).split("/").pop() || this.cwd;
-        type Choice = "yes" | "session" | "always" | "session-edits" | "no";
-        const items: SelectItem<Choice>[] = [{ label: "Yes", value: "yes" }];
-        if (decision.grant) items.push({ label: `Yes, and allow ${bold(redact(decision.grant.label))} for the session`, value: "session" });
-        const suggestions = decision.suggestions ?? [];
-        // Where a generated summary can't be checked against the command, more of the command shows.
-        let hiddenNote = "";
+        type Choice = PermissionOption["id"];
+        const items: SelectItem<Choice>[] = card.options.map(({ id, label }) => {
+            if (id === "yes") label = "Yes";
+            if (id === "no") label = `No, and tell ${APP_TITLE} what to do differently ${theme.muted("(esc)")}`;
+            if (id === "session-edits") label += ` ${theme.muted("(shift+tab)")}`;
+            return { label, value: id };
+        });
 
-        if (req.agentLabel) header.push(theme.muted(`Requested by sub-agent: ${redact(req.agentLabel)}`), "");
-        if (isShellTool(tool.name)) {
-            title = tool.name === "Monitor" ? "Monitor command" : req.secrets?.length ? "Bash command with secrets" : "Bash command";
-            const cmd = String(input.command ?? "");
+        let title = card.heading;
+        let hiddenNote = "";
+        if (card.agentLabel) header.push(theme.muted(`Requested by sub-agent: ${card.agentLabel}`), "");
+        if (card.where) header.push(theme.muted(card.where));
+        if (isShellTool(card.toolName)) {
+            title = card.toolName === "Monitor" ? "Monitor command" : card.secrets?.length ? "Bash command with secrets" : "Bash command";
             const { highlightCode } = await import("./highlight");
-            const lines = highlightCode(cmd, "sh");
-            const shown = summary ? 40 : 12;
+            const lines = highlightCode(card.command ?? "", "sh");
+            // Where a generated summary can't be checked against the command, more of the command shows.
+            const shown = card.plain ? 40 : 12;
             header.push(...lines.slice(0, shown).map((l) => "  " + l));
             if (lines.length > shown) {
                 header.push(theme.subtle(`  … +${lines.length - shown} lines`));
                 hiddenNote = ` (command is ${lines.length} lines; showing first ${shown})`;
             }
-            if (input.description) header.push(theme.muted(`  ${input.description}`));
-            if (req.secrets?.length) header.push(theme.warning(`  It gets ${req.secrets.map((n) => `$${n}`).join(", ")} in its environment.`));
-            const hosts = Array.isArray(input.allowedHosts) ? input.allowedHosts.map(String) : [];
-            if (decision.sandbox && hosts.length) header.push(theme.muted(`  Sandboxed, with network access to ${hosts.join(", ")}`));
-            if (!decision.dangerous && suggestions.length) {
-                const label = suggestions.map((s) => s.replace(/^Bash\((.*?)(:\*)?\)$/, "$1")).join(", ");
-                items.push({ label: `Yes, and don't ask again for ${bold(redact(label))} commands in ${bold(projectName)}`, value: "always" });
+            if (card.description) header.push(theme.muted(`  ${card.description}`));
+            if (card.secrets?.length) header.push(theme.warning(`  It gets ${card.secrets.map((n) => `$${n}`).join(", ")} in its environment.`));
+            if (card.hosts?.length) header.push(theme.muted(`  Sandboxed, with network access to ${card.hosts.join(", ")}`));
+        } else {
+            if (card.path || card.url) header.push(bold(card.path || card.url!));
+            else if (card.category === "mcp" || (!card.command && !card.summary && card.title !== title)) header.push(bold(card.title));
+            const summary = card.description ?? card.summary;
+            if (summary && summary !== title) header.push(theme.muted(summary));
+            const text = card.command ?? card.json;
+            if (text) {
+                const lines = text.split("\n");
+                const shown = card.json ? 12 : 16;
+                header.push("", ...lines.slice(0, shown).map((l) => "  " + l));
+                if (lines.length > shown) header.push(theme.subtle(`  … +${lines.length - shown} lines`));
             }
-        } else if (tool.category === "edit") {
-            const path = toolPath(tool.name, input) ?? "";
-            const asked = toolPath(tool.name, req.input) ?? "";
-            const exists = (await import("fs")).existsSync(asked.startsWith("/") ? asked : join(this.toolState.cwd, asked));
-            title = tool.name === "Write" ? (exists ? "Overwrite file" : "Create file") : tool.name === "NotebookEdit" ? "Edit notebook" : "Edit file";
-            header.push(bold(displayPath(path.startsWith("/") ? path : join(this.toolState.cwd, path), this.cwd)));
-            if (preview?.summary) header.push(theme.muted(preview.summary));
-            const diff = preview?.diff;
-            if (diff) {
+            if (edit) {
                 const room = Math.max(6, termRows() - 16);
-                const body = diff.before ? renderDiff(diff.path, diff.before, diff.after, cols - 8, { maxLines: room }) : renderFilePreview(diff.path, diff.after, cols - 8, room);
-                const hidden = hidesChange(req.preview!.diff!.before, req.preview!.diff!.after);
-                // Not "(no changes)" where all that changes is hidden.
-                if (!hidden || diff.before !== diff.after) header.push("", ...body);
+                const hidden = edit.hidden();
+                if (!hidden || edit.before !== edit.after) {
+                    const body = edit.before ? renderDiff(edit.path, edit.before, edit.after, cols - 8, { maxLines: room }) : renderFilePreview(edit.path, edit.after, cols - 8, room);
+                    header.push("", ...body);
+                }
                 if (hidden) header.push("", theme.warning(HIDDEN_CHANGE));
             }
-            if (decision.offerAcceptEdits) items.push({ label: `Yes, allow all edits during this session ${theme.muted("(shift+tab)")}`, value: "session-edits" });
-            else if (suggestions.length) items.push({ label: `Yes, and allow edits in ${bold(redact(suggestions[0]!).replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
-        } else if (tool.category === "read") {
-            title = "Read outside the workspace";
-            header.push(bold(toolPath(tool.name, input) ?? ""));
-            if (suggestions.length) items.push({ label: `Yes, and allow reading from ${bold(redact(suggestions[0]!).replace(/^Read\(\/?(.*?)\/\*\*\)$/, "$1"))} this session`, value: "always" });
-        } else if (tool.name === "WebFetch") {
-            title = "Fetch web page";
-            header.push(bold(String(input.url ?? "")));
-            if (input.prompt) header.push(theme.muted(String(input.prompt).slice(0, 200)));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(redact(suggestions[0]!).replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}`, value: "always" });
-        } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
-            title = SIMULATOR_TOOL_HEADINGS[tool.name]!;
-            header.push(bold(preview?.summary ?? askedTitle!));
-        } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
-            title = COMPUTER_TOOL_HEADINGS[tool.name]!;
-            header.push(bold(preview?.summary ?? askedTitle!));
-            if (preview?.body) header.push("", ...preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
-            if (suggestions.length && decision.grant) items.push({ label: `Yes, and don't ask again for ${bold(decision.grant.label)} in ${bold(projectName)}`, value: "always" });
-        } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
-            title = BROWSER_TOOL_HEADINGS[tool.name]!;
-            header.push(bold(tool.name === "BrowserNavigate" ? String(input.url ?? "") : askedTitle!));
-            if (preview?.summary && tool.name !== "BrowserNavigate") header.push(theme.muted(preview.summary));
-            if (preview?.body) header.push("", ...preview.body.split("\n").slice(0, 12).map((l) => "  " + l));
-            if (suggestions.length) items.push({ label: tool.name === "BrowserNavigate" ? `Yes, and don't ask again for ${bold(redact(suggestions[0]!).replace(/^WebFetch\(domain:(.*)\)$/, "$1"))}` : `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
-        } else if (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]) {
-            title = (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name])!;
-            if (preview?.summary) header.push(theme.muted(preview.summary));
-            const body = (preview?.body ?? "").split("\n");
-            if (preview?.body) header.push("", ...body.slice(0, 16).map((l) => "  " + l));
-            if (body.length > 16) header.push(theme.subtle(`  … +${body.length - 16} lines`));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(tool.name)} in ${bold(projectName)}`, value: "always" });
-        } else if (tool.category === "mcp") {
-            title = "MCP tool";
-            header.push(bold(askedTitle!));
-            const args = JSON.stringify(input, null, 2).split("\n");
-            header.push(...args.slice(0, 12).map((l) => theme.muted("  " + l)));
-            if (args.length > 12) header.push(theme.subtle(`  … +${args.length - 12} lines`));
-            if (suggestions.length) items.push({ label: `Yes, and don't ask again for ${bold(redact(tool.name))} in ${bold(projectName)}`, value: "always" });
-        } else {
-            header.push(bold(askedTitle!));
         }
-        if (decision.dangerous) header.unshift(theme.error(`⚠ ${reason ?? "This action is potentially destructive."}`), "");
-        else if (reason && !isShellTool(tool.name)) header.push("", theme.muted(reason));
-        if (classifierReason) header.push("", theme.autoMode(`Auto mode asked you because: ${classifierReason}`));
-        // What it does in a line, above the command, marked as the model's.
-        if (summary) header.unshift(theme.muted("AI summary: ") + bold(summary) + (hiddenNote ? theme.warning(hiddenNote) : ""), "");
+        if (card.dangerous) header.unshift(theme.error(`⚠ ${card.reason ?? "This action is potentially destructive."}`), "");
+        else if (card.reason) header.push("", theme.muted(card.reason));
+        if (card.classifierReason) header.push("", theme.autoMode(`Auto mode asked you because: ${card.classifierReason}`));
+        if (card.plain) header.unshift(theme.muted(`${card.plainLabel}: `) + bold(card.plain) + (hiddenNote ? theme.warning(hiddenNote) : ""), "");
         header.push("", "Do you want to proceed?");
-        items.push({ label: `No, and tell ${APP_TITLE} what to do differently ${theme.muted("(esc)")}`, value: "no" });
         // Its sub-agent was stopped while this was put together.
         if (req.signal?.aborted) return { allow: false };
 
@@ -1718,7 +1668,7 @@ export class App {
             header,
             items,
             numbers: true,
-            color: decision.dangerous ? theme.error : theme.permission,
+            color: card.dangerous ? theme.error : theme.permission,
             hint: "↑↓ enter to choose · esc to decline",
             onExtraKey: (k, dlg) => {
                 if (k.name === "tab" && k.shift && items.some((i) => i.value === "session-edits")) {
@@ -1733,21 +1683,8 @@ export class App {
         const withdraw = () => d.cancel();
         req.signal?.addEventListener("abort", withdraw, { once: true });
         const choice = (await this.showDialog(d).finally(() => req.signal?.removeEventListener("abort", withdraw))) as Choice | undefined;
-        if (req.signal?.aborted) return { allow: false };
-        // Ctrl+C on the turn closes every prompt, a background sub-agent's too: that's no answer to it.
-        if (choice === undefined && this.abort?.signal.aborted) return { allow: false, unanswered: true };
-        switch (choice) {
-            case "yes":
-                return { allow: true };
-            case "session":
-                return { allow: true, grant: true };
-            case "always":
-                return { allow: true, rules: suggestions, scope: tool.category === "read" || tool.category === "edit" ? "session" : "local" };
-            case "session-edits":
-                return { allow: true, setMode: "acceptEdits" };
-            default:
-                return { allow: false };
-        }
+        // Esc declines. Ctrl+C also closes background sub-agent prompts that the user never answered.
+        return answer(choice ?? (this.abort?.signal.aborted ? undefined : "no"));
     }
 
     /** A masked prompt; the value goes back to the tool and is never printed. */
@@ -1912,14 +1849,13 @@ export class App {
         this.planAsked = true;
         const text = redact(plan);
         this.screen.print((cols) => ["", `${theme.planMode(BULLET)} ${bold("Plan ready for review")}`, ...renderMarkdown(text, cols - 4).map((l) => "  " + l)]);
-        type C = "accept" | "manual" | "auto" | "no";
+        type C = PlanMode | "no";
+        const yes: Record<PlanMode, string> = { acceptEdits: "Yes, and auto-accept edits", default: "Yes, and manually approve edits", auto: "Yes, in auto mode" };
         const d = new SelectDialog<C>({
             title: "Ready to code?",
             header: [theme.muted(`${APP_TITLE} has finished planning. Would you like to proceed?`)],
             items: [
-                { label: "Yes, and auto-accept edits", value: "accept" },
-                { label: "Yes, and manually approve edits", value: "manual" },
-                { label: "Yes, in auto mode", value: "auto" },
+                ...PLAN_APPROVALS.map(({ mode }) => ({ label: yes[mode], value: mode })),
                 { label: "No, keep planning", value: "no", description: "tell it what to change" },
             ],
             numbers: true,
@@ -1933,7 +1869,7 @@ export class App {
             const fb = await this.showDialog(new InputDialog({ title: "What should change in the plan?", placeholder: "Feedback for the next revision", color: theme.planMode, multiline: true }));
             return { approved: false, feedback: fb };
         }
-        return { approved: true, mode: c === "accept" ? "acceptEdits" : c === "auto" ? "auto" : "default" };
+        return { approved: true, mode: c };
     }
 
     // -----------------------------------------------------------------------

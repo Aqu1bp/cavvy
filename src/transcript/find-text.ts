@@ -4,7 +4,7 @@
 
 import { foldCase, type Block, type SessionFindMatch, type Turn } from "../server/protocol";
 import { answerReads, answersOf, cardOf } from "./cards";
-import { planTitle } from "../server/plan-title";
+import { planTitle } from "./plan";
 import { commandDescription, sameInARow, toolLabel } from "./tool-words";
 import { commandLabel, commandMeta, firstStep, liveCommand, outputLines } from "./command-row";
 import { stripAnsi } from "../util/ansi";

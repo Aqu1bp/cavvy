@@ -18,18 +18,13 @@ import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { LiveTurn, PeerStep } from "../agent/peers";
 import type { ScheduledJob } from "../agent/schedule";
-import { GIT_TOOL_HEADINGS } from "../tools/git-tools";
-import { GITHUB_TOOL_HEADINGS } from "../tools/github-tools";
-import { BROWSER_TOOL_HEADINGS } from "../tools/browser-tools";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
-import { SIMULATOR_TOOL_HEADINGS } from "../tools/simulator-tools";
-import { COMPUTER_TOOL_HEADINGS } from "../tools/computer-tools";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
 import { turnDuration } from "./duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join } from "path";
-import { localFolderOf, sharedLocal } from "../config/shared-local";
+import { sharedLocal } from "../config/shared-local";
 import { completeSession, sessionSampler, type CompletionOptions } from "../agent/helper-requests";
 import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
@@ -56,7 +51,7 @@ import { SERVER_TOOL_NAMES, SERVER_TOOLS, servedServerName } from "../tools/serv
 import type { ConfirmRequest } from "../tools/types";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
-import { toolPath } from "../permissions/rules";
+import { permissionPrompt } from "../permissions/approval";
 import { BUILTIN_TOOLS, builtinsFor, offered } from "../tools/index";
 import { skillTool } from "../tools/skill-tool";
 import { partialInput, PARTIAL_SCAN } from "../tools/partial-input";
@@ -90,7 +85,7 @@ import { notificationDue, turnNotice } from "../agent/turn-end";
 import { displayPath, isInside, noRoom } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
-import { HIDDEN_CHANGE, hidesChange } from "../util/hidden-change";
+import { HIDDEN_CHANGE } from "../util/hidden-change";
 import { redact, redactPrefix, lineRedactor } from "../util/redact";
 import { redactedReport } from "../lsp/diagnostics";
 import { trustedByUser } from "../config/trust";
@@ -440,6 +435,12 @@ function waitsFor(q: Queued, kinds: readonly AttachmentKind[], who: string): str
 function isCommand(q: Queued): boolean {
     if (q.literal) return false;
     return (q.text.trim().startsWith("!") && !q.attachments?.length) || slashCommand(q.text) !== undefined;
+}
+
+function finishedTool(call: ToolCallPart, result: ToolResult, durationMs: number): Partial<ToolBlock> {
+    const shown = result.display?.body ?? result.content;
+    const output = redact(shown || (result.isError ? result.content : ""));
+    return { ...resultPatch(result, runsAgent(call.name), output), durationMs, progress: undefined };
 }
 
 /** A call whose result is its sub-agent's report: a Task's, or a Skill's that ran (a failed one's says why it didn't). */
@@ -3230,11 +3231,9 @@ export class Runtime {
         }
         this.keepPlan(call);
         const d = result.display;
-        const shown = d?.body !== undefined ? d.body : result.content;
-        const patch: Partial<ToolBlock> = { ...resultPatch(redact(shown || (result.isError ? result.content : "")), result.isError, runsAgent(call.name)), durationMs, progress: undefined };
+        const patch = finishedTool(call, result, durationMs);
         // What it did was only known at its end (a backend's web search): its title and input say so now.
         if (title) Object.assign(patch, { title, input: trimInput(call.input) });
-        if (/^The user declined/.test(result.content)) patch.status = "denied";
         if (d?.summary) patch.summary = d.summary;
         if (result.images?.length) {
             patch.images = result.images.length;
@@ -3428,8 +3427,7 @@ export class Runtime {
                 break;
             case "tool_end": {
                 const d = e.result.display;
-                const shown = d?.body !== undefined ? d.body : e.result.content;
-                const patch: Partial<ToolBlock> = { ...resultPatch(redact(shown || (e.result.isError ? e.result.content : "")), e.result.isError, runsAgent(e.call.name)), durationMs: e.durationMs, progress: undefined };
+                const patch = finishedTool(e.call, e.result, e.durationMs);
                 if (e.title) Object.assign(patch, { title: e.title, input: trimInput(e.call.input) });
                 if (d?.summary) patch.summary = d.summary;
                 if (d?.diff) patch.diff = fileDiff(d.diff.path, d.diff.before === "" && /^(Created|Wrote)\b/.test(d.summary ?? "") ? null : d.diff.before, d.diff.after);
@@ -4039,114 +4037,13 @@ export class Runtime {
     }
 
     private async askPermission(req: PermissionRequest): Promise<PermissionResponse> {
-        const { tool, input, decision } = req;
-        // A rule kept for good ("always") isn't offered where it would allow far more than what's asked: a command asked
-        // about for the file or hosts it names (the rule is for every such command, and is matched before those are
-        // looked at), or what auto mode says it asks about every time. The choice for the session stays.
-        const suggestions = (isShellTool(tool.name) && (decision.sensitive || decision.listedHosts?.length)) || decision.everyTime ? [] : (decision.suggestions ?? []);
-        // Where the rule is saved: a worktree made for a session shares its main checkout's (localFolderOf).
-        const projectName = basename(localFolderOf(this.ws.cwd));
-        const it: PermissionInteraction = {
-            kind: "permission",
-            id: this.newId(),
-            toolId: req.callId,
-            toolName: tool.name,
-            category: tool.category as ToolCategoryId,
-            title: req.title,
-            heading: "Use a tool",
-            options: [{ id: "yes", label: "Allow once" }],
-            dangerous: decision.dangerous,
-            reason: decision.reason ? redact(decision.reason) : undefined,
-            classifierReason: req.classifierReason ? redact(req.classifierReason) : undefined,
-            plain: req.summary ? redact(req.summary) : undefined,
-            plainLabel: req.summary ? "AI summary" : undefined,
-            agentLabel: req.agentLabel,
-        };
-        // A shell grant is commands or paths (shown as code); any other is in words ("browser actions").
-        if (decision.grant) it.options.push({ id: "session", label: isShellTool(tool.name) ? `Allow \`${redact(decision.grant.label)}\` for the session` : `Allow ${redact(decision.grant.label)} this session` });
-        if (req.preview?.summary) it.summary = redact(req.preview.summary);
-        if (isShellTool(tool.name)) {
-            it.heading = tool.name === "Monitor" ? "Watch a command's output" : req.secrets?.length ? "Run a shell command with secrets" : "Run a shell command";
-            it.command = redact(String(input.command ?? ""));
-            if (input.description) it.description = redact(String(input.description));
-            if (req.secrets?.length) it.secrets = [...req.secrets];
-            if (decision.sandbox && Array.isArray(input.allowedHosts)) it.hosts = input.allowedHosts.map(String);
-            if (!decision.dangerous && suggestions.length) {
-                const label = suggestions.map((s) => s.replace(/^Bash\((.*?)(:\*)?\)$/, "$1")).join(", ");
-                // On its button the commands are code: a backtick in one's name would end that early.
-                it.options.push({ id: "always", label: `Always allow \`${label}\` in ${projectName}`, short: `Always allow \`${label.replaceAll("`", "'")}\`` });
-            }
-        } else if (tool.category === "edit") {
-            const p = toolPath(tool.name, input) ?? "";
-            const abs = p.startsWith("/") ? p : join(this.toolState.cwd, p);
-            const exists = existsSync(abs);
-            it.heading = tool.name === "Write" ? (exists ? "Overwrite a file" : "Create a file") : tool.name === "NotebookEdit" ? "Edit a notebook" : "Edit a file";
-            it.path = displayPath(abs, this.ws.cwd);
-            const diff = req.preview?.diff;
-            const shown = diff && fileDiff(it.path, diff.before === "" && !exists ? null : redact(diff.before), redact(diff.after));
-            // Nothing that changes (a file written with what it already holds) leaves no empty diff in the card.
-            if (shown && (shown.hunks.length || shown.note)) it.diff = shown;
-            if (diff && !shown?.note && hidesChange(diff.before, diff.after)) it.reason = it.reason ? `${it.reason.replace(/\.$/, "")}. ${HIDDEN_CHANGE}` : HIDDEN_CHANGE;
-            if (decision.offerAcceptEdits) it.options.push({ id: "session-edits", label: "Allow all edits this session" });
-            else if (suggestions.length) it.options.push({ id: "always", label: `Allow edits in ${suggestions[0]!.replace(/^Edit\(\/?(.*?)\/\*\*\)$/, "$1")} this session` });
-        } else if (tool.category === "read") {
-            it.heading = "Read outside the workspace";
-            it.path = toolPath(tool.name, input) ?? "";
-            if (suggestions.length) it.options.push({ id: "always", label: `Allow reading ${suggestions[0]!.replace(/^Read\(\/?(.*?)\/\*\*\)$/, "$1")} this session` });
-        } else if (tool.name === "WebFetch") {
-            it.heading = "Fetch a web page";
-            it.url = String(input.url ?? "");
-            if (input.prompt) it.description = redact(String(input.prompt).slice(0, 300));
-            if (suggestions.length) it.options.push({ id: "always", label: `Always allow ${suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1")}` });
-        } else if (SIMULATOR_TOOL_HEADINGS[tool.name]) {
-            // What it does ("Start iPhone 17", "Tap e4 on the simulator") heads the prompt where the preview says.
-            it.heading = req.preview?.summary ? redact(req.preview.summary) : SIMULATOR_TOOL_HEADINGS[tool.name]!;
-        } else if (COMPUTER_TOOL_HEADINGS[tool.name]) {
-            // What it does in which app ("Click button "Save" in Notes"), and a long text it types in full.
-            it.heading = req.preview?.summary ? redact(req.preview.summary) : COMPUTER_TOOL_HEADINGS[tool.name]!;
-            if (req.preview?.body) it.command = redact(req.preview.body);
-            if (suggestions.length && decision.grant) it.options.push({ id: "always", label: `Always allow ${redact(decision.grant.label)} in ${projectName}`, short: `Always allow ${redact(decision.grant.label)}` });
-        } else if (BROWSER_TOOL_HEADINGS[tool.name]) {
-            it.heading = BROWSER_TOOL_HEADINGS[tool.name]!;
-            if (tool.name === "BrowserNavigate") it.url = String(input.url ?? "");
-            else if (tool.name === "BrowserAct") {
-                // What it does to which element ("Click button "Save""), on the page it's on.
-                if (req.preview?.summary) it.heading = redact(req.preview.summary);
-                const page = req.preview?.body ? redact(req.preview.body).replace(/^https?:\/\//, "").replace(/\/$/, "") : "";
-                it.where = page ? `In the browser · ${page}` : "In the browser";
-            } else {
-                if (req.preview?.body) it.command = redact(req.preview.body);
-                if (req.preview?.summary && req.preview.summary !== it.heading) it.description = redact(req.preview.summary);
-            }
-            if (suggestions.length) it.options.push(tool.name === "BrowserNavigate" ? { id: "always", label: `Always allow ${suggestions[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1")}` } : { id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
-        } else if (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name]) {
-            it.heading = (GIT_TOOL_HEADINGS[tool.name] ?? GITHUB_TOOL_HEADINGS[tool.name])!;
-            if (req.preview?.body) it.command = redact(req.preview.body);
-            if (req.preview?.summary) it.description = redact(req.preview.summary);
-            if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
-        } else if (tool.name === "SendToSession" || tool.name === "StartSession") {
-            // To which session ("Send a message to “Fix login”"), and all it's told, scrolling as a command does.
-            it.heading = req.preview?.summary ? redact(req.preview.summary) : tool.name === "StartSession" ? "Start a session" : "Send a message to another session";
-            if (req.preview?.body) it.command = redact(req.preview.body);
-            if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
-        } else if (tool.name === "Workflow") {
-            // An agent CLI's workflow (Antigravity's run_workflow): the script it would run, as a command's card shows it.
-            it.heading = "Run a workflow";
-            const script = [input.Script, input.script, input.ScriptPath, input.scriptPath].find((v) => typeof v === "string" && v.trim());
-            if (script) it.command = redact(String(script));
-            const what = [input.Description, input.description].find((v) => typeof v === "string" && v.trim());
-            if (what) it.description = redact(String(what));
-        } else if (tool.category === "mcp") {
-            // Its own name in words ("Create issue"), and the server it's from.
-            const m = /^mcp__(.+?)__(.+)$/.exec(tool.name);
-            const words = m ? m[2]!.replace(/[_-]+/g, " ").trim() : tool.name;
-            it.heading = words.charAt(0).toUpperCase() + words.slice(1);
-            if (m) it.where = `From ${m[1]}`;
-            // Its arguments, when it has any (a CLI may not say them: Antigravity's asks don't).
-            if (Object.keys(input).length) it.json = redact(JSON.stringify(input, null, 2)).slice(0, 6000);
-            if (suggestions.length) it.options.push({ id: "always", label: `Always allow in ${projectName}`, short: "Always allow" });
+        const { details, edit, answer: decide } = permissionPrompt(req, this.ws.cwd, this.toolState.cwd);
+        const it: PermissionInteraction = { ...details, kind: "permission", id: this.newId(), toolId: req.callId };
+        if (edit) {
+            const shown = fileDiff(edit.path, edit.before, edit.after);
+            if (shown.hunks.length || shown.note) it.diff = shown;
+            if (!shown.note && edit.hidden()) it.reason = it.reason ? `${it.reason.replace(/\.$/, "")}. ${HIDDEN_CHANGE}` : HIDDEN_CHANGE;
         }
-        it.options.push({ id: "no", label: "Deny" });
         // A sub-agent stopped while this was put together asks nothing.
         if (req.signal?.aborted) return { allow: false };
         if (req.callId && this.blockIn(this.toolTurn.get(req.callId), req.callId)) this.patchBlock(req.callId, { status: "awaiting" });
@@ -4168,26 +4065,13 @@ export class Runtime {
             this.backgroundAsks.delete(it.id);
         });
         if (asking && this.view.agents.find((a) => a.id === asking.id)?.status === "waiting") this.agentPatch(asking.id, { status: "running", activity: req.title });
-        const choice = answer?.kind === "permission" && !req.signal?.aborted ? answer.choice : "no";
+        const response = answer?.kind === "permission" ? decide(answer.choice, answer.feedback) : decide(undefined);
         // Approved, it starts now: the time it shows running (a wait's countdown) doesn't count the time it waited for the answer.
-        const after: Partial<ToolBlock> = req.signal?.aborted ? { status: "error", summary: "Interrupted" } : choice === "no" ? { status: "denied" } : { status: "running", startedAt: Date.now() };
+        const after: Partial<ToolBlock> = req.signal?.aborted ? { status: "error", summary: "Interrupted" } : !response.allow ? { status: "denied" } : { status: "running", startedAt: Date.now() };
         patchSubCall(after);
         if (req.signal?.aborted) return { allow: false };
         if (req.callId && this.blockIn(this.toolTurn.get(req.callId), req.callId)) this.patchBlock(req.callId, after);
-        switch (choice) {
-            case "yes":
-                return { allow: true };
-            case "session":
-                return { allow: true, grant: true };
-            case "always":
-                return { allow: true, rules: suggestions, scope: tool.category === "read" || tool.category === "edit" ? "session" : "local" };
-            case "session-edits":
-                return { allow: true, setMode: "acceptEdits" };
-            default: {
-                const feedback = answer?.kind === "permission" ? answer.feedback?.trim() : undefined;
-                return { allow: false, feedback: feedback || undefined, ...(answer ? {} : { unanswered: true }) };
-            }
-        }
+        return response;
     }
 
     private runningTool(name: string): string | undefined {
