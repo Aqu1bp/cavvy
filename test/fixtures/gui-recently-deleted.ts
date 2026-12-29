@@ -5,7 +5,9 @@ import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 
-const source = readFileSync(new URL("../../gui/src/components/RecentlyDeleted.tsx", import.meta.url), "utf8")
+const source = ["state/deleted-sessions.ts", "components/RecentlyDeleted.tsx"]
+    .map((name) => readFileSync(new URL(`../../gui/src/${name}`, import.meta.url), "utf8"))
+    .join("\n")
     .replace(/^import [\s\S]*?;\n/gm, "")
     .replace(/^export /gm, "");
 const has = (n: Node, cls: string) => !!n.props.class?.split(" ").includes(cls);
@@ -21,11 +23,12 @@ const TRASH = [
 ];
 
 /** `there`: what the servers list as deleted (asked apart from this machine's own); none unless given. */
-function mount(answer: (method: string, params: any) => Promise<any>, there: () => Promise<any[]> = async () => []) {
+function mount(answer: (method: string, params: any) => Promise<any>, there: () => Promise<any[]> = async () => [], listed?: { machine?: string }) {
     const [open, setOpen] = solid.createSignal(false);
-    const calls = { rpc: [] as [string, any][], opened: [] as string[], errors: [] as unknown[], from: [] as [string, string][] };
+    const calls = { rpc: [] as [string, any][], routes: [] as (string | undefined)[], opened: [] as string[], errors: [] as unknown[], from: [] as [string, string][] };
     const RecentlyDeleted = component(source, "RecentlyDeleted", {
-        Dialog,
+        Dialog, machine: undefined,
+        linkedMachine: () => undefined, rowOf: () => listed,
         Spinner: () => null,
         deletedOpen: open,
         setDeletedOpen: setOpen,
@@ -33,7 +36,12 @@ function mount(answer: (method: string, params: any) => Promise<any>, there: () 
         activate: async (id: string) => void calls.opened.push(id),
         reportError: (e: unknown) => void calls.errors.push(e),
         restoredFrom: (id: string, on: string) => void calls.from.push([id, on]),
-        rpc: { call: (method: string, params: any) => (method === "sessions.trash" && params?.servers ? there() : (calls.rpc.push([method, params]), answer(method, params))) },
+        rpc: { call: (method: string, params: any, route?: string) => {
+            if (method === "sessions.trash" && params?.servers) return there();
+            calls.routes.push(route);
+            calls.rpc.push([method, params]);
+            return answer(method, params);
+        } },
     });
     const root = node("root");
     const dispose = renderer.render(() => RecentlyDeleted(), root);
@@ -78,6 +86,7 @@ test("Restore puts it back and offers Open, which closes the dialog and opens it
         await settle();
         button(d.rows()[1]!, "Restore")!.props.onClick();
         expect(d.calls.rpc.at(-1)).toEqual(["session.restore", { id: "a" }]);
+        expect(d.calls.routes.at(-1)).toBe("here");
         // One at a time: every Restore waits while one runs (the one restoring says "Restoring…").
         expect(d.rows().map((r) => byClass(r, "rd-btn")[0]!.props.disabled)).toEqual([true, true]);
         release();
@@ -133,6 +142,74 @@ test("a server that didn't say what's deleted there is named, not taken for none
         d.setOpen(true);
         await settle();
         expect(byClass(d.root, "blank").map(text)).toEqual(["Not shown: box."]);
+    } finally {
+        d.dispose();
+    }
+});
+
+test("the local and server trash can each have the same id", async () => {
+    const here = TRASH[0]!;
+    const d = mount(async (method) => method === "sessions.trash" ? [here] : null,
+        async () => [{ ...here, title: "On the server", deletedAt: 7, machine: "box" }]);
+    try {
+        d.setOpen(true);
+        await settle();
+        button(d.rows()[0]!, "Restore")!.props.onClick();
+        await settle();
+        expect(d.calls.rpc.at(-1)).toEqual(["servers.relay", { name: "box", method: "session.restore", params: { id: here.id } }]);
+        expect(d.rows().map((row) => has(row, "back"))).toEqual([true, false]);
+        expect(button(d.rows()[1]!, "Restore")).toBeDefined();
+    } finally {
+        d.dispose();
+    }
+});
+
+test("reopening the list while restoring doesn't carry over busy or restored state", async () => {
+    let finish!: () => void;
+    let opened = 0;
+    const d = mount(async (method) => {
+        if (method === "sessions.trash") return [{ ...TRASH[0], deletedAt: ++opened }];
+        return new Promise<void>((resolve) => finish = resolve);
+    });
+    try {
+        d.setOpen(true);
+        await settle();
+        button(d.rows()[0]!, "Restore")!.props.onClick();
+        d.setOpen(false);
+        d.setOpen(true);
+        await settle();
+        const waiting = button(d.rows()[0]!, "Restore")?.props.disabled;
+        finish();
+        await settle();
+        expect(has(d.rows()[0]!, "back")).toBe(false);
+        expect(waiting).toBe(false);
+    } finally {
+        d.dispose();
+    }
+});
+
+test("Open won't switch to a different copy that is already in the sidebar", async () => {
+    const d = mount(async (method) => method === "sessions.trash" ? TRASH : null, undefined, { machine: "box" });
+    try {
+        d.setOpen(true);
+        await settle();
+        button(d.rows()[0]!, "Restore")!.props.onClick();
+        await settle();
+        button(d.rows()[0]!, "Open")!.props.onClick();
+        expect(d.open()).toBe(true);
+        expect(d.calls.opened).toEqual([]);
+        expect((d.calls.errors[0] as Error).message).toContain("same ID");
+    } finally {
+        d.dispose();
+    }
+});
+
+test("a failed list is not an empty trash", async () => {
+    const d = mount(async () => { throw new Error("Can't list sessions"); });
+    try {
+        d.setOpen(true);
+        await settle();
+        expect(text(byClass(d.root, "blank")[0]!)).toBe("Can't list sessions");
     } finally {
         d.dispose();
     }

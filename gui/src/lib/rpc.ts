@@ -285,9 +285,10 @@ export class Rpc {
      */
     route?: (method: string, params: unknown) => Promise<unknown> | undefined;
 
-    /** Never wait for reconnect: an offline action must not run later without the user. */
-    async call<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
-        const elsewhere = this.route?.(method, params);
+    /** Never wait for reconnect: an offline action must not run later without the user.
+     * Use "here" for a row known to belong to this connection even if its id also occurs elsewhere. */
+    async call<M extends Method>(method: M, params: ParamsOf<M>, where?: "here"): Promise<ResultOf<M>> {
+        const elsewhere = where !== "here" && this.route?.(method, params);
         if (elsewhere) return elsewhere as Promise<ResultOf<M>>;
         if (this.closed || this.state !== "open") throw new ConnectionLost("Not connected");
         const ws = this.ws;
