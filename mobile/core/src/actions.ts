@@ -31,8 +31,7 @@ import { ask, IDLE_MS } from "./shims";
 import { dropCard, dropPage, openPageOf } from "./sign-in-open";
 import { dismiss, editSuggestion, openIt, pickFolder, restore, startIt } from "./suggest";
 import * as saved from "./saved";
-import { keyOf, plainTitle, waiting } from "../../../gui/src/state/suggested";
-import { tagText } from "../../../src/agent/suggestion-tags";
+import { pickedTasks, taskTags } from "../../../gui/src/state/suggested";
 import { signInAt } from "./views/terminal";
 import { replyOf, setReadingUp } from "./views/turn";
 export { call } from "./act";
@@ -401,7 +400,7 @@ act({
     },
     /** A new session in their project with these suggested tasks tagged: what to ask is the user's to write. They stay on the list. */
     async "suggested.ask"(p) {
-        const rows = (waiting() ?? []).filter((r) => p.keys.includes(keyOf(r)));
+        const rows = pickedTasks(p.keys, p.project);
         const first = rows[0];
         if (!first?.machine) return;
         const b = boxFor(undefined);
@@ -409,10 +408,10 @@ act({
         const mine = ++homing;
         await goTo(first.machine, mine, first.project);
         if (mine !== homing) return;
+        const tags = taskTags(rows);
         // A question of its own: what was being written is put away, or kept above it where the stash is full.
         if (b.draft.text().trim() || b.draft.attachments().length) stash(undefined);
         const had = b.draft.text();
-        const tags = rows.map((r) => tagText(plainTitle(r))).join(" ");
         // Not after a command, which would take them as its own.
         b.setText(!had.trim() ? `${tags} ` : restoreWaits(had, false) ? `${tags}\n\n${had}` : `${had.trimEnd()}\n\n${tags} `);
         return { home: true };

@@ -12,7 +12,7 @@ import { ageWords, since } from "../lib/format";
 import { now } from "../lib/clock";
 import { boxName, openStarted } from "../state/suggestions";
 import { createSuggestedList, setSuggestedProject, sortableTasks, taskKinds } from "../state/suggested-list";
-import { apart, askAbout, asks, cardOf, dismiss, failed, FOLDED, isNew, keyOf, plainTitle, sessionTitle, silent, sorting, startedFrom, together, togetherCalls, waiting, type Age, type Section } from "../state/suggested";
+import { apart, askAbout, asks, cardOf, combinedTask, dismiss, failed, FOLDED, isNew, keyOf, plainTitle, sessionTitle, silent, sorting, startedFrom, togetherCalls, waiting, type Age, type Section } from "../state/suggested";
 import { Pending } from "./blocks/SuggestCard";
 import { SortDialog } from "./SuggestedSort";
 import { Bar } from "./github/Bar";
@@ -93,7 +93,7 @@ function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void
 function Together(p: { rows: readonly SuggestionRow[]; onClose: () => void; onStarted: () => void }) {
     const [card, setCard] = createSignal<SuggestionCard>();
     const [problem, setProblem] = createSignal<string>();
-    Promise.all(p.rows.map(cardOf)).then((all) => setCard(together(all)), (e) => setProblem(says(e)));
+    combinedTask(p.rows).then(setCard, (e) => setProblem(says(e)));
     const first = p.rows[0]!;
     return (
         <Dialog open onClose={p.onClose} width={720} bare edge labelledBy="sgd-together" class="sgd-dialog">
