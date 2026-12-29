@@ -206,12 +206,15 @@ final class SearchTest: XCTestCase {
         git.tap()
         let field = app.textFields["Find or create a branch"].firstMatch
         XCTAssert(field.waitForExistence(timeout: 15))
+        let mine = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Pull request #17")).firstMatch
+        XCTAssertTrue(mine.waitForExistence(timeout: 10))
         let first = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "topic-0")).firstMatch
         XCTAssert(first.waitForExistence(timeout: 15))
         field.tap()
         field.typeText("work-99")
         let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "/example/work-99")).firstMatch
         XCTAssertTrue(first.wait(for: \.exists, toEqual: false, timeout: 10))
+        XCTAssertTrue(mine.wait(for: \.exists, toEqual: false, timeout: 10))
         XCTAssert(result.waitForExistence(timeout: 10))
     }
 

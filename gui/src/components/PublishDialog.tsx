@@ -9,7 +9,7 @@ import { Dialog } from "./ui/Dialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { takeFocus } from "../lib/focus-trap";
 
-export function PublishDialog(p: { id?: string; onClose: () => void; onPublished: (pr?: GitPrInfo) => void }) {
+export function PublishDialog(p: { id?: string; onClose: () => void; onPublished: (pr: GitPrInfo | undefined, branch: string) => void }) {
     const form = createPublishForm(publishActions);
     const {
         view, title, setTitle, body, setBody, base, setBase, draft, setDraft, confirmed, setConfirmed, busy, loading,
@@ -38,7 +38,7 @@ export function PublishDialog(p: { id?: string; onClose: () => void; onPublished
             } else if (!tab) void openExternal(pr.url);
         } else tab?.close();
         if (!result?.current()) return;
-        p.onPublished(pr);
+        p.onPublished(pr, result.branch);
         p.onClose();
     };
     const signIn = () => { void form.signIn(); close(); };

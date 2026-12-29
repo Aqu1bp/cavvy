@@ -3,7 +3,7 @@ import { createHash } from "crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { isAbsolute, delimiter, join, sep } from "path";
-import { gitArgv, gitEnv, gitNetworkSkipReason } from "../util/git";
+import { gitArgv, gitEnv, gitNetworkSkipReason, headBranch } from "../util/git";
 import { redact } from "../util/redact";
 import type { GitPublishInfo, GitPublishRequest, GitPrInfo } from "./protocol";
 import { RpcError } from "./rpc-error";
@@ -270,14 +270,20 @@ async function prView(cwd: string, repo: string, branch: string, signal?: AbortS
     return { number: value.number, url, title: clean(value.title, 500), state: value.state === "OPEN" && value.isDraft ? "draft" : value.state.toLowerCase(), checks: Array.isArray(value.statusCheckRollup) ? value.statusCheckRollup.length : 0 };
 }
 
-export async function gitPrState(cwd: string, signal?: AbortSignal): Promise<GitPrInfo | undefined> {
+export async function gitPrState(cwd: string, signal?: AbortSignal, expectedBranch?: string): Promise<GitPrInfo | undefined> {
     // On no branch (a new chat's own worktree before its agent makes one): no pull request to look for.
     await checkNetworkTrust(cwd);
     if (!(await git(cwd, ["symbolic-ref", "--quiet", "HEAD"], signal, false, true))) return undefined;
     const info = await local(cwd, signal);
+    if (expectedBranch !== undefined && expectedBranch !== info.branch) return undefined;
     const repo = githubRepo(info.url);
     if (!repo || !(await ghReady(cwd, signal))) return undefined;
-    return prView(cwd, repo, info.target, signal);
+    const pr = await prView(cwd, repo, info.target, signal);
+    if (!pr) return undefined;
+    // A checkout may finish while gh is running. If HEAD isn't plain, ask Git
+    // again. Two unknown branch names don't establish that we're still there.
+    const now = headBranch(cwd) ?? await git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"], signal, false, true);
+    return now === info.branch ? pr : undefined;
 }
 
 export async function gitPublishInfo(cwd: string, signal?: AbortSignal): Promise<GitPublishInfo> {
@@ -399,7 +405,7 @@ export async function gitPublish(cwd: string, request: GitPublishRequest, signal
             throw fail(`Branch pushed, but its upstream could not be set. Configure the upstream in a terminal. ${e instanceof Error ? e.message : String(e)}`);
         }
     }
-    if (request.action === "push") return { pr: await gitPrState(cwd, signal).catch(() => undefined) };
+    if (request.action === "push") return { pr: await gitPrState(cwd, signal, info.branch).catch(() => undefined) };
     if (existing?.state === "open" || existing?.state === "draft") return { pr: await prView(cwd, repo!, info.target, signal).catch(() => existing) };
     const created = await run(cwd, ["gh", "pr", "create", "--repo", `https://github.com/${repo}`, "--head", info.target, "--base", request.base!, "--title", clean(request.title!, 250), "--body", clean(request.body ?? "", 16000), ...(request.draft ? ["--draft"] : [])], true, signal);
     if (created.code) {

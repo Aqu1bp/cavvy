@@ -13,8 +13,9 @@ import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stac
 import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
 import { handleFor, rpc, toast, type SessionHandle } from "../../../../gui/src/state/app";
-import { changedOutside, commitUnavailable, refreshGitChanges, sessionReadReady, sessionShown, useChanges, type ReviewScope } from "../../../../gui/src/state/changes";
+import { changedOutside, commitUnavailable, refreshGitChanges, sessionShown, useChanges, type ReviewScope } from "../../../../gui/src/state/changes";
 import { projectChanges, projectDiff } from "../../../../gui/src/state/project-changes";
+import { watchPullRequest } from "../../../../gui/src/state/pull-request";
 import { projectKey } from "../../../../gui/src/state/file-panel";
 import { inView } from "../../../../gui/src/state/github";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
@@ -50,15 +51,12 @@ function makeReader(h: SessionHandle) {
         const plain = () => !away() && git()?.repo === false && !git()?.worktree;
         const [own, record] = useChanges(() => h, () => on_() && plain());
         const files = createMemo((): File[] => ((plain() ? own()?.files : git()?.files) ?? []) as File[]);
-        // The branch's pull request, asked for as its view is opened and again at most once a minute (PublishStatus).
-        const [pr, setPr] = createSignal<GitPrInfo | "failed">();
-        let asked_ = 0;
-        createEffect(on([() => on_() && scope() === "branch" && !away() && sessionReadReady(h) && h.view.state.trusted, changedOutside], ([want]) => {
-            if (!want || Date.now() - asked_ < 60_000) return;
-            asked_ = Date.now();
-            rpc.call("session.gitPrState", { id: h.id }).then((r) => setPr(r.pr), () => setPr("failed"));
-        }));
-        return { h, end, listing, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, own, files, setOpen, loading: () => git.loading || record.loading() };
+        const pull = watchPullRequest(() => h, () => git()?.head?.branchToken ?? git()?.head?.branch, () => {
+            if (!on_() || scope() !== "branch" || !git()?.repo || !ownOnScreen(place().worktree, scope(), git())) return false;
+            changedOutside();
+            return true;
+        });
+        return { h, end, listing, pull, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, own, files, setOpen, loading: () => git.loading || record.loading() };
     });
 }
 /** Whether there's a file to open (ReviewPane.tsx `onOpen`). */
@@ -119,6 +117,7 @@ view<{ id: string }>("changes", ({ id }) => {
         const comments = reviewComments.list(id);
         // A file as it is now, where the session works: another worktree's isn't there to open.
         const here = ownOnScreen(x.place().worktree, scope, g);
+        const pr = x.pull.pr();
         return {
             title: viewLabel(scope, x.turn(), g?.turns), sub: x.away() ? (g?.head?.branch ?? short(x.place().worktree!)) : g?.head?.branch, away: x.away() || undefined,
             loading: (!g || (x.plain() && !x.own())) || undefined, busy: x.loading() || undefined, error: x.plain() ? x.own()?.error : g?.error, reason: g?.repo === false ? g.reason : unrecorded(g, scope) ? "Changes not recorded" : undefined, aside: g?.setAside,
@@ -130,7 +129,7 @@ view<{ id: string }>("changes", ({ id }) => {
                 const cut = f.path.lastIndexOf("/");
                 return { key: keyOf(f), dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), since: f.since && SINCE[f.since], comments: comments.filter((c) => (c.fileKey ?? c.path) === keyOf(f)).length || undefined, opens: (here && opens(f)) || undefined };
             }),
-            jump: x.jump(), foot, pr: scope !== "branch" || x.away() ? undefined : typeof x.pr() === "object" ? { ...prLine(x.pr() as GitPrInfo), on: inView(id)?.at.there?.on, cwd: inView(id)?.cwd } : x.pr() ? { text: "Couldn't check the pull request" } : undefined, comments: comments.length || undefined, spaces: !prefs.reviewIgnoreWhitespace, git: g?.repo,
+            jump: x.jump(), foot, pr: scope !== "branch" || !here || !g?.repo ? undefined : pr ? { ...prLine(pr), on: inView(id)?.at.there?.on, cwd: inView(id)?.cwd } : x.pull.error() ? { text: "Couldn't check the pull request" } : undefined, comments: comments.length || undefined, spaces: !prefs.reviewIgnoreWhitespace, git: g?.repo,
         };
     };
 });

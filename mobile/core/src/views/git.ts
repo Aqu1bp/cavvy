@@ -14,6 +14,7 @@ import { act } from "../act";
 import { asked, page, type Page, type PageRow } from "../page";
 import { short } from "../paths";
 import { homeAgain } from "./home";
+import { readerFor } from "./changes";
 
 let nextCommit = 0;
 page<{ id: string; paths?: string[] }>("commit", ({ id, paths }) => {
@@ -85,7 +86,12 @@ page<{ id: string }>("publish", ({ id }) => {
         [action("base")]: (p) => form.setBase(p.text),
         [action("draft")]: (p) => void form.setDraft(p.on),
         [action("sure")]: (p) => void form.setConfirmed(p.on),
-        [action("go")]: async (p) => { if ((await form.publish(p.action))?.current()) return { close: 1 }; },
+        [action("go")]: async (p) => {
+            const result = await form.publish(p.action);
+            if (!result?.current()) return;
+            readerFor(id)?.pull.published(result.pr, result.branch);
+            return { close: 1 };
+        },
         [action("generate")]: form.generate,
         [action("undo")]: form.undoDraft,
         [action("signIn")]: () => void form.signIn(),
@@ -154,7 +160,7 @@ function gitPage(p: GitPage & { cwd: string }): () => Page {
     const { busy, note } = form;
     const sync = asked(form.readSync);
     const list = asked(form.readBranches);
-    const mine = asked(form.readMine);
+    const mine = form.branchPull(() => sync.get()?.branch);
     const prs = asked(() => kind() === "pr" ? form.readPrs() : undefined);
     createEffect(on(kind, () => void prs.again(), { defer: true }));
     const failure = () => note() ?? (kind() === "pr" && !prs.busy() ? prs.get()?.error : undefined);
@@ -176,7 +182,7 @@ function gitPage(p: GitPage & { cwd: string }): () => Page {
         if (!matches) return [];
         const { query, pr, suggested, from, create } = matches;
         const out: PageRow[] = [];
-        const open = !query ? mine.get() : undefined;
+        const open = !query ? mine() : undefined;
         if (open) out.push({ k: "row", id: "openpr", icon: "git.request", label: `Pull request #${open.number}`, detail: open.title, do: ["open", { url: open.url }] });
         if (suggested) out.push({ k: "row", id: "suggest", icon: "plus", label: `Create branch ${suggested}`, detail: from, do: [action("create"), { name: suggested }] });
         if (pr !== undefined) out.push({ k: "row", id: "pr", busy: busy() === query, icon: "git.request", label: `Work on pull request #${pr}`, detail: "In a new worktree", do: [action("pr"), { ref: query }] });

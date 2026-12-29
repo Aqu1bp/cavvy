@@ -114,7 +114,7 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
     const online = () => connFor(p.sessionId) === "open";
     const [sync] = createResource(() => online() && gitRevision() + 1, form.readSync);
     /** The session's branch's pull request, to open from here (read at most once a minute, as the Changes pane's). */
-    const [prOf] = createResource(() => online() && p.sessionId, form.readMine);
+    const prOf = form.branchPull(() => sync()?.branch);
     const [list, { refetch }] = createResource(online,
         (): Promise<GitBranchList & { error?: string }> => form.readBranches().catch((e: unknown) => ({ local: [], remote: [], error: e instanceof Error ? e.message : String(e) })),
     );

@@ -4,6 +4,7 @@ import { createBranchSearch } from "../lib/branches";
 import { plural } from "../lib/format";
 import { machine } from "../lib/platform";
 import { RpcError } from "../lib/rpc";
+import { watchPullRequest } from "./pull-request";
 import { activate, app, createSession, handleFor, homeAt, homeFolderOf, homeKey, homeOn, linkedMachine, machineFor, machineOf, reportError, requestTrust, rowOf, rpc, setApp, setHomeDirect, toast, type HomeAt } from "./app";
 import { newSession, openProject } from "./actions";
 import { refreshGitChanges } from "./changes";
@@ -158,7 +159,7 @@ export function createBranchActions(where: BranchFolder, refresh: Refresh = {}) 
     }
     const readSync = () => link.call("git.sync", where).catch(() => undefined);
     const readBranches = () => link.call("git.branches", where);
-    const readMine = () => id ? link.call("session.gitPrState", { id }).then((r) => r.pr, () => undefined) : undefined;
+    const branchPull = (branch: () => string | undefined) => watchPullRequest(() => id ? handleFor(id) : undefined, branch, here).pr;
     const readPrs = () => link.call("git.pullRequests", where).then(
         (data) => ({ data, error: undefined }),
         (e: unknown) => ({ data: undefined, error: branchFailure(e) }),
@@ -245,6 +246,6 @@ export function createBranchActions(where: BranchFolder, refresh: Refresh = {}) 
     });
     return {
         at, busy, note, edit, trust, current, signInSession, signIn,
-        readSync, readBranches, readMine, readPrs, fetchNow, pull, switchTo, create, start, worktree,
+        readSync, readBranches, branchPull, readPrs, fetchNow, pull, switchTo, create, start, worktree,
     };
 }
