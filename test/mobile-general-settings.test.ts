@@ -104,3 +104,59 @@ for (const [which, id, change] of [
         await s.stop();
     }
 }, 15_000);
+
+for (const response of ["late", "failed"]) test(`a ${response} provider list never offers a CLI or missing model as a reviewer`, async () => {
+    const m = await startMachine();
+    const p = startPhone(m);
+    const providers = Promise.withResolvers<void>();
+    const handle = m.engine.handle;
+    const ids = ["claude-code", "claude-code@router", "mock", "gone", "local"];
+    const refs = ids.map((id) => `${id}:sample`);
+    const writes: unknown[] = [];
+    m.engine.handle = async (client, method, params) => {
+        if (method === "models.list") return ids.map((provider, i) => ({
+            provider, providerName: provider, status: "ok", billing: provider === "local" ? "local" : "api",
+            models: [{ provider, id: "sample", name: "Sample", ref: refs[i] }],
+        })) as never;
+        if (method === "providers.list") {
+            await providers.promise;
+            if (response === "failed") throw new Error("Could not list providers");
+            return [{ id: "claude-code", kind: "agent" }, { id: "mock", kind: "openai" }, { id: "local", kind: "openai" }] as never;
+        }
+        if (method === "settings.update") writes.push((params as any).patch);
+        const result = await handle.call(m.engine, client, method, params);
+        return method === "settings.get" ? { ...(result as object), reviewModel: refs[1] } as never : result;
+    };
+    const row = (id: string) => p.views.get("defaults")?.sections.flatMap((s: any) => s.rows).find((r: PageRow) => r.id === id);
+    const choices = (id: string) => row(id)?.options.filter((o: any) => !o.off).map((o: any) => o.id);
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "defaults", "page:defaults", JSON.stringify({ key: "Mac" }));
+        await until(() => choices("small")?.includes("local:sample"));
+        expect(choices("model")).toEqual(["", ...refs]);
+        expect(choices("small")).toEqual(["", ...refs]);
+        expect(choices("review")).toEqual([""]);
+        expect(row("review").value).toBe("claude-code@router:sample");
+        expect(row("review").options[1]).toMatchObject({ id: "claude-code@router:sample", label: "Sample", off: true });
+        providers.resolve();
+        if (response === "failed") {
+            await until(() => p.views.get("defaults")?.error?.includes("Could not list providers"));
+            expect(choices("review")).toEqual([""]);
+            expect(choices("small")).toEqual(["", ...refs]);
+            expect(writes).toEqual([]);
+            return;
+        }
+        await until(() => choices("review").includes("mock:sample"));
+        expect(choices("review")).toEqual(["", "mock:sample", "local:sample"]);
+        const [act, args] = row("review").do;
+        await p.run(act, { ...args, value: "claude-code:sample" });
+        expect(writes).toEqual([]);
+        await p.run(act, { ...args, value: "mock:sample" });
+        await p.run(act, { ...args, value: "" });
+        expect(writes).toEqual([{ reviewModel: "mock:sample" }, { reviewModel: "" }]);
+    } finally {
+        providers.resolve();
+        p.end();
+        await m.stop();
+    }
+}, 15_000);
