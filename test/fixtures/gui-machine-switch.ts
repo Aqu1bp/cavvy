@@ -91,7 +91,7 @@ class ServerSocket extends Socket {
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 
-const { start, rpc, app, activate, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey } = await import("../../gui/src/state/app");
+const { start, rpc, app, activate, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey, foldersFrom } = await import("../../gui/src/state/app");
 const { folderPickerOpen } = await import("../../gui/src/state/ui");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
 try {
@@ -147,6 +147,19 @@ try {
     await rpc.call("projects.browserMove", { sessionId: "b1" });
     assert.deepEqual(looked.map((l) => [l.method, l.url.includes("box") ? "box" : "here"]), [["fs.mentions", "box"], ["fs.exists", "box"], ["fs.mentions", "here"], ["projects.browserMove", "here"]]);
 
+    // Choosing a folder on this computer starts beside its own latest project, never in a folder of box's; on box, beside the session's.
+    assert.equal(foldersFrom(rpc), "/home/me");
+    assert.equal(foldersFrom(rpcFor("b1")), "/srv");
+    // A session on an issue of this computer's, started from box's: a new session or folder after it is this computer's.
+    Object.assign(globalThis, { localStorage: sessionStorage });
+    const { startIssue, placeOf } = await import("../../gui/src/state/github");
+    await startIssue(placeOf("/home/me/code/tool", { mode: undefined }), { number: 1, title: "t", body: "" } as never);
+    assert.equal(app.homeCwd, "/home/me/code/tool");
+    assert.equal(foldersFrom(rpc), "/home/me/code");
+    forgetSession(app.activeId!);
+    await activate("b1");
+    made.length = 0;
+
     // And back: the window's own, at once (its handle kept), and box's still there for next time.
     lost = [];
     await activate("l1");
@@ -176,6 +189,8 @@ try {
     // What Home offers and looks up is box's: its models, its settings, the files in its folder.
     assert.deepEqual(modelsFor(undefined).flatMap((g) => g.models.map((m) => m.ref)), ["boxp:only-on-box"]);
     assert.equal(homeSettings().model, "boxp:only-on-box");
+    assert.equal(foldersFrom(rpc), "/home/me", "this computer's folders, from box's Home");
+    assert.equal(foldersFrom(rpcFor(undefined)), "/srv");
     // And box's accounts: the one picked on its Home is box's default, not this computer's.
     assert.deepEqual(names(undefined), ["Default", "Work on box"]);
     picked.length = 0;

@@ -251,6 +251,12 @@ export function awayUnopened(id: string | undefined): boolean {
 export function homeCwdAfter(id: string): string | undefined {
     return awayOn.has(id) || awayUnopened(id) ? (app.projects[0]?.path ?? app.hello?.startCwd) : app.homeCwd;
 }
+/** Where a panel listing the folders at `link` starts: beside the project in view when that one's there, else beside the latest one here. */
+export function foldersFrom(link: Rpc): string {
+    const id = app.activeId;
+    const beside = !awayUnopened(id) && rpcFor(id) === link ? app.homeCwd : link === rpc ? (app.projects[0]?.path ?? app.hello?.startCwd) : undefined;
+    return beside?.replace(/\/[^/]+\/?$/, "") || "~";
+}
 /** The folder Home goes to from a session: the project it was started from, for one in a worktree Cavvy made it there. */
 export function homeFolderOf(id: string, cwd: string): string {
     return rowOf(id)?.from ?? handleFor(id)?.view.state.from ?? cwd;

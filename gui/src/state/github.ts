@@ -524,7 +524,7 @@ export async function startIssue(p: Place, issue: GhIssue, busy?: (on: boolean) 
     busy?.(true);
     try {
         const h = await createSession(p.cwd, p.at, { about: `#${issue.number} ${issue.title}` });
-        setApp("activeId", h.id);
+        setApp({ activeId: h.id, homeCwd: p.cwd });
         h.addDraft({ text: issuePrompt(issue) });
         requestComposerFocus();
     } catch (e) {

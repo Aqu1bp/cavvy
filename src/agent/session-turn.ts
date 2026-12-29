@@ -55,6 +55,7 @@ export function prepareTurn(host: Host, opts: SessionTurn, scheduled: boolean | 
 export function turnStarted(host: Host, who: Source) {
     host.idleCompact.disarm();
     if (who === "user" || who === "resume") host.goal?.userTurn();
+    else if (who === "wake") host.goal?.reportTurn();
     if (who === "user" || who === "set") {
         host.schedules.userSent();
         host.toolState.wakes?.resume();

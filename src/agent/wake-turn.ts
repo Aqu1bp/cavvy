@@ -14,6 +14,7 @@ interface Host {
     nextQueued(): object | undefined;
     yieldIdleCompaction(): Promise<void>;
     goalPending(): boolean;
+    goal?: { awaitsReports: boolean };
     startTurn(text: string, options: { kind: "wake"; display: string; wakes?: Wake[]; adopt?: BackendWake; from?: { id: string; title: string } }): Promise<unknown>;
     notice(text: string, level: "error"): void;
 }
@@ -37,7 +38,7 @@ export function wakeTurn(host: Host, state: State) {
     // A held draft can wait behind a CLI's own turn, which has already started.
     if (state.closed || host.busy || (state.accounts().waiting ? host.nextQueued() : state.queued)) return;
     if (state.missingAccount()) return; // choosing an account checks again
-    if (state.blocked || !host.agent || host.goalPending()) {
+    if (state.blocked || !host.agent || (host.goalPending() && !host.goal?.awaitsReports)) {
         setTimeout(again, 1000).unref?.();
         return;
     }

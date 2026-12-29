@@ -118,7 +118,7 @@ function host(o: { setModel: (ref: string) => boolean; actual?: (ref: string) =>
         decline: (path) => void declined.push(path),
         bypassAllowed: () => false,
         stopping: () => false,
-        openSession: async (path, mode) => {
+        openSession: async (path, _project, mode) => {
             opened.push({ path, mode });
             const id = `s${++n}`;
             // On the default model until set.

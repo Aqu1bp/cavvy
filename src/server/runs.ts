@@ -419,8 +419,8 @@ export interface RunHost {
     decline(path: string): void;
     bypassAllowed(cwd: string): boolean;
     stopping(): boolean;
-    /** A new session in `cwd` on the default model, which no window shows yet. */
-    openSession(cwd: string, mode?: PermissionModeId): Promise<RunSession>;
+    /** A new session in `cwd` on the default model, which no window shows yet, listed under `project` (the folder the run is of). */
+    openSession(cwd: string, project: string, mode?: PermissionModeId): Promise<RunSession>;
     /** A session that was never sent anything: closed. */
     discard(id: string): void;
     /** Sent its prompt: closed like any session no window shows, once it has nothing left to do. */
@@ -534,7 +534,7 @@ async function startSession(host: RunHost, req: RunRequest, record: RunRecord, c
     let rt: RunSession;
     try {
         if (host.stopping()) throw new RpcError("Cavvy server is stopping.");
-        rt = await host.openSession(made.path, req.mode);
+        rt = await host.openSession(made.path, req.path, req.mode);
     } catch (e) {
         return { ...kept, ok: false, error: `${where} its session couldn't start: ${messageOf(e, "unknown error")} Open the folder from Home to try again.` };
     }

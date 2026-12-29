@@ -63,7 +63,7 @@ async function begin(made: GitPrWorktree, at: HomeAt, project: string, text?: st
     });
     h.addDraft({ text: text ?? `Pull request #${made.pr.number}: ${made.pr.title}\n${made.pr.url}\n\n` });
     if (current && !current()) return;
-    setApp("activeId", h.id);
+    setApp({ activeId: h.id, homeCwd: homeFolderOf(h.id, h.view.state.cwd) });
     requestComposerFocus();
     toast(made.reused ? `Opened #${made.pr.number} in ${made.branch}` : `Checked out #${made.pr.number} on ${made.branch}`, "success");
     return h.id;

@@ -2048,7 +2048,7 @@ export class Engine {
             decline: (path) => void this.declined.add(resolve(path)),
             bypassAllowed: (cwd) => this.bypassAllowed(cwd),
             stopping: () => this.stopping,
-            openSession: (cwd, mode) => this.createSession(cwd, { mode }),
+            openSession: (cwd, from, mode) => this.createSession(cwd, { mode, from, onBranch: true }),
             discard: (id) => this.unloadIfUnused(id),
             release: (id) => this.unloadLater(id),
             record: (run) => {
