@@ -939,9 +939,16 @@ describe("Claude Code as the main agent", () => {
             { tool: "delegate", args: { task: "Review the code", description: "Review", model: "gemini:gemini-test", agent: "explore", wait: false } },
             { tool: "task_status", args: { task_id: "task-1", wait_seconds: 10 } },
         ]);
-        script = () => say("Looks fine.");
         const { run, agent, session } = await makeAgent({ provider: "claude-code", wakes: true });
+        // An earlier report can start a second prompt, which runs the fake CLI's whole script again.
+        // This case is about a report given directly to a waiting task_status call.
+        script = async () => {
+            await until(() => (agent as any).tasks().waits.size === 1);
+            return say("Looks fine.");
+        };
         expect(await run("review it")).toBe("done");
+        expect(agent.delegatedTasks).toHaveLength(1);
+        expect(mcpResults().map((r) => r.tool)).toEqual(["delegate", "task_status"]);
         expect(mcpResults()[1].text).toContain("Looks fine.");
         await Bun.sleep(30);
         expect(agent.state.wakes!.size).toBe(0);
