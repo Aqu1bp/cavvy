@@ -26,8 +26,9 @@ import { turnDuration } from "../util/duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join } from "path";
 import { sharedLocal } from "../config/shared-local";
-import { completeSession, sessionSampler, type CompletionOptions } from "../agent/helper-requests";
-import { Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
+import { sessionAgent, sessionAsker } from "../agent/session-agent";
+import { completeSession, type CompletionOptions } from "../agent/helper-requests";
+import { type Agent, writesOf, type Admission, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { digestToolState, lastPlanCall, latestCheckpointOf } from "../agent/history-digest";
 import { backendsIn, canonical, FileHistory, promptNotes, resetToolState, resetToolStateTo, rewindTargets, untrackedChangesNote } from "../agent/checkpoints";
 import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestorePlan } from "../agent/rewind-files";
@@ -42,7 +43,7 @@ import { buildSystemPrompt } from "../agent/system-prompt";
 import { INIT_PROMPT, reviewPrompt, sessionCommand } from "../agent/commands";
 import { asWords, slashCommand } from "../agent/command-text";
 import { expandCommand, pluginCommandFor } from "../agent/custom-commands";
-import { addPermissionRule, loadScopeChecked, notifyAfterMs, saveSignInRecipe, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
+import { loadScopeChecked, notifyAfterMs, saveSignInRecipe, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
 import { canEnterMode, MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
@@ -63,9 +64,8 @@ import { childEnv, killAllShells, runShell } from "../tools/bash";
 import { stoppedMonitorNote } from "../tools/monitor";
 import type { Tool, ToolResult, ToolState } from "../tools/types";
 import { isShellTool } from "../tools/types";
-import { runWebSearch } from "../tools/web-tools";
 import { clientFor } from "../providers/models";
-import { bindModel, initialModel, resolveTarget, smallTarget, startupNotice } from "../providers/model-choice";
+import { bindModel, initialModel, smallTarget, startupNotice } from "../providers/model-choice";
 import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backends/types";
 import { WholeTurnsOnly } from "../backends/one-off";
 import { DECLINED } from "../backends/claude-code";
@@ -2631,8 +2631,10 @@ export class Runtime {
         // Tasks the old one delegated stop with it.
         void this.agent?.dispose();
         this.placeAgent(this.model.provider);
-        this.agent = new Agent({
-            session: this.session,
+        this.agent = sessionAgent(this, {
+            folder: this.ws.cwd,
+            // Includes other worktrees that share this settings file.
+            settingsChanged: () => this.engine.localSettingsChanged(this.ws.cwd),
             // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
             ...(this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
@@ -2642,11 +2644,6 @@ export class Runtime {
             client: this.client,
             settings: () => this.settings(),
             approvedMcpServers: () => this.ws.mcp.approvedServers(),
-            checker: this.checker,
-            classifier: this.classifier,
-            tools: () => this.tools(),
-            mode: { get: () => this.mode, set: (m) => this.setMode(m, { fromAgent: true }) },
-            toolState: this.toolState,
             // Which models Claude Code and Codex can delegate to.
             listings: () => this.engine.listings,
             host: {
@@ -2655,15 +2652,6 @@ export class Runtime {
                 anothersWorktrees: (places) => this.anothersWorktrees(places),
                 madeSince: (since) => this.madeSince(since),
                 askPermission: (req) => this.askPermission(req),
-                saveRules: (rules, scope) => {
-                    try {
-                        for (const r of rules) addPermissionRule(scope, this.ws.cwd, "allow", r);
-                    } catch (e) {
-                        this.notice(`Allowed for this session only; the rule wasn't saved. ${redact((e as Error).message)}`, "warn");
-                    }
-                    // With every open folder that reads the same file (a worktree made for a session, its main checkout's).
-                    this.engine.localSettingsChanged(this.ws.cwd);
-                },
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
                     askQuestion: (q, options, multi) => this.askQuestion(q, options, multi),
@@ -2681,7 +2669,6 @@ export class Runtime {
                 drainWaiting: (record) => this.drainWaiting(record),
                 unsteered: (steers) => this.unsteered(steers),
                 placingTurn: () => this.pendingPrompt !== undefined,
-                wake: (w) => this.adoptWake(w),
                 backgroundChanged: () => {
                     // Named at once: one that's asking the user sends nothing more until it's answered, and its card outlives the turn.
                     for (const a of this.view.agents) if (a.status === "running" || a.status === "waiting") this.nameTask(a);
@@ -2690,14 +2677,7 @@ export class Runtime {
                 // A task's end is a notice of the window's (notifyBackground), not a line in the transcript too.
                 announcesBackgroundEnds: true,
             },
-            helpers: {
-                complete: (s, p, sig) => this.complete(s, p, sig),
-                sample: sessionSampler(this),
-                webSearch: (query, signal) => runWebSearch(this.settings(), query, signal),
-                resolveModel: resolveTarget,
-            },
         });
-        if (this.session.model === undefined && this.model) this.session.setModel(modelRef(this.model));
         // Left in Bypass, it opened in another mode: the model hears of it, as of any switch. Opened in Bypass, it hears
         // that: Bypass may have been picked just before it was left, with the model still told to plan.
         if (this.leftIn) this.agent.noteModeChange(this.leftIn, this.mode);
@@ -4081,13 +4061,8 @@ export class Runtime {
         return [...(turn?.blocks ?? [])].reverse().find((b) => b.t === "tool" && b.name === name && b.status === "running")?.id;
     }
 
-    /** How what MCP servers ask for (forms, sampling) reaches the user outside a tool call: @-mentions, prompts. */
     mcpAsker(): McpAsker {
-        return {
-            askQuestion: (q, opts, multi) => this.askQuestion(q, opts, multi),
-            sample: sessionSampler(this),
-            warn: (m) => this.notice(m, "warn"),
-        };
+        return sessionAsker(this, (q, opts, multi) => this.askQuestion(q, opts, multi));
     }
 
     private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, work?: AbortSignal): Promise<string[] | undefined> {
