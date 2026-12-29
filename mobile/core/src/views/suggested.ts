@@ -3,35 +3,26 @@
 // as rows for the phone. A task's own card is suggest.ts's.
 
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup } from "solid-js";
-import type { SuggestionNote, SuggestionRow } from "@shared/protocol";
+import type { SuggestionRow } from "@shared/protocol";
 import { modelName } from "../../../../gui/src/lib/model-catalog";
 import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/effort";
-import { plural } from "../../../../gui/src/lib/format";
+import { createSuggestedList, setSuggestedProject, sortableTasks, sortChoice, taskKinds } from "../../../../gui/src/state/suggested-list";
 import { app, reportError } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
-import { asks, dismiss, failed, FOLDED, follow, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sectioned, sessionTitle, silent, sorting, sortTasks, waiting, waitingSignature, type Section } from "../../../../gui/src/state/suggested";
-import { awayKey, chooseEffort, defaultsOf, listsOn, loadMachine, modelsKnownOn, modelsOf } from "../../../../gui/src/state/suggestions";
+import { asks, dismiss, failed, FOLDED, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sessionTitle, silent, sortTasks, waiting, waitingSignature, type Section } from "../../../../gui/src/state/suggested";
+import { awayKey, listsOn, loadMachine, modelsKnownOn } from "../../../../gui/src/state/suggestions";
 import { act } from "../act";
 import { machineList } from "../hub";
 import { readCard, readTogether, setFresh } from "../suggest";
 import { view } from "../view";
 import { isAway, nameOn, reachable, sessionRow } from "./sessions";
 
-/** What a task is about, in the window's words (gui/src/components/SuggestedPage.tsx), with its symbol here. */
-const KINDS: Record<SuggestionNote["kind"], { label: string; icon: string; tone?: "danger" | "warning" }> = {
-    lost: { label: "Lost content", icon: "tray", tone: "danger" },
-    security: { label: "Security", icon: "shield", tone: "danger" },
-    asks: { label: "Permissions", icon: "hand.raised", tone: "warning" },
-    broken: { label: "Broken", icon: "ladybug" },
-    misleading: { label: "Misleading", icon: "exclamationmark.bubble" },
-    speed: { label: "Speed", icon: "gauge.with.needle" },
-    visual: { label: "Visual", icon: "eye" },
-    tests: { label: "Tests", icon: "flask" },
-};
+const KINDS = taskKinds({
+    lost: "tray", security: "shield", asks: "hand.raised", broken: "ladybug",
+    misleading: "exclamationmark.bubble", speed: "gauge.with.needle", visual: "eye", tests: "flask",
+}, "danger", "warning");
 
 const [query, setQuery] = createSignal("");
-/** The project it was left on, so coming back finds it. */
-const [project, setProject] = createSignal<string>();
 /** A sort was asked for: as long after as machines have to say what they have, its session among it. */
 const [sortOn, setSortOn] = createSignal(false);
 
@@ -54,35 +45,16 @@ createRoot(() => {
 });
 
 view("suggested", () => {
-    // Marked as new while the page is up, though they count as seen from now on.
-    const seen = prefs.suggestedSeen ?? 0;
     setQuery("");
-    const load = () => loadSuggested().then(() => failed() ?? sawSuggested());
-    createEffect(on(createMemo(heardOf), () => void load()));
-    onCleanup(follow());
-    const projects = createMemo(() => {
-        const by = new Map<string, { key: string; name: string; on?: string; n: number }>();
-        for (const r of waiting() ?? []) {
-            const key = projectKey(r);
-            const had = by.get(key);
-            if (had) had.n++;
-            else by.set(key, { key, name: projectName(r.project), on: nameOn(r.machine), n: 1 });
-        }
-        return [...by.values()].sort((a, b) => b.n - a.n);
-    });
-    // One whose last task has gone: all of them again.
-    const at = createMemo(() => projects().find((x) => x.key === project()));
-    const here = createMemo(() => (waiting() ?? []).filter((r) => !at() || projectKey(r) === at()!.key));
-    const places = createMemo(() => new Map(sectioned(here().filter((r) => r.note && r.note.level !== "done")).flatMap((g) => g.items).map((r, i) => [keyOf(r), i + 1])));
+    const { seen, projects: all, at, here, working, places, searching, rows, groups } = createSuggestedList(query, heardOf);
+    const projects = createMemo(() => all().map(({ key, name, n, machine }) => ({ key, name, n, on: nameOn(machine) })));
     return () => {
-        const words = query().toLowerCase().split(/\s+/).filter(Boolean);
-        const rows = here().filter((r) => words.every((w) => `${r.note?.title ?? ""} ${r.note?.text ?? ""} ${r.title} ${sessionTitle(r)}`.toLowerCase().includes(w)));
-        const now = sorting().filter((s) => !at() || projectKey(s) === at()!.key);
+        const now = working();
         const several = projects().length > 1, spread = new Set(projects().map((x) => x.on)).size > 1;
         return {
-            searching: words.length > 0 || undefined, loaded: waiting() !== undefined || undefined, error: failed(), silent: silent().length && !(at() && several) ? `${silent().map((k) => nameOn(k)).join(", ")} didn't answer.` : undefined,
+            searching: searching() || undefined, loaded: waiting() !== undefined || undefined, error: failed(), silent: silent().length && !(at() && several) ? `${silent().map((k) => nameOn(k)).join(", ")} didn't answer.` : undefined,
             projects: several ? projects().map((x) => ({ key: x.key, name: x.name, on: spread ? x.on : undefined, n: x.n })) : [], project: at() && { key: at()!.key, name: at()!.name }, total: waiting()?.length,
-            groups: sectioned(rows).map((g) => ({
+            groups: groups().map((g) => ({
                 name: g.name, folds: FOLDED.has(g.name as Section) || undefined, done: g.name === "Nothing left to do" || undefined,
                 rows: g.items.map((r) => {
                     const kind = r.note && r.note.level !== "done" ? KINDS[r.note.kind] : undefined;
@@ -95,7 +67,7 @@ view("suggested", () => {
             sort: here().length && !now.length && !sortOn() ? true : undefined,
             // The sessions doing it, as the sessions list says them: those that wait for the user first.
             sorting: now.map((s) => app.sessions.find((x) => x.id === s.session)).filter((x) => x !== undefined).sort((a, b) => Number(asks(b.id)) - Number(asks(a.id))).map(sessionRow),
-            empty: waiting() === undefined || rows.length ? undefined : waiting()!.length ? "Nothing matches" : "No suggested tasks",
+            empty: waiting() === undefined || rows().length ? undefined : waiting()!.length ? "Nothing matches" : "No suggested tasks",
         };
     };
 });
@@ -135,30 +107,14 @@ view<{ key: string }>("suggested-task", (p) => {
     };
 });
 
-/** What Sort goes over: those not sorted yet, else all of them again; not a search's few. */
-function sortable() {
-    const known = (waiting() ?? []).some((r) => projectKey(r) === project());
-    const all = (waiting() ?? []).filter((r) => !known || projectKey(r) === project());
-    const unsorted = all.filter((r) => !r.note);
-    return unsorted.length ? unsorted : all;
-}
-/** One machine's models are listed: the first's, as any other project of its is sorted on them too. */
-function sortsOn(rows: readonly SuggestionRow[]) {
-    const machine = rows[0]?.machine;
-    const models = modelsOf(machine);
-    // The last one picked here, else what new sessions start on.
-    const model = models.find((m) => m.ref === prefs.sortModel) ?? models.find((m) => m.ref === defaultsOf(machine)?.model);
-    return { machine, model, effort: chooseEffort(model, { picked: prefs.sortEffort, targetDefault: defaultsOf(machine)?.effort }) };
-}
 view("suggested-sort", () => {
-    const rows = sortable();
+    const rows = sortableTasks();
     const k = awayKey(rows[0]?.machine);
     if (k !== undefined && !modelsKnownOn(k)) void loadMachine(k).catch(reportError);
-    const unsorted = rows.some((r) => !r.note);
     return () => {
-        const { model, effort } = sortsOn(rows);
+        const { model, effort, title, yes } = sortChoice(rows);
         return {
-            title: unsorted ? `Sort ${plural(rows.length, "task")}?` : `Check ${plural(rows.length, "task")} again?`, yes: unsorted ? "Sort" : "Check", keys: rows.map(keyOf),
+            title, yes, keys: rows.map(keyOf),
             model: model && modelName(model), ref: model?.ref, effort, effortName: effortOf(effort)?.label,
             groups: listsOn(k).models().map((g) => ({ provider: g.provider, name: g.providerName, models: g.models.filter((m) => !m.deprecated).map((m) => ({ ref: m.ref, name: modelName(m), on: m.ref === model?.ref || undefined })) })).filter((g) => g.models.length),
             efforts: model && takesEffort(model) ? effortLevels(model).map((e) => ({ id: e.id, name: e.label, on: e.id === effort || undefined })) : [],
@@ -168,7 +124,7 @@ view("suggested-sort", () => {
 
 act({
     "suggested.find": (p) => void setQuery(p.text),
-    "suggested.project": (p) => void setProject(p.key),
+    "suggested.project": (p) => void setSuggestedProject(p.key),
     "suggested.again": () => loadSuggested(),
     "suggested.dismiss": (p) => dismiss(rowsOf(p.keys)),
     "suggested.together": (p) => readTogether(rowsOf(p.keys)),
