@@ -48,7 +48,8 @@ import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
 import { isFollowUp } from "../agent/queue-store";
-import { loadCustomCommands, pluginCommandFor, type CustomCommand } from "../commands/custom";
+import { commandSources, loadCustomCommands, pluginCommandFor, type CustomCommand } from "../agent/custom-commands";
+import { sessionCommands } from "../agent/commands";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";
 import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
@@ -5327,16 +5328,16 @@ export class Engine {
     /** With `provider`, the commands that agent CLI runs itself too (those it last listed). */
     private commandsFor(cwd: string, provider?: string): CommandInfo[] {
         const builtin: CommandInfo[] = [
-            { name: "compact", description: "Summarize the conversation to free up context", args: "[instructions]", noAttachments: true },
-            { name: "init", description: "Create a CAVVY.md with notes about this codebase" },
-            { name: "review", description: "Review the current changes (or a PR number) for bugs", args: "[pr|focus]" },
-            { name: "goal", description: "Keep working until a condition holds (/goal clear stops)", args: "[condition]" },
-            { name: "trust", description: "Trust this folder yourself (MCP approvals, diagnostics after edits)", noAttachments: true },
+            sessionCommands.compact,
+            sessionCommands.init,
+            sessionCommands.review,
+            sessionCommands.goal,
+            sessionCommands.trust,
             { name: "model", description: "Switch the model" },
             { name: "mode", description: "Switch the permission mode" },
             { name: "rewind", description: "Go back to before an earlier prompt" },
             { name: "fork", description: "Continue in a new session from the latest response, keeping this one as it is" },
-            { name: "btw", description: "Ask about this session in a side chat, without adding to it", args: "<question>", noAttachments: true },
+            sessionCommands.btw,
             { name: "mcp", description: "MCP servers: status, approval, reconnect", args: "[server]" },
             { name: "tasks", description: "Background work: sub-agents, shells, monitors and delegated tasks (/tasks stop stops them)", args: "[stop <task-id|all> | restart]" },
             { name: "rename", description: "Rename this session", args: "<title>" },
@@ -5347,24 +5348,23 @@ export class Engine {
             { name: "plugin", description: "Browse, install and manage plugins" },
             { name: "cost", description: "Tokens and cost by model, and your plan's limits" },
             { name: "context", description: "How full the context window is, and your plan's limits" },
-            { name: "loop", description: "Run a prompt now and then every interval (default 10m); /loop stop stops it", args: "[interval] <prompt>", noAttachments: true },
-            { name: "schedules", description: "This session's schedules (pause, run or delete them above the message box)", args: "[pause|resume|delete|run <id>]", noAttachments: true },
+            sessionCommands.loop,
+            sessionCommands.schedules,
         ];
         const ws = this.workspaces.get(resolve(cwd));
         // Before a session opens the project, its commands are read from disk (the home screen checks a /word against them).
-        const custom = (ws?.commands ?? loadCustomCommands(resolve(cwd), isTrusted(resolve(cwd)))).map((c) => ({ name: c.name, description: c.description || `Custom command (${c.source})`, args: c.argumentHint, custom: true }));
-        const taken = new Set([...builtin, ...custom].map((c) => c.name));
-        const skills = (ws?.freshSkills() ?? this.homeSkills(resolve(cwd)))
-            .filter((s) => s.userInvocable && !taken.has(s.name))
-            .map((s) => ({ name: s.name, description: s.description, args: s.argumentHint, skill: true }));
-        // Connected MCP servers' prompts (mcp__server__prompt), once a session has the project open.
-        const named = new Set([...taken, ...skills.map((s) => s.name)]);
-        const prompts = (ws?.mcp.promptCommands() ?? []).filter((p) => !named.has(p.command)).map((p) => ({ name: p.command, description: p.description, ...(p.args ? { args: p.args } : {}) }));
-        const own = new Set([...named, ...prompts.map((p) => p.name)]);
+        const source = commandSources(builtin,
+            ws?.commands ?? loadCustomCommands(resolve(cwd), isTrusted(resolve(cwd))),
+            ws?.freshSkills() ?? this.homeSkills(resolve(cwd)),
+            ws?.mcp.promptCommands() ?? [],
+        );
+        const custom = source.custom.map((c) => ({ name: c.name, description: c.description || `Custom command (${c.source})`, args: c.argumentHint, custom: true }));
+        const skills = source.skills.map((s) => ({ name: s.name, description: s.description, args: s.argumentHint, skill: true }));
+        const prompts = source.prompts.map((p) => ({ name: p.command, description: p.description, ...(p.args ? { args: p.args } : {}) }));
         const name = provider ? (getProvider(provider)?.name ?? provider) : "";
         // All Codex reports are its skills (skills/list), for the $ menu too.
         const skill = baseCli(provider) === "codex";
-        const cli = [...(this.cliCommands(provider, cwd) ?? [])].filter((n) => !own.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
+        const cli = [...(this.cliCommands(provider, cwd) ?? [])].filter((n) => !source.taken.has(n)).map((n) => ({ name: n, description: `${name}'s own ${skill ? "skill" : "command"}`, ...(skill ? { skill } : {}) }));
         return [...builtin, ...custom, ...skills, ...prompts, ...cli];
     }
 

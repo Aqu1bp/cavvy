@@ -8,13 +8,16 @@ const REVIEW_BLOCK = /<review_comment file="[^"]*" lines="[^"]*">\n([\s\S]*?)\n<
  * quote is found from the block's end, as the GUI reads it back: its fence is longer than any
  * run of backticks inside it, and a closing tag inside is escaped.
  */
-export function withoutReviewQuotes(text: string): string {
+export function withoutReviewQuotes(text: string, keepOffsets = false): string {
     if (!text.includes("<review_comment ")) return text;
     return text.replace(REVIEW_BLOCK, (block, body: string) => {
         const closing = body.lastIndexOf("\n");
         const fence = body.slice(closing + 1);
         if (!/^`{3,}$/.test(fence)) return block;
         const open = body.lastIndexOf(`\n\n${fence}diff\n`, closing);
-        return open < 0 ? block : block.slice(0, block.indexOf(">\n") + 2) + body.slice(0, open) + "\n</review_comment>";
+        if (open < 0) return block;
+        // The composer uses these positions to mark the skill in the original text.
+        const gap = keepOffsets ? " ".repeat(body.length - open) : "";
+        return block.slice(0, block.indexOf(">\n") + 2) + body.slice(0, open) + gap + "\n</review_comment>";
     });
 }

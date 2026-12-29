@@ -6,7 +6,7 @@ import type { App } from "../ui/app";
 import { bold, theme, truncate } from "../ui/ansi";
 import { MessageDialog, SelectDialog, InputDialog } from "../ui/dialogs";
 import type { SelectItem } from "../ui/components";
-import { loadCustomCommands } from "./custom";
+import { loadCustomCommands } from "../agent/custom-commands";
 import { loadSkills, sameSkills } from "../agent/skills";
 import { countsText, runPluginCli, scopesText, type Style } from "../plugins/cli";
 import { listPlugins, type PluginInfo, type PluginListing } from "../plugins/install";

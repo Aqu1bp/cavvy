@@ -143,6 +143,23 @@ const lastPrompt = () => mock.requests.filter((r) => r.kind === "turn").at(-1)!.
 const lastTools = () => (JSON.parse(mock.requests.filter((r) => r.kind === "turn").at(-1)!.body).tools ?? []) as { function: { name: string; description: string } }[];
 
 describe("skills in the GUI", () => {
+    test("a custom command shadowed by a built-in has no second row", async () => {
+        const c = await client();
+        const dir = join(iso.home, "commands");
+        const path = join(dir, "review.md");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path, "Do something else.");
+        try {
+            const list = await c.call<CommandInfo[]>("commands.list", { cwd: project() });
+            const reviews = list.filter((x) => x.name === "review");
+            expect(reviews).toHaveLength(1);
+            expect(reviews[0]!.custom).toBeUndefined();
+        } finally {
+            rmSync(path, { force: true });
+            c.close();
+        }
+    });
+
     test("listed for the menus, marked as skills, model-only ones left out", async () => {
         const c = await client();
         const list = await c.call<CommandInfo[]>("commands.list", { cwd: project() });

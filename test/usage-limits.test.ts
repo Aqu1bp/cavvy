@@ -17,7 +17,7 @@ const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
 const { parseAgyUsage, parseClaudeRateLimit, parseClaudeUsage, parseCodexRateLimits, mergeLimits, resetPhrase, resetSentence, untilText, limitLines, limitNews, usageResetTime, limitStopReport, limitStopOf, limitPlanTitle, creditsNote } = await import("../src/backends/limits");
 const { usageSummary, usageDays, usageBounds, clearUsageCache } = await import("../src/server/usage");
-const { slashCommand } = await import("../src/commands/custom");
+const { slashCommand } = await import("../src/agent/command-text");
 const { meterOf, windowLine, windowShort, resetLabel, resetsBrief, limitFor, limitName, nearLimit } = await import("../gui/src/lib/limits");
 const { planLimitsOf } = await import("../src/server/limits-store");
 const { windowRow } = await import("../gui/src/lib/rail-plans");
@@ -26,7 +26,7 @@ const { costText, windowCaption, emptyText } = await import("../gui/src/lib/usag
 const { planNow, reportedOf, covers } = await import("../src/server/plan-meter");
 const { clientAction, slashName } = await import("../gui/src/lib/commands");
 const { contextView } = await import("../gui/src/lib/context");
-const { cliCommandNames } = await import("../src/commands/custom");
+const { cliCommandNames } = await import("../src/agent/command-text");
 
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 type PlanLimits = import("../src/server/protocol").PlanLimits;
@@ -1508,6 +1508,23 @@ describe("slash commands", () => {
         expect(clientAction("/clear")?.action).toBe("new");
         expect(clientAction("/nonsense")).toBeUndefined();
         expect(clientAction("/review 12")).toBeUndefined();
+    });
+
+    test("an unrecognized name cannot invoke an inherited property as a client action", () => {
+        for (const name of ["constructor", "__proto__"]) {
+            expect(clientAction(`/${name} check`)).toBeUndefined();
+            expect(slashCommand(`/${name} check`)).toEqual({ name, args: "check" });
+        }
+    });
+
+    test("the name, leading whitespace and multiline arguments agree", () => {
+        const text = "   /ReNaMe  Sky\n  and sea  ";
+        expect(slashCommand(text)).toEqual({ name: "rename", args: "Sky\n  and sea" });
+        expect(clientAction(text)).toEqual({ action: "rename", args: "Sky\n  and sea" });
+        for (const input of ["/", "/  alone", " //literal", " /app/ui.ts", "/read.me"]) {
+            expect(slashCommand(input)).toBeUndefined();
+            expect(slashName(input)).toBeUndefined();
+        }
     });
 
     test("a path or // is a message, not a command", () => {

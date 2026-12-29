@@ -12,7 +12,7 @@ import { randomUUID } from "crypto";
 import { realpathSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { isAbsolute, join } from "path";
-import { asWords } from "../../commands/custom";
+import { asWords } from "../../agent/command-text";
 import type { PermissionMode } from "../../permissions/modes";
 import type { ProviderDef } from "../../providers/registry";
 import { type AssistantMessage, type ChatRequest, type ModelInfo } from "../../providers/types";

@@ -32,7 +32,7 @@ import type { ToolDisplay } from "../../tools/types";
 import type { AnsweredQuestion } from "../../server/protocol";
 import { answeredDisplay } from "../../tools/meta-tools";
 import { titleFor } from "../claude-code";
-import { asWords } from "../../commands/custom";
+import { asWords } from "../../agent/command-text";
 import { redact } from "../../util/redact";
 import type { JsonLinesProcess } from "../cli";
 import { servedToolArgs, servedToolName } from "../served-tools";
