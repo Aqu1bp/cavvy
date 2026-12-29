@@ -260,6 +260,12 @@ export function reviewParts(drafts: readonly ReviewComment[], files: readonly Gh
 
 // ---- Files ----
 
+/** A guide step can show just part of a file. Keep the original line numbers for comments. */
+export function guideFile(file: GhFile, hunks?: readonly number[]): GhFile {
+    if (!hunks) return file;
+    return { ...file, hunks: hunks.map((i) => file.hunks[i]).filter((h) => h !== undefined) };
+}
+
 export interface TreeRow {
     kind: "dir" | "file";
     key: string;

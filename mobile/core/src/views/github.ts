@@ -6,7 +6,7 @@ import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "
 import type { GhAction, GhActor, GhCheck, GhComment, GhIssue, GhIssueRow, GhLabel, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { plain } from "../../../../gui/src/lib/find-text";
 import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
-import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, isPull, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, otherPull, PULL_VIEWS, pullGroups, refOf, repoAt, reviewed, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
+import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, guideFile, ISSUE_VIEWS, isPull, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, otherPull, PULL_VIEWS, pullGroups, refOf, repoAt, reviewed, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
 import { app, connOn, homeAt, homeOn, linkFor, machineOf, rpc, toast } from "../../../../gui/src/state/app";
@@ -611,7 +611,10 @@ view<One & { path: string; hunks?: number[] }>("gh-file", (o) => {
     const pull = () => (place() ? gh.pullEntry(place()!, o.number).data : undefined);
     const all = () => (place() ? gh.filesEntry(place()!, o.number).data : undefined);
     const ofFile = gh.useFileReview(place, pull, () => o.path);
-    const diff = createMemo(() => { const f = all()?.files.find((x) => x.path === o.path); return f && (o.hunks ? { ...f, hunks: o.hunks.map((i) => f.hunks[i]).filter((h) => h !== undefined) } : f); });
+    const diff = createMemo(() => {
+        const file = all()?.files.find((x) => x.path === o.path);
+        return file && guideFile(file, o.hunks);
+    });
     const flat = createMemo(() => (diff()?.hunks ?? []).flatMap((h, hunk) => h.lines.map((l) => ({ l, hunk }))));
     /** Which lines are drawn: the commit's, by where each is in it, and the base's by what they say: it can move without a new name or commit. */
     const of = createMemo(() => all() && `${all()!.headOid} ${flat().length} ${flat().reduce((n, { l }) => { n = (Math.imul(Math.imul(n, 31) + (l.a ?? -1), 31) + (l.b ?? -1)) | 0; if (l.t === "del") for (let i = 0; i < l.text.length; i++) n = (Math.imul(n, 31) + l.text.charCodeAt(i)) | 0; return n; }, 7)}`);
