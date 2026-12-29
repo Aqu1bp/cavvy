@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createPublishForm, remoteAt, publishError, syncWords } from "../gui/src/lib/publish-form";
 import { componentCode, elements } from "./gui-component-harness";
 
 const node = (tag: string, props: object | null, ...children: unknown[]) => ({ tag, props: props ?? {}, children });
@@ -8,14 +9,18 @@ const browserTab: { next?: { closed: boolean; opener: unknown; location: { href:
 
 function dialog(info = defaults, read?: () => Promise<unknown>, prText?: () => Promise<unknown>, publish?: () => Promise<unknown>) {
     const effects: (() => unknown)[] = [], calls: { method: string; params: any }[] = [], toasts: any[][] = [], opened: string[] = [];
+    const cleanups: (() => void)[] = [];
     let closed = false, result: unknown, blocked: string | undefined;
     const props = { id: "one" as string | undefined, onClose: () => { closed = true; }, onPublished: (pr: unknown) => { result = pr; } };
     const render = componentCode("PublishDialog", {
-        createSignal: (initial: unknown) => { let value = initial; return [() => value, (next: unknown) => { value = next; }]; },
+        createPublishForm, remoteAt, syncWords, onCleanup(fn: () => void) { cleanups.push(fn); },
+        publishActions: {
+            rpc: { call: async (method: string, params: unknown) => { calls.push({ method, params }); return method === "session.gitPublishInfo" ? read ? read() : info : method === "session.gitPrText" ? prText!() : method === "session.gitPublish" && publish ? publish() : { pr: { number: 7, url: "https://github.com/example/project/pull/7" }, ...((params as { action?: string }).action === "pr" ? { created: true } : {}) }; } },
+            toast(...args: any[]) { toasts.push(args); }, blocked: () => blocked, refresh() {}, openExternal(url: string) { opened.push(url); },
+        },
         createEffect: (effect: () => unknown) => effects.push(effect),
         on: (read: () => unknown, effect: (value: unknown) => unknown) => () => effect(read()),
-        rpc: { call: async (method: string, params: unknown) => { calls.push({ method, params }); return method === "session.gitPublishInfo" ? read ? read() : info : method === "session.gitPrText" ? prText!() : method === "session.gitPublish" && publish ? publish() : { pr: { number: 7, url: "https://github.com/example/project/pull/7" }, ...((params as { action?: string }).action === "pr" ? { created: true } : {}) }; } },
-        toast(...args: any[]) { toasts.push(args); }, handleFor: () => ({}), commitUnavailable: () => blocked, refreshGitChanges() {}, openExternal(url: string) { opened.push(url); }, takeFocus() {},
+        openExternal(url: string) { opened.push(url); }, takeFocus() {},
         // The desktop app's window.open opens nothing (it returns null); a browser's gives the tab.
         window: { open: () => (browserTab.opens = (browserTab.opens ?? 0) + 1, browserTab.next ?? null) },
         Dialog: "Dialog", Spinner: "Spinner", Show: "Show", React: { Fragment: "Fragment" }, node,
@@ -26,7 +31,7 @@ function dialog(info = defaults, read?: () => Promise<unknown>, prText?: () => P
     const tree = [shown, shown.props.footer];
     const button = (text: string) => elements(tree, "button").find((n) => n.children.flat(Infinity).some((s: unknown) => typeof s === "string" && s.includes(text)))!;
     const input = (id: string) => elements(tree, "input").find((n) => n.props.id === id)!;
-    return { effects, calls, toasts, opened, props, tree, button, input, closed: () => closed, result: () => result, block: (s: string) => { blocked = s; } };
+    return { dispose: () => cleanups.forEach((fn) => fn()), effects, calls, toasts, opened, props, tree, button, input, closed: () => closed, result: () => result, block: (s: string) => { blocked = s; } };
 }
 const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
@@ -126,6 +131,54 @@ test("in a browser the tab is opened during the click, then sent to the new PR, 
     }
 });
 
+test("leaving the session still opens the requested PR without changing the new session", async () => {
+    const reply = Promise.withResolvers<unknown>();
+    const tab = { closed: false, opener: {} as unknown, location: { href: "" }, close() { this.closed = true; } };
+    browserTab.next = tab;
+    try {
+        const d = dialog(defaults, undefined, undefined, () => reply.promise);
+        await d.effects[0]!();
+        d.button("Open pull request").props.onClick();
+        d.dispose();
+        const url = "https://github.com/example/project/pull/8";
+        reply.resolve({ pr: { number: 8, url }, created: true });
+        await tick();
+        expect([tab.closed, tab.location.href, tab.opener]).toEqual([false, url, null]);
+        expect(d.result()).toBeUndefined();
+        expect(d.closed()).toBeFalse();
+    } finally {
+        delete browserTab.next;
+    }
+});
+
+test("plain Push can proceed while a PR draft is pending", async () => {
+    const reply = Promise.withResolvers<unknown>();
+    const d = dialog(defaults, undefined, () => reply.promise);
+    await d.effects[0]!();
+    d.button("Generate").props.onClick();
+    d.button("Open pull request").props.onClick();
+    d.button("Push").props.onClick();
+    await tick();
+    expect(d.calls.map((call) => call.method)).toEqual(["session.gitPublishInfo", "session.gitPrText", "session.gitPublish"]);
+    expect(d.calls.at(-1)!.params.action).toBe("push");
+    reply.resolve({ title: "Late", body: "Text", model: "mock" });
+    await tick();
+    expect(d.closed()).toBeTrue();
+});
+
+test("editing a generated title keeps Undo for the original handwritten pair", async () => {
+    const d = dialog(defaults, undefined, async () => ({ title: "Draft", body: "Generated", model: "mock" }));
+    await d.effects[0]!();
+    elements(d.tree, "textarea")[0]!.props.onInput({ currentTarget: { value: "Mine" } });
+    d.button("Generate").props.onClick();
+    await tick();
+    d.input("pr-title").props.onInput({ currentTarget: { value: "Draft!" } });
+    d.button("Undo").props.onClick();
+    d.button("Open pull request").props.onClick();
+    await tick();
+    expect(d.calls.at(-1)!.params).toMatchObject({ title: "Prefilled", body: "Mine" });
+});
+
 test("Generate fills the title and description from the small model, for the base shown; a failure keeps the commits' text", async () => {
     const d = dialog(defaults, undefined, async () => ({ title: "Add SSO", body: "## Summary\nAdds it.", model: "mock:mock-haiku" }));
     await d.effects[0]!();
@@ -139,6 +192,38 @@ test("Generate fills the title and description from the small model, for the bas
     failing.button("Generate").props.onClick(); await tick();
     failing.button("Open pull request").props.onClick(); await tick();
     expect(failing.calls[2]!.params).toMatchObject({ action: "pr", title: "Prefilled", body: "Commits" });
+});
+
+test("a late PR draft never replaces edits or moves to a new base, and repeated generation undoes to the handwritten title", async () => {
+    const next = Promise.withResolvers<{ title: string; body: string; model: string }>();
+    const d = dialog(defaults, undefined, () => next.promise);
+    await d.effects[0]!();
+    d.button("Generate").props.onClick();
+    d.input("pr-title").props.onInput({ currentTarget: { value: "My draft" } });
+    d.input("pr-base").props.onInput({ currentTarget: { value: "release" } });
+    d.button("Open pull request").props.onClick();
+    expect(d.calls.map((c) => c.method)).toEqual(["session.gitPublishInfo", "session.gitPrText"]);
+    next.resolve({ title: "Old", body: "Old", model: "mock:mock-haiku" });
+    await tick();
+    d.button("Generate").props.onClick(); await tick();
+    d.button("Generate").props.onClick(); await tick();
+    expect(d.calls[2]!.params.base).toBe("release");
+    d.button("Undo").props.onClick();
+    d.button("Open pull request").props.onClick(); await tick();
+    expect(d.calls.at(-1)!.params).toMatchObject({ action: "pr", title: "My draft", base: "release", body: "Commits" });
+});
+
+test("a late draft from a previous opening of the same session cannot change the next PR", async () => {
+    const next = Promise.withResolvers<{ title: string; body: string; model: string }>();
+    const d = dialog(defaults, undefined, () => next.promise);
+    await d.effects[0]!();
+    d.button("Generate").props.onClick();
+    d.props.id = undefined; await d.effects[0]!();
+    d.props.id = "one"; await d.effects[0]!();
+    next.resolve({ title: "Late", body: "Late", model: "mock:mock-haiku" });
+    await tick();
+    d.button("Open pull request").props.onClick(); await tick();
+    expect(d.calls.at(-1)!.params).toMatchObject({ action: "pr", title: "Prefilled", body: "Commits" });
 });
 
 test("busy/untrusted guard and unavailable gh prevent effects even if handler is invoked", async () => {
@@ -196,7 +281,6 @@ test("a pre-push PR refresh cannot overwrite the newly published PR", async () =
 });
 
 test("where the branch stands says only what isn't zero, and Up to date when nothing is", () => {
-    const syncWords = componentCode("syncWords", {}, undefined, "PublishDialog") as (ahead: number, behind: number) => string;
     expect(syncWords(0, 0)).toBe("Up to date");
     expect(syncWords(2, 0)).toBe("2 ahead");
     expect(syncWords(0, 3)).toBe("3 behind");
@@ -204,7 +288,6 @@ test("where the branch stands says only what isn't zero, and Up to date when not
 });
 
 test("a refused push leads with what to do, in the dialog's type, and keeps git's output below it as printed", () => {
-    const publishError = componentCode("publishError", {}, undefined, "PublishDialog") as (message: string, code?: string) => { text?: string; raw?: string };
     expect(publishError("The remote has commits this branch doesn't. Pull, then push again.\nerror: failed to push some refs\n ! [rejected] (fetch first)\n", "push_failed"))
         .toEqual({ text: "The remote has commits this branch doesn't. Pull, then push again.", raw: "error: failed to push some refs\n ! [rejected] (fetch first)" });
     expect(publishError("Push failed.", "push_failed")).toEqual({ text: "Push failed." });

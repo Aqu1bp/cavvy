@@ -22,6 +22,10 @@ on:
       - mobile/core/src/views/settings.ts
       - mobile/core/src/views/dialogs.ts
       - mobile/app/App/Cards.swift
+      - gui/src/components/PublishDialog.tsx
+      - gui/src/components/PublishStatus.tsx
+      - gui/src/lib/publish-form.ts
+      - gui/src/state/git-publish.ts
       - gui/src/components/CommitDialog.tsx
       - gui/src/components/ReviewPane.tsx
       - gui/src/lib/commit-form.ts

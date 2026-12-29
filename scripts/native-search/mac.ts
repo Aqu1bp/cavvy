@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkWorktree } from "./worktree";
+import { checkPublish, publishReply } from "./publish";
 import { checkCommit } from "./commit";
 import { checkMachines } from "./machines";
 import { inSidebar, medianUpdate } from "./rows";
@@ -83,6 +84,9 @@ try {
     const git = await client.send("Runtime.evaluate", { expression: `(${checkCommit})()`, awaitPromise: true, returnByValue: true });
     if (git.exceptionDetails || !Number.isFinite(git.result?.value?.commitOpenMs)) throw new Error(git.exceptionDetails?.exception?.description ?? "No Commit measurement");
     console.log("Mac", git.result.value);
+    const publish = await client.send("Runtime.evaluate", { expression: `(${checkPublish})(${publishReply})`, awaitPromise: true, returnByValue: true });
+    if (publish.exceptionDetails || !Number.isFinite(publish.result?.value?.[0])) throw new Error(publish.exceptionDetails?.exception?.description ?? "No Push preview");
+    console.log("Mac", { publishOpenMs: publish.result.value[0] });
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"}, ${checkWorktree})`, awaitPromise: true, returnByValue: true });
     if (picks.exceptionDetails || picks.result?.value?.length !== 25) throw new Error(picks.exceptionDetails?.exception?.description ?? "No model comparison measurements");
     console.log("Mac model selection", median(picks.result.value));
