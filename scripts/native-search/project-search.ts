@@ -57,5 +57,30 @@ export async function checkProjectSearch() {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey: true, ctrlKey: true, bubbles: true, cancelable: true }));
     await wait(() => [...document.querySelectorAll<HTMLTextAreaElement>(".composer-field textarea")].some((el) => el.value.includes('@"team guide.md"')), "queued mention");
     await wait(() => !document.querySelector(".finder .pal-input input"), "dismissal");
+    // Outside all timed samples, edit and discard the fixture's file through the tree.
+    const button = (label: string) => document.querySelector<HTMLButtonElement>(`.ft-panel button[aria-label="${label}"]`);
+    const panel = document.querySelector<HTMLButtonElement>(".panel-btn");
+    const hidden = !document.querySelector(".panel-bar");
+    if (hidden) panel?.click();
+    await wait(() => document.querySelector(".panel-bar"), "panel");
+    document.querySelector<HTMLButtonElement>('.panel-bar [aria-label="Add tab"]')!.click();
+    const pick = () => document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="Files"]');
+    await wait(pick, "Files tab");
+    pick()!.click();
+    const guide = () => document.querySelector<HTMLButtonElement>('.ft-entry[title="team guide.md"]');
+    await wait(guide, "team guide");
+    guide()!.click();
+    await wait(() => button("Edit file"), "edit action");
+    button("Edit file")!.click();
+    const edit = () => document.querySelector<HTMLTextAreaElement>(".ft-editor");
+    await wait(() => edit()?.value.includes("Team guide"), "project file draft");
+    edit()!.value = "Temporary text";
+    edit()!.dispatchEvent(new Event("input", { bubbles: true }));
+    const press = (selector: string, name: string) => [...document.querySelectorAll<HTMLButtonElement>(selector)].find((b) => b.textContent?.trim() === name);
+    press(".ft-panel button", "Cancel")!.click();
+    await wait(() => press(".dlg-foot button", "Discard"), "discard confirmation");
+    press(".dlg-foot button", "Discard")!.click();
+    await wait(() => !edit() && document.querySelector(".fv-md h1")?.textContent === "Team guide", "original file");
+    if (hidden) panel?.click();
     return { largeMs: +largeMs.toFixed(1), typingMs: +(typed - at).toFixed(1), projectSearchMs: +(found - typed).toFixed(1) };
 }
