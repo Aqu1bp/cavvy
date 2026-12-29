@@ -485,6 +485,8 @@ export interface QuestionInteraction {
     question: string;
     options: { label: string; description?: string }[];
     multi: boolean;
+    /** Send a form value exactly as typed. Keep abandoned values out of chat drafts. */
+    formText?: boolean;
     /** Images and files can go with the answer. */
     attach?: boolean;
 }

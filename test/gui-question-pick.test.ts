@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { questionAnswers } from "../src/agent/question";
 import type { QuestionInteraction } from "../src/server/protocol";
-import { composerFileProblem, feedbackField, permissionAnswer, planFeedback } from "../gui/src/lib/card-input";
+import { answerText, composerFileProblem, feedbackField, permissionAnswer, planFeedback } from "../gui/src/lib/card-input";
 import { heldPicks, holdPicks, pickOption, questionAnswer, questionField, questionHint } from "../gui/src/lib/question-pick";
 
 test("one question, nothing picked, typed or attached: a click sends that option", () => {
@@ -52,6 +52,18 @@ test("a question keeps picks in order, adds writing last, and distinguishes a sk
     const textOnly = { supportsImages: false, supportsPdf: false };
     expect(composerFileProblem([pdf], textOnly, questionField(question))).toBeUndefined();
     expect(composerFileProblem([pdf], textOnly)).toContain("can't read PDFs");
+});
+
+test("only a literal form field counts spaces as an answer, even when a default is offered", () => {
+    const field = questionField({ ...question, attach: false, multi: false, formText: true });
+    for (const t of ["  Jade  ", "   ", "\t \n"]) {
+        expect(answerText(t, field)).toBe(t);
+        expect(questionAnswer([], t, [], field)).toEqual({ kind: "question", answers: [t] });
+        expect(questionAnswer(undefined, t, [], field)).toStrictEqual({ kind: "question" });
+        expect(answerText(t, questionField(question))).toBe(t.trim());
+    }
+    expect(answerText("", field)).toBe("");
+    expect(questionAnswer(["Left"], "", [], field)).toEqual({ kind: "question", answers: ["Left"] });
 });
 
 test("attachments need an accepting question and images need a model that reads them", () => {

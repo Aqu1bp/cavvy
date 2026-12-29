@@ -1,3 +1,4 @@
+import type { AskQuestion } from "../agent/question";
 import type { ToolCategory } from "../permissions/approval-info";
 import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced, ThemeReport } from "../server/protocol";
@@ -162,7 +163,7 @@ export interface UiBridge {
     /** Whether the session is on screen in a window (undefined: no window says, so taken as on screen). */
     onScreen?(): boolean;
     /** Ask the user a multiple-choice question (AskUserQuestion tool). */
-    askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined>;
+    askQuestion?: AskQuestion;
     /** A run nobody watches (-p, the SDK): its askQuestion never gets an answer. */
     unattended?: boolean;
     /**

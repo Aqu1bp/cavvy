@@ -38,7 +38,10 @@ struct Composer: View {
     private var full: Bool { typing || open || !text.isEmpty || !box.attachments.list.isEmpty }
     private var busy: Bool { v.busy.bool }
     private var carded: Bool { box.answering.exists }
-    private var ready: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !box.attachments.list.isEmpty || !box.comments.list.isEmpty || (carded && !box.picked.list.isEmpty) }
+    private var ready: Bool {
+        let written = box.answering.formText.bool ? !text.isEmpty : !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return written || !box.attachments.list.isEmpty || !box.comments.list.isEmpty || (carded && !box.picked.list.isEmpty)
+    }
     /// A new one with no machine yet: it can be written, not sent or given files.
     private var nowhere: Bool { id == nil && (!v.on.exists || v.going.bool) }
     private var hint: String { box.placeholder.string ?? (id == nil ? "Describe the work" : "Reply") }

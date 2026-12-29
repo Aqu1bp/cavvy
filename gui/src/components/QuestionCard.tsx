@@ -7,6 +7,7 @@ import { Check } from "lucide-solid";
 import type { QuestionInteraction } from "@shared/protocol";
 import { respond } from "../state/actions";
 import { usePane } from "../state/split";
+import { answerText } from "../lib/card-input";
 import { heldPicks, holdPicks, pickOption, questionAnswer, questionField, questionHint } from "../lib/question-pick";
 import type { Attachment } from "../lib/attachments";
 import { useComposerBox } from "../lib/card-answer";
@@ -21,7 +22,7 @@ export default function QuestionCard(p: { sessionId: string; it: QuestionInterac
     onCleanup(() => busy() || holdPicks(p.sessionId, id, picked()));
     const [busy, setBusy] = createSignal(false);
     /** Written or attached in the box: it goes with the answer. */
-    const reviewing = () => Boolean(box?.text().trim() || box?.attachments().length);
+    const reviewing = () => Boolean(answerText(box?.text() ?? "", p.it) || box?.attachments().length);
     const hasAnswer = () => Boolean(picked().length || reviewing());
     /** Picks are made and sent with Answer (lib/question-pick.ts): the options show whether they're picked, and Answer shows. */
     const choosing = () => Boolean(p.it.multi || reviewing() || picked().length);
@@ -30,7 +31,7 @@ export default function QuestionCard(p: { sessionId: string; it: QuestionInterac
     const submit = async (answers?: string[], text?: string, attachments?: Attachment[]): Promise<boolean> => {
         if (busy()) return false;
         setBusy(true);
-        const ok = await respond(p.sessionId, p.it.id, questionAnswer(answers, text, attachments));
+        const ok = await respond(p.sessionId, p.it.id, questionAnswer(answers, text, attachments, p.it));
         if (!ok) setBusy(false);
         return ok;
     };
