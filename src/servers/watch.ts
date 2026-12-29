@@ -6,6 +6,7 @@
 // It never starts or sets up anything there: a server that's stopped, or that needs the user's word, is left as it
 // is and said to be so.
 
+import { RPC_PATH, socketProtocols } from "../server/socket-wire";
 import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionLists, SessionSummary } from "../server/protocol";
 import { SUGGEST_LIMITS } from "../agent/suggest-limits";
 import { lendKind, type Lendable } from "../tools/lent";
@@ -1080,8 +1081,8 @@ export class MachineWatch {
         const ask = request(front);
         const ws = openBoundedSocket({
             port: Number(new URL(url).port),
-            path: "/ws",
-            protocols: ["cavvy.v1", `auth.${token}`],
+            path: RPC_PATH,
+            protocols: socketProtocols(token),
             maxMessage: MAX_MESSAGE,
             maxPerMinute: MAX_PER_MINUTE,
             // What this machine lends is answered with what was asked for, a picture of a screen among it: that may

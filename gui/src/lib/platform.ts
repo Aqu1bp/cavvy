@@ -1,6 +1,7 @@
 // Where the GUI runs: the desktop app (Electron, or the Tauri one it replaces) or a browser tab opened by
 // `cavvy gui`. Everything that differs between the two lives here.
 
+import { localCredentials, RPC_PATH, type SocketAddress } from "../../../src/server/socket-wire";
 import { canOpenExternal } from "../../../src/util/web-url";
 import { createWindowKey, MACHINE_KEY, tagId } from "./platform-state";
 import type { Credentials } from "./rpc";
@@ -17,7 +18,7 @@ export interface QuitAsk {
 
 /** The Electron desktop app's bridge (desktop-electron/src/preload.ts). */
 export interface ElectronBridge {
-    sidecarInfo(): Promise<{ port: number; token: string }>;
+    sidecarInfo(): Promise<SocketAddress>;
     windowReady(): void;
     /** Loads the window again with its picture kept on screen until the new page is ready (going to another machine). */
     reloadHeld?(): void;
@@ -137,14 +138,8 @@ export const isWindowShown = () => windowShown;
 
 /** How to reach the server: ask the desktop app, use the dev server's settings, or trade the link's code. */
 export async function credentials(): Promise<Credentials | undefined> {
-    if (electron) {
-        const info = await electron.sidecarInfo();
-        return { url: `ws://127.0.0.1:${info.port}/ws`, token: info.token };
-    }
-    if (isTauri) {
-        const info = await tauriInvoke<{ port: number; token: string }>("sidecar_info");
-        return { url: `ws://127.0.0.1:${info.port}/ws`, token: info.token };
-    }
+    if (electron) return localCredentials(await electron.sidecarInfo());
+    if (isTauri) return localCredentials(await tauriInvoke<SocketAddress>("sidecar_info"));
     const devUrl = import.meta.env.VITE_CAVVY_URL as string | undefined;
     const devToken = import.meta.env.VITE_CAVVY_TOKEN as string | undefined;
     if (devUrl && devToken) return { url: devUrl, token: devToken };
@@ -163,7 +158,7 @@ export async function credentials(): Promise<Credentials | undefined> {
     const token = readToken();
     if (!token) return undefined;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    return { url: `${proto}//${location.host}/ws`, token };
+    return { url: `${proto}//${location.host}${RPC_PATH}`, token };
 }
 
 function storeToken(t: string) {

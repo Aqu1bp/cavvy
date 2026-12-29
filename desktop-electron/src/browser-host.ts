@@ -19,6 +19,7 @@
 // being drawn (tab-rest.ts). Any command for it, or a pane showing it, wakes it first, so the agent never finds it
 // different. Not one still loading.
 
+import { HOST_PATH, loopbackSocket, socketProtocols, type SocketAddress } from "../../src/server/socket-wire";
 import { app, BrowserWindow, nativeTheme, screen, session, type BrowserWindowConstructorOptions, type Input, type KeyboardInputEvent, type Session, type WebContents } from "electron";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -239,10 +240,10 @@ export class BrowserHost {
     }
 
     /** The server is up: be its browser (again, after a restart). */
-    connect(info: { port: number; token: string }) {
+    connect(info: SocketAddress) {
         this.dropAll();
         this.ws?.close();
-        const ws = new WebSocket(`ws://127.0.0.1:${info.port}/browser-host`, ["cavvy.v1", `auth.${info.token}`]);
+        const ws = new WebSocket(loopbackSocket(info.port, HOST_PATH), socketProtocols(info.token));
         this.ws = ws;
         ws.onopen = () => console.error("[cavvy] browser host connected");
         ws.onmessage = (e) => this.receive(String(e.data));

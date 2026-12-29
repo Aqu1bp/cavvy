@@ -251,6 +251,18 @@ describe("connecting", () => {
             expect(ready).toMatchObject({ type: "ready" });
             expect(ready.port).toBeGreaterThan(0);
             expect(ready.token).toHaveLength(64);
+            // Cancelling a restart must leave the same server available.
+            p.stdin.write("restart-");
+            await p.stdin.flush();
+            p.stdin.write("cancelled\n");
+            await p.stdin.flush();
+            const c = new Client(ready.token, {}, ready.port);
+            try {
+                await c.opened();
+                await c.call("hello");
+            } finally {
+                c.ws.close();
+            }
             p.stdin.write("quit\n");
             await p.stdin.flush();
             const code = await Promise.race([p.exited, Bun.sleep(10_000).then(() => "still running")]);

@@ -3,6 +3,7 @@
 // (src/servers/manager.ts), with the same code watching each (src/servers/watch.ts). So a window's code finds here
 // what it finds on a Mac: "servers", their sessions, and where each one's Cavvy is.
 
+import { localCredentials, type Credentials, type SocketAddress } from "../../../src/server/socket-wire";
 import { createSignal } from "solid-js";
 import { linkOf } from "../../../gui/src/lib/machine-links";
 import type { ConnectResult, GuiSettings, HelloResult, MachineCardInfo, MachineOverview, ServerEvent, SessionSearchResult, UsageDays, UsageSummary } from "@shared/protocol";
@@ -201,12 +202,12 @@ function connect(key: string): Promise<ConnectResult> {
 async function signIn(m: Machine): Promise<ConnectResult> {
     const key = m.key;
     try {
-        const r = await ask<{ port: number; token: string; brings?: boolean; machine?: MachineCardInfo }>("connect", { id: m.id, relay: m.relay, brings: m.brings });
+        const r = await ask<SocketAddress & { brings?: boolean; machine?: MachineCardInfo }>("connect", { id: m.id, relay: m.relay, brings: m.brings });
         if (machineOfKey(key)?.id !== m.id) return { status: "failed", problem: { message: "That machine was removed." } };
         if (r.machine) met(key, r);
         // Nothing was asked of it on the way in: where it is now is, behind what's waited for.
         else if (Date.now() - (asked.get(key) ?? 0) > ASK_CARD_MS) asked.set(key, Date.now()), void ask<{ brings?: boolean; machine?: MachineCardInfo }>("card", { id: m.id, relay: m.relay }).then((c) => met(key, c)).catch((e) => lost(key, e));
-        return { status: "connected", url: `ws://127.0.0.1:${r.port}/ws`, token: r.token };
+        return { status: "connected", ...localCredentials(r) };
     } catch (e) {
         if (machineOfKey(key)?.id === m.id) lost(key, e);
         return { status: "failed", problem: { message: (e as Error).message } };
@@ -229,12 +230,12 @@ function met(key: string, r: { brings?: boolean; machine?: MachineCardInfo }) {
 }
 
 /** Where a second connection to one goes, for what's large (lane.ts): what it's sent there gives way to the rest. */
-export async function laneTo(key: string): Promise<{ url: string; token: string }> {
+export async function laneTo(key: string): Promise<Credentials> {
     const m = machineOfKey(key);
     if (!m) throw new Error("That machine was removed.");
-    const r = await ask<{ port: number; token: string }>("lane", { id: m.id, relay: m.relay, brings: m.brings }).catch((e) => { lost(key, e); throw e; });
+    const r = await ask<SocketAddress>("lane", { id: m.id, relay: m.relay, brings: m.brings }).catch((e) => { lost(key, e); throw e; });
     // Only answered there: what happens is told on the first.
-    return { url: `ws://127.0.0.1:${r.port}/ws?answers`, token: r.token };
+    return localCredentials(r, true);
 }
 
 /** What the machine `by` calls `m`, when it brings it. */

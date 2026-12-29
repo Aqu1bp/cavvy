@@ -4,6 +4,8 @@
 // (Contents/MacOS/cavvy, where the Tauri app kept it); run from the repo (`bun run desktop:dev`), it's the TypeScript
 // source with `bun`, so server changes need no rebuild.
 
+import { loopbackSocket, socketProtocols, type SocketAddress } from "../../src/server/socket-wire";
+import { CANCEL_RESTART, QUIT, readSidecarMessages } from "../../src/server/sidecar";
 import { canOpenExternal } from "../../src/util/web-url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -61,14 +63,9 @@ protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: 
 // ---------------------------------------------------------------------------
 // The server
 
-interface SidecarInfo {
-    port: number;
-    token: string;
-}
-
 let server: ChildProcessWithoutNullStreams | undefined;
-let info: SidecarInfo | undefined;
-let infoWaiters: ((i: SidecarInfo) => void)[] = [];
+let info: SocketAddress | undefined;
+let infoWaiters: ((i: SocketAddress) => void)[] = [];
 let quitting = false;
 /** The user already chose to quit (the crash dialog's Quit): sessions that are working don't ask again. */
 let quitAsked = false;
@@ -92,34 +89,21 @@ function startServer() {
     server = app.isPackaged
         ? spawn(SERVER, ["serve", "--handshake", "--login-env"], { cwd, stdio: "pipe" })
         : spawn(process.env.CAVVY_BUN ?? "bun", ["--no-env-file", `--config=${REPO}/bunfig.toml`, `${REPO}/src/index.ts`, "serve", "--handshake", "--login-env", ...(DEV_URL ? ["--dev-origin", PAGE_ORIGIN] : [])], { cwd, stdio: "pipe" });
-    let pending = "";
+    const child = server;
     let said = "";
-    server.stdout.on("data", (chunk: Buffer) => {
-        pending += chunk.toString("utf8");
-        let i: number;
-        while ((i = pending.indexOf("\n")) >= 0) {
-            const line = pending.slice(0, i).trim();
-            pending = pending.slice(i + 1);
-            try {
-                const h = JSON.parse(line) as { type?: string; port?: number; token?: string; build?: unknown };
-                // A downloaded app's update is ready: quit as the user would, and a helper puts it in place and opens
-                // it (src/server/release-update.ts). A cancelled quit is said back, so nothing is applied.
-                if (h.type === "quit-for-update") void quitForUpdate();
-                if (h.type === "ready" && h.port && h.token) {
-                    mark("serverReady");
-                    console.error(`[cavvy] server ready on port ${h.port}`);
-                    // What the window signs in with never reaches the problems log (a console line that held it), and
-                    // what waited for Cavvy's folder is written now that the server has made it.
-                    problemsReady(h.token, h.build);
-                    info = { port: h.port, token: h.token };
-                    for (const w of infoWaiters.splice(0)) w(info);
-                    host.connect(info);
-                }
-            } catch {
-                // not the handshake
-            }
-        }
-    });
+    child.stdout.on("data", readSidecarMessages((h) => {
+        if (child !== server) return;
+        // A downloaded update asks to quit. A cancelled quit is said back, so nothing is applied.
+        if (h.type === "quit-for-update") return void quitForUpdate();
+        mark("serverReady");
+        console.error(`[cavvy] server ready on port ${h.port}`);
+        // What the window signs in with never reaches the problems log. What
+        // waited for Cavvy's folder is written now that the server has made it.
+        problemsReady(h.token, h.build);
+        info = { port: h.port, token: h.token };
+        for (const w of infoWaiters.splice(0)) w(info);
+        host.connect(info);
+    }));
     server.stderr.on("data", (chunk: Buffer) => {
         process.stderr.write(chunk);
         said = (said + chunk.toString("utf8")).slice(-SAID_CHARS);
@@ -137,7 +121,7 @@ function startServer() {
     });
 }
 
-function sidecarInfo(): Promise<SidecarInfo> {
+function sidecarInfo(): Promise<SocketAddress> {
     if (info) return Promise.resolve(info);
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("Cavvy server didn't start in time")), 25_000);
@@ -170,7 +154,7 @@ function quitCost(): Promise<{ unsaved: number; working: number }> {
         };
         const timer = setTimeout(() => done(none), 1500);
         try {
-            ws = new WebSocket(`ws://127.0.0.1:${i.port}/ws`, ["cavvy.v1", `auth.${i.token}`]);
+            ws = new WebSocket(loopbackSocket(i.port), socketProtocols(i.token));
         } catch {
             return done(none);
         }
@@ -222,7 +206,7 @@ async function stopServer() {
     if (!child) return;
     // Asked to stop, it closes its sessions first; killed only if it hasn't exited in 9 seconds.
     const exited = new Promise<void>((r) => child.once("exit", () => r()));
-    child.stdin.write("quit\n");
+    child.stdin.write(QUIT);
     const timer = setTimeout(() => child.kill("SIGKILL"), 9000);
     await exited;
     clearTimeout(timer);
@@ -694,7 +678,7 @@ async function quitForUpdate() {
     updateAsked = performance.now();
     if (await confirmQuit(true)) return;
     updateAsked = -Infinity;
-    child?.stdin.write("restart-cancelled\n");
+    child?.stdin.write(CANCEL_RESTART);
 }
 
 // ---------------------------------------------------------------------------
