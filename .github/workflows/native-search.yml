@@ -57,6 +57,7 @@ on:
       - gui/src/components/WorktreePicker.tsx
       - gui/src/components/ArchiveDialog.tsx
       - gui/src/state/archive.ts
+      - src/util/worktree-path.ts
       - gui/src/lib/worktree-form.ts
       - gui/src/state/worktree-home.ts
       - gui/src/state/actions.ts
@@ -68,6 +69,7 @@ on:
       - src/providers/account-names.ts
       - src/providers/accounts.ts
       - src/config/web-search.ts
+      - gui/src/state/plan-form.ts
       - gui/src/components/PlanDialogs.tsx
       - gui/src/lib/approval.ts
       - gui/src/lib/permission-modes.ts

@@ -1,20 +1,19 @@
 // The window's dialogs as pages (views/sheets.ts says which is up): what each shows and what its buttons do, as the
 // component of the same name in gui/src/components has it.
 
-import { createSignal } from "solid-js";
-import { IMPLEMENT_MODES, type ImplementMode, type ImplementPlanResult, type PlanInfo } from "@shared/protocol";
+import { batch, createSignal, onCleanup } from "solid-js";
+import { IMPLEMENT_MODES } from "@shared/protocol";
 import { MODE_CHOICES } from "../../../../gui/src/lib/permission-modes";
-import { errorOf, type FormError } from "../../../../gui/src/lib/worktree-form";
+import { createPlanForm } from "../../../../gui/src/state/plan-form";
 import { basename } from "../../../../gui/src/lib/format";
-import { RpcError } from "../../../../gui/src/lib/rpc";
 import { customProblem, snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { createArchiveForm } from "../../../../gui/src/state/archive";
 import { trustAndContinue } from "../../../../gui/src/state/actions";
 import { createRewind } from "../../../../gui/src/state/rewind";
 import { changedLabel, confirmRestore, restoreAction, rewindChoices, rewindPrompt } from "../../../../src/agent/rewind-options";
-import { activate, rpc, rpcFor, sameMachine, setTrustRequest, toast, trustRequest } from "../../../../gui/src/state/app";
-import { archiveRequest, folderPickerOpen, setFolderPickerOpen, setPlanDialog, setRewindOpen } from "../../../../gui/src/state/ui";
-import { act } from "../act";
+import { activate, app, rpc, setTrustRequest, toast, trustRequest } from "../../../../gui/src/state/app";
+import { archiveRequest, folderPickerOpen, planDialog, setFolderPickerOpen, setPlanDialog, setRewindOpen } from "../../../../gui/src/state/ui";
+import { act, formActions } from "../act";
 import { words } from "../rows";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
@@ -182,100 +181,84 @@ page<{ id: string }>("rewind", ({ id }) => {
 
 // ---- PlanDialogs: read it, save it, or carry it out in a worktree
 page<{ id: string; plan?: string; kind?: "view" | "save" | "worktree" }>("plan", ({ id, plan, kind }) => {
-    const info = asked(() => rpc.call("session.planInfo", { id, toolId: plan }));
+    const form = createPlanForm(id, plan);
+    const request = planDialog();
+    const [pathAck, ackPath] = createSignal(0);
+    const [branchAck, ackBranch] = createSignal(0);
+    const [baseAck, ackBase] = createSignal(0);
+    let live = true;
+    onCleanup(() => { live = false; });
+    const action = formActions();
     const [now, setNow] = createSignal(kind ?? "view");
-    const [busy, setBusy] = createSignal(false);
-    const [error, setError] = createSignal<FormError>();
-    const [path, setPath] = createSignal<string>();
-    const [exists, setExists] = createSignal<string>();
-    const [branch, setBranch] = createSignal<string>();
-    const [base, setBase] = createSignal<string>();
-    const [mode, setMode] = createSignal<ImplementMode>();
-    const [made, setMade] = createSignal<ImplementPlanResult>();
-    const at = (i: PlanInfo) => (path() ?? i.savePath).trim();
-    const attempt = async (f: () => Promise<unknown>) => {
-        if (busy()) return;
-        setError(undefined);
-        setBusy(true);
-        try {
-            return await f();
-        } catch (e) {
-            if (e instanceof RpcError && e.code === "file_exists") setExists(at(info.get()!));
-            else setError(errorOf(e));
-        } finally {
-            setBusy(false);
-        }
+    const close = () => { if (request?.sessionId === id && request === planDialog()) setPlanDialog(undefined); };
+    const enter = async (next?: string) => {
+        if (!next || !form.current()) return;
+        await activate(next);
+        if (!live || app.activeId !== next) return;
+        close();
+        return { open: next };
     };
     act({
-        "plan.show": (p) => void setNow(p.kind),
-        "plan.path": (p) => (setPath(p.text), setExists(undefined), void setError(undefined)),
-        "plan.branch": (p) => void setBranch(p.text),
-        "plan.base": (p) => void setBase(p.text),
-        "plan.mode": (p) => void setMode(p.value),
-        "plan.save": () =>
-            attempt(async () => {
-                const target = at(info.get()!);
-                const r = await rpc.call("session.savePlan", { id, toolId: info.get()!.id, path: target, replace: exists() === target });
-                setPlanDialog(undefined);
-                toast(`Saved the plan to ${short(r.path)}`, "success");
-                return { close: 1 };
-            }),
-        "plan.start": (p) =>
-            attempt(async () => {
-                const i = info.get()!;
-                const b = (branch() ?? i.git!.branch).trim();
-                if (p.trust) await rpcFor(id).call("projects.trust", { path: p.trust, trust: true });
-                const before = made();
-                const r = await rpc.call("session.implementPlan", { id, toolId: i.id, branch: before?.branch ?? b, base: (base() ?? i.git!.base).trim() || undefined, mode: mode() ?? i.mode, ...(before ? { resume: before.path } : {}) });
-                if (r.sessionId) sameMachine(id, r.sessionId);
-                if (r.failed || !r.sessionId) return void setMade(r);
-                setPlanDialog(undefined);
-                toast(`Implementing the plan on ${r.branch}`, "success");
-                await activate(r.sessionId);
-                return { close: 1, open: r.sessionId };
-            }),
+        [action("plan.show")]: (p) => { if (now() === "view") setNow(p.kind); },
+        [action("plan.path")]: (p) => batch(() => { form.setPath(p.text); if (p.edit !== undefined) ackPath(p.edit); }),
+        [action("plan.branch")]: (p) => batch(() => { form.setBranch(p.text); ackBranch(p.edit ?? 0); }),
+        [action("plan.base")]: (p) => batch(() => { form.setBase(p.text); ackBase(p.edit ?? 0); }),
+        [action("plan.mode")]: (p) => form.setMode(p.value),
+        [action("plan.save")]: async (p) => {
+            if (now() !== "save") return;
+            const saved = await form.save(p.replace);
+            if (!saved || !form.current()) return;
+            close();
+            toast(`Saved the plan to ${short(saved)}`, "success");
+            return { close: 1 };
+        },
+        [action("plan.start")]: async (p) => {
+            if (now() === "worktree") return enter(await form.start(p.trust, p.resume));
+        },
+        [action("plan.open")]: () => enter(form.session()),
     });
     return () => {
-        const i = info.get();
-        if (!i) return { title: "Plan", sections: [], loading: !info.error(), error: info.error() };
+        const i = form.info();
+        if (!i) return { title: "Plan", sections: [], loading: !form.loadError(), error: form.loadError() };
         if (now() === "view")
             return {
                 title: i.title, sections: [{ rows: [{ k: "md", id: "plan", md: words({ session: id }, i.plan) } as unknown as PageRow] }, { rows: [note("git", i.notGit)] }],
-                buttons: [{ k: "button", id: "tree", label: "Implement in a new worktree…", tone: "accent", off: !i.git, do: ["plan.show", { kind: "worktree" }] }, { k: "button", id: "save", label: "Save plan…", do: ["plan.show", { kind: "save" }] }],
+                buttons: [{ k: "button", id: "tree", label: "Implement in a new worktree…", tone: "accent", off: !i.git, do: [action("plan.show"), { kind: "worktree" }] }, { k: "button", id: "save", label: "Save plan…", do: [action("plan.show"), { kind: "save" }] }],
             };
+        const busy = form.busy(), e = form.error();
         if (now() === "save") {
-            const target = at(i);
-            const replacing = exists() !== undefined && exists() === target;
-            const name = basename(target) || basename(i.savePath);
+            const replace = form.replace();
             return {
                 title: "Save plan", sub: "As a Markdown file",
                 sections: [
-                    { foot: error()?.message ?? (replacing ? "That file exists." : undefined), rows: [{ k: "field", id: "path", mono: true, value: path() ?? i.savePath, draft: true, lines: 3, tone: error() || replacing ? "danger" : undefined, do: ["plan.path"] }] },
-                    { rows: [{ k: "row", id: "home", label: "Cavvy home", detail: "Never touches the repository", do: ["plan.path", { text: i.savePath.replace(/[^/]+$/, name) }] }, { k: "row", id: "here", label: "This project", detail: "To commit with it", do: ["plan.path", { text: `${i.cwd.replace(/\/+$/, "")}/plans/${name}` }] }] },
+                    { foot: e?.message ?? (replace ? "That file exists." : undefined), rows: [{ k: "field", id: "path", mono: true, value: form.path(), ack: pathAck(), draft: true, lines: 3, off: busy, tone: e || replace ? "danger" : undefined, do: [action("plan.path")] }] },
+                    { rows: [
+                        { k: "row", id: "home", label: "Cavvy home", detail: "Never touches the repository", off: busy, do: [action("plan.path"), { text: form.inHome() }] },
+                        { k: "row", id: "here", label: "This project", detail: "To commit with it", off: busy, do: [action("plan.path"), { text: form.inProject() }] },
+                    ] },
                 ],
-                buttons: [{ k: "button", id: "save", label: replacing ? "Replace" : "Save", tone: replacing ? "danger" : "accent", busy: busy(), off: !target, do: ["plan.save"] }],
+                buttons: [{ k: "button", id: "save", label: form.saveLabel(), tone: replace ? "danger" : "accent", busy, off: !form.path().trim(), do: [action("plan.save"), { replace }] }],
             };
         }
         if (!i.git) return { title: "Implement in a new worktree", sections: [{ rows: [note("git", i.notGit ?? "Its folder isn't in a Git repository.")] }] };
-        const m = made();
-        const e = error();
-        const trust = e?.code === "needs_trust" ? (e.folder ?? i.cwd) : m?.failed?.code === "needs_trust" ? m.failed.folder : undefined;
+        const m = form.made();
+        const locked = busy || Boolean(m);
+        const failed = m?.failed && `Created worktree ${short(m.path)} on ${m.branch}, but ${m.sessionId ? "its session didn't get the plan" : "the session couldn't start"}. ${m.failed.message} The worktree is kept.`;
         return {
             title: "Implement in a new worktree", sub: i.pending ? "This session stops here, still in plan mode." : "A new branch, folder and session for the plan.",
             sections: [
-                { title: "Branch name", foot: e?.field === "branch" || e?.field === "location" ? e.message : undefined, rows: [{ k: "field", id: "branch", mono: true, value: branch() ?? i.git.branch, draft: true, off: Boolean(m), do: ["plan.branch"] }] },
-                { title: "Starts from", foot: e?.field === "base" ? e.message : "Uncommitted changes don't come along.", rows: [{ k: "field", id: "base", mono: true, value: base() ?? i.git.base, placeholder: "HEAD", draft: true, off: Boolean(m), do: ["plan.base"] }] },
-                { title: "The new session", rows: IMPLEMENT_MODES.map((x): PageRow => ({ k: "row", id: x, label: MODE_CHOICES[x].label, detail: MODE_CHOICES[x].hint, on: (mode() ?? i.mode) === x, do: ["plan.mode", { value: x }] })) },
-                { rows: [note("failed", m?.failed && `Created worktree ${short(m.path)} on ${m.branch}, but its session didn't start: ${m.failed.message} The worktree is kept.`, "danger"), note("error", e?.field === "general" && e.message, "danger")] },
+                { title: "Branch name", foot: e?.field === "branch" || e?.field === "location" ? e.message : short(form.target()), rows: [{ k: "field", id: "branch", mono: true, value: form.branch(), ack: branchAck(), draft: true, off: locked, do: [action("plan.branch")] }] },
+                { title: "Starts from", foot: e?.field === "base" ? e.message : "Uncommitted changes don't come along.", rows: [{ k: "field", id: "base", mono: true, value: form.base(), ack: baseAck(), placeholder: "HEAD", draft: true, off: locked, do: [action("plan.base")] }] },
+                { title: "The new session", rows: IMPLEMENT_MODES.map((x): PageRow => ({ k: "row", id: x, label: MODE_CHOICES[x].label, detail: MODE_CHOICES[x].hint, on: form.mode() === x, off: busy || Boolean(m?.sessionId), do: [action("plan.mode"), { value: x }] })) },
+                { rows: [note("failed", failed, "danger"), note("error", e?.field === "general" && e.message, "danger"), note("trust", form.trustNote())] },
             ],
             buttons: [
-                m?.sessionId ? { k: "button", id: "open", label: "Open the session", tone: "accent", do: ["plan.open", { id: m.sessionId }], closes: true }
-                : { k: "button", id: "go", label: trust ? "Trust and continue" : m ? "Start the session" : "Create and start", tone: "accent", busy: busy(), do: ["plan.start", trust ? { trust } : {}] },
+                m?.sessionId ? { k: "button", id: "open", label: "Open the session", tone: "accent", do: [action("plan.open")] }
+                : { k: "button", id: "go", label: form.startLabel(), tone: "accent", busy, off: !form.branch().trim(), do: [action("plan.start"), { trust: form.trust(), resume: m?.path }] },
             ],
         };
     };
 });
-act({ "plan.open": (p) => (setPlanDialog(undefined), activate(p.id)) });
 
 // ---- Snooze
 page<{ id: string }>("snooze", ({ id }) => {

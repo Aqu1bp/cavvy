@@ -8,6 +8,7 @@ import { createSignal, For, Show } from "solid-js";
 import { Check, ShieldAlert } from "lucide-solid";
 import type { CreateWorktreeResult, WorktreeInfo } from "@shared/protocol";
 import { createWorktreeForm, createWorktreeRemoval, type Field } from "../lib/worktree-form";
+import { worktreeParent, WORKTREES } from "../../../src/util/worktree-path";
 import { worktreeHome } from "../state/worktree-home";
 import { tildify } from "../lib/format";
 import { draftedBy } from "../lib/model-name";
@@ -43,7 +44,7 @@ export function NewWorktreeDialog(p: { request: NewWorktreeRequest; onClose: () 
     const formId = "new-worktree-form";
     /** A folder elsewhere the user chose to create it in. */
     const [parent, setParent] = createSignal<string>();
-    const dir = () => parent() ?? `${r.main}/.claude/worktrees`;
+    const dir = () => parent() ?? worktreeParent(r.main);
     const target = () => `${dir().replace(/\/+$/, "")}/${name()}`;
     const errorFor = (f: Field) => (error()?.field === f ? error()!.message : undefined);
     const close = () => !busy() && p.onClose();
@@ -154,7 +155,7 @@ export function NewWorktreeDialog(p: { request: NewWorktreeRequest; onClose: () 
                             }
                         >
                             <button type="button" class="link-btn" disabled={busy()} onClick={() => setParent(undefined)}>
-                                Use .claude/worktrees
+                                Use {WORKTREES}
                             </button>
                         </Show>
                     </span>
