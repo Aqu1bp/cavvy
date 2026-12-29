@@ -2,6 +2,7 @@
 // request's title and base, merging it now or once its checks pass. Whatever depends on the code names the commit that
 // was looked at, so one pushed since refuses it rather than being approved or merged unseen.
 import { ghError, ghFail, type Github } from "./api";
+import { titleProblem } from "./edits";
 import { pullState } from "./read";
 import type { GhActed, GhAction, GhMergeMethod } from "./types";
 
@@ -171,7 +172,8 @@ export async function actOnGithub(gh: Github, number: number, a: GhAction): Prom
             const patch: Record<string, string> = {};
             if (a.title !== undefined) {
                 patch.title = instead(a.title, "Title").trim();
-                if (patch.title.length > 256) throw ghFail("Keep the title under 256 characters.", "invalid");
+                const problem = titleProblem(patch.title);
+                if (problem) throw ghFail(problem, "invalid");
             }
             if (a.body !== undefined) patch.body = instead(a.body, "Description", true);
             if (a.base !== undefined) patch.base = branch(a.base);

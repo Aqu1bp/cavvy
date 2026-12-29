@@ -374,3 +374,251 @@ test("a refreshed pull cannot silently move the approval to another commit", asy
         expect(sent[0].action).toMatchObject({ do: "review", head, verdict: "approve" });
     } finally { p.end(); await m.stop(); }
 }, 30_000);
+
+test("editing a pull or issue saves just its changes and cannot take over the next editor", async () => {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m);
+    const handle = m.engine.handle;
+    const at = { on: "Mac", cwd: m.cwd, kind: "pr", number: 4 };
+    const page = () => p.views.get("edit");
+    const rows = () => page().sections[0].rows;
+    const save = () => page().buttons[0];
+    const run = (row: any, text?: string) => p.run(row.do[0], { ...row.do[1], text });
+    const sent: any[] = [];
+    const gate = Promise.withResolvers<void>();
+    let title = "Original", repo = "example/one";
+    m.engine.handle = async (client, method, params) => {
+        if (method === "github.act") {
+            sent.push(params);
+            if (sent.length === 1) await gate.promise;
+            if (sent.length === 2) throw new Error("Edit refused");
+            return {};
+        }
+        if (method === "github.issue") return {
+            id: "issue-5", number: 5, title: "Issue", state: "open", canEdit: true, mine: false, author: { login: "fixture" },
+            about: { repo, me: "reviewer" }, labels: [], assignees: [], body: "", events: [], url: "https://github.com/example/one/issues/5",
+        } as never;
+        const json = reviewReply(JSON.stringify({ method, params, id: 1 }));
+        if (!json) return handle.call(m.engine, client, method, params);
+        const { result } = JSON.parse(json);
+        if (method === "github.pull") {
+            result.about.repo = repo;
+            result.canEdit = true;
+            result.title = title;
+        }
+        return result;
+    };
+    const open = async (item = at) => {
+        p.tell("open", "edit", "page:gh-edit", JSON.stringify(item));
+        await until(() => page()?.sections[0]?.rows?.length);
+    };
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "item", "gh-item", JSON.stringify(at));
+        await until(() => p.views.get("item")?.loaded);
+        await open();
+        const oldTitle = rows()[0], oldSave = save();
+        expect(save().off).toBe(true);
+        await run(rows()[1], " release ");
+        await run(rows()[0], " ");
+        expect(save().off).toBe(true);
+        await run(save());
+        expect(sent).toHaveLength(0);
+        await run(rows()[0], " Original  ");
+        title = "Changed elsewhere";
+        await p.run("gh.again", at);
+        await until(() => p.views.get("item")?.title === title);
+        const pending = run(save());
+        await until(() => sent.length > 0);
+        expect(sent[0]).toMatchObject({ number: 4, repo, cwd: m.cwd });
+        expect(sent[0].action).toEqual({ do: "edit", base: "release" });
+        expect(rows().every((r: any) => r.off)).toBe(true);
+        await run(save());
+        p.tell("close", "edit");
+        await open();
+        expect(rows()[0].value).toBe(title);
+        await expect(run(oldTitle, "Wrong editor")).rejects.toThrow("no action");
+        await expect(run(oldSave)).rejects.toThrow("no action");
+        await run(rows()[0], " My draft ");
+        gate.resolve();
+        expect((await pending)?.close).toBeUndefined();
+        expect(sent).toHaveLength(1);
+        await run(save());
+        expect(sent[1].action).toEqual({ do: "edit", title: "My draft" });
+        expect(rows()[0].value).toBe(" My draft ");
+        expect(save().off).toBeFalsy();
+        repo = "example/two";
+        title = "Another pull";
+        await p.run("gh.again", at);
+        await until(() => p.views.get("item")?.title === title);
+        expect(page().error).toContain("Repository changed");
+        await run(save());
+        expect(sent).toHaveLength(2);
+        p.tell("close", "edit");
+        const issue = { ...at, kind: "issue", number: 5 };
+        p.tell("open", "other", "gh-item", JSON.stringify(issue));
+        await until(() => p.views.get("other")?.loaded);
+        await open(issue);
+        expect(rows()).toHaveLength(1);
+        await run(rows()[0], "x".repeat(257));
+        expect(page().error).toContain("256");
+        expect(save().off).toBe(true);
+        await run(rows()[0], "Shorter");
+        expect(await run(save())).toEqual({ close: 1 });
+        expect(sent[2]).toMatchObject({ number: 5, repo, action: { do: "edit", title: "Shorter" } });
+    } finally {
+        gate.resolve();
+        p.end();
+        await m.stop();
+    }
+}, 20_000);
+
+test("new issues keep the draft and picks with their repository, including during a refresh", async () => {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m);
+    const handle = m.engine.handle;
+    const at = { on: "Mac", cwd: m.cwd };
+    const page = () => p.views.get("new");
+    const rows = () => page()?.sections[0]?.rows;
+    const button = () => page().buttons[0];
+    const run = (r: any, text?: string) => p.run(r.do[0], { ...r.do[1], text });
+    const open = async () => {
+        p.tell("open", "new", "page:gh-new", JSON.stringify(at));
+        await until(() => rows()?.length && !rows()[0].off);
+    };
+    const pick = async (which: number) => {
+        const [name, info] = page().sections[1].rows[which].go;
+        p.tell("open", "picker", "page:" + name, JSON.stringify(info));
+        const first = () => p.views.get("picker")?.sections[0]?.rows[0];
+        await until(() => first()?.label);
+        const choice = first();
+        await run(choice);
+        await run(choice);
+        expect(first().on).toBe(true);
+        p.tell("close", "picker");
+        return choice;
+    };
+    let repo = "example/one", reads = 0;
+    const choices = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const requests: any[] = [];
+    m.engine.handle = async (client, method, params) => {
+        if (method === "github.choices") {
+            if (++reads === 2) await choices.promise;
+            return { repo, labels: [{ name: "blue", color: "001aff" }], people: ["sam"] };
+        }
+        if (method === "github.list") return { repo, base: "main", me: "me", issues: [], total: 0 };
+        if (method === "github.createIssue") {
+            requests.push(params);
+            if (requests.length === 1) throw new Error("Issue refused");
+            await gate.promise;
+            return { number: 42, url: "https://github.com/" + repo + "/issues/42" };
+        }
+        return handle.call(m.engine, client, method, params);
+    };
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        await open();
+        await run(rows()[0], "x".repeat(257));
+        expect(button().off).toBe(true);
+        await run(rows()[0], "  Mine ");
+        await run(rows()[1], "Old description");
+        const stale = await pick(0);
+        await pick(1);
+        await run(button());
+        expect(requests).toEqual([{ cwd: m.cwd, repo, title: "Mine", body: "Old description", labels: ["blue"], assignees: ["sam"] }]);
+        expect(rows()[0].value).toBe("  Mine ");
+        expect(rows()[2].label).toContain("Issue refused");
+        const old = button();
+        p.tell("close", "new");
+        p.tell("open", "new", "page:gh-new", JSON.stringify(at));
+        await until(() => reads === 2);
+        repo = "example/two";
+        const pending = run(button());
+        choices.resolve();
+        await pending;
+        await until(() => page()?.error?.includes("Repository changed"));
+        expect(requests).toHaveLength(1);
+        expect(button().off).toBe(true);
+        p.tell("close", "new");
+        await open();
+        expect(rows()[0].value).toBe("");
+        expect(rows()[1].value).toBe("");
+        await expect(run(stale)).rejects.toThrow("no action");
+        await expect(run(old)).rejects.toThrow("no action");
+        await run(rows()[0], "New");
+        const saving = run(button());
+        await until(() => requests.length === 2);
+        expect(requests[1]).toMatchObject({ repo, title: "New", labels: [], assignees: [] });
+        expect(rows()[0].off).toBe(true);
+        await run(button());
+        p.tell("close", "new");
+        await open();
+        await run(rows()[0], "Later draft");
+        gate.resolve();
+        expect(await saving).toBeFalsy();
+        expect(rows()[0].value).toBe("Later draft");
+        expect(requests).toHaveLength(2);
+        expect(await run(button())).toEqual({ made: 42, ...at });
+        expect(rows()[0].value).toBe("");
+    } finally {
+        choices.resolve();
+        gate.resolve();
+        p.end();
+        await m.stop();
+    }
+}, 20_000);
+
+test("an older issue draft survives a failed refresh and closing while waiting never sends it", async () => {
+    const m = await startMachine();
+    const at = { on: "Mac", cwd: m.cwd };
+    const key = `Mac\n${m.cwd}\nnew:`;
+    const storage = {
+        "phone.machines": JSON.stringify([{ key: "Mac", name: "Mac", id: m.id, platform: "darwin" }]),
+        "cavvy.github.drafts": JSON.stringify({ text: { [key + "title"]: "Earlier", [key + "body"]: "Notes" } }),
+    };
+    const p = startPhone(m, { storage });
+    const gate = Promise.withResolvers<void>();
+    const handle = m.engine.handle;
+    let reads = 0, writes = 0;
+    m.engine.handle = async (client, method, params) => {
+        if (method === "github.choices") {
+            if (++reads === 2 || reads === 3) throw new Error("Offline");
+            if (reads === 4) await gate.promise;
+            return { repo: "example/one", labels: [], people: [] };
+        }
+        if (method === "github.createIssue") {
+            writes++;
+            throw new Error("Did not expect a write");
+        }
+        return handle.call(m.engine, client, method, params);
+    };
+    const page = () => p.views.get("new");
+    const make = () => p.run(page().buttons.find((b: any) => b.id === "make").do[0], {});
+    const open = () => p.tell("open", "new", "page:gh-new", JSON.stringify(at));
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        open();
+        await until(() => page()?.sections[0]?.rows[0]?.value === "Earlier");
+        expect(page().sections[0].rows[1].value).toBe("Notes");
+        p.tell("close", "new");
+        open();
+        await until(() => page()?.error?.includes("Offline"));
+        await make();
+        expect(writes).toBe(0);
+        expect(page().sections[0].rows[0].value).toBe("Earlier");
+        const pending = make();
+        await until(() => reads === 4);
+        p.tell("close", "new");
+        gate.resolve();
+        expect(await pending).toBeFalsy();
+        expect(writes).toBe(0);
+        open();
+        await until(() => page()?.sections[0]?.rows[0]?.value === "Earlier" && !page().loading);
+        expect(page().sections[0].rows[1].value).toBe("Notes");
+    } finally {
+        gate.resolve();
+        p.end();
+        await m.stop();
+    }
+}, 20_000);

@@ -87,6 +87,7 @@ on:
       - src/server/git-availability.ts
       - gui/src/components/blocks/DiffView.tsx
       - gui/src/components/github/**
+      - src/server/github/edits.ts
       - gui/src/lib/github.ts
       - gui/src/components/Accounts.tsx
       - gui/src/components/CliEnv.tsx

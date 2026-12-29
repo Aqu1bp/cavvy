@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { reviewsByPath, sameFileReview, checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, otherPull, readIn, refOf, repoAt, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
+import { itemChanges, titleProblem } from "../src/server/github/edits";
 import { buildComment } from "../src/transcript/review-comments";
 import { parsePatch } from "../src/server/github/patch";
 import type { GhCheck, GhEvent, GhFile, GhPull, GhPullRow, GhThread } from "../src/server/github/types";
@@ -213,4 +214,16 @@ test("removing another file's draft keeps editors, but replacing a thread or dra
     expect(sameFileReview(before, reviewsByPath([t], [{ ...draft, text: "how" }]).get("one.ts"))).toBe(false);
     expect(sameFileReview(before, reviewsByPath([t], []).get("one.ts"))).toBe(false);
     expect(sameFileReview(before, undefined)).toBe(false);
+});
+
+test("edits omit unchanged fields and never send a base with an issue", () => {
+    const pr = { title: "Title", base: "main" };
+    expect(itemChanges(pr, "Title  ", " ")).toBeUndefined();
+    expect(itemChanges(pr, "   ", "other")).toBeUndefined();
+    expect(itemChanges(pr, "Title", "other ")).toEqual({ do: "edit", base: "other" });
+    expect(itemChanges(pr, "New", "main")).toEqual({ do: "edit", title: "New" });
+    expect(itemChanges(pr, "New", "other")).toEqual({ do: "edit", title: "New", base: "other" });
+    expect(itemChanges({ title: "Issue" }, "Task", "other")).toEqual({ do: "edit", title: "Task" });
+    expect(titleProblem("x".repeat(256))).toBeUndefined();
+    expect(titleProblem("x".repeat(257))).toContain("256");
 });

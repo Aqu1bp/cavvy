@@ -195,7 +195,7 @@ export function Picker<T>(p: { items: readonly T[] | undefined; name: (t: T) => 
 }
 
 /** Writing on GitHub: text, how it'll look, and what to do with it. Mod+Enter does the first. */
-export function Writer(p: { value: string; onInput: (text: string) => void; placeholder: string; submit: string; busy?: boolean; onSubmit: () => void; onCancel?: () => void; extra?: JSX.Element; rows?: number; autofocus?: boolean; /** Whether it can be sent, when that isn't whether something's written. */ ready?: boolean; label?: string }) {
+export function Writer(p: { value: string; onInput: (text: string) => void; placeholder: string; submit: string; busy?: boolean; readOnly?: boolean; onSubmit: () => void; onCancel?: () => void; extra?: JSX.Element; rows?: number; autofocus?: boolean; /** Whether it can be sent, when that isn't whether something's written. */ ready?: boolean; label?: string }) {
     const [mode, setMode] = createSignal<"write" | "preview">("write");
     let ta: HTMLTextAreaElement | undefined;
     const fit = () => {
@@ -214,7 +214,7 @@ export function Writer(p: { value: string; onInput: (text: string) => void; plac
             else if (e.key === "Enter" && isMod(e)) (e.preventDefault(), ready() && p.onSubmit());
         }}>
             <Show when={mode() === "write"} fallback={<div class="gh-writer-preview"><Show when={p.value.trim()} fallback={<span class="gh-dim">Nothing to preview</span>}><Words text={p.value} /></Show></div>}>
-                <textarea ref={(el) => { ta = el; if (p.autofocus) requestAnimationFrame(() => (el.focus({ preventScroll: true }), el.setSelectionRange(el.value.length, el.value.length))); }} rows={p.rows ?? 3} readOnly={p.busy} value={p.value} placeholder={p.placeholder} aria-label={p.label ?? p.placeholder} onInput={(e) => p.onInput(e.currentTarget.value)} />
+                <textarea ref={(el) => { ta = el; if (p.autofocus) requestAnimationFrame(() => (el.focus({ preventScroll: true }), el.setSelectionRange(el.value.length, el.value.length))); }} rows={p.rows ?? 3} readOnly={p.busy || p.readOnly} value={p.value} placeholder={p.placeholder} aria-label={p.label ?? p.placeholder} onInput={(e) => p.onInput(e.currentTarget.value)} />
             </Show>
             <div class="gh-writer-foot">
                 <Show when={p.value.trim()}><Segmented size="sm" label="Write or preview" value={mode()} options={[{ value: "write", label: "Write" }, { value: "preview", label: "Preview" }]} onChange={setMode} /></Show>
