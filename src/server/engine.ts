@@ -1735,11 +1735,7 @@ export class Engine {
         for (const [path, at] of this.usedAt) seen.set(path, Math.max(seen.get(path) ?? 0, at));
         // Projects you've used from the terminal show up too.
         // A session in a worktree of its own counts for the project it was started from.
-        const runs = storeLists(readStore()).runs;
-        for (const s of listAllSessions(60)) {
-            const project = runs.get(s.id)?.cwd ?? s.from ?? s.cwd;
-            if (!seen.has(project)) seen.set(project, s.updatedAt);
-        }
+        for (const s of listAllSessions(60)) if (!seen.has(s.from ?? s.cwd)) seen.set(s.from ?? s.cwd, s.updatedAt);
         // The sixteen folders used last, then what they leave out of the sixteen projects used last: many worktrees of one
         // project don't push the others out.
         const out: ProjectInfo[] = [];
@@ -1897,7 +1893,7 @@ export class Engine {
         return defaultMode(ws.settings, ws.cwd).mode;
     }
 
-    /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor; a run's worktree). */
+    /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
     async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; onBranch?: boolean; suggestedBy?: SuggestedBy; sorts?: boolean } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
@@ -2052,8 +2048,7 @@ export class Engine {
             decline: (path) => void this.declined.add(resolve(path)),
             bypassAllowed: (cwd) => this.bypassAllowed(cwd),
             stopping: () => this.stopping,
-            // Its worktree isn't a project of the user's: the folder the run is of is (record).
-            openSession: (cwd, mode) => this.createSession(cwd, { mode, unlisted: true }),
+            openSession: (cwd, from, mode) => this.createSession(cwd, { mode, from, onBranch: true }),
             discard: (id) => this.unloadIfUnused(id),
             release: (id) => this.unloadLater(id),
             record: (run) => {
@@ -2064,7 +2059,6 @@ export class Engine {
                     s.runs = [{ ...run, sessions }, ...(s.runs ?? []).filter((r) => r.id !== run.id)].slice(0, MAX_RUNS);
                 });
                 if (!saved) throw new RpcError("Cavvy couldn't save this run.");
-                this.remember(run.cwd);
             },
             log: this.o.log,
         };
@@ -5866,7 +5860,7 @@ export class Engine {
                 }) : [];
                 const attached: AttachedPart[] = [...images, ...checkFiles(p.files, fileSaver(rt.ws.cwd, rt.id))];
                 checkMedia(attached);
-                this.remember(storeLists(readStore()).runs.get(rt.id)?.cwd ?? rt.session.meta.from ?? rt.ws.cwd);
+                this.remember(rt.session.meta.from ?? rt.ws.cwd);
                 // Set aside, it's back in play once you send to it.
                 // Snoozed, the same: it's being worked with now.
                 const store = readStore();

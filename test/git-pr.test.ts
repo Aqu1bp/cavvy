@@ -200,6 +200,6 @@ test("without gh: says the GitHub CLI is needed", async () => {
 test("a remote that isn't on GitHub: only GitHub for now", async () => {
     const { cwd, remote } = setup();
     git(cwd, "remote", "set-url", "origin", remote);
-    await expect(gitPullRequests(cwd)).rejects.toMatchObject({ code: "not_github", message: "This repository's remote isn't on GitHub." });
+    await expect(gitPullRequests(cwd)).rejects.toMatchObject({ code: "not_github", message: "Only GitHub repositories work here for now." });
     expect(existsSync(join(cwd, ".claude"))).toBe(false);
 });

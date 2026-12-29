@@ -27,7 +27,7 @@ import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
 import { jumpTarget, setAgentFocus, setFindOpen, setInspectorPane, setReview, setJumpTarget, setSettingsTab, settingsTab } from "./ui";
 import { applyKeybindingsFile, keymap } from "./keybindings";
-import { orderSessions, projectCwd } from "../lib/session-order";
+import { orderSessions } from "../lib/session-order";
 import { composerStorage } from "../lib/drafts";
 import { pickedPatch, takePicked, type Picked } from "../lib/picked";
 import { composerDrafts, composerStashes } from "../lib/composer-draft";
@@ -254,14 +254,13 @@ export function homeCwdAfter(id: string): string | undefined {
 /** Where a panel listing the folders at `link` starts: beside the project in view when that one's there, else beside the latest one here. */
 export function foldersFrom(link: Rpc): string {
     const id = app.activeId;
-    const shown = !awayUnopened(id) && rpcFor(id) === link;
-    const beside = shown ? app.homeCwd : link === rpc ? (app.projects[0]?.path ?? app.hello?.startCwd) : undefined;
+    const at = handleFor(id)?.view.state.cwd;
+    const beside = !awayUnopened(id) && rpcFor(id) === link ? (at ? homeFolderOf(id!, at) : app.homeCwd) : link === rpc ? (app.projects[0]?.path ?? app.hello?.startCwd) : undefined;
     return beside?.replace(/\/[^/]+\/?$/, "") || "~";
 }
 /** The folder Home goes to from a session: the project it was started from, for one in a worktree Cavvy made it there. */
 export function homeFolderOf(id: string, cwd: string): string {
-    const row = rowOf(id);
-    return row?.run?.cwd ?? row?.from ?? handleFor(id)?.view.state.from ?? cwd;
+    return rowOf(id)?.from ?? handleFor(id)?.view.state.from ?? cwd;
 }
 /** A session made on another machine from one of its sessions opened here (a fork, a plan carried out, a side chat): on there too. */
 export function sameMachine(from: string, made: string) {
@@ -1799,7 +1798,7 @@ export async function activate(id: string | undefined, cwd?: string) {
         setApp("activeId", id);
         setApp("opening", id ? { id, visible: false, error: undefined, ...(isPhone ? { waitingFor: locating ? "machine" : undefined } : {}) } : undefined);
         const row = rowOf(id);
-        const where = row ? projectCwd(row) : cwd;
+        const where = row?.from ?? row?.cwd ?? cwd;
         if (where) setApp("homeCwd", where);
     });
     if (!id || locating) return;

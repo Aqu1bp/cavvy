@@ -169,6 +169,7 @@ describe("runs.start", () => {
             // The project is the repository, not the models' worktrees: a new session starts from it.
             const recent = (await c2.call<{ path: string }[]>("projects.recent", {})).map((p) => p.path);
             expect(recent[0]).toBe(main);
+            expect(again.map((s) => s.from)).toEqual([main, main]);
             expect(recent.filter((p) => p === a!.path || p === b!.path)).toEqual([]);
             c2.ws.close();
         } finally {

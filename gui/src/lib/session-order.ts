@@ -105,10 +105,12 @@ export function dayOf(s: Pick<SessionSummary, "pinned" | "status" | "updatedAt">
     return s.updatedAt >= day(7) ? "Previous 7 days" : "Older";
 }
 
-/** A session's project folder: a run's own, else the one it was started from (a worktree of its own made there), else its folder. */
-export const projectCwd = (s: Pick<SessionSummary, "cwd" | "run" | "from">) => s.run?.cwd ?? s.from ?? s.cwd;
-/** The project it's listed under when grouped by project. On a server, that server's: two machines can each have a folder at one path. */
-export const projectOf = (s: Pick<SessionSummary, "cwd" | "run" | "machine" | "from">) => (s.machine ? `${s.machine}\n` : "") + projectCwd(s);
+/**
+ * The project a session is listed under when grouped by project: a run's own folder, else the folder it was started
+ * from (a worktree of its own made there), else its folder. On a server, that server's: two machines can each have a
+ * folder at one path.
+ */
+export const projectOf = (s: Pick<SessionSummary, "cwd" | "run" | "machine" | "from">) => (s.machine ? `${s.machine}\n` : "") + (s.run?.cwd ?? s.from ?? s.cwd);
 /**
  * Whether what's named (a session, a project heading) is on another machine than the window's: `on.machine` is the
  * server it's on, none for the user's own computer, which in a window on a server is another machine too.

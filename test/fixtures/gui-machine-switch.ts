@@ -91,7 +91,7 @@ class ServerSocket extends Socket {
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 
-const { start, rpc, app, activate, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey, foldersFrom, homeFolderOf } = await import("../../gui/src/state/app");
+const { start, rpc, app, activate, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey, foldersFrom, createSession } = await import("../../gui/src/state/app");
 const { folderPickerOpen } = await import("../../gui/src/state/ui");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
 try {
@@ -150,10 +150,15 @@ try {
     // Choosing a folder on this computer starts beside its own latest project, never in a folder of box's; on box, beside the session's.
     assert.equal(foldersFrom(rpc), "/home/me");
     assert.equal(foldersFrom(rpcFor("b1")), "/srv");
-    // A comparison's session belongs to the project it was run in, not to its worktree.
-    upsertSession(summary("run1", { cwd: "/home/me/web/.claude/worktrees/a", run: { id: "r", label: "r", cwd: "/home/me/web", model: "m", modelName: "M", order: 0 } }) as never);
-    assert.equal(homeFolderOf("run1", "/home/me/web/.claude/worktrees/a"), "/home/me/web");
-    forgetSession("run1");
+    // One of this computer's put on screen without Home's folder following (an issue's, from box's session).
+    const local = await createSession("/home/me/code/tool", { mode: undefined });
+    const boxFolder = app.homeCwd;
+    setApp("activeId", local.id);
+    assert.equal(app.homeCwd, boxFolder);
+    assert.equal(foldersFrom(rpc), "/home/me/code");
+    setApp("activeId", "b1");
+    forgetSession(local.id);
+    made.length = 0;
 
     // And back: the window's own, at once (its handle kept), and box's still there for next time.
     lost = [];

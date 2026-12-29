@@ -203,15 +203,17 @@ export class GoalController {
 
     /** Waiting for background work: a report from it goes first, or the two would wait for each other. */
     get awaitsReports(): boolean {
-        return this.goal?.state === "waiting";
+        return this.goal?.state === "waiting" && this.goal.waitingSince !== undefined;
     }
 
     /** A report's turn started while the goal waited for background work: it waits or checks again once that turn ends. */
     reportTurn() {
         if (!this.awaitsReports) return;
+        const g = this.goal!;
+        // However many reports come, it's checked half an hour after it began to wait.
+        const since = g.waitingSince;
         this.cancelPending();
-        this.goal!.state = "active";
-        this.goal!.note = undefined;
+        g.waitingSince = since;
         this.host.changed();
     }
 
@@ -359,6 +361,7 @@ export class GoalController {
             return this.pauseWith(`Goal paused: ${kind === "limit" ? cause : `still failing after ${RETRY_DELAYS_MS.length} retries (${cause})`}. Send a message or /goal resume to continue.`);
         }
         const delay = RETRY_DELAYS_MS[g.retries++]!;
+        g.waitingSince = undefined;
         g.state = "waiting";
         g.retryAt = this.now() + delay;
         g.note = `Retrying after an error: ${cause}`;

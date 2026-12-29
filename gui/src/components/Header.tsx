@@ -275,7 +275,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                 {(s) => (
                     <>
                         {/* With the rail hidden, the project goes before the title (and starts a session in it). */}
-                        <button class="main-project" title={`New session in ${basename(homeFolderOf(s().id, s().cwd))}`} onClick={() => newSession(homeFolderOf(s().id, s().cwd), machineFor(s().id))}>
+                        <button class="main-project" title={`New session in ${s().projectName}`} onClick={() => newSession(p.handle ? homeFolderOf(p.handle.id, s().cwd) : s().cwd, machineFor(p.handle?.id))}>
                             {s().projectName}
                         </button>
                         <CrumbSep />
