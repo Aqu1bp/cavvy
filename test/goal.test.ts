@@ -483,8 +483,6 @@ describe("GoalController", () => {
             expect(h.goal.pending()).toBe(false);
             await h.goal.afterTurn("done", h.turn(user("a report"), said("Noted.")), false);
         }
-        h.timers.at(-1)!.fn();
-        await Bun.sleep(0);
         expect(h.judged).toHaveLength(1);
     });
 

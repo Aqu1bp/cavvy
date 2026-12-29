@@ -333,7 +333,7 @@ export class GoalController {
                 return this.pauseWith(`Goal paused: ${IDLE_TURNS} turns in a row without using a tool, so it doesn't look like progress. The goal is still set: send a message to continue, or /goal clear.`);
             }
         }
-        if (this.host.backgroundRunning() > 0) return this.waitForBackground();
+        if (this.backgroundHolds()) return this.waitForBackground();
         await this.check(turn);
     }
 
@@ -370,6 +370,11 @@ export class GoalController {
         this.schedule(() => this.continueNow(), delay);
     }
 
+    /** Background work still puts the check off: it's running, and hasn't for half an hour. */
+    private backgroundHolds(): boolean {
+        return this.host.backgroundRunning() > 0 && this.now() - (this.goal?.waitingSince ?? this.now()) < BACKGROUND_WAIT_MS;
+    }
+
     private waitForBackground() {
         const g = this.goal!;
         g.state = "waiting";
@@ -379,8 +384,7 @@ export class GoalController {
         const gen = this.gen;
         const poll = () => {
             if (gen !== this.gen || this.goal !== g) return;
-            const overdue = this.now() - (g.waitingSince ?? 0) >= BACKGROUND_WAIT_MS;
-            if (this.host.backgroundRunning() > 0 && !overdue) return this.schedule(poll, BACKGROUND_POLL_MS);
+            if (this.backgroundHolds()) return this.schedule(poll, BACKGROUND_POLL_MS);
             this.timer = undefined;
             g.note = undefined;
             g.state = "active";

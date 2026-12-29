@@ -91,7 +91,7 @@ class ServerSocket extends Socket {
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 
-const { start, rpc, app, activate, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey, foldersFrom, createSession } = await import("../../gui/src/state/app");
+const { start, rpc, app, activate, forgetSession, handleFor, upsertSession, setApp, modelsFor, providersFor, limitsFor, rpcFor, warmFor, homeOn, homeSettings, machineFor, homeModeOf, homeProjects, homeDraftKey, foldersFrom } = await import("../../gui/src/state/app");
 const { folderPickerOpen } = await import("../../gui/src/state/ui");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
 try {
@@ -150,14 +150,14 @@ try {
     // Choosing a folder on this computer starts beside its own latest project, never in a folder of box's; on box, beside the session's.
     assert.equal(foldersFrom(rpc), "/home/me");
     assert.equal(foldersFrom(rpcFor("b1")), "/srv");
-    // One of this computer's put on screen without Home's folder following (an issue's, from box's session).
-    const local = await createSession("/home/me/code/tool", { mode: undefined });
-    const boxFolder = app.homeCwd;
-    setApp("activeId", local.id);
-    assert.equal(app.homeCwd, boxFolder);
+    // A session on an issue of this computer's, started from box's: a new session or folder after it is this computer's.
+    Object.assign(globalThis, { localStorage: sessionStorage });
+    const { startIssue, placeOf } = await import("../../gui/src/state/github");
+    await startIssue(placeOf("/home/me/code/tool", { mode: undefined }), { number: 1, title: "t", body: "" } as never);
+    assert.equal(app.homeCwd, "/home/me/code/tool");
     assert.equal(foldersFrom(rpc), "/home/me/code");
-    setApp("activeId", "b1");
-    forgetSession(local.id);
+    forgetSession(app.activeId!);
+    await activate("b1");
     made.length = 0;
 
     // And back: the window's own, at once (its handle kept), and box's still there for next time.
