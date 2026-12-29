@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { agentLive, agentsAfterDrop, applyOp, coalesce, fromWireState, tail, wireReplacer, AGENT_BLOCKS, PROGRESS_LIMIT } = await import("../src/server/timeline");
+const { agentLive, agentsAfterDrop, pendingToolResult, toolLive, applyOp, coalesce, fromWireState, tail, wireReplacer, AGENT_BLOCKS, PROGRESS_LIMIT } = await import("../src/server/timeline");
 const { fileDiff, trimInput, truncateText } = await import("../src/server/diffs");
 const { agentHead, agentStep, agentsFromTurns, cutOffPrompt, promptKey, replay, runsAgent, shownStep, toolBlockFromCall, UiLog, withoutActionsNote } = await import("../src/server/history");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
@@ -17,7 +17,7 @@ const { mergePath } = await import("../src/server/login-env");
 const { Session, listAllSessions, findSessionAnywhere } = await import("../src/agent/session");
 const { Engine } = await import("../src/server/engine");
 const { getProvider } = await import("../src/providers/registry");
-import type { AgentRun, Block, SessionState, SessionSummary, ToolBlock, Turn } from "../src/server/protocol";
+import type { AgentRun, Block, SessionState, SessionSummary, ToolBlock, ToolStatus, Turn } from "../src/server/protocol";
 import type { Message, UserMessage } from "../src/providers/types";
 
 afterAll(() => iso.cleanup());
@@ -150,6 +150,16 @@ test("a reopened backend sub-agent's long report comes back without the actions 
 });
 
 describe("timeline ops", () => {
+    test("live calls include unfinished arguments, pending results start with a complete call", () => {
+        const cases = {
+            streaming: [true, false], queued: [true, true], running: [true, true], awaiting: [true, true],
+            ok: [false, false], error: [false, false], denied: [false, false],
+        } satisfies Record<ToolStatus, [boolean, boolean]>;
+        for (const status of Object.keys(cases) as ToolStatus[]) {
+            expect([toolLive({ status }), pendingToolResult(status)]).toEqual(cases[status]);
+        }
+    });
+
     test("append, patch and remove build a turn", () => {
         const v = view();
         applyOp(v, { op: "turn", turn: { id: "t1", blocks: [], status: "running" } });

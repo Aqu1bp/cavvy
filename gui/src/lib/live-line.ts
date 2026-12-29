@@ -9,7 +9,8 @@ import { createMemo } from "solid-js";
 import type { AgentRun, Block, Interaction, ThinkingBlock, ToolBlock, Turn } from "@shared/protocol";
 import { sleepSeconds, tildify, turnDuration } from "./format";
 import { firstStep, liveCommand } from "../../../src/transcript/command-row";
-import { commandDescription, isLive, runningVerb, toolLabel } from "../../../src/transcript/tool-words";
+import { toolLive } from "@shared/timeline";
+import { commandDescription, runningVerb, toolLabel } from "../../../src/transcript/tool-words";
 import { endingText } from "../../../src/transcript/response";
 import { staysInTurn } from "../../../src/transcript/cards";
 
@@ -170,7 +171,7 @@ function toolState(t: ToolBlock, where: Where): LiveLineState {
 function currentTool(blocks: Block[]): ToolBlock | undefined {
     let current: ToolBlock | undefined;
     for (const block of blocks) {
-        if (block.t !== "tool" || !isLive(block)) continue;
+        if (block.t !== "tool" || !toolLive(block)) continue;
         if (block.status === "awaiting") return block;
         if (block.status === "running" || current?.status !== "running") current = block;
     }
