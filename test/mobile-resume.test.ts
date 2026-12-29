@@ -1,6 +1,7 @@
 // The bundled phone core, talking to a live Cavvy. The two sockets on one link can fail independently.
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { startMachine, startPhone, until } from "./helpers/phone-core";
+import { buildComment, withComments } from "../src/transcript/review-comments";
 
 let machine: Awaited<ReturnType<typeof startMachine>>;
 let phone: ReturnType<typeof startPhone>;
@@ -460,3 +461,71 @@ test("the phone fixture cancels cleared and replaced timers and releases the res
     phone.end();
     expect(phone.timers.size).toBe(0);
 });
+
+test("draft presence is sent once for typing, again on reconnect, then released with the last attachment", async () => {
+    const id = machine.session;
+    const sent: boolean[] = [];
+    const handle = machine.engine.handle;
+    machine.engine.handle = (client, method, raw) => {
+        if (method === "session.draft" && (raw as { id: string }).id === id) sent.push((raw as { present: boolean }).present);
+        return handle.call(machine.engine, client, method, raw);
+    };
+    try {
+        const w = await start();
+        await show(id);
+        for (let i = 1; i <= 31; i++) await phone.run("typed", { id, text: "x".repeat(i) });
+        await until(() => w.answers.includes("session.draft"));
+        w.ws.close();
+        const next = await until(() => windowSocket() !== w && windowSocket()?.answers.includes("session.draft") && windowSocket()!, 12_000);
+        expect(sent).toEqual([true, true]);
+        const socket = [...phone.sockets].find(([, s]) => s === next)![0];
+        phone.tell("socket", socket, "message", JSON.stringify({
+            event: { type: "draft", sessionId: id, text: "", files: [{ name: "note.txt", data: btoa("a file") }] },
+        }));
+        const box = () => phone.views.get("box");
+        await until(() => box().attachments.length === 1);
+        expect(box().text).toBe("x".repeat(31));
+        await phone.run("typed", { id, text: "" });
+        await phone.run("detach", { id, file: box().attachments[0].id });
+        await until(() => times(next.answers, "session.draft") === 2);
+        expect(box().attachments).toHaveLength(0);
+        expect(sent).toEqual([true, true, false]);
+    } finally {
+        machine.engine.handle = handle;
+    }
+}, 20_000);
+
+test("the phone restores a steer after a command and keeps returned comments and files out of an answer", async () => {
+    const w = await start(), id = machine.session;
+    await show(id);
+    const socket = [...phone.sockets].find(([, s]) => s === w)![0];
+    const deliver = (event: object) => phone.tell("socket", socket, "message", JSON.stringify({ event: { sessionId: id, ...event } }));
+    const box = () => phone.views.get("box");
+    await phone.run("typed", { id, text: "!pwd" });
+    deliver({ type: "draft", text: "one more", after: true });
+    expect(box().text).toBe("!pwd");
+    await phone.run("typed", { id, text: "use this" });
+    await until(() => box().text === "use this\n\none more");
+    const ask = { kind: "question", id: "question-1", question: "Which?", options: [] };
+    let seq = 10_000;
+    const asks = (interactions: object[]) => deliver({ type: "session.ops", seq: ++seq, ops: [{ op: "state", patch: { interactions } }] });
+    asks([ask]);
+    await until(() => box().answering?.id === ask.id);
+    const first = box().rev;
+    const note = buildComment({ id: "old", path: "note.txt", lines: [{ t: "add", text: "new", b: 1 }], text: "explain this" })!;
+    deliver({
+        type: "draft", text: withComments("earlier", [note]),
+        images: [{ mediaType: "image/png", data: "AA==" }], files: [{ name: "note.txt", data: btoa("example") }],
+    });
+    await until(() => box().rev > first);
+    expect(box().text).toBe("");
+    expect(box().attachments).toEqual([]);
+    expect(box().comments).toEqual([]);
+    asks([]);
+    await until(() => !box().answering);
+    expect(box().text).toBe("earlier\nuse this\n\none more");
+    expect(box().attachments.map((a: any) => a.name)).toEqual(["image", "note.txt"]);
+    expect(box().comments).toHaveLength(1);
+    expect(box().comments[0]).toMatchObject({ path: "note.txt", start: 1, text: "explain this" });
+    expect(box().comments[0].id).not.toBe(note.id);
+}, 15_000);

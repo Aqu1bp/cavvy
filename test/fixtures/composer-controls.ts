@@ -6,17 +6,18 @@ import { readFileSync } from "node:fs";
 import { transformSync } from "../../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
+import { useSessionDraft } from "../../gui/src/state/session-draft";
 import { createComposerDraft } from "../../gui/src/lib/composer-draft";
 import { composerStorage, createComposerStorage } from "../../gui/src/lib/drafts";
 import { composingKey, revealMenuOption } from "../../gui/src/lib/composer-menu";
 import { completionEdit, completionToken, createCompletions } from "../../gui/src/lib/completions";
 import { argsHint, textPieces } from "../../gui/src/lib/commands";
 import { createRunSheet, type RunRequest } from "../../gui/src/lib/run-sheet";
-import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../gui/src/lib/queue";
+import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp } from "../../gui/src/lib/queue";
 import { canStop } from "../../gui/src/lib/session-status";
-import { splitComments, takesComments, withComments } from "../../src/transcript/review-comments";
+import { takesComments, withComments } from "../../src/transcript/review-comments";
 import { plural } from "../../gui/src/lib/format";
-import { aroundOf, createReviewCommentStore } from "../../gui/src/state/review-comments";
+import { createReviewCommentStore } from "../../gui/src/state/review-comments";
 import type { RunResult } from "../../src/server/protocol";
 import { applyKeybindingsFile, keymap, matchKey, shortcut, shortcutHint, withShortcut } from "../../gui/src/state/keybindings";
 import { eventStrokes } from "../../gui/src/lib/keystrokes";
@@ -107,6 +108,7 @@ const [model, setModel] = solid.createSignal<any>({});
 const sessionState = { cwd: "/workspace", queued: ["joins", "waits"], queueIds: [1, 2], queuedModes: ["steer", "queue"], get interactions() { return asks(); }, get model() { return model(); }, get activity() { return activity(); }, get busy() { return working(); }, get goal() { return goal(); } };
 let interrupts = 0;
 /** What the server hands back to the box (a "draft" event). */
+const [opened, setOpened] = solid.createSignal(false);
 const [handedBack, setHandedBack] = solid.createSignal<any>();
 const sent: { text: string; followUp?: string }[] = [];
 /** What went with each message sent. */
@@ -117,14 +119,14 @@ const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: 
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
 const [composerAdd, setComposerAdd] = solid.createSignal<any>();
-const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, completionEdit, completionToken, createCompletions, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
+const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, completionEdit, completionToken, createCompletions, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
     ...catalog, comparison, enoughModels, comparisonAttachmentProblem, startRun,
-    splitComments, takesComments, withComments, plural, setReview: noop,
-    aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
+    takesComments, withComments, plural, setReview: noop,
+    useSessionDraft, reviewComments: commentStore,
     createLifetimeGuard: () => (fn: any) => fn, wasDeleted: () => false, showSending: () => () => undefined,
     fitComposerBar: () => noop,
     app: appState,
-    handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack }) : undefined,
+    handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack, ready: opened }) : undefined,
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
     usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
     setModelPickerOpen: noop, setModePickerOpen: noop, blockedBy: () => false,
@@ -137,7 +139,7 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
     // Home's "Starts from".
     homeStartsFrom: () => startsFrom, pickStart: (_cwd: string, _on: string | undefined, ref?: string) => { startsFrom = ref; },
-    rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "suggestions.find") return []; if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
+    rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "session.draft") return; if (method === "suggestions.find") return []; if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
     window: { innerHeight: 800, matchMedia: () => ({ matches: narrow }) },
     document: { get activeElement() { return focused; }, querySelector: () => modal ? {} : undefined, documentElement: { getBoundingClientRect: () => ({ top: 0, bottom: 800 }) } },
     requestAnimationFrame: (fn: () => void) => { frames.push(fn); return frames.length; }, cancelAnimationFrame: noop,
@@ -773,5 +775,24 @@ assert.equal(ta.props.value, "!half a command");
 // Added to what's written, otherwise.
 setComposerAdd({ text: "from the terminal" });
 assert.equal(ta.props.value, "!half a command\n\nfrom the terminal");
+
+// Only announce a change of presence. Switching sessions leaves the old
+// session clear, and reconnecting restores a draft on the new connection.
+setSession("draft-first");
+setOpened(true);
+const notices = () => calls.filter((c) => c.method === "session.draft").map((c) => [c.params.id, c.params.present]);
+input("  ");
+for (let i = 1; i <= 31; i++) input("x".repeat(i));
+input("");
+assert.deepEqual(notices(), [["draft-first", true], ["draft-first", false]]);
+input("keep this");
+setSession("draft-second");
+assert.equal(ta.props.value, "");
+input("and this");
+assert.deepEqual(notices().slice(2), [["draft-first", true], ["draft-first", false], ["draft-second", true]]);
+setOpened(false);
+input("and this too");
+setOpened(true);
 dispose();
+assert.deepEqual(notices().slice(5), [["draft-second", true], ["draft-second", false]]);
 composerStorage.flush();

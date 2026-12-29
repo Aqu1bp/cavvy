@@ -114,6 +114,23 @@ export async function windowStream(ws: WebSocket, id: string, sample: ReturnType
     if (!document.querySelector(".crow-goal .crow-when")?.textContent?.includes("Paused · 1 check")) throw new Error("Missing goal status");
     if (document.querySelector(".crow-schedule .crow-when")?.textContent !== "Paused") throw new Error("Missing schedule status");
     update([{ op: "state", patch: { todos: [], goal: undefined, schedules: [] } }]);
+
+    // An unused steer arrives while a command is in the box. It belongs
+    // after the next ordinary draft, never in the command's arguments.
+    const field = document.querySelector<HTMLTextAreaElement>(".composer-field textarea");
+    if (!field || field.value) throw new Error("Expected an empty reply box");
+    const type = (s: string) => {
+        field.value = s;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    type("!pwd");
+    ws.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ event: { type: "draft", sessionId: id, text: "Recovered note", after: true } }) }));
+    await new Promise((r) => requestAnimationFrame(r));
+    if (field.value !== "!pwd") throw new Error("A steer landed in a command");
+    type("My message");
+    for (let i = 0; i < 500 && !field.value.includes("Recovered"); i++) await new Promise((r) => setTimeout(r, 10));
+    if (String(field.value) !== "My message\n\nRecovered note") throw new Error("Missing returned draft");
+    type("");
     return samples;
 }
 

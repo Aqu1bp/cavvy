@@ -7,19 +7,20 @@ import { fromBefore } from "./saved";
 import { came, lastOf, marked, still, unsentOf, unwait, wait, waited, type Unsent } from "./unsent";
 import type { Interaction, InteractionResponse } from "@shared/protocol";
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
-import { blockedBy, extensionOf, formatSize, fromBase64, fromWire, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
+import { blockedBy, extensionOf, formatSize, fromBase64, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
 import { plural } from "../../../gui/src/lib/format";
 import { heldPicks, holdPicks } from "../../../gui/src/lib/question-pick";
+import { useSessionDraft } from "../../../gui/src/state/session-draft";
 import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/composer-draft";
 import { comparison } from "../../../gui/src/state/comparison";
 import { comparisonAttachmentProblem } from "../../../gui/src/lib/comparison";
 import { defaultRef, listedModel } from "../../../gui/src/lib/model-catalog";
 import { composerStorage, privateText } from "../../../gui/src/lib/drafts";
-import { splitComments, takesComments, withComments } from "../../../src/transcript/review-comments";
+import { takesComments, withComments } from "../../../src/transcript/review-comments";
 import { respond, send } from "../../../gui/src/state/actions";
 import { app, connFor, connOn, handleFor, homeDraftKey, homeOn, homeSettings, machineOf, machinesInside, modelsFor, openSession, reportError, rpc, setApp, showSending, toast, wasDeleted } from "../../../gui/src/state/app";
 import { RpcError } from "../../../gui/src/lib/rpc";
-import { aroundOf, reviewComments } from "../../../gui/src/state/review-comments";
+import { reviewComments } from "../../../gui/src/state/review-comments";
 
 const HOME = "home";
 /** The machine a new session was asked for on, until that machine has answered: what's written is for it, and can't be sent yet. */
@@ -116,29 +117,9 @@ function makeBox(session: string | undefined) {
         }));
         /** An answer that didn't get there, its card gone meanwhile: nothing else has it now. */
         const unanswered = (at: ReturnType<typeof draft.capture>) => void (at.key !== due() && gone(at.key) && (hand(at.draft), setRev((n) => n + 1)));
-        const writing = () => Boolean(draft.text().trim() || draft.attachments().length);
-        // Something being written means the user is back: the server holds off compacting while idle.
-        let said = false;
-        createEffect(() => {
-            const ready = handleFor(session)?.ready();
-            const now = writing();
-            // A connection made again knows nothing of it.
-            if (!ready) said = false;
-            if (!session || !ready || now === said) return;
-            said = now;
-            void rpc.call("session.draft", { id: session, present: now }).catch(() => undefined);
-        });
-        // What the server hands back (a queue interrupted, a prompt rewound, a steer the turn never took).
-        createEffect(() => {
-            const h = handleFor(session);
-            const d = h?.draft();
-            if (!h || !d || (d.after && !card() && restoreWaits(draft.text(), sending()))) return;
-            h.setDraft(undefined);
-            const back = splitComments(d.text);
-            if (back.comments.length) reviewComments.restore(h.id, back.comments.map((c, i) => ({ ...c, ...aroundOf(h.id, c), id: `back-${Date.now()}-${i}`, created: Date.now() })));
-            const files = fromWire(d.images, d.files);
-            if (back.text || files.length) draft.edit(base(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
-            setRev((n) => n + 1);
+        useSessionDraft({
+            handle: () => handleFor(session), draft, answering: card, sending, rpc, reviewComments,
+            restored: () => setRev((n) => n + 1),
         });
         // One that waited, or was on its way, as the app was ended: it waits on.
         if (session && !unsentOf(session)) {

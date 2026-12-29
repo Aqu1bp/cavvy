@@ -151,7 +151,19 @@ function probe(cwd: string, update: typeof updateTitles, approval: typeof approv
         if (ok && id === final?.id && final.rev === undefined) option(JSON.parse(json));
         done(id, ok, json);
     };
+    let draftReturned = false;
     phone.call = (id: number, name: string, json: string) => {
+        if (!draftReturned && name === "typed" && shown) {
+            const p = JSON.parse(json);
+            if (p.id === shown.id && p.text === "31415") {
+                draftReturned = true;
+                const target = shown;
+                const result = call(id, name, json);
+                const event = { type: "draft", sessionId: target.id, text: "Recovered note", after: true };
+                setTimeout(() => phone.socket(target.socket, "message", JSON.stringify({ event })), 0);
+                return result;
+            }
+        }
         // Picking is synchronous, including the views the core passes to Swift.
         if (name === "complete" || name.startsWith("complete:")) {
             const p = JSON.parse(json);

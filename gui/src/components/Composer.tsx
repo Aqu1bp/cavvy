@@ -26,13 +26,14 @@ import { ComposerMeter } from "./ComposerMeter";
 import { refModel } from "../lib/limits";
 import { AttachmentChips } from "./AttachmentChips";
 import { ReviewCommentChips } from "./ReviewCommentChips";
-import { splitComments, takesComments, withComments } from "../../../src/transcript/review-comments";
+import { takesComments, withComments } from "../../../src/transcript/review-comments";
 import { fitComposerBar } from "../lib/composer-fit";
 import { plural } from "../lib/format";
 import { putOffSignIn, signInCardFor, signInMark, signInPressed } from "../lib/card-keys";
-import { aroundOf, newCommentId, reviewComments } from "../state/review-comments";
-import { blockedBy, fromWire, isLongPaste, pastedText, readAttachment, type Attachment } from "../lib/attachments";
+import { reviewComments } from "../state/review-comments";
+import { blockedBy, isLongPaste, pastedText, readAttachment, type Attachment } from "../lib/attachments";
 import { createLifetimeGuard } from "../lib/lifetime";
+import { useSessionDraft } from "../state/session-draft";
 import { createComposerDraft } from "../lib/composer-draft";
 import { expandedDown, expandedHeight, grow, GROW_MS } from "../lib/composer-size";
 import { motionMs } from "./LiveLine";
@@ -40,7 +41,7 @@ import { motionMs } from "./LiveLine";
 import { composerStorage } from "../lib/drafts";
 import { composingKey, revealMenuOption } from "../lib/composer-menu";
 import { argsHint, textPieces } from "../lib/commands";
-import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../lib/queue";
+import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp } from "../lib/queue";
 import { canStop } from "../lib/session-status";
 import { listedSchedules } from "../../../src/transcript/notices";
 import { QueueTab } from "./QueueTab";
@@ -253,14 +254,6 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             cancelAnimationFrame(frame);
         });
     });
-    // A message being written means the user is back: the server holds off compacting while idle. Told when that
-    // changes, not at each key: read through the text, it was told twice a key (61 requests for 31 keys).
-    const writing = createMemo(() => Boolean(text().trim() || attachments().length));
-    createEffect(on([() => p.sessionId, writing, () => h()?.ready?.()], ([id, present, ready]) => {
-        if (!id || !ready) return;
-        void rpc.call("session.draft", { id, present }).catch(() => undefined);
-        if (present) onCleanup(() => void rpc.call("session.draft", { id, present: false }).catch(() => undefined));
-    }));
     // A message is held because the session's CLI account was removed (#410): the model picker opens on its accounts.
     createEffect(on(() => st()?.accountNeeded, (provider, was) => {
         if (!provider || provider === was) return;
@@ -269,26 +262,13 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (away !== undefined) return toast(`Pick its account on ${away || "this computer"}`, "warn", { label: "Go there", run: () => void serversUi().then((m) => m.switchMachine(away || undefined, p.sessionId), reportError) });
         setModelPickerOpen(true);
     }, { defer: true }));
-    // What the server hands back (interrupted queue, rewound prompt, a steer the turn never took).
-    createEffect(() => {
-        const d = h()?.draft();
-        if (d === undefined) return;
-        // A steer waits for a send under way to clear what it sent, and for a command being typed to go.
-        if (d.after && !answering() && restoreWaits(text(), sending())) return;
-        h()!.setDraft(undefined);
-        // Comments sent with it come back as comments, not as their markup.
-        const back = splitComments(d.text);
-        if (back.comments.length) reviewComments.restore(h()!.id, back.comments.map((c) => ({ ...c, ...aroundOf(h()!.id, c), id: newCommentId(), created: Date.now() })));
-        // It's a message, not the answer of a card that's up: it goes in the session's own draft, under the card's.
-        if (back.text || d.images?.length || d.files?.length) {
-            const files = d.images?.length || d.files?.length ? fromWire(d.images, d.files) : [];
-            draft.edit(baseKey(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
-        }
-        // Restored without focus while Settings covers it: that would take focus from what's typed there.
-        requestAnimationFrame(() => {
+    useSessionDraft({
+        handle: h, draft, answering, sending, rpc, reviewComments,
+        // Restoring a message shouldn't steal focus from Settings.
+        restored: () => requestAnimationFrame(() => {
             resize();
             if (!settingsTab() && pane.focused()) ta?.focus();
-        });
+        }),
     });
     // Not while Settings covers it (App.tsx keeps it mounted there).
     createEffect(on(focusComposer, () => requestAnimationFrame(() => !settingsTab() && pane.focused() && ta?.focus()), { defer: true }));
