@@ -2007,8 +2007,17 @@ export class ClaudeConnection implements CliConnection {
                 if (ok || this.proc.hasExited || !this.controls.delete(id)) return;
                 clearTimeout(timer);
                 this.retired = true;
-                if (request.subtype === "initialize") this.failure = `${this.def.name} closed its input before initialization.`;
-                resolve(undefined);
+                if (request.subtype !== "initialize") return resolve(undefined);
+                // A CLI that can't resume may close stdin before we read its error on stdout.
+                // read() finishes pending controls at EOF. Bound the wait if stdout stays open.
+                const closed = () => {
+                    clearTimeout(drain);
+                    this.controls.delete(id);
+                    this.failure ??= `${this.def.name} closed its input before initialization.`;
+                    resolve(undefined);
+                };
+                const drain = setTimeout(closed, EXIT_DRAIN_MS);
+                this.controls.set(id, closed);
             });
         });
     }
