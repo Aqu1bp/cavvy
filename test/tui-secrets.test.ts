@@ -120,3 +120,20 @@ test("a call as it's printed, its diff and its output", () => {
     hidden(text());
     expect(text().match(/\[REDACTED demo\]/g)!.length).toBeGreaterThanOrEqual(3);
 });
+
+test("a registered value in a command is hidden in the terminal transcript and in the next reminder", async () => {
+    const { Session } = await import("../src/agent/session");
+    const { app, text } = testApp();
+    app.session = Session.create(app.cwd, { persist: false });
+    const notes: string[] = [];
+    app.agent = { addReminder: (s: string) => notes.push(s), cwdChanged() {} };
+    try {
+        await app.runBashMode(`printf %s '${KEY}'`);
+        hidden(text());
+        expect(notes).toHaveLength(1);
+        hidden(notes[0]!);
+        expect(notes[0]).toContain("<bash-stdout>[REDACTED demo]</bash-stdout>");
+    } finally {
+        app.session.release();
+    }
+});
