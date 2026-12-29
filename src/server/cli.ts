@@ -9,7 +9,7 @@
 import { dirname, join, resolve } from "path";
 import { existsSync } from "fs";
 import { APP_NAME, APP_VERSION, paths } from "../config/paths";
-import { childEnv } from "../util/env";
+import { openInBrowser } from "../util/open-browser";
 import { redact } from "../util/redact";
 import { startServer } from "./server";
 import { onConfigWarning } from "../config/settings";
@@ -46,15 +46,6 @@ Options:
 export function defaultStatic(): string | undefined {
     const candidates = [process.env.CAVVY_GUI_DIST, join(resolve(import.meta.dir, "..", ".."), "gui", "dist"), join(dirname(process.execPath), "gui")].filter((d): d is string => Boolean(d));
     return candidates.find((d) => existsSync(join(d, "index.html")));
-}
-
-function openBrowser(url: string) {
-    const argv = process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
-    try {
-        Bun.spawn(argv, { stdout: "ignore", stderr: "ignore", stdin: "ignore", env: childEnv() });
-    } catch {
-        process.stderr.write(`Couldn't open a browser. Open this link: ${url}\n`);
-    }
 }
 
 export async function serveCommand(sub: "gui" | "serve", args: string[], env: ServeCliEnv): Promise<void> {
@@ -156,5 +147,5 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
     }
     const link = srv.loginUrl();
     process.stderr.write(`\n  ${APP_NAME} GUI is running at ${srv.url}\n  Open (one-time link): ${link}\n  Press Ctrl+C to stop.\n\n`);
-    if (open) openBrowser(link);
+    if (open && !openInBrowser(link)) process.stderr.write(`Couldn't open a browser. Open this link: ${link}\n`);
 }
