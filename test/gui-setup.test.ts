@@ -4,7 +4,8 @@ import { EarlyInput, terminalInputChunks, restoreTabs, TerminalClosures } from "
 import { RpcError } from "../gui/src/lib/rpc";
 import { terminalFontSize } from "../gui/src/lib/text-size";
 import { node } from "./gui-component-harness";
-import { asksForSetup, setupNote, setupTabLabel } from "../gui/src/lib/setup";
+import { setupTabLabel } from "../gui/src/lib/setup";
+import { createWorktreeForm, createWorktreeRemoval } from "../gui/src/lib/worktree-form";
 
 import { setupObscured, setSettingsTab, setPaletteOpen } from "../gui/src/state/ui";
 
@@ -271,6 +272,7 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
     const runs: any[][] = [];
     const notices: string[] = [];
     const app = { homeCwd: "/project" };
+    const inspecting = Promise.withResolvers<{ exists: boolean }>();
     let trusted = options.trusted ?? true;
     let event: ((event: { type: string }) => void) | undefined;
     const checkout = Promise.withResolvers<void>();
@@ -280,7 +282,8 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
             let value = initial;
             return [() => value, (next: any) => { value = typeof next === "function" ? next(value) : next; }];
         },
-        onCleanup() {}, app, asksForSetup, setupNote, setupTabLabel, setupObscured, trustRequest: () => undefined,
+        onCleanup() {}, app, createWorktreeForm, createWorktreeRemoval, setupTabLabel, setupObscured, trustRequest: () => undefined,
+        composerStorage: { draft: () => "" }, homeDraftKey: () => "home", tildify: (path: string) => path,
         // Home on the window's own machine: its connection is the window's.
         homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeDirect() {}, rpcFor: (): unknown => dependencies.rpc, setFolderPickerOpen() {},
         rpc: {
@@ -297,6 +300,8 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
                     return { main: "/project", trusted, script };
                 }
                 if (method === "projects.trust") { trusted = true; return {}; }
+                if (method === "projects.inspect") return inspecting.promise;
+                if (method === "projects.removeWorktree") return { removed: true };
                 if (method === "projects.createWorktree") {
                     steps.push("created");
                     if (options.deferCreate) await checkout.promise;
@@ -309,18 +314,53 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
         terminalActions: options.terminalMissing ? {} : { runScript: (...args: any[]) => { steps.push("setup"); runs.push(args); } },
         requestComposerFocus() {}, toast: (text: string, _kind?: string, action?: { label: string }) => notices.push(action ? `${text} [${action.label}]` : text), reportError: (error: Error) => { throw error; },
     };
-    let source = readFileSync(new URL("../gui/src/components/WorktreeDialogs.tsx", import.meta.url), "utf8");
-    source = source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
-    // As in componentCode's handler mode, omit only JSX; exercise the real request handlers.
-    const end = source.indexOf("\n    return (", source.indexOf("function NewWorktreeDialog("));
-    if (end < 0) throw new Error("NewWorktreeDialog return not found");
-    source = `${source.slice(0, end)}\nreturn { create, setBranch, setSkipSetup, trustRepository, note };\n}`;
-    const compiled = new Bun.Transpiler({ loader: "tsx" }).transformSync(source);
-    const component = new Function(...Object.keys(dependencies), `${compiled}\nreturn NewWorktreeDialog;`)(...Object.values(dependencies));
-    const handlers = component({ request: { cwd: "/project", main: "/project", base: "main" }, onClose() {} });
+    const code = (path: string) => readFileSync(new URL("../gui/src/" + path, import.meta.url), "utf8")
+        .replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
+    const source = code("components/WorktreeDialogs.tsx");
+    // Omit JSX only. Exercise the real handlers and both Home checks around a slow inspection.
+    const component = (name: string, exposed: string) => {
+        const start = source.indexOf("function " + name + "(");
+        const end = source.indexOf("\n    return (", start);
+        if (start < 0 || end < 0) throw new Error(name + " return not found");
+        const body = code("state/worktree-home.ts") + "\n" + source.slice(start, end) + "\nreturn { " + exposed + " };\n}";
+        const compiled = new Bun.Transpiler({ loader: "tsx" }).transformSync(body);
+        return new Function(...Object.keys(dependencies), compiled + "\nreturn " + name)(...Object.values(dependencies));
+    };
+    const remove = (path: string) => {
+        let closed = false;
+        return component("RemoveWorktreeDialog", "remove")({
+            get request() {
+                if (closed) throw new Error("The picker has already closed");
+                return { cwd: app.homeCwd, main: "/main", worktree: { path } };
+            },
+            onClose() { closed = true; steps.push("closed"); },
+        }).remove();
+    };
+    const handlers = component("NewWorktreeDialog", "create, setBranch, setSkipSetup, trustRepository, note")({
+        request: { cwd: "/project", main: "/project", base: "main" }, onClose() {},
+    });
     handlers.setBranch("feature");
-    return { ...handlers, calls, steps, runs, notices, previews, checkout, changed: () => event!({ type: "scripts.changed" }) };
+    return { ...handlers, app, remove, inspecting, calls, steps, runs, notices, previews, checkout, changed: () => event!({ type: "scripts.changed" }) };
 }
+
+test("removal remembers the main worktree after the picker closes and respects later navigation", async () => {
+    const d = worktreeDialog();
+    await d.remove("/project");
+    expect(d.steps).toEqual(["closed", "opened"]);
+    expect(d.app.homeCwd).toBe("/main");
+    for (const outcome of ["gone", "present", "offline", "moved"]) {
+        const w = worktreeDialog();
+        const removing = w.remove("/other-spelling");
+        await flush();
+        expect(w.steps).toEqual(["closed"]);
+        expect(w.calls.at(-1)).toMatchObject({ method: "projects.inspect", params: { path: "/project" } });
+        if (outcome === "moved") w.app.homeCwd = "/elsewhere";
+        if (outcome === "offline") w.inspecting.reject(new Error("Disconnected"));
+        else w.inspecting.resolve({ exists: outcome === "present" });
+        await removing;
+        expect(w.app.homeCwd).toBe(outcome === "gone" ? "/main" : outcome === "moved" ? "/elsewhere" : "/project");
+    }
+});
 
 test("the worktree dialog requests setup and opens the created worktree before starting its tab", async () => {
     const d = worktreeDialog();
