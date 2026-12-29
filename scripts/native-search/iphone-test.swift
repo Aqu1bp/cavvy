@@ -345,6 +345,28 @@ final class SearchTest: XCTestCase {
             XCTAssert(button.exists)
             XCTAssertFalse(button.isEnabled)
         }
+        app.buttons["Close"].firstMatch.tap()
+        let read = app.buttons["Read the plan"].firstMatch
+        XCTAssert(read.waitForExistence(timeout: 10))
+        read.tap()
+        let menu = app.buttons["Plan actions"].firstMatch
+        XCTAssert(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let saveAs = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Save plan")).firstMatch
+        XCTAssert(saveAs.waitForExistence(timeout: 10))
+        saveAs.tap()
+        let save = app.buttons["Save"].firstMatch
+        XCTAssert(save.waitForExistence(timeout: 10))
+        save.tap()
+        let replace = app.buttons["Replace"].firstMatch
+        XCTAssert(replace.waitForExistence(timeout: 10))
+        let project = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "This project")).firstMatch
+        XCTAssert(project.waitForExistence(timeout: 10))
+        project.tap()
+        XCTAssert(save.waitForExistence(timeout: 10))
+        XCTAssertFalse(replace.exists)
+        let path = app.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "/example/project/plans/notes.md")).firstMatch
+        XCTAssert(path.waitForExistence(timeout: 10))
     }
 
     @MainActor func testHiddenLines() {

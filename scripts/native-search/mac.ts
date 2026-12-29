@@ -17,6 +17,7 @@ import { checkScripts, checkTerminal, terminalProbe } from "./terminal";
 import { checkCommit } from "./commit";
 import { checkMachines } from "./machines";
 import { inSidebar, medianUpdate } from "./rows";
+import { planInWindow } from "./plan";
 import { approvalInWindow } from "./approval";
 import { inWindow, thoughtMs } from "./steering";
 import { CdpClient, CdpError } from "../../src/browser/cdp";
@@ -81,7 +82,7 @@ try {
     await waitForHistory(client);
     console.log("Sample sessions visible, starting Mac search");
     const response = await client.send("Runtime.evaluate", {
-        expression: `(${desktop})(25, ${inWindow}, ${inSidebar}, ${checkMachines}, ${approvalInWindow}).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
+        expression: `(${desktop})(25, ${inWindow}, ${inSidebar}, ${checkMachines}, ${approvalInWindow}, ${planInWindow}).then(() => { const r = document.getElementById("result"); return { status: r.dataset.status, message: r.textContent }; })`,
         awaitPromise: true, returnByValue: true,
     }, undefined, 60000);
     const result = response.result?.value;

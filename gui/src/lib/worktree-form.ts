@@ -1,6 +1,7 @@
 // Branch, destination and the setup script the user previewed. The caller
 // supplies Home's connection and opens the new folder on success.
 import { createSignal, onCleanup } from "solid-js";
+import { defaultFolder } from "../../../src/util/worktree-path";
 import { RpcError, type Rpc } from "./rpc";
 import { asksForSetup, setupNote, type SetupNote } from "./setup";
 
@@ -36,7 +37,7 @@ export function createWorktreeForm(rpc: Pick<Rpc, "call" | "onEvent">, r: { cwd:
     const [note, setNote] = createSignal<SetupNote>({ kind: "loading" });
     const [skipSetup, setSkipSetup] = createSignal(false);
     const [trusting, setTrusting] = createSignal(false);
-    const name = () => folder() ?? branch().trim().replaceAll("/", "-");
+    const name = () => folder() ?? defaultFolder(branch().trim());
     const about = () => draft().trim() || branch().trim();
     let open = true, created = false, edits = 0, preview = 0;
     const active = () => open && !created && current();

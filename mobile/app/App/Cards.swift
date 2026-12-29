@@ -28,7 +28,7 @@ struct RequestCard: View {
             }.padding(16).disabled(busy).opacity(busy ? 0.6 : 1)
         }
         .animation(.smooth(duration: 0.3), value: compact)
-        .sheet(isPresented: $whole) { WholeSheet(c: c) { a in whole = false; answer(a) }.environment(\.p, p) }
+        .sheet(isPresented: $whole) { WholeSheet(session: session, c: c) { a in whole = false; answer(a) }.environment(\.p, p) }
         .onChange(of: c.id.str) { busy = false; whole = false }
     }
     private func head(_ t: String, sub: String? = nil) -> some View {
@@ -161,7 +161,7 @@ private struct Upto<C: View>: View {
 
 /// The whole edit, or the whole plan, with its answers still at the bottom.
 struct WholeSheet: View {
-    var c: J; var answer: ([String: Any]) -> Void
+    var session: String; var c: J; var answer: ([String: Any]) -> Void
     @Environment(\.p) private var p
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var height
@@ -188,7 +188,15 @@ struct WholeSheet: View {
                 ToolbarItem(placement: .principal) { if c.diff.exists { Text(c.diff.path.str).font(.code(14, .medium)).foregroundStyle(p.fg).lineLimit(1).truncationMode(.head) } } }
         }.presentationDragIndicator(.hidden).tint(p.fg)
     }
-    private func other(_ kind: String) { dismiss(); Task { try? await Task.sleep(for: .seconds(0.4)); Store.shared.sheet("plan", ["id": Store.shared.current ?? "", "plan": c.tool.str, "kind": kind]) } }
+    private func other(_ kind: String) {
+        let plan = c.tool.str
+        dismiss()
+        Task {
+            try? await Task.sleep(for: .seconds(0.4))
+            guard !Task.isCancelled, Store.shared.current == session else { return }
+            Store.shared.sheet("plan", ["id": session, "plan": plan, "kind": kind])
+        }
+    }
 }
 
 /// A credential, typed into a masked field: it goes to the session's memory and nowhere else.
