@@ -10,7 +10,7 @@ import { composerStorage } from "../../../gui/src/lib/drafts";
 import { dropLink, linkOf } from "../../../gui/src/lib/machine-links";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption, questionAnswer } from "../../../gui/src/lib/question-pick";
-import { permissionAnswer } from "../../../gui/src/lib/card-input";
+import { answerText, permissionAnswer } from "../../../gui/src/lib/card-input";
 import { restoreWaits } from "../../../gui/src/lib/queue";
 import { moveQueued, sendQueuedNow, takeQueued } from "../../../gui/src/state/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
@@ -248,7 +248,7 @@ act({
         const it = b.state()?.interactions[0];
         // The question on screen, or none.
         if (it?.kind !== "question" || it.id !== p.it) return;
-        const next = pickOption(p.label, { multi: it.multi, reviewing: Boolean(b.draft.text().trim() || b.draft.attachments().length), picked: b.picked() });
+        const next = pickOption(p.label, { multi: it.multi, reviewing: Boolean(answerText(b.draft.text(), it) || b.draft.attachments().length), picked: b.picked() });
         if ("picked" in next) b.setPicked(next.picked);
         else return respond(p.id, it.id, questionAnswer(next.send));
     },

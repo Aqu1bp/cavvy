@@ -2616,9 +2616,9 @@ export class Runtime {
                 askPermission: (req) => this.askPermission(req),
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
-                    askQuestion: (q, options, multi) => this.askQuestion(q, options, multi),
-                    askWhileWorking: (q, options, work) => this.askQuestion(q, options, false, work),
-                    askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, as),
+                    askQuestion: this.askQuestion.bind(this),
+                    askWhileWorking: (q, options, work) => this.askQuestion(q, options, false, undefined, work),
+                    askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, { as }),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
                     requestSignIn: (req, signal) => this.requestSignIn(req, signal),
@@ -4018,16 +4018,16 @@ export class Runtime {
     }
 
     mcpAsker(): McpAsker {
-        return sessionAsker(this, (q, opts, multi) => this.askQuestion(q, opts, multi));
+        return sessionAsker(this, this.askQuestion.bind(this));
     }
 
-    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, work?: AbortSignal): Promise<string[] | undefined> {
-        const r = await this.askQuestionAttaching(question, options, multi, undefined, work);
+    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, formText?: boolean, work?: AbortSignal): Promise<string[] | undefined> {
+        const r = await this.askQuestionAttaching(question, options, multi, { work, formText });
         return r?.answers.length ? r.answers : undefined;
     }
 
     /** `as`: what's attached to the answer comes with it, so; without it, nothing can be. */
-    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, as?: AnswerAttach, work?: AbortSignal): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
+    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, { as, work, formText }: { as?: AnswerAttach; work?: AbortSignal; formText?: boolean }): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
         const id = this.newId();
         const waiting = () => {
             const p = this.pending.get(id);
@@ -4041,7 +4041,7 @@ export class Runtime {
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         let attached: AttachedPart[] = [];
         const r = await this.interact(
-            { kind: "question", id, ...(work && !work.aborted ? { nonblocking: true } : {}), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(as ? { attach: true } : {}) },
+            { kind: "question", id, ...(work && !work.aborted ? { nonblocking: true } : {}), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(formText ? { formText: true } : {}), ...(as ? { attach: true } : {}) },
             as,
             (parts) => (attached = parts),
         );

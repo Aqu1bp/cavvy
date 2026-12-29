@@ -19,7 +19,7 @@ import { nextMode } from "../lib/permission-modes";
 import { keysHere, usePane } from "../state/split";
 import { InteractionTab } from "./InteractionDock";
 import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
-import { composerFileProblem, takesPdf } from "../lib/card-input";
+import { answerText, composerFileProblem, takesPdf } from "../lib/card-input";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
@@ -410,7 +410,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // A first comparison can still be loading its view. Don't send the old prompt or selection after leaving Home.
         const currentRun = () => Boolean(ran && draft.holds(submitted) && picks === runPicks() && !runProblem() && canSend()
             && app.homeCwd === home && homeStartsFrom() === ran.from && mode() === ran.mode && connFor(onId()) === "open");
-        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : opening ? await opening(message, atts, (id, sent) => draft.openedChat(submitted, id, sent)) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId } } : {}), sent, accepted: (id) => {
+        const ok = card ? await card.answer(t, [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : opening ? await opening(message, atts, (id, sent) => draft.openedChat(submitted, id, sent)) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId } } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
             // project's Home gone to meanwhile.
@@ -645,7 +645,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         return p.placeholder ?? "Ask, plan, or describe a change…";
     };
     // Review comments don't go with a card's answer: alone, they're no answer.
-    const hasContent = () => Boolean(text().trim() || attachments().length || (!answering() && comments().length));
+    const hasContent = () => Boolean(answerText(text(), answering()) || attachments().length || (!answering() && comments().length));
     /** While a turn runs: what Enter does now and what the steer-or-queue key does, in the box and on the send button. */
     const labels = () => followUpLabels({ mode: followUp(), steers: steers(), send: prefs.enterSends ? "Enter" : `${mod}+Enter`, other: shortcut("chat:submitOtherWay"), click: `${mod}-click`, who: st()?.model?.providerName });
     const sendTitle = () => answering()?.send ?? labels().title;

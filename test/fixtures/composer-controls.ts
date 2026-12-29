@@ -1,6 +1,6 @@
 // Exercise Composer's actual reactive markup and handlers with a small in-memory renderer.
 import * as catalog from "../../gui/src/lib/model-catalog";
-import { composerFileProblem, takesPdf } from "../../gui/src/lib/card-input";
+import { answerText, composerFileProblem, takesPdf } from "../../gui/src/lib/card-input";
 import { createComparison, enoughModels, comparisonAttachmentProblem } from "../../gui/src/lib/comparison";
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
@@ -132,7 +132,7 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack, ready: opened }) : undefined,
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
     usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
-    setModelPickerOpen: noop, setModePickerOpen: noop, composerFileProblem, takesPdf,
+    setModelPickerOpen: noop, setModePickerOpen: noop, answerText, composerFileProblem, takesPdf,
     AttachmentChips: (p: typeof chips) => void (chips = p),
     readAttachment: async (f: { name: string }) => f.name.endsWith(".pdf")
         ? { kind: "pdf", name: f.name, size: 3, data: "cGRm" }
@@ -689,7 +689,7 @@ assert.equal(list.scrollTop, 20);
     await Bun.sleep(0);
     assert.ok(cardBox, "the card gets the box");
     const answered: string[] = [];
-    const offer = (id: string) => cardBox.offer({ id, placeholder: "Type your own answer…", send: "Answer", attach: false, answer: async (t: string) => (answered.push(t), true) });
+    const offer = (id: string, formText = false) => cardBox.offer({ id, formText, placeholder: "Type your own answer…", send: "Answer", attach: false, answer: async (t: string) => (answered.push(t), true) });
     let end = offer("q1");
     assert.equal(ta.props.placeholder, "Type your own answer…");
     assert.equal(ta.props.value, "", "an unfinished prompt waits under the card's answer");
@@ -699,6 +699,10 @@ assert.equal(list.scrollTop, 20);
     await Bun.sleep(0);
     assert.deepEqual(answered, [], "nothing went to the card");
     const before = sends;
+    input("   ");
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, [], "spaces alone leave an ordinary question unanswered");
     input("!green tea");
     key("Enter");
     await Bun.sleep(0);
@@ -709,8 +713,14 @@ assert.equal(list.scrollTop, 20);
     input("for q1 only");
     setAsks([{ kind: "question", id: "q2" }]);
     end();
-    end = offer("q2");
+    end = offer("q2", true);
     assert.equal(ta.props.value, "", "the next card starts empty");
+    input("   ");
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, ["!green tea", "   "], "a literal form can ask for spaces");
+    assert.equal(sends, before, "form text stays out of chat");
+    assert.equal(ta.props.value, "");
     // A queued message handed back to edit isn't put in the answer: it's in the session's draft, under the card's.
     setHandedBack({ text: "queued one" });
     await Bun.sleep(0);
