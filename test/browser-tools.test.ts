@@ -22,6 +22,7 @@ const { toOpenAIMessages } = await import("../src/providers/openai-compat");
 const { toResponsesInput } = await import("../src/providers/openai-responses");
 const { BUILTIN_PROVIDERS } = await import("../src/providers/registry");
 const { imagesFor } = await import("../src/providers/images");
+const { densitySuffix } = await import("../src/util/image-scale");
 const { imageWidth, MAX_SHOWN_IMAGE, sniffImage } = await import("../src/util/files");
 const { MarkdownRenderer } = await import("../gui/src/lib/markdown");
 type Message = import("../src/providers/types").Message;
@@ -494,7 +495,7 @@ describe("a screenshot saved for a reply to show", () => {
         expect([file.slice(-4), sniffImage(saved)]).toEqual([".jpg", "image/jpeg"]);
         expect(result.images).toEqual([{ type: "image", mediaType: "image/png", data: big }]);
         // Its name has the copy's own pixels per CSS pixel, read from the JPEG's header.
-        expect(file).toEndWith(`${tools.densitySuffix(imageWidth(saved), 1280)}.jpg`);
+        expect(file).toEndWith(`${densitySuffix(imageWidth(saved), 1280)}.jpg`);
         expect(imageWidth(saved)).toBeLessThanOrEqual(2000);
     });
 
@@ -503,7 +504,7 @@ describe("a screenshot saved for a reply to show", () => {
         expect(savedAs((await screenshotResult(noisePng(48, 4).toString("base64"), 32)).content)).toEndWith("@1.5x.png");
         expect(savedAs((await screenshotResult(noisePng(32, 4).toString("base64"), 32)).content)).not.toContain("@");
         expect(imageWidth(noisePng(37, 2))).toBe(37);
-        expect([tools.densitySuffix(2560, 1280), tools.densitySuffix(1290, 1280), tools.densitySuffix(undefined, 1280), tools.densitySuffix(2560, 0)]).toEqual(["@2x", "", "", ""]);
+        expect([densitySuffix(2560, 1280), densitySuffix(1290, 1280), densitySuffix(undefined, 1280), densitySuffix(2560, 0)]).toEqual(["@2x", "", "", ""]);
         expect(imageWidth(Buffer.from("not an image"))).toBeUndefined();
     });
 });

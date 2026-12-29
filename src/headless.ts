@@ -8,7 +8,7 @@ import type { PermissionMode } from "./permissions/modes";
 import { formatSkill, skillMentions, withSkills } from "./agent/skills";
 import { cliRunsSkills } from "./backends/native-skills";
 import { slashCommand } from "./commands/custom";
-import { expandMentions } from "./ui/mentions";
+import { expandMentions } from "./agent/mentions";
 import { expandMcpMentions } from "./mcp/mentions";
 import { redact, redactedJson } from "./util/redact";
 import { sanitizeLine } from "./ui/ansi";

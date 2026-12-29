@@ -22,11 +22,13 @@ import { inline, MarkdownStream, renderMarkdown } from "./markdown";
 import { SelectDialog, InputDialog, MessageDialog, type Dialog } from "./dialogs";
 import type { Ask as WorktreeAsk } from "./worktree";
 import { BULLET, SPINNER_FRAMES, SPINNER_VERBS, formatDuration, renderDiagnostics, renderDiff, renderFilePreview, resultLines, toolLine, type SelectItem } from "./components";
-import { FileIndex, expandMentions } from "./mentions";
+import { expandMentions } from "../agent/mentions";
+import { TerminalFiles } from "./mentions";
 import { expandMcpMentions, searchResources } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { formatBytes } from "../util/files";
-import { loadImageFile, planPaste, prepareImage, readClipboardImage, type NamedImage, type Prepared, type PrepareOptions } from "./images";
+import { loadImageFile, prepareImage, type NamedImage, type Prepared, type PrepareOptions } from "../agent/prompt-images";
+import { planPaste, readClipboardImage } from "./images";
 import { Agent, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { describeTask, endedText, leaveDelegated, leaveShells, SessionBackground } from "../agent/background";
 import type { BackendWake } from "../backends/types";
@@ -153,7 +155,7 @@ export class App {
     mcp: McpManager;
     /** The servers' first start, which a SessionStart mcp_tool hook waits for (up to MCP_START_WAIT_MS). */
     private mcpStarting: Promise<unknown> = Promise.resolve();
-    files: FileIndex;
+    files: TerminalFiles;
     listings: ProviderListing[] = [];
     model?: ModelInfo;
     client?: ProviderClient;
@@ -311,7 +313,7 @@ export class App {
         this.classifier = new AutoClassifier(undefined);
         this.mcp = new McpManager(init.cwd, () => this.settings, init.trusted, () => this.reloadSettings(), true);
         this.mcp.onChange = () => this.renderLive();
-        this.files = new FileIndex(init.cwd);
+        this.files = new TerminalFiles(init.cwd);
         // `session`: the one open now (one terminal runs on across /new and /resume), read when a command starts.
         const sessionNow = () => this.session?.meta.id;
         this.toolState = {

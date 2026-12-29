@@ -1,6 +1,10 @@
 import { homedir } from "os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { lstatSync, readlinkSync, realpathSync } from "fs";
+import { imageSize, sniffImage } from "./image-header";
+
+export { sniffImage } from "./image-header";
+export { looksBinary } from "./file-content";
 
 export function expandPath(p: string, cwd: string): string {
     let s = p.trim();
@@ -117,40 +121,10 @@ export function imageMediaType(path: string): string | undefined {
 /** The largest image file shown inline in a reply. */
 export const MAX_SHOWN_IMAGE = 10 * 1024 * 1024;
 
-/** An image's media type from its first bytes (PNG, JPEG, GIF or WebP), whatever its name says. */
-export function sniffImage(b: Uint8Array): string | undefined {
-    const at = (i: number, ...bytes: number[]) => bytes.every((x, j) => b[i + j] === x);
-    if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
-    if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
-    if (at(0, 0x47, 0x49, 0x46, 0x38) && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) return "image/gif";
-    if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
-    return undefined;
-}
-
 /** A PNG's or JPEG's width in pixels, from its header; undefined for other images or one that can't be read. */
 export function imageWidth(b: Uint8Array): number | undefined {
     const type = sniffImage(b);
-    if (type === "image/png") return b.length >= 24 ? ((b[16]! << 24) | (b[17]! << 16) | (b[18]! << 8) | b[19]!) >>> 0 : undefined;
-    if (type !== "image/jpeg") return undefined;
-    // Markers from the start: the frame header (SOF0–SOF15, not DHT, JPG or DAC) has the width.
-    for (let i = 2; i + 9 < b.length; ) {
-        if (b[i] !== 0xff) return undefined;
-        const marker = b[i + 1]!;
-        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return (b[i + 7]! << 8) | b[i + 8]!;
-        i += 2 + ((b[i + 2]! << 8) | b[i + 3]!);
-    }
-    return undefined;
-}
-
-export function looksBinary(buf: Uint8Array): boolean {
-    const n = Math.min(buf.length, 8000);
-    let suspicious = 0;
-    for (let i = 0; i < n; i++) {
-        const c = buf[i]!;
-        if (c === 0) return true;
-        if (c < 7 || (c > 13 && c < 32)) suspicious++;
-    }
-    return n > 0 && suspicious / n > 0.1;
+    return type === "image/png" || type === "image/jpeg" ? imageSize(b)?.width : undefined;
 }
 
 /** Number lines like `cat -n`, truncating very long lines. */

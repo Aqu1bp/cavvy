@@ -5,15 +5,10 @@
 // read from its header, so the box is right from the first frame, before the
 // image is decoded.
 
+import { imageSize as headerSize } from "../../../src/util/image-header";
+
 export type Size = { width: number; height: number };
 export type Rect = Size & { left: number; top: number };
-
-/** The pixels per CSS pixel a file's name says it has (`shot@2x.png`, as Cavvy's screenshots of a Retina page are named); 1 if none. */
-export function pathScale(path: string): number {
-    const m = path.match(/@(\d+(?:\.\d+)?)x\.[a-z]+$/i);
-    const scale = m ? Number(m[1]) : 1;
-    return scale >= 1 && scale <= 4 ? scale : 1;
-}
 
 /** The share of the window an image may fill. */
 const SHARE = { width: 0.92, height: 0.88 };
@@ -78,47 +73,8 @@ export function stepKey(key: string, typing: boolean, onTop: boolean): -1 | 0 | 
     return key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : 0;
 }
 
-const be16 = (b: Uint8Array, i: number) => (b[i]! << 8) | b[i + 1]!;
-const be32 = (b: Uint8Array, i: number) => ((b[i]! << 24) | (b[i + 1]! << 16) | (b[i + 2]! << 8) | b[i + 3]!) >>> 0;
-const le16 = (b: Uint8Array, i: number) => b[i]! | (b[i + 1]! << 8);
-const le24 = (b: Uint8Array, i: number) => b[i]! | (b[i + 1]! << 8) | (b[i + 2]! << 16);
-const ascii = (b: Uint8Array, i: number, s: string) => [...s].every((c, k) => b[i + k] === c.charCodeAt(0));
-const some = (width: number, height: number): Size | undefined => (width > 0 && height > 0 ? { width, height } : undefined);
-
-function jpegSize(b: Uint8Array): Size | undefined {
-    let i = 2;
-    while (i + 9 < b.length) {
-        if (b[i] !== 0xff) return undefined;
-        const marker = b[i + 1]!;
-        // Fill bytes before a marker.
-        if (marker === 0xff) {
-            i++;
-            continue;
-        }
-        // Start of frame: C0–CF, but C4 (Huffman tables), C8 (reserved) and CC (arithmetic coding) aren't.
-        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return some(be16(b, i + 7), be16(b, i + 5));
-        i += 2 + be16(b, i + 2);
-    }
-    return undefined;
-}
-
-/**
- * An image's size in pixels from its header (PNG, GIF, WebP, JPEG), without
- * decoding it; undefined when the bytes don't say. A JPEG's EXIF rotation
- * isn't read: the decoded size wins once the viewer has it.
- */
+/** A decoded image can change this initial size, for instance after EXIF rotation. */
 export function imageSize(b: Uint8Array): Size | undefined {
-    if (b.length >= 24 && b[0] === 0x89 && ascii(b, 1, "PNG") && ascii(b, 12, "IHDR")) return some(be32(b, 16), be32(b, 20));
-    if (b.length >= 10 && ascii(b, 0, "GIF8")) return some(le16(b, 6), le16(b, 8));
-    if (b.length >= 16 && ascii(b, 0, "RIFF") && ascii(b, 8, "WEBP")) {
-        if (ascii(b, 12, "VP8 ") && b.length >= 30) return some(le16(b, 26) & 0x3fff, le16(b, 28) & 0x3fff);
-        if (ascii(b, 12, "VP8L") && b.length >= 25) {
-            const bits = (b[21]! | (b[22]! << 8) | (b[23]! << 16) | (b[24]! << 24)) >>> 0;
-            return some((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
-        }
-        if (ascii(b, 12, "VP8X") && b.length >= 30) return some(le24(b, 24) + 1, le24(b, 27) + 1);
-        return undefined;
-    }
-    if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) return jpegSize(b);
-    return undefined;
+    const size = headerSize(b);
+    return size && size.width > 0 && size.height > 0 ? size : undefined;
 }

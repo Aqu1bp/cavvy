@@ -21,6 +21,7 @@ import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { PermissionChecker } from "../permissions/checker";
 import { fitImage } from "../providers/images";
 import type { ImagePart } from "../providers/types";
+import { densitySuffix } from "../util/image-scale";
 import { imageWidth, MAX_SHOWN_IMAGE } from "../util/files";
 import { base64Size } from "../util/media";
 import { redact } from "../util/redact";
@@ -402,13 +403,6 @@ export async function saveScreenshot(shot: ImagePart & { width: number }): Promi
     } catch {
         return undefined;
     }
-}
-
-/** `@2x` (or `@1.5x`) when an image `pixels` wide shows a page `css` wide; nothing at 1×, or when either isn't known. */
-export function densitySuffix(pixels: number | undefined, css: number): string {
-    if (!pixels || !(css > 0)) return "";
-    const scale = Math.round((pixels / css) * 100) / 100;
-    return scale > 1.05 ? `@${scale}x` : "";
 }
 
 /**

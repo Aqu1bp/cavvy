@@ -2,7 +2,7 @@
 // and paste placeholders. Rendering produces wrapped lines with a fake cursor.
 
 import { width, inverse, theme } from "./ansi";
-import type { NamedImage } from "./images";
+import type { NamedImage } from "../agent/prompt-images";
 
 const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
