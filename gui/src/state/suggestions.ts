@@ -6,7 +6,7 @@
 // Machines are named as session rows name them (SessionSummary.machine): undefined, this computer; a server's name.
 
 import type { EffortLevel, GuiSettings, ModelSummary, ProviderModels, SuggestionStarted, SuggestionState, StartTaskParams, StartTaskResult } from "@shared/protocol";
-import { activate, app, linkFor, machineOf, machinesInside, refreshModels, reportError, requestTrust, restoredFrom, rpc } from "./app";
+import { activate, app, knownMachineOf, linkFor, machineOf, machinesInside, refreshModels, reportError, requestTrust, restoredFrom, rpc } from "./app";
 import { createStore } from "solid-js/store";
 import { machine, os } from "../lib/platform";
 import { RpcError, type Rpc } from "../lib/rpc";
@@ -34,14 +34,6 @@ export const awayKey = (on: string | undefined): string | undefined => (on === m
 /** The connection to machine `on`: the window's own, or one made to it. */
 export const linkOn = (on: string | undefined): Promise<Rpc> => (on === machine ? Promise.resolve(rpc) : linkFor(on));
 
-/** The machine `id` is on, if the window knows (opened here from it, or its row listed); null if it doesn't. */
-export function knownMachineOf(id: string): string | undefined | null {
-    const { awayOn, restoredOn } = machinesInside;
-    if (awayOn.has(id)) return awayOn.get(id) || undefined;
-    const at = [...app.sessions, ...app.archived].find((s) => s.id === id);
-    if (at) return at.machine;
-    return restoredOn.has(id) ? restoredOn.get(id) || undefined : null;
-}
 /** Machine `k`'s models (awayMachine's names; undefined: the window's own). Another's are there once asked for (loadMachine). */
 export const modelsOn = (k: string | undefined): ProviderModels[] => (k === undefined ? app.models : (machinesInside.machineModels[k] ?? []));
 /** The machines whose models are being asked for here. */

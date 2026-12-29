@@ -17,7 +17,7 @@ import { RpcError } from "../lib/rpc";
 import { orderSessions } from "../lib/session-order";
 import { prefs } from "./prefs";
 import { splitActions } from "./ui";
-import { activate, app, forgetSession, leaveSession, listsOf, markSeenAll, others, reportError, rpc, setApp, upsertSession } from "./app";
+import { activate, app, forgetSession, leaveSession, listsOf, markSeenAll, others, reportError, rowOf as listed, rpc, setApp, upsertSession } from "./app";
 import { listChanges } from "../lib/list-changes";
 
 /** The servers as this computer's Cavvy last described them, by name. */
@@ -40,8 +40,6 @@ export const machineState = (name: string): MachineOverview["state"] | undefined
 
 /** The other machines' sessions, each with its machine. */
 const rows = () => otherRows(machine, mac.values(), servers.values());
-
-const listed = (id: string) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
 
 /**
  * New to this window: nothing in it is unread yet, as on the window's first run. `unlisted`: those no longer listed

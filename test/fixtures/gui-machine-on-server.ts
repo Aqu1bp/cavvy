@@ -74,7 +74,7 @@ class ServerSocket extends Socket {
 globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>((r) => setImmediate(r)); };
 store.set("cavvy.machine", "box");
-const { start, rpc, app, activate, upsertSession, setApp, awayUnopened } = await import("../../gui/src/state/app");
+const { start, rpc, app, activate, upsertSession, setApp, awayUnopened, knownMachineOf, machineOf, restoredFrom } = await import("../../gui/src/state/app");
 const { newSession } = await import("../../gui/src/state/actions");
 const { machine } = await import("../../gui/src/lib/platform");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://local.test/ws", token: "local-token" }) });
@@ -92,6 +92,15 @@ assert.equal(app.homeCwd, "/srv/app", "a new session from the window's own: in i
 assert.deepEqual(switched, []);
 // This computer's session (row machine undefined in a window on a server), not opened here.
 upsertSession(summary("m1", { cwd: "/Users/me/macproj", machine: undefined }) as never);
+// Don't fall back to the window's machine when the row or a restored chat names this computer.
+assert.equal(knownMachineOf("missing"), null);
+assert.equal(machineOf("missing"), "box");
+assert.equal(knownMachineOf("m1"), undefined);
+assert.equal(machineOf("m1"), undefined);
+restoredFrom("restored", "");
+assert.equal(machineOf("restored"), undefined);
+restoredFrom("m1", "box");
+assert.equal(machineOf("m1"), undefined, "a current row wins over a hint");
 setApp({ activeId: "m1", homeCwd: "/Users/me/macproj" });
 assert.equal(awayUnopened("m1"), true, "this computer's, not opened here");
 newSession(app.homeCwd);

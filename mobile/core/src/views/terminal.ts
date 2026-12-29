@@ -6,7 +6,7 @@ import { TerminalSession, type FirstShell } from "../../../../gui/src/lib/termin
 import { basename } from "../../../../gui/src/lib/format";
 import { RpcError, type Rpc } from "../../../../gui/src/lib/rpc";
 import { MAX_TABS, loadTabs, restoreTabs, saveTabs, TerminalClosures, type SavedTab } from "../../../../gui/src/lib/terminal";
-import { app, connOn, handleFor, homeOn, linkFor, reportError, toast } from "../../../../gui/src/state/app";
+import { app, connOn, handleFor, homeOn, linkFor, machineLink, machineOf, reportError, toast } from "../../../../gui/src/state/app";
 import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/src/state/ui";
 import { projectScripts } from "../../../../gui/src/state/project-scripts";
 import { SCRIPT_LABEL, scriptForm } from "../../../../gui/src/state/script-form";
@@ -85,7 +85,9 @@ class Machine {
     }
     private async begin() {
         try {
-            const link = await linkFor(this.on);
+            // Keep listening while offline, including when the first connection fails.
+            const link = await machineLink(this.on);
+            if (link.idle) link.reconnectNow();
             this.link = link;
             const saved = loadTabs(this.on);
             this.next = saved.next;
@@ -142,7 +144,7 @@ const machines = new Map<string, Machine>();
 const machineAt = (on: string) => machines.get(on) ?? machines.set(on, new Machine(on)).get(on)!;
 const machineForTab = (id: string) => [...machines.values()].find((m) => m.shells().some((s) => s.tab.id === id));
 const shellOf = (id: string) => machineForTab(id)?.shells().find((s) => s.tab.id === id);
-const placeOf = (id?: string) => (id ? { on: app.sessions.find((s) => s.id === id)?.machine ?? app.archived.find((s) => s.id === id)?.machine, cwd: handleFor(id)?.view.state.cwd } : { on: homeOn(), cwd: app.homeCwd });
+const placeOf = (id?: string) => (id ? { on: machineOf(id), cwd: handleFor(id)?.view.state.cwd } : { on: homeOn(), cwd: app.homeCwd });
 
 /** What was asked to be shown in a terminal from elsewhere (a script, a sign-in): its tab, over whatever's on screen. */
 export const [terminalUp, setTerminalUp] = createSignal<{ on: string; cwd: string; tab: string }>();
@@ -184,7 +186,7 @@ view<{ id?: string; on?: string; cwd?: string }>("terminals", (p) => {
         const mine = (m()?.shells() ?? []).filter((s) => s.tab.login || s.tab.cwd === cwd);
         let shells = 0;
         return {
-            on, name: nameOn(on), cwd, folder: cwd && short(cwd), ready: m()?.ready() ?? false, conn: connOn(on), full: (m()?.shells().length ?? 0) >= MAX_TABS || undefined,
+            on, name: nameOn(on), cwd, folder: cwd && short(cwd), ready: Boolean(cwd && m()?.ready()), conn: connOn(on), full: (m()?.shells().length ?? 0) >= MAX_TABS || undefined,
             tabs: mine.map((s) => {
                 const label = labelOf(s.tab);
                 return { id: s.tab.id, label: label ?? (++shells === 1 ? basename(s.tab.cwd) : `${basename(s.tab.cwd)} ${shells}`), kind: s.tab.login && !s.tab.login.install ? "login" : s.tab.script ? "script" : undefined, ended: s.ended() ?? (s.away() ? undefined : s.loginNotice), away: s.away() || cutOff(on) || undefined, again: s.restartLabel };

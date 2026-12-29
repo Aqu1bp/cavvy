@@ -3,6 +3,21 @@ import { initProject } from "../scripts/native-search/project";
 import { reviewReply } from "../scripts/native-search/review";
 import { startMachine, startPhone, until } from "./helpers/phone-core";
 
+test("opening GitHub for an unknown chat never falls back to the last repository", async () => {
+    const m = await startMachine();
+    const p = startPhone(m);
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        await p.run("gh.enter", { session: m.session });
+        expect(JSON.parse(p.storage["phone.github"]!)).toEqual({ on: "Mac", cwd: m.cwd });
+        await p.run("gh.enter", { session: "not-loaded" });
+        expect(p.storage["phone.github"]).toBeUndefined();
+    } finally {
+        p.end();
+        await m.stop();
+    }
+}, 15_000);
+
 test("the review list and diffs share open thread and draft counts across refresh and dismissal", async () => {
     const m = await startMachine(undefined, { project: initProject });
     const p = startPhone(m);

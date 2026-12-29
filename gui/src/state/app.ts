@@ -75,17 +75,21 @@ rpc.route = (method, params) => {
 };
 /** A session's row in the lists, archived ones included. */
 export const rowOf = (id: string | undefined) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
-/**
- * What machine `id` is on: its row's, or (its row not listed yet, after a reload) the one the window was showing it
- * from (cavvy.navigation's `on`); else the window's own.
- */
-export function machineOf(id: string): string | undefined {
-    // Opened here from another machine (a fork made there may not be listed yet).
-    if (awayOn.has(id)) return awayOn.get(id) || undefined;
+/** Where the chat belongs. The local computer is undefined, an unknown location is null. */
+export function knownMachineOf(id: string): string | undefined | null {
+    // A fork opened on another machine can arrive before its row.
+    const opened = awayOn.get(id);
+    if (opened !== undefined) return opened || undefined;
     const at = rowOf(id);
     if (at) return at.machine;
-    if (restoredOn.has(id)) return restoredOn.get(id) || undefined;
-    return machine;
+    // A saved chat can be read while the list is still arriving.
+    const saved = restoredOn.get(id);
+    return saved === undefined ? null : saved || undefined;
+}
+/** Use the window's machine only when we have no information about the chat. */
+export function machineOf(id: string): string | undefined {
+    const on = knownMachineOf(id);
+    return on === null ? machine : on;
 }
 /**
  * Home in a folder of another machine's (newSession with one of its sessions on screen): what's sent from it makes a
@@ -1638,7 +1642,7 @@ export async function forkSession(id: string, at: { index: number; text: string;
     sameMachine(id, snap.state.id);
     const h = adopt(snap);
     // Its row too, selected as it's shown, until the server lists it: the original's, as the fork starts.
-    const o = snap.making ? [...app.sessions, ...app.archived].find((s) => s.id === id) : undefined;
+    const o = snap.making ? rowOf(id) : undefined;
     if (o && !upsertsDue.has(h.id) && !app.sessions.some((s) => s.id === h.id)) {
         const { run: _r, waitingKind: _w, turnStartedAt: _t, ...kept } = o;
         upsertSession({ ...kept, id: h.id, title: snap.state.title ?? o.title, createdAt: snap.state.createdAt, updatedAt: Date.now(), status: "idle", pinned: false, archived: false, settled: false, live: true, making: true });
@@ -1905,7 +1909,7 @@ export async function refreshSessions() {
     // (What came before the list is in it.)
     upsertsFirst();
     // The open search result can be older than the server's list window.
-    const active = [...app.sessions, ...app.archived].find((s) => s.id === app.activeId);
+    const active = rowOf(app.activeId);
     if (active && !deleted.has(active.id) && ![...list, ...archived].some((s) => s.id === active.id)) {
         (active.archived ? archived : list).push(active);
     }
@@ -2393,4 +2397,4 @@ export function attentionCount(): number {
 }
 
 /** What a suggested task's card reads and does of the window's machines and sessions (state/suggestions.ts, loaded with it). */
-export const machinesInside = { away, awayOn, restoredOn, handles, machineModels, machineSettings, machineProviders, machineLimits, earlyDrafts, linked, keepDraft, machineReady, machineModelsAgain };
+export const machinesInside = { away, handles, machineModels, machineSettings, machineProviders, machineLimits, earlyDrafts, linked, keepDraft, machineReady, machineModelsAgain };

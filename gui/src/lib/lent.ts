@@ -14,7 +14,7 @@ import { home } from "./machines";
 import { electron, machine } from "./platform";
 import type { Rpc } from "./rpc";
 import { far } from "../state/actions";
-import { app, awayMachine, others, rpc, rpcFor, upsertSession } from "../state/app";
+import { app, awayMachine, others, rowOf, rpc, rpcFor, upsertSession } from "../state/app";
 import { adoptBrowserState, br, loadBrowserState } from "../state/browser";
 import { adoptSimulatorState, loadSimulatorState, sim } from "../state/simulator";
 
@@ -169,7 +169,7 @@ if (home && machine) {
     };
     /** Its row in the list, as it stands now. One that's no longer listed (deleted meanwhile) isn't put back. */
     const row = (session: string) => {
-        const listed = app.sessions.find((x) => x.id === session) ?? app.archived.find((x) => x.id === session);
+        const listed = rowOf(session);
         if (!listed) return void said.delete(session);
         upsertSession(others.shown!(said.get(session) ?? listed));
     };

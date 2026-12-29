@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { dismissToast, toasts } from "../gui/src/state/app";
+import { app, dismissToast, setApp, toasts } from "../gui/src/state/app";
 import { RpcError } from "../gui/src/lib/rpc";
 import type { Place } from "../gui/src/state/github";
 import type { GhPull } from "../src/server/github/types";
@@ -8,12 +8,23 @@ import type { GhPull } from "../src/server/github/types";
 const none = { document: { hidden: false, addEventListener() {} }, window: { addEventListener() {} }, localStorage: { getItem: () => null, setItem() {} } };
 const was = Object.keys(none).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
 for (const [k, value] of Object.entries(none)) Object.defineProperty(globalThis, k, { configurable: true, value });
-const { act, filesEntry, listEntry, moreOf, placeOf, pullEntry, rerun, sendReview, setReviewDrafts } = await import("../gui/src/state/github");
+const { act, filesEntry, inView, listEntry, moreOf, placeOf, pullEntry, rerun, sendReview, setReviewDrafts } = await import("../gui/src/state/github");
 const back = (these: typeof was) => { for (const [k, d] of these) d ? Object.defineProperty(globalThis, k, d) : Reflect.deleteProperty(globalThis, k); };
 back(was.filter(([k]) => k !== "document"));
 afterAll(() => {
     for (const t of [...toasts]) dismissToast(t.id);
     back(was);
+});
+
+test("Home's folder is only used when no session is requested", () => {
+    const was = { activeId: app.activeId, homeCwd: app.homeCwd };
+    try {
+        setApp({ activeId: undefined, homeCwd: "/other-project" });
+        expect(inView("unknown")).toBeUndefined();
+        expect(inView()?.cwd).toBe("/other-project");
+    } finally {
+        setApp(was);
+    }
 });
 
 const pull = (over: object = {}) => ({
