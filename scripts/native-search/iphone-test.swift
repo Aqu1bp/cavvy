@@ -491,16 +491,25 @@ final class SearchTest: XCTestCase {
         } else {
             XCTAssert(detail.waitForExistence(timeout: 30), "Steering hid the activity")
         }
-        let steps = app.buttons.matching(has("Review notes")).firstMatch
+        let steps = app.buttons.matching(has("Reviewing notes")).firstMatch
         XCTAssert(steps.waitForExistence(timeout: 10), "Missing current step")
+        // Opening Steps ends the synthetic turn. Its live summary then folds into Work log.
+        let summary = app.buttons.matching(has("Read 200 files")).firstMatch
+        XCTAssert(summary.waitForExistence(timeout: 10), "Missing tool summary")
         steps.tap()
         XCTAssert(app.staticTexts.matching(has("Collect notes")).firstMatch.waitForExistence(timeout: 10), "Missing completed step")
         XCTAssert(app.staticTexts.matching(has("Share notes")).firstMatch.exists, "Missing pending step")
+        if !previous {
+            XCTAssert(app.staticTexts["Review notes"].firstMatch.waitForExistence(timeout: 10), "A stopped step still sounds active")
+            XCTAssertFalse(app.staticTexts["Reviewing notes"].firstMatch.exists)
+        }
         close.tap()
-        let summary = app.buttons.matching(has("Read 200 files")).firstMatch
-        XCTAssert(summary.waitForExistence(timeout: 10), "Missing tool summary")
-        summary.tap()
-        XCTAssert(close.waitForExistence(timeout: 10), "Missing work log")
+        let work = app.buttons["Work log"].firstMatch
+        XCTAssert(work.waitForExistence(timeout: 10), "Missing completed work log")
+        work.tap()
+        let read = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Read", "0.ts")).firstMatch
+        XCTAssert(read.waitForExistence(timeout: 10), "Missing file read in the work log")
+        XCTAssert(close.waitForExistence(timeout: 10), "Missing work log close button")
         close.tap()
         // A synthetic request. Inspect the card without approving anything.
         XCTAssert(app.staticTexts.matching(has("Review the destination")).firstMatch.waitForExistence(timeout: 10))

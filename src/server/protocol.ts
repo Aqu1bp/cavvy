@@ -11,6 +11,7 @@ import type { NotifyKind } from "../agent/turn-end";
 import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BackgroundTaskInfo } from "../backends/live/info";
+import type { TodoItem as TodoEntry } from "../transcript/steps";
 
 export type { BackgroundTaskInfo } from "../backends/live/info";
 
@@ -671,11 +672,7 @@ export interface ModelSummary {
     steers?: false;
 }
 
-export interface TodoEntry {
-    content: string;
-    status: "pending" | "in_progress" | "completed";
-    activeForm?: string;
-}
+export type { TodoEntry };
 
 export type SessionStatus = "idle" | "running" | "waiting" | "error";
 

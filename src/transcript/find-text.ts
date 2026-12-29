@@ -5,7 +5,7 @@
 import { foldCase, type Block, type SessionFindMatch, type Turn } from "../server/protocol";
 import { answerReads, answersOf, cardOf } from "./cards";
 import { planTitle } from "./plan";
-import { commandDescription, sameInARow, toolLabel } from "./tool-words";
+import { commandDescription, sameInARow, toolLabel, toolResultLabel } from "./tool-words";
 import { commandLabel, commandMeta, firstStep, liveCommand, outputLines } from "./command-row";
 import { stripAnsi } from "../util/ansi";
 import { renderMarkdown } from "./markdown";
@@ -65,10 +65,11 @@ export function createFindText(decode: (text: string) => string) {
                 const l = toolLabel(b);
                 // A sub-agent's row starts with its task, not the word "Agent", running or not.
                 if (b.agent) return typeof b.input?.description === "string" && b.input.description.trim() ? b.input.description.trim() : l.arg;
+                const card = cardOf(b);
                 // A plan's card: its title (the rest is a faded glimpse; the plan dialog has all of it).
-                if (cardOf(b) === "plan") return b.status === "streaming" || b.status === "queued" ? undefined : planTitle(String(b.input?.plan ?? "")) || "Plan";
-                if (cardOf(b) === "answer") return answersOf(b)!.map(answerReads).join("\n");
-                if (cardOf(b) === "command") {
+                if (card === "plan") return b.status === "streaming" || b.status === "queued" ? undefined : planTitle(String(b.input?.plan ?? "")) || "Plan";
+                if (card === "answer") return answersOf(b)!.map(answerReads).join("\n");
+                if (card === "command") {
                     // As its row reads folded: its label (what it's for, or the command shortened) and what it came to;
                     // opened, all of the command and its output.
                     if (b.status === "streaming") return undefined;
@@ -86,8 +87,8 @@ export function createFindText(decode: (text: string) => string) {
                 if (b.status === "streaming") return undefined;
                 // As the row reads, a space between each part (ToolRow puts one there): verb, argument, summary.
                 // A card (an edit, a command) doesn't show its verb: it's there for the screen reader only.
-                const meta = counted ? undefined : b.status === "denied" ? "Declined" : b.diff && b.status === "ok" ? undefined : b.summary;
-                return [cardOf(b) ? undefined : l.verb, l.arg, meta].filter(Boolean).join(" ");
+                const meta = counted ? undefined : toolResultLabel(b, l.arg, card);
+                return [card ? undefined : l.verb, l.arg, meta].filter(Boolean).join(" ");
             }
             case "peer":
                 // A message from another session that joined the turn, as it's quoted.

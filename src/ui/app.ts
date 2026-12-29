@@ -1,6 +1,7 @@
 // The interactive terminal app: prompt, transcript rendering, dialogs,
 // permission prompts, and wiring between the agent and the screen.
 
+import { stepText } from "../transcript/steps";
 import { wakeTurn } from "../agent/wake-turn";
 import { WakeQueue, WatcherMap, stopWatchers, type Wake } from "../agent/wakes";
 import { spawnSync } from "bun";
@@ -275,6 +276,9 @@ export class App {
     private lastEventAt = 0;
     /** The busy work is the agent's (a `!` command isn't), so silence means waiting on the model. */
     private agentWork = false;
+    get agentBusy(): boolean {
+        return this.busy && this.agentWork;
+    }
     private verb = "Thinking";
     private status?: string;
     private showTodos = true;
@@ -3029,7 +3033,7 @@ export class App {
             status.push(`${theme.accent(glyph)} ${theme.accent(label)} ${theme.muted(`(${elapsed}${tokens ? ` · ↓ ${formatTokens(tokens)} tokens` : ""}${waiting}${cancelHint ? ` · ${cancelHint}` : ""})`)}`);
         }
         const todos = this.toolState.todos;
-        if (this.showTodos && todos.length && todos.some((t) => t.status !== "completed")) status.push(...renderTodos(todos, cols).slice(0, 10));
+        if (this.showTodos && todos.length && todos.some((t) => t.status !== "completed")) status.push(...renderTodos(todos, cols, this.agentBusy).slice(0, 10));
         for (const q of this.queued) {
             const steering = q.mode === "steer" && this.joins(q);
             const label = steering ? `${theme.accent("↳")} steering: ` : "⏵ queued: ";
@@ -3194,9 +3198,9 @@ function displayTitle(title: string, tool?: Tool<any>): string {
     return title;
 }
 
-export function renderTodos(todos: TodoItem[], cols: number): string[] {
+export function renderTodos(todos: readonly TodoItem[], cols: number, working = true): string[] {
     return todos.map((todo, i) => {
-        const t = { status: todo.status, text: redact((todo.status === "in_progress" ? todo.activeForm : undefined) ?? todo.content) };
+        const t = { status: todo.status, text: redact(stepText(todo, working)) };
         const prefix = i === 0 ? "  ⎿  " : "     ";
         if (t.status === "completed") return theme.muted(prefix) + theme.success("☒ ") + strike(theme.muted(truncate(t.text, cols - 10)));
         if (t.status === "in_progress") return theme.muted(prefix) + theme.accent("◼ ") + bold(truncate(t.text, cols - 10));

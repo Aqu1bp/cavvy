@@ -26,6 +26,7 @@ test("steps follow the session, yield to an approval, and show the next change a
         ];
         update({ todos, busy: true, goal, schedules: [job] });
         await until(() => session()?.steps?.now === "Checking");
+        expect(session().steps.list[1]).toEqual({ text: "Checking", s: "in_progress" });
         expect(session().steps).toMatchObject({ done: 1, total: 3 });
         expect(p.views.get("goal")).toMatchObject({ text: goal.condition, line: "Waiting for you · 1 check" });
         expect(p.views.get("schedules").rows[0]).toMatchObject({ when: "Paused", text: job.prompt });
@@ -34,6 +35,7 @@ test("steps follow the session, yield to an approval, and show the next change a
         expect(session().steps).toBeUndefined();
         update({ busy: false, interactions: [], goal: { ...goal, canPause: true }, schedules: [{ ...job, kind: "resume", prompt: "Hidden instruction", paused: false, due: true }] });
         await until(() => session()?.steps?.now === "Check");
+        expect(session().steps.list[1]).toEqual({ text: "Check", s: "in_progress" });
         expect(p.views.get("goal").line).toBe("Paused · 1 check");
         expect(p.views.get("schedules").rows[0].text).toBe("Continues when this turn ends");
         expect(JSON.stringify(p.views.get("schedules"))).not.toContain("Hidden instruction");

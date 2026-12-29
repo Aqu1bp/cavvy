@@ -68,6 +68,10 @@ test("who asks, a confirmation's title, a to-do list and why it was approved", a
     hidden(confirm.text());
     const todos = renderTodos([{ content: `Use ${KEY}`, status: "pending" }, { content: "a", activeForm: `Using ${KEY}`, status: "in_progress" }] as any, 100).join("\n");
     hidden(todos);
+    const stopped = renderTodos([{ content: `Check ${KEY}`, status: "in_progress", activeForm: "Checking" }], 100, false).join("");
+    expect(stopped).toContain("Check ");
+    expect(stopped).not.toContain("Checking");
+    hidden(stopped);
     // What a model left out or got wrong of a row that doesn't show it changes nothing.
     expect(renderTodos([{ content: "Review", status: "pending", activeForm: true }] as any, 100).join("")).toContain("Review");
     const { app, text } = testApp();

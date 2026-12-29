@@ -2,7 +2,7 @@
 import type { AgentRun, Block, ThinkingBlock, ToolBlock } from "@shared/protocol";
 import { agentStep } from "./agent-marks";
 import { cardOf, EDIT_TOOLS, type Card } from "../../../src/transcript/cards";
-import { firstChangedLine, stripAnsi } from "./format";
+import { duration, firstChangedLine, stripAnsi } from "./format";
 import { short, summarize } from "./run-summary";
 import { commandDescription, toolKind, toolLabel } from "../../../src/transcript/tool-words";
 
@@ -113,9 +113,8 @@ export function agentLine(a: AgentRun): string {
     return report ?? AGENT_STATUS[a.status];
 }
 
-/** A result without the verb its row already says: "8 lines", not "Read 8 lines". */
-export function resultOf(summary: string | undefined): string | undefined {
-    return summary?.replace(/^(?:Read|Found|Listed|Fetched|Wrote|Matched) (?=\d)/, "");
+export function thoughtFor(b: ThinkingBlock): string {
+    return b.durationMs !== undefined && b.durationMs >= 1500 ? `Thought for ${duration(b.durationMs)}` : "Thought briefly";
 }
 
 const FILE_TOOLS = new Set(["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"]);

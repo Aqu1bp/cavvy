@@ -3,6 +3,7 @@
 // turn's live line (live-line.ts) and find (find.ts).
 
 import type { Block, ToolBlock } from "../server/protocol";
+import type { Card } from "./cards";
 import { sleepSeconds, splitTitle } from "./tool-title";
 
 export const VERBS: Record<string, string> = {
@@ -303,6 +304,24 @@ function ownWords(t: ToolBlock): Words | undefined {
 export function resultEchoes(t: ToolBlock): boolean {
     const kind = toolKind(t.name);
     return t.status === "ok" && (kind === "BrowserNavigate" || kind === "BrowserAct" || kind === "SimulatorAct" || kind === "SimulatorControl" || kind === "ComputerAct");
+}
+
+/** The words following the verb and argument. Counted calls show their results only in the details. */
+export function toolResultLabel(t: ToolBlock, arg: string | undefined, card?: Card): string | undefined {
+    if (t.status === "denied") return "Declined";
+    if (t.diff && t.status === "ok") return undefined;
+    // A card's result has a line of its own. Its separate failure note and counts are outside Find.
+    if (card) return t.summary;
+    if (t.status === "error") return t.summary?.trim() || "Failed";
+    if (resultEchoes(t)) return undefined;
+    // A commit's subject is the argument, which leaves its hash.
+    if (t.name === "GitCommit" && arg && t.summary?.endsWith(` ${arg}`)) return t.summary.slice(0, -arg.length - 1);
+    return t.summary?.replace(/^(?:Read|Found|Listed|Fetched|Wrote|Matched) (?=\d)/, "");
+}
+
+/** An edit refused before it changed anything. The first sentence explains why, the rest advises the model. */
+export function editFailure(output: string | undefined): string | undefined {
+    return output?.trim().split(/(?<=\.)\s/, 1)[0]?.replace(/^old_string( and new_string are)?/, (_, both) => both ? "The old and new text are" : "The text to replace") || undefined;
 }
 
 /** Another MCP server's tool, by its own name in words: mcp__github__create_issue is "Create issue", from github. */
