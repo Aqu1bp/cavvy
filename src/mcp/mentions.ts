@@ -6,6 +6,7 @@
 import type { UserContent } from "../providers/types";
 import type { McpAsker } from "./elicitation";
 import type { McpManager } from "./manager";
+import { withoutReviewQuotes } from "../util/review-quotes";
 
 /** Resources one prompt attaches at most; more are left as text. */
 const MAX_MENTIONS = 10;
@@ -18,6 +19,10 @@ export interface McpMention {
 
 /** The "@server:uri" mentions in `text` whose server is one of `servers` (longest name first, so "a:b" beats "a"). */
 export function findMcpMentions(text: string, servers: string[]): McpMention[] {
+    return resourcesIn(withoutReviewQuotes(text), servers);
+}
+
+function resourcesIn(text: string, servers: string[]): McpMention[] {
     if (!servers.length || !text.includes("@")) return [];
     const names = [...servers].sort((a, b) => b.length - a.length);
     const out: McpMention[] = [];
@@ -41,11 +46,13 @@ export function findMcpMentions(text: string, servers: string[]): McpMention[] {
  * as a block per resource, images as image parts. A resource that can't be
  * read is left out with a notice, and the prompt still goes.
  */
-export async function expandMcpMentions(text: string, mcp: McpManager | undefined, asker: McpAsker, signal?: AbortSignal): Promise<{ parts: UserContent[]; attached: string[]; notices: string[] }> {
+export async function expandMcpMentions(prompt: string, mcp: McpManager | undefined, asker: McpAsker, signal?: AbortSignal): Promise<{ parts: UserContent[]; attached: string[]; notices: string[] }> {
     const out = { parts: [] as UserContent[], attached: [] as string[], notices: [] as string[] };
-    if (!mcp) return out;
+    if (!mcp || !prompt.includes("@")) return out;
+    // The same author text for known resources and unknown-server notices.
+    const text = withoutReviewQuotes(prompt);
     // Every configured server's name: one that isn't connected (or needs signing in) gets a notice, not silence.
-    const mentions = findMcpMentions(text, [...mcp.servers.keys()]);
+    const mentions = resourcesIn(text, [...mcp.servers.keys()]);
     // A name no server has, before what is plainly a URI ("@gh:repo://x"): most likely a server that isn't configured here.
     for (const m of text.matchAll(/(^|\s)@([\w.-]+):([a-z][\w+.-]*:\/\/\S*)/gi)) {
         if (!mcp.servers.has(m[2]!) && !mentions.some((x) => x.raw.startsWith(`${m[2]}:`))) out.notices.push(`Couldn't attach @${m[2]}:${m[3]!.replace(/[.,;:!?]+$/, "")}: there's no MCP server named "${m[2]}".`);

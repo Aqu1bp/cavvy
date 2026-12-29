@@ -22,9 +22,9 @@ import { inline, MarkdownStream, renderMarkdown } from "./markdown";
 import { SelectDialog, InputDialog, MessageDialog, type Dialog } from "./dialogs";
 import type { Ask as WorktreeAsk } from "./worktree";
 import { BULLET, SPINNER_FRAMES, SPINNER_VERBS, formatDuration, renderDiagnostics, renderDiff, renderFilePreview, resultLines, toolLine, type SelectItem } from "./components";
-import { expandMentions } from "../agent/mentions";
+import { promptParts } from "../agent/prompt";
 import { TerminalFiles } from "./mentions";
-import { expandMcpMentions, searchResources } from "../mcp/mentions";
+import { searchResources } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
 import { formatBytes } from "../util/files";
 import { loadImageFile, prepareImage, type NamedImage, type Prepared, type PrepareOptions } from "../agent/prompt-images";
@@ -81,8 +81,7 @@ import { loadCustomCommands, type CustomCommand } from "../agent/custom-commands
 import { slashCommand, slashDraft } from "../agent/command-text";
 import { completionToken, insertName, mentionOf, rankNames, withResources } from "../agent/completion";
 import { sessionCompactAt } from "../backends/compact-at";
-import { loadSkills, skillMentions, withSkills, type Skill } from "../agent/skills";
-import { cliRunsSkills } from "../backends/native-skills";
+import { loadSkills, type Skill } from "../agent/skills";
 import { skillTool } from "../tools/skill-tool";
 import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
@@ -2568,22 +2567,12 @@ export class App {
                     this.queued.unshift({ ...(opts.draft ?? { text: opts.kind === "command" ? (opts.display ?? text) : text, attachments: new Map() }), mode: "queue" });
                 }
             } else {
-                const roots = [this.cwd, ...(this.settings.permissions?.additionalDirectories ?? [])];
-                // $name brings that skill's instructions along; the transcript keeps what was typed.
-                const skills = opts.kind === "command" || opts.kind === "wake" ? [] : skillMentions(text, this.skills);
-                // Claude Code and Codex are sent the $name, and load the skill themselves.
-                const sent = skills.length && !cliRunsSkills(agent.model.provider) ? withSkills(text, skills) : text;
-                // A wake quotes outside text (PR comments): its @words are not files or MCP resources to attach.
-                const scan = opts.kind === "wake" ? "" : (opts.mentionsIn ?? text);
-                const { parts, attached, notices } = opts.kind === "wake" ? { parts: [{ type: "text" as const, text }], attached: [], notices: [] } : await expandMentions(scan, this.toolState, roots, this.checker, { prepare: this.imagePrep });
-                parts[0] = { type: "text", text: sent };
-                if (skills.length) this.notice(`Using ${skills.length === 1 ? "skill" : "skills"} ${skills.map((sk) => sk.name).join(", ")}`);
-                const res = await expandMcpMentions(scan, this.mcp, this.mcpAsker(), ac.signal);
-                parts.push(...res.parts, ...images.map((im) => im.part), ...(opts.extra ?? []));
-                attached.push(...res.attached);
-                notices.push(...res.notices);
-                for (const n of notices) this.notice(n, "warn");
-                if (attached.length) this.notice(`Attached ${attached.join(", ")}`);
+                const parts = await promptParts(this, text, {
+                    signal: ac.signal, kind: opts.kind, mentionsIn: opts.mentionsIn, prepare: this.imagePrep,
+                    skills: this.skills, provider: agent.model?.provider,
+                    asker: this.mcpAsker(), say: (message, level) => this.notice(message, level),
+                });
+                parts.push(...images.map((im) => im.part), ...(opts.extra ?? []));
                 // Typed as a command, and not taken by one of Cavvy's (runCommand): the agent CLI runs it.
                 const cliCommand = (opts.kind ?? "prompt") === "prompt" && text.startsWith("/") && isAgentBackend(this.client) && slashCommand(text) !== undefined;
                 reason = await agent.run(parts, { signal: ac.signal, display: opts.display ?? text, kind: opts.kind, ...(cliCommand ? { cliCommand: true } : {}), ...(opts.adopt ? { adopt: opts.adopt } : {}) });
