@@ -82,16 +82,16 @@ view<At>("files", ({ id }, key) => {
         if (t) branch("", 0);
         else rows.push({ path: "?", name: "", d: 0, note: openingError(id) ?? "" });
         const root = t?.byDir().get("")?.list();
-        return { key, cwd: cwdOf(id), filter: q, rows, capped: Boolean(q && root?.q === q && root.paths.length === FILES_PAGE) || undefined };
+        return { key, cwd: cwdOf(id), project: folder(), filter: q, rows, capped: Boolean(q && root?.q === q && root.paths.length === FILES_PAGE) || undefined };
     };
 });
 
 /** One file: its text, as Markdown or lines, or a picture; and the edit under way. */
-view<At & { path: string; line?: number }>("file", ({ id, path: given, line }, key) => {
+view<At & { path: string; line?: number; project?: string }>("file", ({ id, path: given, line, project }, key) => {
     const [raw, setRaw] = createSignal(Boolean(line));
     const folder = createMemo(() => folderOf(id));
     // A file stays with the project it opened in, even if Home moves to a folder with the same path.
-    let original: string | undefined;
+    let original = project;
     const open = createMemo(on(folder, (at) => {
         if (!at || (original && at !== original)) return;
         original = at;
@@ -153,7 +153,7 @@ view<At>("project-search", ({ id }, key) => {
     const project = createProjectSearch(200);
     onCleanup(project.cancel);
     const action = `search.ask:${key}`;
-    const [answer, setAnswer] = createSignal<{ rev: number; result?: ProjectSearchResult; error?: string }>({ rev: 0 });
+    const [answer, setAnswer] = createSignal<{ rev: number; project?: string; result?: ProjectSearchResult; error?: string }>({ rev: 0 });
     type Ask = { rev: number; query: string; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean };
     const [ask, setAsk] = createSignal<Ask>();
     act({ [action]: ({ rev, query, caseSensitive, wholeWord, regex }) => void setAsk({ rev, query, caseSensitive, wholeWord, regex }) });
@@ -176,11 +176,11 @@ view<At>("project-search", ({ id }, key) => {
         if (!at) return;
         const scope = id ? { sessionId: id } : { cwd: cwdOf(id) };
         project.search(rpcFor(id), { ...scope, query, caseSensitive, wholeWord, regex },
-            (result, error) => setAnswer({ rev, result, error }));
+            (result, error) => setAnswer({ rev, project: at, result, error }));
     }));
     return () => {
-        const { rev, result, error } = answer();
-        return { action, rev, error, files: result?.files, matches: result?.matches, line: foundLine(result) };
+        const { rev, result, error, project } = answer();
+        return { action, rev, error, project, files: result?.files, matches: result?.matches, line: foundLine(result) };
     };
 });
 

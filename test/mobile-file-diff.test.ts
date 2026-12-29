@@ -261,3 +261,61 @@ test("one real git read supplies leading, middle and trailing context and the co
     expect(detail().comments).toEqual([]);
     expect(changes().comments).toBeUndefined();
 }, 15_000);
+
+test("outside Git the phone waits for the session record and refreshes it after a failed read", async () => {
+    const { join } = await import("node:path");
+    const { mkdirSync } = await import("node:fs");
+    const { FileHistory } = await import("../src/agent/checkpoints");
+    const cwd = join(machine.dir, "notes");
+    mkdirSync(cwd);
+    const { state: { id } } = await machine.handle("session.create", { cwd });
+    await machine.handle("session.send", { id, text: "Hello" });
+    const current = () => phone.views.get("changes");
+    const gate = Promise.withResolvers<void>();
+    let reads = 0;
+    machine.engine.handle = async (client, method, params) => {
+        if (method !== "session.changes") return handle.call(machine.engine, client, method, params);
+        const n = ++reads;
+        if (n === 1) await gate.promise;
+        if (n === 2) throw new Error("Could not read session edits");
+        return handle.call(machine.engine, client, method, params);
+    };
+    phone = startPhone(machine);
+    await until(() => phone.views.get("list")?.rows?.length);
+    phone.tell("open", "session", "session", JSON.stringify({ id }));
+    await phone.run("activate", { id });
+    await until(() => phone.views.get("session")?.turns?.length && !phone.views.get("session").busy);
+    try {
+        const path = join(cwd, "notes.md");
+        const history = FileHistory.for(machine.engine.runtimes.get(id)!.session)!;
+        history.begin();
+        await history.before(path);
+        await Bun.write(path, "One\n");
+        phone.tell("open", "changes", "changes", JSON.stringify({ id }));
+        await until(() => reads && current()?.git === false);
+        expect(current().loading).toBe(true);
+        expect(current().foot).toBeUndefined();
+        gate.resolve();
+        await until(() => current()?.add === 1);
+        expect(current().files[0].name).toBe("notes.md");
+        await phone.run("changes.refresh", {});
+        await until(() => current()?.error);
+        expect(current().error).toContain("Could not read session edits");
+        expect(current().loading).toBeUndefined();
+        expect(current().files).toEqual([]);
+        await Bun.write(path, "One\nTwo\nThree\n");
+        await phone.run("changes.refresh", {});
+        await until(() => current()?.add === 3);
+        phone.tell("open", "lines", "file-diff", JSON.stringify({ id, key: "notes.md" }));
+        await until(() => has("Three", "lines"));
+        phone.tell("close", "lines");
+        expect(current().error).toBeUndefined();
+        expect(reads).toBe(3);
+        phone.tell("close", "changes");
+        await Bun.write(path, "One\nTwo\nThree\nFour\n");
+        await phone.run("changes.refresh", {});
+        phone.tell("open", "changes", "changes", JSON.stringify({ id }));
+        await until(() => current()?.add === 4);
+        expect(reads).toBe(4);
+    } finally { gate.resolve(); }
+}, 20_000);

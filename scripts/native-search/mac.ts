@@ -3,7 +3,7 @@
 // selected message actually opens. Only counts and durations go to the log.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { archiveReply, checkArchive, checkWorktree } from "./worktree";
+import { archiveReply, checkArchive, checkFolderChanges, checkWorktree } from "./worktree";
 import { checkPlugins, pluginsReply } from "./plugins";
 import { checkProviders, providerReply } from "./providers";
 import { checkUsage, usageReply } from "./usage";
@@ -123,6 +123,8 @@ try {
     console.log("Mac model selection", median(picks.result.value));
     const archive = await client.send("Runtime.evaluate", { expression: `(${checkArchive})(${archiveReply})`, awaitPromise: true, returnByValue: true });
     if (archive.exceptionDetails || archive.result?.value !== "offer,preview,keep") throw new Error(archive.exceptionDetails?.exception?.description ?? "Archive choices changed");
+    const folder = await client.send("Runtime.evaluate", { expression: `(${checkFolderChanges})()`, awaitPromise: true, returnByValue: true });
+    if (folder.exceptionDetails || folder.result?.value !== true) throw new Error(folder.exceptionDetails?.exception?.description ?? "Folder change stayed open");
 } finally {
     client?.close();
     app.kill();

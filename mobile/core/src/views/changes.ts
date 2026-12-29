@@ -12,8 +12,10 @@ import { BLURB, fileTag, kindOf, viewLabel, viewMenu } from "../../../../gui/src
 import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
 import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
-import { app, handleFor, homeOn, rpc, rpcFor, toast, type SessionHandle } from "../../../../gui/src/state/app";
-import { changedOutside, commitUnavailable, refreshGitChanges, sessionReadReady, sessionShown, type ReviewScope } from "../../../../gui/src/state/changes";
+import { handleFor, rpc, toast, type SessionHandle } from "../../../../gui/src/state/app";
+import { changedOutside, commitUnavailable, refreshGitChanges, sessionReadReady, sessionShown, useChanges, type ReviewScope } from "../../../../gui/src/state/changes";
+import { projectChanges, projectDiff } from "../../../../gui/src/state/project-changes";
+import { projectKey } from "../../../../gui/src/state/file-panel";
 import { inView } from "../../../../gui/src/state/github";
 import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
 import { leaveComment, reviewComments } from "../../../../gui/src/state/review-comments";
@@ -45,10 +47,9 @@ function makeReader(h: SessionHandle) {
         const listing = useFileChanges(() => (on_() ? h : ({ ...h, ready: () => false } as SessionHandle)), gitScope, () => place().base, turn, () => place().worktree, commit);
         const { git } = listing;
         // Outside a repository, what Cavvy's own edits changed is all there is.
-        const plain = () => git()?.repo === false && !away();
-        const own = asked(() => (untrack(plain) ? rpc.call("session.changes", { id: h.id }) : undefined));
-        createEffect(on([() => plain() && on_(), () => h.view.state.edits], ([want]) => want && void own.again()));
-        const files = createMemo((): File[] => ((plain() ? own.get()?.files : git()?.files) ?? []) as File[]);
+        const plain = () => !away() && git()?.repo === false && !git()?.worktree;
+        const [own, record] = useChanges(() => h, () => on_() && plain());
+        const files = createMemo((): File[] => ((plain() ? own()?.files : git()?.files) ?? []) as File[]);
         // The branch's pull request, asked for as its view is opened and again at most once a minute (PublishStatus).
         const [pr, setPr] = createSignal<GitPrInfo | "failed">();
         let asked_ = 0;
@@ -57,7 +58,7 @@ function makeReader(h: SessionHandle) {
             asked_ = Date.now();
             rpc.call("session.gitPrState", { id: h.id }).then((r) => setPr(r.pr), () => setPr("failed"));
         }));
-        return { h, end, listing, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, files, setOpen, loading: () => git.loading };
+        return { h, end, listing, pr, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, own, files, setOpen, loading: () => git.loading || record.loading() };
     });
 }
 /** Whether there's a file to open (ReviewPane.tsx `onOpen`). */
@@ -120,7 +121,7 @@ view<{ id: string }>("changes", ({ id }) => {
         const here = ownOnScreen(x.place().worktree, scope, g);
         return {
             title: viewLabel(scope, x.turn(), g?.turns), sub: x.away() ? (g?.head?.branch ?? short(x.place().worktree!)) : g?.head?.branch, away: x.away() || undefined,
-            loading: (!g && !x.plain()) || undefined, busy: x.loading() || undefined, error: g?.error, reason: g?.repo === false ? g.reason : unrecorded(g, scope) ? "Changes not recorded" : undefined, aside: g?.setAside,
+            loading: (!g || (x.plain() && !x.own())) || undefined, busy: x.loading() || undefined, error: x.plain() ? x.own()?.error : g?.error, reason: g?.repo === false ? g.reason : unrecorded(g, scope) ? "Changes not recorded" : undefined, aside: g?.setAside,
             // What was left out, one by one, under the line that sums it up.
             left: g?.incomplete && !unrecorded(g, scope) ? g.notes : undefined, notes: g && !unrecorded(g, scope) && (g.incomplete || g.notes?.length) ? [g.incomplete ? incompleteLine(g.notes).text : g.notes![0]!] : undefined,
             add: files.reduce((n, f) => n + f.added, 0), del: files.reduce((n, f) => n + f.removed, 0), more: g?.more || undefined, vs: scope === "branch" ? g?.base?.ref : undefined,
@@ -192,41 +193,31 @@ view<{ id: string; key: string }>("file-diff", ({ id, key }, viewId) => {
 
 // ---- before a session: the folder it would work in (gui/src/components/ProjectChanges.tsx)
 
-const folder = createRoot(() => {
-    const got = asked(() => (app.homeCwd ? rpcFor(undefined).call("git.changes", { cwd: app.homeCwd }) : undefined));
-    return got;
-});
-/** Whose changes `folder` holds: another folder's, or another machine's, aren't shown for this one's. */
-let folderOf: string | undefined;
+// The list owns its file keys. Swift opens a separate view for each expanded file.
+const [screens, setScreens] = createSignal(0);
+const folder = createRoot(() => projectChanges(() => screens() > 0));
 view("folder-changes", () => {
-    const at = () => `${homeOn()}\0${app.homeCwd}\0${changedOutside()}`;
-    createEffect(on(at, () => {
-        const now = `${homeOn()}\0${app.homeCwd}`;
-        if (folderOf !== now) folder.set(undefined as never);
-        folderOf = now;
-        void folder.again();
-    }));
+    setScreens((n) => n + 1);
+    onCleanup(() => setScreens((n) => n - 1));
     return () => {
-        const g = folder.get();
+        const g = folder.changes();
         return {
-            title: "Changes", sub: g?.head?.branch, loading: !g && !folder.error() ? true : undefined, error: folder.error(), reason: g?.repo === false ? "Not a Git repository" : undefined,
-            add: g?.added ?? 0, del: g?.removed ?? 0, more: g?.more || undefined,
-            files: (g?.files ?? []).map((f) => {
+            title: "Changes", sub: g?.branch, loading: !g || undefined, error: g?.error, reason: g?.repo === false ? "Not a Git repository" : undefined,
+            project: g && projectKey(g.at.cwd), add: g?.added ?? 0, del: g?.removed ?? 0, more: g?.more || undefined,
+            files: !g ? [] : Array.from(g.files, ([key, f]) => {
                 const cut = f.path.lastIndexOf("/");
-                return { key: f.path, dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), opens: opens(f) || undefined };
+                return { key, dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), opens: (!f.pathToken && opens(f)) || undefined };
             }),
         };
     };
 });
 view<{ key: string }>("folder-diff", ({ key }) => {
-    // `null`: it has no changes any more.
-    const got = asked(() => (app.homeCwd ? rpcFor(undefined).call("git.changes", { cwd: app.homeCwd, path: key }).then((g) => g.files.find((x) => x.path === key) ?? null) : undefined));
-    createEffect(on(folder.get, () => void got.again(), { defer: true }));
+    const diff = projectDiff(folder.changes, key, () => true);
     return () => {
-        const s = got.get();
-        if (got.error()) return { error: got.error() };
-        if (s === null) return { gone: true };
-        if (!s) return { loading: true };
+        const v = diff();
+        if (!v) return { loading: true };
+        const s = v.file;
+        if (!s) return v;
         return { note: s.note ?? (s.hunks.length ? undefined : "No lines to show"), cut: s.truncated || undefined, add: s.added, del: s.removed, hunks: s.hunks.map((h) => ({ lines: diffRows({ ...s, hunks: [h] }).lines })) };
     };
 });
@@ -271,7 +262,7 @@ act({
     "changes.commit": (p) => at(p.id, (r) => (r.setCommit(p.sha), void r.setPlace((c) => pickScope(c, "commit")))),
     "changes.worktree": (p) => at(p.id, (r) => void r.setPlace((c) => pickWorktree(c, p.path))),
     "changes.spaces": () => setPrefs("reviewIgnoreWhitespace", (v) => !v),
-    "changes.refresh": () => (refreshGitChanges(), app.activeId ? undefined : folder.again()),
+    "changes.refresh": () => void refreshGitChanges(),
     "changes.ask": (p) => {
         const r = readerFor(p.id);
         if (r && actionsFor(r)?.commit) return askToCommit(p.id, r.scope() === "session" ? undefined : r.files());

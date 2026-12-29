@@ -95,7 +95,7 @@ struct Screen: View {
         case .new: StartScreen()
         case .changes(let id): ChangesScreen(id: id)
         case .files(let id): FilesScreen(id: id)
-        case .file(let id, let path, let line): FileScreen(id: id, path: path, line: line).id(path)
+        case .file(let id, let path, let line, let project): FileScreen(id: id, path: path, line: line, project: project).id(route)
         case .search(let id): SearchScreen(id: id)
         case .browser(let id): BrowserScreen(id: id)
         case .simulator(let id): SimulatorScreen(id: id)

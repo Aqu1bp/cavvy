@@ -13,7 +13,7 @@ struct FilesScreen: View {
                 ForEach(v.rows.list, id: \.path.str) { r in
                     let d = CGFloat(r.d.int ?? 0) * 18
                     if r.note.exists && !r.folder.bool && r.name.str.isEmpty { if r.note.str.isEmpty { Late { Waiting(size: 14) }.padding(.leading, 46 + d).frame(height: 40).plainRow() } else { Text(r.note.str).font(.ui(15)).foregroundStyle(p.fg3).padding(.leading, 46 + d).frame(minHeight: 40).plainRow() } }
-                    else { Button { tap(r, key: v.key.str) } label: {
+                    else { Button { tap(r, key: v.key.str, project: v.project.string) } label: {
                         HStack(spacing: 10) {
                             if r.folder.bool { Image(systemName: "chevron.right").font(.system(size: 10.5, weight: .bold)).foregroundStyle(p.fg3).rotationEffect(.degrees(r.open.bool ? 90 : 0)).frame(width: 14) } else { Color.clear.frame(width: 14, height: 1) }
                             if r.note.str != "more" { Image(systemName: r.folder.bool ? "folder" : icon(r.name.str)).font(.system(size: 14)).foregroundStyle(r.folder.bool ? p.accentText : p.fg3).frame(width: 20) }
@@ -32,25 +32,32 @@ struct FilesScreen: View {
         }.background { Floor() }.navigationBarTitleDisplayMode(.inline).searchable(text: $q, prompt: "Find a file")
             .safeAreaInset(edge: .bottom) { ToastView().padding(.horizontal, 16) }
     }
-    private func tap(_ r: J, key: String) {
+    private func tap(_ r: J, key: String, project: String?) {
         if r.note.str == "more" { store.act("files.more:\(key)", ["dir": String(r.path.str.dropLast())]) }
         else if r.folder.bool { if q.isEmpty { store.act("files.toggle:\(key)", ["dir": r.path.str]) } else { store.act("files.reveal:\(key)", ["dir": r.path.str]); q = "" } }
-        else { nav.go(.file(id, r.path.str, nil)) }
+        else { nav.go(.file(id, r.path.str, nil, project: project)) }
     }
     private func icon(_ n: String) -> String { let e = n.split(separator: ".").last?.lowercased() ?? ""; return ["png", "jpg", "jpeg", "gif", "webp", "svg", "ico"].contains(e) ? "photo" : ["md", "txt", "mdx"].contains(e) ? "doc.text" : ["json", "yml", "yaml", "toml", "lock"].contains(e) ? "curlybraces" : "doc" }
 }
 
 /// One file: its text, or a picture; and the edit under way.
 struct FileScreen: View {
-    let id: String?, path: String, line: Int?
+    let id: String?, path: String, line: Int?, project: String?
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var text = ""
     @State private var editing = false
     private func act(_ key: String, _ n: String, _ q: [String: Any] = [:]) { store.act("file.\(n):\(key)", q) }
+    private var params: [String: Any] {
+        var p: [String: Any] = ["path": path]
+        if let id { p["id"] = id }
+        if let line { p["line"] = line }
+        if let project { p["project"] = project }
+        return p
+    }
     var body: some View {
-        Watch(name: "file", params: ["path": path].merging(id.map { ["id": $0] } ?? [:]) { a, _ in a }.merging(line.map { ["line": $0] } ?? [:]) { a, _ in a }) { v in
+        Watch(name: "file", params: params) { v in
             let e = v.editing
             Group {
                 if editing { TextEditor(text: $text.said { store.tell("file.typed:\(v.key.str)", ["text": $0]) }).font(.code(14)).foregroundStyle(p.fg).tint(p.accent).scrollContentBackground(.hidden).textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 10).disabled(e.saving.bool) }
@@ -164,7 +171,7 @@ private struct ProjectMatches: View {
             if let e = v.error.string { Text(e).font(.ui(15)).foregroundStyle(p.danger).padding(16) }
             ForEach(v.files.list, id: \.path.str) { f in
                 Section { ForEach(Array(f.hits.list.enumerated()), id: \.offset) { _, m in
-                    Button { nav.go(.file(id, f.path.str, m.line.int)) } label: { HStack(alignment: .firstTextBaseline, spacing: 10) { Text("\(m.line.int ?? 0)").font(.code(11)).foregroundStyle(p.fg4).frame(width: 34, alignment: .trailing); Text(hit(m)).lineLimit(2).multilineTextAlignment(.leading); Spacer(minLength: 0) }.padding(.vertical, 6).padding(.trailing, 14).contentShape(.rect) }.buttonStyle(RowPress())
+                    Button { nav.go(.file(id, f.path.str, m.line.int, project: v.project.string)) } label: { HStack(alignment: .firstTextBaseline, spacing: 10) { Text("\(m.line.int ?? 0)").font(.code(11)).foregroundStyle(p.fg4).frame(width: 34, alignment: .trailing); Text(hit(m)).lineLimit(2).multilineTextAlignment(.leading); Spacer(minLength: 0) }.padding(.vertical, 6).padding(.trailing, 14).contentShape(.rect) }.buttonStyle(RowPress())
                 } } header: { Text(f.path.str).font(.code(13, .medium)).foregroundStyle(p.fg2).lineLimit(1).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).frame(height: 36).background(p.ground) }
             }
             if let l = v.line.string { Text(l).font(.ui(14)).foregroundStyle(p.fg3).padding(16) }

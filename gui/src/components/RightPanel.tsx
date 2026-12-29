@@ -1,15 +1,14 @@
-import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
 import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
-import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
+import { app, awayMachine, reportError } from "../state/app";
 import { prefs, setPrefs } from "../state/prefs";
 import { inspectorPane, setInspectorPane, setReview } from "../state/ui";
 import { collapsePanel } from "../state/actions";
-import { changedOutside, defaultView, sessionReadReady, useGitChanges } from "../state/changes";
-import { whereWorks, workView } from "../lib/working-in";
+import { projectChanges } from "../state/project-changes";
+import { useFolderChanges } from "../state/changes";
 import { agentRows, backgroundOf, commandRows, rowLive, type WorkRow } from "../lib/background";
-import { neighborTab, tabName, type Change, type InspectorPane } from "../lib/inspector";
+import { neighborTab, tabName, type InspectorPane } from "../lib/inspector";
 import { Menu } from "./ui/Menu";
 import { uncleared } from "../lib/background-cleared";
 import { Transcript } from "./Transcript";
@@ -21,44 +20,6 @@ const PanelActions = lazy(() => import("./PanelActions"));
 const PanelPicker = lazy(() => import("./PanelPicker"));
 const FilesPane = lazy(() => import("./FilesPane"));
 const ProjectChanges = lazy(() => import("./ProjectChanges"));
-
-/** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): the reader opens it by that. */
-type Listed = { path: string; change: Change; added: number; removed: number; kind?: GitFileDiff["kind"]; from?: string; pathToken?: string };
-
-/**
- * What changed in the folder, as the diff reader shows it when no view is picked: This session's changes once a turn
- * has finished, else Git's uncommitted changes, whoever made them; or Cavvy's own record of its edits outside a
- * repository. Where the session works in another worktree (whereWorks), what it changed there, as the header counts.
- */
-function useFolderChanges(handle: () => SessionHandle) {
-    const away = () => whereWorks(handle().view.state)?.path;
-    const [git] = useGitChanges(handle, () => (away() ? workView(handle().view.state) : handle().view.state.ownBranch ? "branch" : defaultView(handle().id)), () => undefined, () => undefined, away, undefined, { summary: true });
-    // Only asked for outside a repository, where git has nothing to say. On a yes or no, not on
-    // git's reply itself: each new reply would otherwise ask again for the same change.
-    const notRepo = createMemo(() => git()?.repo === false);
-    const [edits] = createResource(
-        () => notRepo() && sessionReadReady(handle()) && { id: handle().id, n: handle().view.state.filesChanged, edits: handle().view.state.edits, busy: handle().view.state.busy },
-        ({ id }) =>
-            rpc.call("session.changes", { id }).catch((e): ChangesInfo & { error?: string } => {
-                if (sessionReadReady(handle())) reportError(e);
-                // Said, not left loading: the pane shows why, and still opens the reader.
-                return { files: [], added: 0, removed: 0, tracked: true, error: e instanceof Error ? e.message : String(e) };
-            }),
-    );
-    return createMemo(() => {
-        const g = git();
-        // Not the answer for where the session was before (kept while the new one's asked for).
-        if (!g || g.worktree !== away()) return undefined;
-        if (g.repo) {
-            const files: Listed[] = g.files.map((f) => ({ path: f.path, change: f.change, added: f.added, removed: f.removed, kind: f.kind, from: f.from, ...(f.pathToken ? { pathToken: f.pathToken } : {}) }));
-            return { repo: true, files, count: g.files.length + g.more, more: g.more, atLeast: Boolean(g.moreAtLeast), added: g.added, removed: g.removed, error: g.error };
-        }
-        const e = edits();
-        if (!e) return undefined;
-        const files: Listed[] = e.files.map((f) => ({ path: f.path, change: f.status, added: f.added, removed: f.removed }));
-        return { repo: false, files, count: files.length, more: 0, atLeast: false, added: e.added, removed: e.removed, error: (e as { error?: string }).error, untracked: e.tracked === false };
-    });
-}
 
 /** Each view's name, at the head of its pane. */
 const TITLES: Record<InspectorPane, string> = { files: "Files", changes: "Changes", tasks: "Background tasks", terminal: "Terminal", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
@@ -75,7 +36,7 @@ const SimulatorPane = lazy(() => import("./SimulatorPane").then((m) => ({ defaul
 
 /** What the panel's views hold, for its tabs and its panes: the folder's changes, the agents and the commands. */
 function usePanelWork(handle: () => SessionHandle) {
-    const changes = useFolderChanges(handle);
+    const { changes } = useFolderChanges(handle, reportError);
     const tasks = createMemo(() => backgroundOf(handle().view.state));
     const agents = createMemo(() => uncleared(handle().id, agentRows(tasks(), handle().view.agents)));
     const commands = createMemo(() => uncleared(handle().id, commandRows(tasks())));
@@ -273,43 +234,19 @@ function projectPane() {
     return id === "sidechat" || id === "simulator" ? "picker" : id;
 }
 
-/**
- * The chosen folder's uncommitted files, before a session is there to ask (git.changes): read while Changes is one of
- * the tabs, and again as the folder may have changed (changedOutside).
- */
-function useProjectChanges() {
-    const [git, { refetch }] = createResource(
-        () => {
-            const cwd = app.homeCwd;
-            const on = homeOn();
-            return !!cwd && !app.activeId && openTabs().includes("changes") && connOn(on) === "open" && { cwd, on, link: rpcFor(undefined), outside: changedOutside() };
-        },
-        ({ cwd, on, link }) =>
-            link.call("git.changes", { cwd }).then(
-                (g) => ({ cwd, on, repo: g.repo, files: g.files.map((f) => ({ path: f.path, change: f.change, added: f.added, removed: f.removed, from: f.from })), count: g.files.length + g.more, more: g.more, atLeast: Boolean(g.moreAtLeast), added: g.added, removed: g.removed, error: undefined as string | undefined }),
-                (e) => ({ cwd, on, repo: true, files: [], count: 0, more: 0, atLeast: false, added: 0, removed: 0, error: e instanceof Error ? e.message : String(e) }),
-            ),
-    );
-    // Not another folder's answer, kept while this one's is asked for.
-    const changes = createMemo(() => {
-        const g = git();
-        return g && g.cwd === app.homeCwd && g.on === homeOn() ? g : undefined;
-    });
-    return { changes, refetch };
-}
-
 /** The selected folder is available before the first message creates a session. */
 export function ProjectPanel() {
-    const { changes, refetch } = useProjectChanges();
+    const tab = createMemo(() => openTabs().includes("changes"));
+    const { changes, refresh } = projectChanges(tab);
     // Read again when its tab is chosen: a server's terminal changing the folder isn't heard of here (changedOutside).
-    createEffect(on(() => projectPane() === "changes", (shown) => shown && void refetch(), { defer: true }));
+    createEffect(on(() => projectPane() === "changes", (shown) => shown && refresh(), { defer: true }));
     const work: PanelWork = { changes, agents: () => [], commands: () => [] };
     return (
         <aside class="panel" aria-label="Project tools">
             <PanelTabs work={work} />
             <Switch>
                 <Match when={projectPane() === "changes"}>
-                    <ProjectChanges changes={changes()} retry={() => void refetch()} />
+                    <ProjectChanges changes={changes} retry={refresh} />
                 </Match>
                 <Match when={projectPane() === "tasks"}>
                     <div class="blank" role="tabpanel" aria-label="Background tasks">
