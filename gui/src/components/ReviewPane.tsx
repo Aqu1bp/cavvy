@@ -23,7 +23,7 @@ import { askToCommit } from "../state/git-commit";
 import { commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
-import { plural, since } from "../lib/format";
+import { ageWords, plural, since } from "../lib/format";
 import { incompleteLine, unrecorded } from "../lib/turn-places";
 import { dirOf, nameOf } from "../lib/inspector";
 import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
@@ -159,7 +159,7 @@ function ViewMenu(p: {
                                 <span class="menu-item-name">
                                     {t.label} · {t.prompt}
                                 </span>
-                                <span class="menu-item-note">{t.disabled ? "Unavailable" : since(t.startedAt) === "now" ? "Just now" : `${since(t.startedAt)} ago`}</span>
+                                <span class="menu-item-note">{t.disabled ? "Unavailable" : ageWords(since(t.startedAt), "Just now")}</span>
                             </Radio>
                         )}
                     </For>

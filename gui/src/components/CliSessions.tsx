@@ -10,19 +10,13 @@ import { app, rpc } from "../state/app";
 import { continueCliSession } from "../state/actions";
 import { cliListedBefore, listCli } from "../state/home-ahead";
 import { setSettingsTab } from "../state/ui";
-import { ago } from "../lib/format";
+import { agoText } from "../lib/format";
 import { now } from "../lib/clock";
 import { Dialog } from "./ui/Dialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
 
 /** Using it here and in the terminal at once mixes the two: said wherever one still open shows. */
 const STILL_OPEN = "Using both at once mixes them.";
-
-/** "6m ago", "just now"; an older one by its date. */
-const agoText = (at: number) => {
-    const t = ago(at);
-    return t === "now" ? "just now" : /^\d+[mhd]$/.test(t) ? `${t} ago` : t;
-};
 
 /** A row of Home's card, there when something here can be imported: how many, and the list of them. */
 export function CliSessions(p: { cwd: string }) {

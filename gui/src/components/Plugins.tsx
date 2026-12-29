@@ -11,7 +11,7 @@ import type { PluginActionParams, PluginInfo, PluginMarketplaceInfo, PluginScope
 import { reportError, rpc } from "../state/app";
 import { pluginCatalog, pluginFolder } from "../state/plugin-catalog";
 import { machine as windowMachine, os } from "../lib/platform";
-import { ago, tildify } from "../lib/format";
+import { agoText, tildify } from "../lib/format";
 import { openExternal } from "../lib/platform";
 import { logoFor } from "../lib/avatars";
 import { canInstallHere, categoryOf, countsText, isInstalled, logoOwner, pluginIndex, pluginSearchText, SCOPE_DONE, installChoices, SUGGESTED, uninstallText, whereText, type CategoryIcon } from "../lib/plugins";
@@ -531,7 +531,7 @@ function MarketRow(p: { m: PluginMarketplaceInfo; busy?: string; act: Act; insta
                 </Show>
                 <span class="row-sub">
                     <span class="mono">{local() ? tildify(m().source) : m().source}</span> · {plural(m().plugins, "plugin")}
-                    <Show when={!Number.isNaN(updated())}> · updated {ago(updated()) === "now" ? "just now" : `${ago(updated())} ago`}</Show>
+                    <Show when={!Number.isNaN(updated())}> · updated {agoText(updated())}</Show>
                 </span>
                 <Show when={m().description}>
                     <span class="row-sub">{m().description}</span>

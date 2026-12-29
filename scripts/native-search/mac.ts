@@ -118,7 +118,7 @@ try {
     const providers = await client.send("Runtime.evaluate", { expression: `(${checkProviders})(${providerReply}, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
     if (providers.exceptionDetails || !Number.isFinite(providers.result?.value)) throw new Error(providers.exceptionDetails?.exception?.description ?? "No environment editor");
     console.log("Mac variable edit", providers.result.value);
-    const plugins = await client.send("Runtime.evaluate", { expression: `(${checkPlugins})(${pluginsReply})`, awaitPromise: true, returnByValue: true });
+    const plugins = await client.send("Runtime.evaluate", { expression: `(${checkPlugins})(${pluginsReply}, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
     if (plugins.exceptionDetails || !Number.isFinite(plugins.result?.value)) throw new Error(plugins.exceptionDetails?.exception?.description ?? "No plugin result");
     console.log("Mac plugin search", plugins.result.value);
     const picks = await client.send("Runtime.evaluate", { expression: `(${compareModels})(25, ${process.argv[3] === "proposed"}, ${checkWorktree})`, awaitPromise: true, returnByValue: true });

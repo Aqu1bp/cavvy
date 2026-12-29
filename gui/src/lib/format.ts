@@ -1,3 +1,6 @@
+import { ageWords, recentAge } from "../../../src/util/age";
+export { ageWords, since } from "../../../src/util/age";
+
 // Formatters built once: toLocale*String builds one on every call, and opening a long session formats every turn's
 // time (a long session's open spent ~10 ms of its slow frame there, measured). A formatter keeps the time zone it was
 // built in, so at most once a minute the zone is looked up, and they're built again if the computer's moved.
@@ -22,11 +25,16 @@ function formats() {
 }
 
 export function ago(ms: number, now = Date.now()): string {
-    const s = Math.max(0, Math.round((now - ms) / 1000));
-    if (s < 45) return "now";
-    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
-    if (s < 86400) return `${Math.round(s / 3600)}h`;
-    if (s < 86400 * 7) return `${Math.round(s / 86400)}d`;
+    return recentAge(ms, now) ?? calendarDate(ms, now);
+}
+
+/** In a sentence: “just now”, “6m ago”, or a date on its own. */
+export function agoText(ms: number, now = Date.now()): string {
+    const age = recentAge(ms, now);
+    return age === undefined ? calendarDate(ms, now) : ageWords(age);
+}
+
+function calendarDate(ms: number, now: number): string {
     const d = new Date(ms);
     const f = formats();
     return (d.getFullYear() !== new Date(now).getFullYear() ? f.dayYear : f.day).format(d);
@@ -126,19 +134,6 @@ export function dayGroup(ms: number, now = new Date()): string {
     if (ms >= start - 6 * 86400_000) return "Previous 7 days";
     if (ms >= start - 29 * 86400_000) return "Previous 30 days";
     return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
-}
-
-/** "now", "5m", "3h", "2d", "1w", "4mo", "2y": for narrow places like the sidebar. */
-export function since(ms: number, now = Date.now()): string {
-    const s = Math.max(0, Math.round((now - ms) / 1000));
-    if (s < 45) return "now";
-    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
-    if (s < 86400) return `${Math.round(s / 3600)}h`;
-    const d = Math.floor(s / 86400);
-    if (d < 7) return `${d}d`;
-    if (d < 35) return `${Math.floor(d / 7)}w`;
-    if (d < 365) return `${Math.max(1, Math.floor(d / 30))}mo`;
-    return `${Math.floor(d / 365)}y`;
 }
 
 /** Two letters for a project: "cavvy" -> "MH", "api" -> "AP". */
