@@ -939,7 +939,8 @@ describe("TUI input handling", () => {
         const { app } = testApp();
         app.session = Session.create(app.cwd, { persist: false });
         app.model = { provider: "test", id: "test" } as any;
-        (app.mcp as any).servers = new Map([["slow", { name: "slow", status: "connecting" }]]);
+        const slow = { name: "slow", status: "connecting" };
+        (app.mcp as any).servers = new Map([["slow", slow]]);
         const runs: string[] = [];
         app.agent = { run: async (parts: any[]) => void runs.push(parts[0].text) } as any;
         const first = app.submitText("first");
@@ -951,6 +952,18 @@ describe("TUI input handling", () => {
         await Bun.sleep(50);
         expect(runs).toEqual([]);
         expect(app.editor.text).toBe("first\nsecond\ndraft");
+        expect(app.session.meta.system).toBeUndefined();
+        // The next turn takes instructions from the server that just connected.
+        slow.status = "connected";
+        app.mcp.instructions = () => "The new server is ready";
+        const restored = app.editor.text;
+        app.editor.set("");
+        await app.submitText(restored);
+        expect(runs).toEqual([restored]);
+        expect(app.session.meta.system).toContain("The new server is ready");
+        app.mcp.instructions = () => "Different instructions";
+        await app.submitText("next");
+        expect(app.session.meta.system).toContain("The new server is ready");
     });
     test("an interrupted turn doesn't start the next queued message", async () => {
         const { app } = testApp();
