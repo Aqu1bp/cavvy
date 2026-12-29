@@ -985,7 +985,10 @@ describe("TUI input handling", () => {
         const ran: string[] = [];
         app.agent = { run: async () => void ran.push("old"), setModel() {} } as any;
         const g = gate();
-        (app as any).setModel = async () => {
+        // Hold loading inside setModel. Replacing setModel itself would bypass the wait that submitText uses.
+        let selected: string | undefined;
+        app["applyModel"] = async (ref) => {
+            selected = ref;
             await g.p;
             app.agent = { run: async () => void ran.push("new") } as any;
             return true;
@@ -998,6 +1001,7 @@ describe("TUI input handling", () => {
         g.open();
         await sent;
         expect(ran).toEqual(["new"]);
+        expect(selected).toBe("test:resumed");
     });
     test("a resumed Codex turn shows its actions one a line, not the note the model reads, between clear markers", () => {
         const { app, printed } = testApp();
