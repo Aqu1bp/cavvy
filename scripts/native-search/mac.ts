@@ -7,7 +7,7 @@ import { checkWorktree } from "./worktree";
 import { checkPlugins, pluginsReply } from "./plugins";
 import { checkProviders, providerReply } from "./providers";
 import { checkUsage, usageReply } from "./usage";
-import { checkReview, reviewReply } from "./review";
+import { checkReview, reviewReply, savedReview } from "./review";
 import { checkProjectSearch } from "./project-search";
 import { branchReply, checkBranches } from "./branches";
 import { checkPublish, publishReply } from "./publish";
@@ -103,7 +103,7 @@ try {
     const project = await client.send("Runtime.evaluate", { expression: `(${checkProjectSearch})()`, awaitPromise: true, returnByValue: true });
     if (project.exceptionDetails || !Number.isFinite(project.result?.value?.projectSearchMs)) throw new Error(project.exceptionDetails?.exception?.description ?? "No project search");
     console.log("Mac project search", project.result.value);
-    const review = await client.send("Runtime.evaluate", { expression: `(${checkReview})(${reviewReply})`, awaitPromise: true, returnByValue: true });
+    const review = await client.send("Runtime.evaluate", { expression: `(${checkReview})(${reviewReply}, ${JSON.stringify(savedReview("", cwd))}, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
     if (review.exceptionDetails || !Number.isFinite(review.result?.value)) throw new Error(review.exceptionDetails?.exception?.description ?? "No review files");
     console.log("Mac review files", review.result.value);
     const usage = await client.send("Runtime.evaluate", { expression: `(${checkUsage})(${usageReply})`, awaitPromise: true, returnByValue: true });

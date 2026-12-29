@@ -53,3 +53,309 @@ test("the review list and diffs share open thread and draft counts across refres
         expect(reads).toBe(1);
     } finally { p.end(); await m.stop(); }
 }, 30_000);
+
+// Exercise the page and the real cache. No test talks to GitHub.
+test("an open pull request backs off, refreshes on return and leaves no work behind when closed", async () => {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m);
+    const handle = m.engine.handle;
+    const waits: number[] = [], timers: number[] = [];
+    let reads = 0, files = 0, checking = true;
+    p.allowTimer = (ms, id) => {
+        if (!reads || ![1500, 3000, 6000, 12000, 24000, 48000].includes(ms)) return true;
+        waits.push(ms);
+        timers.push(id);
+        return false; // Fire the real callbacks below without waiting 94 seconds.
+    };
+    m.engine.handle = async (client, method, params) => {
+        const json = reviewReply(JSON.stringify({ method, params, id: 1 }));
+        if (!json) return handle.call(m.engine, client, method, params);
+        const { result } = JSON.parse(json);
+        if (method === "github.pull") {
+            result.title = `Read ${++reads}`;
+            if (checking) result.merge.status = "checking";
+        }
+        if (method === "github.files") files++;
+        return result;
+    };
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        const at = { on: "Mac", cwd: m.cwd, kind: "pr", number: 4 };
+        const open = () => p.tell("open", "item", "gh-item", JSON.stringify(at));
+        open();
+        await until(() => files === 1 && p.views.get("item")?.title);
+        for (let i = 0; i < 6; i++) {
+            expect(timers).toHaveLength(i + 1);
+            p.tell("fire", timers[i]);
+            await until(() => p.views.get("item")?.title === `Read ${i + 2}`);
+        }
+        expect(reads).toBe(7);
+        expect(waits).toEqual([1500, 3000, 6000, 12000, 24000, 48000]);
+        checking = false;
+        await p.run("gh.again", at);
+        checking = true;
+        await p.run("gh.again", at);
+        expect(waits).toHaveLength(7);
+        expect(waits.at(-1)).toBe(1500);
+        p.tell("close", "item");
+        open();
+        await until(() => waits.length >= 8);
+        expect(reads).toBe(9);
+        p.tell("shown", false);
+        p.tell("fire", timers[7]);
+        await p.run("gh.again", { ...at, files: true });
+        expect(reads).toBe(9);
+        p.tell("shown", true);
+        await until(() => p.views.get("item")?.title === "Read 10");
+        p.tell("shown", false);
+        p.idle();
+        p.tell("shown", true);
+        await until(() => p.views.get("item")?.title === "Read 11");
+        p.tell("close", "item");
+        p.tell("fire", timers.at(-1));
+        p.tell("shown", false);
+        p.idle();
+        p.tell("shown", true);
+        await p.run("gh.again", { ...at, files: true });
+        expect(reads).toBe(11);
+        expect(files).toBe(3);
+    } finally { p.end(); await m.stop(); }
+}, 30_000);
+
+test("reopening a guide waits for the write already asked for, even if it just finished", async () => {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m);
+    const handle = m.engine.handle;
+    const at = { on: "Mac", cwd: m.cwd, kind: "pr", number: 4 };
+    const open = () => p.tell("open", "guide", "gh-guide", JSON.stringify(at));
+    const shown = () => p.views.get("guide");
+    const call = () => p.run(`gh.guide.write:Mac\n${m.cwd}\npr\n4`, {});
+    const guide = { headOid: "abc", base: "main", at: 2, model: "mock:opus", summary: "Done", steps: [] };
+    const sent: string[] = [];
+    let follow: number | undefined;
+    p.allowTimer = (ms, id) => {
+        if (ms !== 2000 || sent.length !== 2) return true;
+        follow = id;
+        return false;
+    };
+    let release!: () => void, finish!: () => void;
+    const reading = new Promise<void>((r) => { release = r; });
+    const rewriting = new Promise<void>((r) => { finish = r; });
+    m.engine.handle = async (client, method, params) => {
+        if (method === "github.guide") {
+            const { write, wait } = params as { write?: boolean; wait?: boolean };
+            sent.push(write ? "write" : wait ? "wait" : "read");
+            if (sent.length === 1) { await reading; return { writing: true }; }
+            if (write) { await rewriting; return { guide: { ...guide, at: 3 } }; }
+            // An older server ignores wait. Another read can still return the completed guide.
+            if (sent.length === 2) return { writing: true };
+            return { guide };
+        }
+        const json = reviewReply(JSON.stringify({ method, params, id: 1 }));
+        return json ? JSON.parse(json).result : handle.call(m.engine, client, method, params);
+    };
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "item", "gh-item", JSON.stringify(at));
+        await until(() => p.views.get("item")?.loaded);
+        open();
+        await until(() => sent.length === 1);
+        p.tell("close", "guide");
+        release();
+        // Let the original reply through before reopening on the same connection.
+        await p.run("gh.again", at);
+        expect(sent).toEqual(["read"]);
+        open();
+        await until(() => sent.length >= 2);
+        expect(sent).toEqual(["read", "wait"]);
+        await until(() => follow !== undefined);
+        p.tell("shown", false);
+        p.tell("fire", follow);
+        await p.run("gh.again", at);
+        expect(sent).toEqual(["read", "wait"]);
+        p.tell("shown", true);
+        await until(() => shown()?.at === 2);
+        expect(sent).toEqual(["read", "wait", "wait"]);
+        const first = call();
+        await until(() => shown()?.writing && sent.length === 4);
+        const second = call();
+        finish();
+        await Promise.all([first, second]);
+        await until(() => shown()?.at === 3 && !shown().writing);
+        expect(sent).toEqual(["read", "wait", "wait", "write"]);
+    } finally { release(); finish(); p.end(); await m.stop(); }
+}, 30_000);
+
+test("a rejected guide preserves the last version, and retries require a tap", async () => {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m);
+    const handle = m.engine.handle;
+    const at = { on: "Mac", cwd: m.cwd, kind: "pr", number: 4 };
+    const shown = () => p.views.get("guide");
+    const write = () => p.run(`gh.guide.write:Mac\n${m.cwd}\npr\n4`, {});
+    const guide = { headOid: "abc", base: "main", at: 2, model: "mock:opus", summary: "Done", steps: [] };
+    let starts = 0;
+    m.engine.handle = async (client, method, params) => {
+        if (method === "github.guide") {
+            const { wait, write } = params as { write?: boolean; wait?: boolean };
+            if (wait) throw new Error("No guide returned");
+            if (!write) return { guide, writing: true };
+            if (++starts === 1) throw new Error("No model");
+            return { guide: { ...guide, at: 3 } };
+        }
+        const json = reviewReply(JSON.stringify({ method, params, id: 1 }));
+        return json ? JSON.parse(json).result : handle.call(m.engine, client, method, params);
+    };
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "item", "gh-item", JSON.stringify(at));
+        await until(() => p.views.get("item")?.loaded);
+        p.tell("open", "guide", "gh-guide", JSON.stringify(at));
+        await until(() => shown()?.failed);
+        expect(shown()).toMatchObject({ at: 2, failed: "No guide returned" });
+        expect(starts).toBe(0);
+        await write();
+        expect(shown()).toMatchObject({ at: 2, failed: "No model" });
+        await write();
+        await until(() => shown()?.at === 3);
+        expect(shown().failed).toBeUndefined();
+        expect(starts).toBe(2);
+    } finally { p.end(); await m.stop(); }
+}, 30_000);
+
+test("finish review shows drafts left off the diff, and sends only the ones kept", async () => {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m);
+    const handle = m.engine.handle;
+    const at = { on: "Mac", cwd: m.cwd, kind: "pr", number: 4 };
+    const page = () => p.views.get("finish");
+    const rows = () => page()?.sections.flatMap((s: any) => s.rows) ?? [];
+    const send = () => page()?.buttons?.[0];
+    const run = (r: any, extra = {}) => p.run(r.do[0], { ...r.do[1], ...extra });
+    const sent: any[] = [];
+    let changed = false;
+    let done!: () => void;
+    const hold = new Promise<void>((resolve) => { done = resolve; });
+    m.engine.handle = async (client, method, params) => {
+        if (method === "github.act") { sent.push(params); await hold; return {}; }
+        const json = reviewReply(JSON.stringify({ method, params, id: 1 }));
+        if (!json) return handle.call(m.engine, client, method, params);
+        const { result } = JSON.parse(json);
+        if (changed && method === "github.files") {
+            result.files.shift();
+            result.files[0].hunks[0].lines[0].text = "const updated = true";
+            result.more = 1;
+        }
+        return result;
+    };
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "toasts", "toasts", "{}");
+        p.tell("open", "item", "gh-item", JSON.stringify(at));
+        await until(() => p.views.get("item")?.loaded);
+        for (const [i, text] of ["Drop this", "Keep this", "Inline"].entries()) {
+            const path = `file-${i}.ts`;
+            p.tell("open", `file${i}`, "gh-file", JSON.stringify({ ...at, path }));
+            const of = () => p.views.get(`file${i}`)?.of;
+            await until(() => of());
+            await p.run(`gh.comment::${path}:Mac\n${m.cwd}\npr\n4`, { from: 0, to: 0, of: of(), text });
+        }
+        p.tell("open", "finish", "page:gh-review", JSON.stringify(at));
+        await until(() => page()?.buttons?.length);
+        expect(JSON.stringify(page())).not.toContain("Drop this");
+        changed = true;
+        await p.run("gh.again", { ...at, files: true });
+        expect(p.views.get("file0").gone).toBe(true);
+        expect(JSON.stringify(page())).toContain("Drop this");
+        expect(JSON.stringify(page())).toContain("Keep this");
+        expect(JSON.stringify(page())).toContain("file-0.ts");
+        expect(JSON.stringify(page())).toContain("file-1.ts");
+        const remove = rows().filter((r: any) => r.label === "Remove comment");
+        expect(remove).toHaveLength(2);
+        await run(remove[0]);
+        expect(JSON.stringify(page())).not.toContain("Drop this");
+        expect(p.views.get("item").review.n).toBe(2);
+        const undo = p.views.get("toasts").find((t: any) => t.text === "Comment removed");
+        await p.run("toast.do", { id: undo.id });
+        expect(JSON.stringify(page())).toContain("Drop this");
+        expect(p.views.get("item").review.n).toBe(3);
+        await run(remove[0]);
+        const body = () => rows().find((r: any) => r.id === "body");
+        await run(body(), { text: "My review" });
+        const button = send();
+        const answer = run(button);
+        await until(() => sent.length > 0);
+        await run(button);
+        expect(sent).toHaveLength(1);
+        expect(sent[0].action).toMatchObject({ do: "review", head: "abc", verdict: "comment", body: "My review\n\n`file-1.ts`: Keep this", comments: [{ path: "file-2.ts", body: "Inline", line: 1, side: "new" }] });
+        p.tell("close", "finish");
+        p.tell("open", "finish", "page:gh-review", JSON.stringify(at));
+        await until(() => send()?.do[0] !== button.do[0] && body());
+        expect(send().busy).toBe(true);
+        await run(body(), { text: "Next review" });
+        await run(send());
+        expect(sent).toHaveLength(1);
+        done();
+        expect((await answer)?.close).toBeUndefined();
+        await until(() => p.views.get("item").review.n === 0 && !send().busy);
+        expect(body().value).toBe("Next review");
+        expect(send().off).toBeFalsy();
+        await run(body(), { text: " " });
+        expect(send().off).toBe(true);
+        await run(send());
+        expect(sent).toHaveLength(1);
+    } finally { done(); p.end(); await m.stop(); }
+}, 30_000);
+
+test("a refreshed pull cannot silently move the approval to another commit", async () => {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m);
+    const handle = m.engine.handle;
+    const at = { on: "Mac", cwd: m.cwd, kind: "pr", number: 4 };
+    const page = () => p.views.get("finish");
+    const run = (r: any) => p.run(r.do[0], r.do[1] ?? {});
+    const sent: any[] = [];
+    let head = "abc";
+    let repo = "example/one";
+    m.engine.handle = async (client, method, params) => {
+        if (method === "github.act") { sent.push(params); return {}; }
+        const json = reviewReply(JSON.stringify({ method, params, id: 1 }));
+        if (!json) return handle.call(m.engine, client, method, params);
+        const { result } = JSON.parse(json);
+        if (method === "github.pull" || method === "github.files") result.headOid = head;
+        if (method === "github.pull") result.about.repo = repo;
+        return result;
+    };
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "toasts", "toasts", "{}");
+        p.tell("open", "item", "gh-item", JSON.stringify(at));
+        await until(() => p.views.get("item")?.loaded);
+        p.tell("open", "finish", "page:gh-review", JSON.stringify(at));
+        await until(() => page()?.buttons?.length);
+        await run(page().sections[0].rows.find((r: any) => r.id === "approve"));
+        expect(page().buttons[0].label).toBe("Approve");
+        const approve = page().buttons[0];
+        // A fork can have the very same head. Never carry this approval over to it.
+        repo = "example/two";
+        await p.run("gh.again", at);
+        await run(approve);
+        expect(sent).toHaveLength(0);
+        expect(JSON.stringify(page())).toContain("Reopen");
+        p.tell("close", "finish");
+        p.tell("open", "finish", "page:gh-review", JSON.stringify(at));
+        await until(() => page()?.buttons?.length && page().buttons[0].do[0] !== approve.do[0]);
+        expect(page().buttons[0].off).toBe(true);
+        await run(page().sections[0].rows.find((r: any) => r.id === "approve"));
+        head = "xyz";
+        await p.run("gh.again", at);
+        await p.run("gh.again", { ...at, files: true });
+        expect((await run(page().buttons[0]))?.close).toBeUndefined();
+        expect(sent).toHaveLength(0);
+        expect(p.views.get("toasts").some((t: any) => t.text.includes("New commits"))).toBe(true);
+        expect(await run(page().buttons[0])).toEqual({ close: 1 });
+        expect(sent).toHaveLength(1);
+        expect(sent[0].repo).toBe(repo);
+        expect(sent[0].action).toMatchObject({ do: "review", head, verdict: "approve" });
+    } finally { p.end(); await m.stop(); }
+}, 30_000);

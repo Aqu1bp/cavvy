@@ -45,7 +45,15 @@ export function reviewReply(json: string) {
     throw new Error("Unexpected GitHub action in review check");
 }
 
-export async function checkReview(reply: typeof reviewReply) {
+/** A comment written before its file left the pull request. */
+export function savedReview(on: string, cwd: string) {
+    const at = { side: "new", line: 1 };
+    const comments = [{ id: "draft", path: "gone.ts", start: at, end: at, text: "Check the old file", snippet: "@@ -0,0 +1,1 @@\n+old", created: 1 }];
+    return JSON.stringify({ review: { [`${on}\n${cwd}\nexample/one#4`]: { comments } } });
+}
+
+export async function checkReview(reply: typeof reviewReply, draft: string, proposed: boolean) {
+    localStorage.setItem("cavvy.github.drafts", draft);
     const send = WebSocket.prototype.send;
     let reads = 0, resolved = false, refreshed = false;
     WebSocket.prototype.send = function (message) {
@@ -108,6 +116,17 @@ export async function checkReview(reply: typeof reviewReply) {
         for (let n = 0; n < 250 && !refreshed; n++) await new Promise((r) => setTimeout(r, 10));
         if (!refreshed || document.querySelector(first + " .rv-file-comments")) throw new Error("Thread still counted");
         if (!card.isConnected || !box.isConnected || box.value !== "My unsaved review") throw new Error("Lost edit in another file");
+        (await wait('.gh [aria-label="Review"]')).click();
+        const submit = await wait('.gh-finish button[type="submit"]') as HTMLButtonElement;
+        if (submit.disabled) throw new Error("Review draft not loaded");
+        if (proposed) {
+            const c = await wait(".gh-finish-comment");
+            if (!c.textContent?.includes("gone.ts, line 1") || !c.textContent.includes("Check the old file")) throw new Error("Missing draft");
+            (await wait('.gh-finish-comment button')).click();
+            await wait('.gh-finish button[type="submit"]:disabled');
+            if (!box.isConnected || box.value !== "My unsaved review") throw new Error("Removing an old draft lost another edit");
+        }
+        (await wait('.gh [aria-label="Review"]')).click();
         (await wait('.gh [aria-label="Close"]')).click();
         return +ms.toFixed(1);
     } finally {
