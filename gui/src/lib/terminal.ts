@@ -2,6 +2,8 @@ import type { TerminalInfo, TerminalLogin } from "@shared/protocol";
 import { machine } from "./platform";
 import type { Rpc } from "./rpc";
 
+export const MAX_TABS = 12;
+
 /** RPC-sized pieces without splitting a Unicode surrogate pair during UTF-8 encoding. */
 export function* terminalInputChunks(data: string): Generator<string> {
     for (let start = 0; start < data.length;) {
@@ -24,7 +26,7 @@ export class EarlyInput {
 
     /** The shell is being opened: hold what's typed. */
     begin() {
-        this.held = [];
+        this.held ??= [];
     }
 
     /** True when `data` was held. */
@@ -245,6 +247,15 @@ export class TerminalClosures {
         this.pending = new Set(ids);
     }
     get ids() { return [...this.pending]; }
+    /** Make room before a restart, including when all the slots are in use. */
+    async beforeRestart(id: string) {
+        try { await this.rpc.call("terminal.close", { id }); }
+        catch (e) {
+            const code = (e as { code?: string }).code;
+            if (code === "disconnected") this.close(id);
+            if (code !== "terminal_not_open") throw e;
+        }
+    }
     close(id: string) {
         this.pending.add(id);
         this.changed();
