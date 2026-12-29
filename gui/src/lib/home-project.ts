@@ -2,6 +2,7 @@
 
 import type { ProjectInfo } from "@shared/protocol";
 import { basename, tildify } from "./format";
+import type { UsualStart } from "./start-rows";
 
 /** Where Cavvy, like Claude Code, keeps a repository's worktrees. */
 const OWN = /[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/;
@@ -20,3 +21,13 @@ const parentOf = (path: string, home?: string) => tildify(path.replace(/[\\/][^\
 
 /** A branch's full name (refs/heads/…, refs/remotes/…) as people say it: "feature", "origin/feature". */
 export const branchName = (ref: string) => ref.replace(/^refs\/(heads|remotes)\//, "");
+
+/** The remote branch the server offered for a fresh worktree. Without one it uses the folder's commit. */
+export const worktreeRemote = (from?: string) => from ? `refs/remotes/${from}` : undefined;
+
+/** Default row in Starts from. Only the desktop has already listed worktrees to name a detached checkout. */
+export function usualStart(from?: string, branch?: string, detached?: () => string): UsualStart {
+    if (from) return { name: from, note: "Default", is: worktreeRemote(from) };
+    if (branch) return { name: branch, note: "Current branch", is: `refs/heads/${branch}` };
+    return detached ? { name: detached(), note: "Current commit" } : { name: "Current commit", note: "" };
+}
