@@ -419,6 +419,33 @@ test("a server's sessions as last heard stay listed, none at work, where it can'
     ]);
 });
 
+test("a pending snooze needs a time, and a queued archive takes precedence", async () => {
+    const wake = Date.now() + 3600_000;
+    const saved = { id: "s", title: "Saved", cwd: "/srv/app", projectName: "app", status: "idle", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, settled: false, archived: false, live: false, snoozedUntil: wake };
+    let queue: unknown;
+    const pending = { read: () => [{ method: "session.snooze", params: { id: "s" } }], write: (v: unknown) => { queue = v; } };
+    const away = new MachineWatch("box", {
+        reach: async () => ({ status: "failed", problem: { message: "no route" } }) as never,
+        changed: () => {}, notice: () => {}, retryMs: [60_000], kept: { read: () => [saved], write: () => {} }, pending,
+    });
+    stops.push(() => away.stop());
+    away.start();
+    await until("it to be unreachable", () => away.overview().state === "unreachable");
+    const row = () => away.overview().sessions[0]!;
+    expect(row().snoozedUntil).toBe(wake);
+    await expect(away.call("session.snooze", { id: "s", until: NaN })).rejects.toThrow("date");
+    expect(row().snoozedUntil).toBe(wake);
+    await away.call("session.snooze", { id: "s", until: null });
+    expect(row().snoozedUntil).toBeUndefined();
+    expect(queue).toEqual([{ method: "session.snooze", params: { id: "s", until: null } }]);
+    await away.call("session.snooze", { id: "s", until: wake });
+    expect(row().snoozedUntil).toBe(wake);
+    await away.call("session.archive", { id: "s", archived: true });
+    await expect(away.call("session.snooze", { id: "s", until: wake })).rejects.toThrow("archived");
+    expect(row().snoozedUntil).toBeUndefined();
+    expect(queue).toHaveLength(3);
+});
+
 test("what a row offers is done here while the server can't be reached, kept through a restart, and sent there in order once it's back", async () => {
     const row = (id: string, o: object = {}) => ({ id, title: id, cwd: "/srv/app", projectName: "app", status: "idle", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, settled: false, archived: false, live: false, ...o });
     let pending: unknown = undefined;

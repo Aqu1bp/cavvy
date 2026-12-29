@@ -1,6 +1,7 @@
 // What a session's row offers (rename, pin, archive, delete and the like), sent to the machine the session is on:
 // for a window that isn't on that machine (manager.ts), and for the phone, which is on none (mobile/core/src/hub.ts).
 
+import { snoozeRequestProblem } from "../server/snooze-rules";
 import { RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS } from "../server/protocol";
 
 type Relayed = (typeof RELAYED_SESSION_METHODS)[number] | typeof RELAYED_ARCHIVE_OFFER;
@@ -11,6 +12,10 @@ export function relayedCall(method: string, id: unknown, params: Record<string, 
     const known = method === RELAYED_ARCHIVE_OFFER ? RELAYED_ARCHIVE_OFFER : RELAYED_SESSION_METHODS.find((m) => m === method);
     if (!known) throw new Error("Open the session to do that.");
     if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) throw new Error("That isn't a session's id.");
+    if (known === "session.snooze") {
+        const problem = snoozeRequestProblem(params.until);
+        if (problem) throw new Error(problem);
+    }
     // Each with what it takes and nothing else (archiving never removes a worktree from here), and nothing of
     // what the server answers is passed on, but the two flags and the new title below.
     const sent =
@@ -19,7 +24,7 @@ export function relayedCall(method: string, id: unknown, params: Record<string, 
         : known === "session.settle" ? { id, settled: params.settled === true }
         : known === "session.archive" ? { id, archived: params.archived === true }
         : known === "session.neverSettle" ? { id, on: params.on === true }
-        : known === "session.snooze" ? { id, until: typeof params.until === "number" && Number.isFinite(params.until) ? params.until : null }
+        : known === "session.snooze" ? { id, until: params.until }
         : { id };
     return async (ask) => {
         const answer = await ask(known, sent);

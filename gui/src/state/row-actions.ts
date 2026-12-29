@@ -1,6 +1,7 @@
 // Session menu actions shared by the sidebar and phone. The desktop loads
 // them with the menu, or when the user asks for a title from the header.
 import { batch } from "solid-js";
+import { snoozeBlocked, snoozeTimeProblem } from "../../../src/server/snooze-rules";
 import { wakeTime } from "../lib/format";
 import { sessionCount } from "../lib/rail-select";
 import { app, handleFor, reportError, rowOf, rpc, setApp, toast } from "./app";
@@ -9,6 +10,11 @@ import { unselect } from "./sidebar";
 import { freeRail } from "./ui";
 
 export const activeSummary = (id: string) => app.sessions.find((s) => s.id === id);
+
+/** A request can arrive on the open session before the sidebar gets its new row. */
+export function snoozeProblem(id: string, row = rowOf(id)) {
+    return snoozeBlocked(row?.status, row?.archived) ?? snoozeBlocked(handleFor(id)?.view.state.status);
+}
 
 // Two choices of "Tomorrow" have the same time. Keep the choice itself
 // locally so Undo can tell them apart, even when a list refresh replaces a row.
@@ -82,10 +88,22 @@ async function changeSnooze(ids: readonly string[], until: (id: string) => Snooz
 
 /** Snoozed until `at`; the toast's Undo puts back what each was before (awake, or snoozed until another time). */
 export async function snoozeSessions(ids: readonly string[], at: number) {
+    const wrong = snoozeTimeProblem(at, Date.now());
+    if (wrong) {
+        reportError(new Error(wrong));
+        return false;
+    }
+    for (const id of ids) {
+        const blocked = snoozeProblem(id);
+        if (blocked) {
+            reportError(new Error(blocked));
+            return false;
+        }
+    }
     const choice = { at };
     const r = await changeSnooze(ids, () => choice);
     if (r.failed.length) reportError(r.error);
-    if (!r.done.length) return;
+    if (!r.done.length) return false;
     unselect(r.done);
     let left = r.done;
     toast(r.done.length === 1 ? `Snoozed until ${wakeTime(at, Date.now(), true)}` : `${sessionCount(r.done.length)} snoozed`, "info", {
@@ -105,6 +123,7 @@ export async function snoozeSessions(ids: readonly string[], at: number) {
             }
         },
     });
+    return true;
 }
 
 /** Back in the list now. */

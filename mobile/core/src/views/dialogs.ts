@@ -3,10 +3,12 @@
 
 import { batch, createSignal, onCleanup } from "solid-js";
 import { IMPLEMENT_MODES } from "@shared/protocol";
+import { isSnoozeTime } from "../../../../src/server/snooze-rules";
 import { MODE_CHOICES } from "../../../../gui/src/lib/permission-modes";
 import { createPlanForm } from "../../../../gui/src/state/plan-form";
 import { basename } from "../../../../gui/src/lib/format";
 import { customProblem, snoozeChoices } from "../../../../gui/src/lib/snooze";
+import { snoozeProblem, snoozeSessions } from "../../../../gui/src/state/row-actions";
 import { createArchiveForm } from "../../../../gui/src/state/archive";
 import { trustAndContinue } from "../../../../gui/src/state/actions";
 import { createRewind } from "../../../../gui/src/state/rewind";
@@ -262,14 +264,43 @@ page<{ id: string; plan?: string; kind?: "view" | "save" | "worktree" }>("plan",
 
 // ---- Snooze
 page<{ id: string }>("snooze", ({ id }) => {
-    const [at, setAt] = createSignal<number | undefined>(Date.now() + 3_600_000);
-    act({ "snooze.at": (p) => void setAt(p.value) });
-    return () => ({
-        title: "Snooze until",
-        sections: [
-            { rows: snoozeChoices(Date.now()).map((c) => ({ k: "row", id: c.label, label: c.label, value: c.hint, do: ["snooze", { id, at: c.at }], closes: true })) },
-            { title: "Another time", foot: customProblem(at(), Date.now()), rows: [{ k: "date", id: "at", pct: at(), do: ["snooze.at"] } as unknown as PageRow] },
-        ],
-        buttons: [{ k: "button", id: "go", label: "Snooze", tone: "accent", off: Boolean(customProblem(at(), Date.now())), do: ["snooze", { id, at: at() }], closes: true }],
+    const action = formActions();
+    const [choices, setChoices] = createSignal(snoozeChoices(Date.now()));
+    const [at, setAt] = createSignal(choices()[0]!.at);
+    const [busy, setBusy] = createSignal(false);
+    let closed = false;
+    onCleanup(() => { closed = true; });
+    act({
+        [action("snooze.at")](p) {
+            if (!busy() && !snoozeProblem(id) && isSnoozeTime(p.value)) setAt(p.value);
+        },
+        async [action("snooze.save")](p) {
+            if (busy() || snoozeProblem(id)) return;
+            // The last date edit can reach the core before its new button reaches Swift.
+            const chosen = p.custom ? at() : choices().find((c) => c.at === p.at)?.at;
+            if (chosen === undefined || chosen !== p.at) return;
+            if (customProblem(chosen, Date.now())) {
+                setChoices(snoozeChoices(Date.now()));
+                return;
+            }
+            setBusy(true);
+            const saved = await snoozeSessions([id], chosen);
+            if (closed) return;
+            if (saved) return { close: 1 };
+            setBusy(false);
+        },
     });
+    return () => {
+        const blocked = snoozeProblem(id);
+        const off = busy() || !!blocked;
+        const wrong = blocked ?? customProblem(at(), Date.now());
+        return {
+            title: "Snooze until",
+            sections: [
+                { rows: choices().map((c): PageRow => ({ k: "row", id: c.label, label: c.label, value: c.hint, off, do: [action("snooze.save"), { at: c.at }] })) },
+                { title: "Another time", foot: wrong, rows: [{ k: "date", id: "at", pct: at(), off, do: [action("snooze.at")] }] },
+            ],
+            buttons: [{ k: "button", id: "go", label: "Snooze", tone: "accent", off: busy() || !!wrong, do: [action("snooze.save"), { custom: true, at: at() }] }],
+        };
+    };
 });

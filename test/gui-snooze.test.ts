@@ -73,6 +73,10 @@ describe("snooze times, in the window's time zone", () => {
         expect(fromLocalInput("")).toBeUndefined();
         const now = at(2026, 11, 18, 14);
         expect(customProblem(undefined, now)).toBe("Choose a date and time.");
+        expect(customProblem(NaN, now)).toBe("Choose a date and time.");
+        expect(customProblem(now, now)).toBe("Choose a time in the future.");
+        expect(customProblem(now + 365 * 24 * HOUR, now)).toBeUndefined();
+        expect(customProblem(now + 365 * 24 * HOUR + 1, now)).toBe("Choose a time within a year.");
         expect(customProblem(now - 1, now)).toBe("Choose a time in the future.");
         expect(customProblem(now + 400 * 24 * HOUR, now)).toBe("Choose a time within a year.");
         expect(customProblem(t, now)).toBeUndefined();

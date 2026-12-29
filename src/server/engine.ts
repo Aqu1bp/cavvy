@@ -194,6 +194,7 @@ import { Leftovers } from "../simulator/leftovers";
 import { shutDownDevice, simulatorOutlook, simulatorUsed, type ScreenFrame } from "../simulator/session";
 import { TitleQueue } from "./title-queue";
 import { autoSettleDays, AUTO_SETTLE_DAYS, forgetPlay, notePlay, settleable, settleDue, type SettleStore } from "./auto-settle";
+import { snoozeBlocked } from "./snooze-rules";
 import { Alarm, checkSnoozeUntil, dueWakes, forget, nextWake, woken, type SnoozeEntry, type SnoozeStore } from "./snooze";
 import { WorkingIndex } from "./working";
 import { keepAwake } from "../agent/keep-awake";
@@ -2860,9 +2861,10 @@ export class Engine {
         const at = checkSnoozeUntil(until, this.now());
         if (at === undefined) throw new RpcError("Choose a time in the next year.", "invalid");
         const rt = this.runtimes.get(id);
-        if (rt?.status === "waiting") throw new RpcError("This session is waiting for you. Answer it first.", "busy");
         if (!rt && !findSessionAnywhere(id)) throw new RpcError(`No session ${id}`, "not_found");
         updateStore((s) => {
+            const blocked = snoozeBlocked(rt?.status, s.archived?.includes(id));
+            if (blocked) throw new RpcError(blocked, "busy");
             woken(s, id, false);
             s.snoozed = { ...s.snoozed, [id]: { until: at, ...(rt?.busy ? { turn: true as const } : {}) } };
         });
