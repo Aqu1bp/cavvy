@@ -15,6 +15,29 @@ test("only the named thread can be replaced after a Codex metadata read failure"
     expect(threadGone(new CodexAnswerError(prefix + "Permission denied", -32603), "thr-a")).toBe(false);
 });
 
+async function initializeWithClosedInput(script: string) {
+    const proc = new JsonLinesProcess("/bin/sh", ["-c", script], { cwd: process.cwd() });
+    try {
+        const conn = new ClaudeConnection(proc, () => {}, { mode: () => "default" } as SessionHost, agentCli("claude-code")!,
+            () => ({ t: { mode: "default", model: { id: "haiku" } } as BackendTurn }), new Map(), new Map(), true);
+        // Make the write fail before the CLI gives its reason, regardless of process scheduling.
+        proc.end();
+        await conn.initialize();
+    } finally {
+        await proc.kill();
+    }
+}
+
+test("Claude reports the missing conversation even if initialization can't be written", async () => {
+    const message = "No conversation found with session ID: missing";
+    const frame = JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, errors: [message] });
+    await expect(initializeWithClosedInput(`cat >/dev/null; echo '${frame}'`)).rejects.toThrow(message);
+});
+
+test("Claude gives up on a failed initialization write even if stdout stays open", async () => {
+    await expect(initializeWithClosedInput("exec sleep 30")).rejects.toThrow("closed its input before initialization");
+});
+
 // A CLI can lose its input before its output closes. Waiting for output would strand a prompt or
 // approval response. Keep the process alive until Cavvy notices that the write failed.
 for (const protocol of ["Codex", "ACP"]) {
