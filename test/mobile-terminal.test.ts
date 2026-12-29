@@ -214,3 +214,37 @@ test("a phone shell keeps its PTY and replays its output after a screen change a
         await m.stop();
     }
 }, 30_000);
+
+test("restoring a login checks the account once and refreshes the visible providers after the check", async () => {
+    const m = await startMachine();
+    const login = { provider: "example", accountId: "work", name: "Work" };
+    const tab = "saved", info = { id: tab, cwd: m.cwd, login, exitCode: 0 };
+    const checks: unknown[] = [], held = Promise.withResolvers<void>();
+    let lists = 0, attaches = 0;
+    const handle = m.engine.handle;
+    m.engine.handle = async (client, method, params) => {
+        if (method === "terminal.list") return [info];
+        if (method === "terminal.attach") { attaches++; return info; }
+        if (method === "accounts.list") { checks.push(params); await held.promise; return []; }
+        if (method === "providers.list") { lists++; return []; }
+        return handle.call(m.engine, client, method, params);
+    };
+    const p = startPhone(m);
+    try {
+        await until(() => p.views.get("list")?.rows.length);
+        p.tell("open", "accounts", "page:providers", JSON.stringify({ key: "Mac" }));
+        p.tell("open", "panel", "terminals", JSON.stringify({ on: "Mac", cwd: m.cwd }));
+        await until(() => p.views.get("panel")?.tabs?.[0]?.id === tab && p.views.get("accounts")?.sections && !p.views.get("accounts")?.busy);
+        const before = lists;
+        const show = () => p.run("term.size", { tab, cols: 80, rows: 24 });
+        await show();
+        await until(() => checks.length);
+        await p.run("term.hidden", { tab });
+        await show();
+        await until(() => attaches === 2 && p.views.get("panel")?.tabs?.[0]?.ended === "Login exited (0)");
+        expect(lists).toBe(before);
+        held.resolve();
+        await until(() => lists > before);
+        expect(checks).toEqual([{ provider: "example", refresh: true }]);
+    } finally { held.resolve(); p.end(); await m.stop(); }
+});

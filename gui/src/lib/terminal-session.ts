@@ -20,7 +20,10 @@ interface TerminalHost {
     error(e: unknown): void;
     draw(data: string, epoch: number, reset: boolean, replay: boolean): void;
     reset(done: () => void): void;
-    loginEnded(login: TerminalLogin): void;
+    accountsChanged(): void | Promise<void>;
+    serverSignedIn?(server: string): void;
+    setupLogin?(provider: string, accountId: string): Promise<boolean> | undefined;
+    signedIn?(): void;
     close(id: string): void;
     replace(next: string, previous?: string): Promise<void>;
 }
@@ -35,6 +38,7 @@ export class TerminalSession {
     private id: string;
     private active = false;
     private initial: boolean;
+    private checkedLogin?: string;
     private openingEpoch = 0;
     private owned = true;
     private pos?: number;
@@ -238,7 +242,25 @@ export class TerminalSession {
         this.phase = this.active ? "exited" : "detached";
         this.early.take();
         this.setEnded(`${login?.install ? "Install" : login ? "Login" : "Shell"} exited (${code})`);
-        if (login) this.host.loginEnded(login);
+        // Attach can report the same exit again, including while a check is still running.
+        if (login && this.checkedLogin !== this.id) void this.checkLogin(login, this.id);
+    }
+    private async checkLogin(login: TerminalLogin, id: string) {
+        this.checkedLogin = id;
+        const { host } = this;
+        try {
+            if (login.server && host.serverSignedIn) return host.serverSignedIn(login.server);
+            const setup = host.setupLogin?.(login.provider, login.accountId);
+            if (setup) {
+                if (await setup && this.checkedLogin === id && this.owned && !this.closed()) host.signedIn?.();
+                return;
+            }
+            await host.link.call("accounts.list", { provider: login.provider, refresh: true });
+            await host.accountsChanged();
+        } catch (e) {
+            if (this.checkedLogin === id) this.checkedLogin = undefined;
+            host.error(e);
+        }
     }
     heard(e: ServerEvent) {
         if (!("id" in e) || e.id !== this.id || this.phase === "moved" || this.phase === "closed" || this.phase === "restarting") return;
@@ -266,6 +288,7 @@ export class TerminalSession {
         if (this.phase !== "exited" && this.phase !== "moved" && this.phase !== "failed" && !this.opened) return;
         const previous = this.owned ? this.id : undefined;
         this.forget();
+        this.checkedLogin = undefined;
         this.phase = "restarting";
         this.setRestarting(true);
         const next = crypto.randomUUID();

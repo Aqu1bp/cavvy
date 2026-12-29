@@ -69,26 +69,33 @@ export const accountOf = (pr: ProviderInfo) => {
     return said?.id === main ? said : pr.agentCli?.accounts?.find((a) => a.id === main);
 };
 
-/** Asks an installed CLI whether it's signed in, and as whom. */
-export async function checkCli(id: string) {
-    if (clis[id]?.checking) return;
+// Finishing a login needs a check started after that login. A slower, older
+// answer must neither change its tile nor clear the new check's pending state.
+const checks = new Map<string, symbol>();
+export async function checkCli(id: string, afterLogin = false) {
+    if (!afterLogin && checks.has(id)) return;
+    const check = Symbol();
+    checks.set(id, check);
     patch(id, { checking: true });
+    let account: AccountInfo | undefined;
     try {
         const accounts = await rpc.call("accounts.list", { provider: id, refresh: true });
-        patch(id, { account: accounts.find((a) => a.id === mainAccount(id)) });
+        account = accounts.find((a) => a.id === mainAccount(id));
     } catch {
         // Unknown: its row offers the sign-in, which asks again.
-        patch(id, { account: undefined });
-    } finally {
-        patch(id, { checking: undefined });
     }
+    if (checks.get(id) !== check) return;
+    checks.delete(id);
+    patch(id, { account, checking: undefined });
+    return account;
 }
 
 /** A sign-in in the terminal ended: its tile asks how it stands. True when it's signed in, and then it's wanted. */
 export function loginEnded(id: string, accountId: string): Promise<boolean> | undefined {
     if (accountId !== mainAccount(id)) return undefined;
     patch(id, { account: undefined, error: undefined, wanted: undefined });
-    return Promise.all([checkCli(id), refreshProviders().catch(() => undefined)]).then(() => clis[id]?.account?.signedIn === true && !clis[id]?.account?.free);
+    return Promise.all([checkCli(id, true), refreshProviders().catch(() => undefined)])
+        .then(([a]) => a?.id === accountId && mainAccount(id) === accountId && a.signedIn === true && !a.free);
 }
 
 /** Signed in (or usable without, on its free models) and not turned on yet: Continue can turn it on. */
@@ -141,7 +148,7 @@ export function onCliSignIn(ev: CliSignIn) {
     }
     patch(ev.provider, { busy: undefined, signIn: undefined, error: ev.error });
     // Signed in and on: its row says so from the providers; signed in but not on, it's ready to be.
-    if (ev.end === "in") void Promise.all([checkCli(ev.provider), windowProviders.changed()]).catch(() => undefined);
+    if (ev.end === "in") void Promise.all([checkCli(ev.provider, true), windowProviders.changed()]).catch(() => undefined);
 }
 
 /** Installs a CLI with its own installer, here in the background: the providers say while it runs and how it ended. */
