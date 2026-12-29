@@ -458,7 +458,6 @@ export async function workOn(p: Place, pull: GhPull, job: Job, busy?: (on: boole
         try {
             const made = await linkOf(p).call("git.prWorktree", { cwd: p.cwd, pr: pull.url });
             await (await import("./git-branches")).openPrSession(made, p.at, p.cwd, jobPrompt(job, pull));
-            toast(made.reused ? `Opened #${pull.number} in ${made.branch}` : `Checked out #${pull.number} on ${made.branch}`, "success");
         } catch (e) {
             const f = failureOf(e);
             if (f.code === "needs_trust") return requestTrust(f.folder ?? p.cwd, () => void go(), undefined, undefined, linkOf(p), p.at.there?.on);

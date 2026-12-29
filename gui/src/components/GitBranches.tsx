@@ -4,18 +4,17 @@
 
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { prNumber, pullRequestRows, syncWords } from "../lib/branches";
-import { afterGit, branchSearch, folderAt, gitRevision, newSessionIn, openPrSession, projectAt, refreshBranchCounts } from "../state/git-branches";
+import { branchSearch, createBranchActions, gitRevision } from "../state/git-branches";
 import { syncReadSkipped } from "../lib/branch-sync";
 import { ArrowDown, ArrowUp, CloudDownload, FolderGit2, GitBranch, GitPullRequest, Search } from "lucide-solid";
-import type { GitBranchList, GitPrListInfo, GitSyncInfo, WorkingIn } from "@shared/protocol";
+import type { GitBranchList, GitSyncInfo, WorkingIn } from "@shared/protocol";
 import { workingBranch } from "../lib/working-in";
-import { RpcError } from "../lib/rpc";
 import type { SessionHandle } from "../state/app";
-import { activate, app, connFor, handleFor, rpc, toast } from "../state/app";
+import { app, connFor, handleFor, rpc, toast } from "../state/app";
 import { changedOutside, sessionReadReady } from "../state/changes";
 import { withShortcut } from "../state/keybindings";
 import { gitDialog, setGitDialog } from "../state/ui";
-import { ago, plural, tildify } from "../lib/format";
+import { ago, tildify } from "../lib/format";
 import { openExternal } from "../lib/platform";
 import { Dialog } from "./ui/Dialog";
 import { Spinner } from "./ui/bits";
@@ -108,83 +107,21 @@ type Row = { key: string; label: string; verb?: string; desc?: string; end?: str
 function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
     const [q, setQ] = createSignal(p.query ?? "");
     const [sel, setSel] = createSignal(0);
-    const [busy, setBusy] = createSignal<"fetch" | "pull" | "switch" | undefined>();
-    /** What the last action said: its outcome, or git's reason it couldn't. */
-    const [note, setNote] = createSignal<{ text: string; level: "info" | "warn" | "error" }>();
     const where = { cwd: p.cwd, ...(p.sessionId ? { sessionId: p.sessionId } : {}) };
-    // The folder's machine: another machine's session, or Home on one, is asked there.
-    const at = folderAt(p.sessionId);
-    const rpc = at.link;
-    const [sync, { mutate: setSync, refetch: refetchSync }] = createResource(() => connFor(p.sessionId) === "open" && gitRevision() + 1, () => rpc.call("git.sync", where).catch(() => undefined));
-    /** The session's branch's pull request, to open from here (read at most once a minute, as the Changes pane's). */
-    const [prOf] = createResource(
-        () => connFor(p.sessionId) === "open" && p.sessionId,
-        (id) => rpc.call("session.gitPrState", { id }).then((r) => r.pr, () => undefined),
-    );
-    const [list, { refetch }] = createResource(
-        () => connFor(p.sessionId) === "open",
-        (): Promise<GitBranchList & { error?: string }> => rpc.call("git.branches", where).catch((e: unknown) => ({ local: [], remote: [], error: e instanceof Error ? e.message : String(e) })),
-    );
     let input: HTMLInputElement | undefined;
     let listEl: HTMLDivElement | undefined;
+    const form = createBranchActions(where, { list: () => void refetch(), focus: () => input?.focus() });
+    const online = () => connFor(p.sessionId) === "open";
+    const [sync] = createResource(() => online() && gitRevision() + 1, form.readSync);
+    /** The session's branch's pull request, to open from here (read at most once a minute, as the Changes pane's). */
+    const [prOf] = createResource(() => online() && p.sessionId, form.readMine);
+    const [list, { refetch }] = createResource(online,
+        (): Promise<GitBranchList & { error?: string }> => form.readBranches().catch((e: unknown) => ({ local: [], remote: [], error: e instanceof Error ? e.message : String(e) })),
+    );
+    const { busy, note, fetchNow, pull, switchTo, create } = form;
     const close = () => !busy() && setGitDialog(undefined);
-    /**
-     * Why `what` ("Can't pull") didn't happen: git's reason after it, so a blocked switch doesn't read as a blocked pull.
-     * A reason that already says what failed ("Couldn't fetch origin. …") is shown as it is, not after a second one.
-     */
-    const failed = (what: string, e: unknown) => {
-        const why = e instanceof Error ? e.message : String(e);
-        if (/^(Can't|Couldn't|Cannot) /.test(why)) return void setNote({ text: why, level: "error" });
-        setNote({ text: `${what}: ${/^[A-Z]([a-z]|\s)/.test(why) ? why[0]!.toLowerCase() + why.slice(1) : why}`, level: "error" });
-    };
 
-    const act = async <T,>(kind: "fetch" | "pull" | "switch", what: string, work: () => Promise<T>, done: (r: T) => void) => {
-        if (busy()) return;
-        setBusy(kind);
-        setNote(undefined);
-        try {
-            done(await work());
-            afterGit();
-        } catch (e) {
-            failed(what, e);
-            // A refused pull has fetched first: the counts here and in the title bar, and the branches it brought, are
-            // read again.
-            if (kind === "pull") {
-                refreshBranchCounts();
-                void refetch();
-            }
-        } finally {
-            setBusy(undefined);
-            input?.focus();
-        }
-    };
-    const fetchNow = () =>
-        act("fetch", "Can't fetch", () => rpc.call("git.fetch", where), (r) => {
-            setSync(r);
-            void refetch();
-            setNote({ text: `Fetched ${r.remote}.`, level: "info" });
-        });
-    const pull = () =>
-        act("pull", "Can't pull", () => rpc.call("git.pull", where), (r) => {
-            void refetch();
-            void refetchSync();
-            if (r.result === "pulled") setNote({ text: `Pulled ${plural(r.pulled ?? r.behind, "commit")} from ${r.upstream}.`, level: "info" });
-            // Up to date: the line above says so. Ahead, it says only that: nothing came down.
-            else if (r.result === "current") setNote(r.ahead ? { text: "Nothing to pull.", level: "info" } : undefined);
-            else setNote({ text: `Diverged from ${r.upstream}: merge or rebase in a terminal.`, level: "warn" });
-        });
-    const switchTo = (branch: string, remote?: boolean) =>
-        act("switch", `Can't switch to ${branch}`, () => rpc.call("git.switch", { ...where, branch, ...(remote ? { remote } : {}) }), (r) => {
-            setGitDialog(undefined);
-            toast(r.created ? `Switched to new branch ${r.branch}` : `Switched to ${r.branch}`, "success");
-        });
-    const create = (name: string) =>
-        act("switch", `Can't create ${name.length > 60 ? `${name.slice(0, 57)}…` : name}`, () => rpc.call("git.createBranch", { ...where, name }), (r) => {
-            setGitDialog(undefined);
-            toast(`Created ${r.branch}`, "success");
-        });
-
-    const search = branchSearch(list, p.sessionId, at);
+    const search = branchSearch(list, p.sessionId, form.at);
     const rows = createMemo<Row[]>(() => {
         const matches = search(q());
         if (!matches) return [];
@@ -209,7 +146,7 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
                     action: there ? "Open its session" : "New session there",
                     title: there ? `Open “${there.title}”, in ${folder}` : `New session in ${folder}`,
                     icon: "worktree",
-                    run: () => (there ? void (setGitDialog(undefined), activate(there.id)) : void newSessionIn(wt, p.sessionId)),
+                    run: () => void form.worktree(wt, there?.id),
                 });
                 continue;
             }
@@ -228,7 +165,7 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
         return out;
     });
     // What went wrong goes as a new query is typed: it was about the last action, not what's listed now.
-    createEffect(on(q, () => note()?.level === "error" && setNote(undefined), { defer: true }));
+    createEffect(on(q, form.edit, { defer: true }));
     // On the first row that can be picked (not the current branch), for each new query. The same list read again (a
     // session there started or finished) keeps the row that was on, so Enter still does what it showed.
     let lastQ = q();
@@ -242,7 +179,7 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
     }));
     const runAt = (i: number) => {
         const r = rows()[i];
-        if (r && !r.disabled) r.run();
+        if (r && !r.disabled && !busy() && form.current()) r.run();
     };
     const onKey = (e: KeyboardEvent) => {
         const n = rows().length;
@@ -293,7 +230,14 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
                     </Show>
                 </Show>
             </div>
-            <Show when={note()}>{(n) => <div class="pal-foot" data-tone={n().level === "info" ? undefined : n().level} role={n().level === "info" ? "status" : "alert"}><span class="pal-foot-text">{n().text}</span></div>}</Show>
+            <Show when={note()}>{(n) => (
+                <div class="pal-foot" data-tone={n().level === "info" ? undefined : n().level} role={n().level === "info" ? "status" : "alert"}>
+                    <span class="pal-foot-text">{n().text}</span>
+                    <Show when={n().trust} keyed>{(shown) => (
+                        <button class="btn btn-sm" disabled={!!busy()} onClick={() => void form.trust(shown)}>Trust and continue</button>
+                    )}</Show>
+                </div>
+            )}</Show>
             <div class="pal-foot">
                 <GitBranch size={12} />
                 <span class="pal-foot-text truncate">
@@ -315,64 +259,26 @@ function BranchDialog(p: { cwd: string; sessionId?: string; query?: string }) {
 function PrDialog(p: { cwd: string; sessionId?: string; query?: string; start?: boolean }) {
     const [q, setQ] = createSignal(p.query ?? "");
     const [sel, setSel] = createSignal(0);
-    const [busy, setBusy] = createSignal<string>();
-    const [failure, setFailure] = createSignal<{ text: string; code?: string; folder?: string; ref?: string }>();
     const where = { cwd: p.cwd, ...(p.sessionId ? { sessionId: p.sessionId } : {}) };
-    // The folder's machine: the worktree and its session are made there.
-    const at = folderAt(p.sessionId);
-    const rpc = at.link;
-    const [list, { refetch }] = createResource(
-        () => connFor(p.sessionId) === "open",
-        (): Promise<GitPrListInfo | undefined> =>
-            rpc.call("git.pullRequests", where).catch((e: unknown) => {
-                setFailure({ text: e instanceof Error ? e.message : String(e), code: e instanceof RpcError ? e.code : undefined });
-                return undefined;
-            }),
-    );
     let input: HTMLInputElement | undefined;
     let listEl: HTMLDivElement | undefined;
+    const form = createBranchActions(where, { focus: () => input?.focus() });
+    const { busy, start } = form;
+    const [list] = createResource(() => connFor(p.sessionId) === "open", form.readPrs);
+    const failure = () => form.note() ?? list()?.error;
     const close = () => !busy() && setGitDialog(undefined);
-    // The session the sign-in card goes to: the one this was opened from, or the one in front.
-    const signInSession = () => p.sessionId ?? app.activeId;
 
-    const start = async (ref: string, trust?: string) => {
-        if (busy()) return;
-        setBusy(ref);
-        setFailure(undefined);
-        try {
-            if (trust) await rpc.call("projects.trust", { path: trust, trust: true });
-            const made = await rpc.call("git.prWorktree", { ...where, pr: ref });
-            setGitDialog(undefined);
-            toast(made.reused ? `Opened #${made.pr.number} in ${made.branch}` : `Checked out #${made.pr.number} on ${made.branch}`, "success");
-            afterGit();
-            await openPrSession(made, at, projectAt(p.sessionId, p.cwd));
-        } catch (e) {
-            setFailure({ text: e instanceof Error ? e.message : String(e), code: e instanceof RpcError ? e.code : undefined, folder: e instanceof RpcError ? e.folder : undefined, ref });
-        } finally {
-            setBusy(undefined);
-            // Disabled while it worked, the field lost the keyboard: back to it, to type another (closed, it's gone).
-            if (input?.isConnected) input.focus();
-        }
-    };
     if (p.start && p.query) void start(p.query.trim());
     /** A new query: what checking out the last one said is about that one, so it goes (the list's own failure stays). */
     const edit = (value: string) => {
         setQ(value);
-        if (failure()?.ref !== undefined) setFailure(undefined);
+        form.edit();
     };
-    // The session's own sign-in card takes it from here: this closes to let it show, and opens again once signed in.
-    const signIn = async () => {
-        const id = signInSession();
-        if (!id) return;
-        setGitDialog(undefined);
-        try {
-            if ((await rpc.call("session.askSignIn", { id, target: "gh" })) === "signed-in") setGitDialog({ kind: "pr", cwd: p.cwd, sessionId: p.sessionId, query: q() });
-        } catch (e) {
-            toast(e instanceof Error ? e.message : String(e), "error");
-        }
-    };
+    const signIn = () => form.signIn(failure(), () => {
+        setGitDialog({ kind: "pr", cwd: p.cwd, sessionId: p.sessionId, query: q() });
+    });
 
-    const rows = createMemo(() => pullRequestRows(list(), q()));
+    const rows = createMemo(() => pullRequestRows(list()?.data, q()));
     createEffect(on(rows, () => setSel(0)));
     const onKey = (e: KeyboardEvent) => {
         const n = rows().length;
@@ -399,10 +305,10 @@ function PrDialog(p: { cwd: string; sessionId?: string; query?: string; start?: 
             </div>
             <div class="pal-list" ref={listEl} role="listbox" aria-label="Pull requests">
                 <Show when={!list.loading || list()} fallback={<div class="pal-empty">Loading pull requests…</div>}>
-                    <For each={rows()} fallback={<Show when={list()}><div class="pal-empty">{q().trim() ? "No match. Enter a number or URL." : "No open pull requests."}</div></Show>}>
+                    <For each={rows()} fallback={<Show when={list()?.data}><div class="pal-empty">{q().trim() ? "No match. Enter a number or URL." : "No open pull requests."}</div></Show>}>
                         {(r, i) => (
                             <div class="pal-group">
-                                <Show when={i() === 0 && !r.unlisted && list()}>{(l) => <div class="pal-head">Open pull requests in {l().repo}</div>}</Show>
+                                <Show when={i() === 0 && !r.unlisted && list()?.data}>{(l) => <div class="pal-head">Open pull requests in {l().repo}</div>}</Show>
                                 <button class="pal-row" role="option" aria-selected={sel() === i()} data-active={sel() === i() || undefined} disabled={Boolean(busy())} onMouseMove={() => setSel(i())} onClick={() => void start(r.ref)}>
                                     <span class="pal-label">{r.label}</span>
                                     <Show when={[r.desc, r.end].filter(Boolean).join(" · ")}>{(m) => <span class="pal-meta">{m()}</span>}</Show>
@@ -418,13 +324,13 @@ function PrDialog(p: { cwd: string; sessionId?: string; query?: string; start?: 
             <Show when={failure()}>
                 {(f) => (
                     <div class="pal-foot" data-tone="error" role="alert">
-                        <span class="pal-foot-text">{f().text}<Show when={f().code === "sign_in" && !signInSession()}> Run <code>gh auth login</code> in a terminal.</Show></span>
-                        <Show when={f().code === "sign_in" && signInSession()}>
+                        <span class="pal-foot-text">{f().text}<Show when={f().signIn && !form.signInSession}> Run <code>gh auth login</code> in a terminal.</Show></span>
+                        <Show when={f().signIn && form.signInSession}>
                             <button class="btn btn-sm" disabled={Boolean(busy())} onClick={() => void signIn()}>Sign in to GitHub</button>
                         </Show>
-                        <Show when={f().code === "needs_trust" && f().folder && f().ref}>
-                            <button class="btn btn-sm" disabled={Boolean(busy())} onClick={() => void start(f().ref!, f().folder)}>Trust and continue</button>
-                        </Show>
+                        <Show when={f().trust} keyed>{(shown) => (
+                            <button class="btn btn-sm" disabled={!!busy()} onClick={() => void form.trust(shown)}>Trust and continue</button>
+                        )}</Show>
                     </div>
                 )}
             </Show>

@@ -165,7 +165,7 @@ function probe(cwd: string, update: typeof updateTitles, approval: typeof approv
         if (name === "usage.metric" && dashboard && JSON.parse(json).metric === "tokens") dashboard.at = Date.now();
         if (catalog && (name === "discover.find" || name.startsWith("discover.find:")) && JSON.parse(json).text === "needle") catalog.at = Date.now();
         if (name === "env.name" || name.startsWith("env.name:")) editAt = Date.now();
-        if (name === "git.q") {
+        if (name === "git.q" || name.startsWith("git.q:")) {
             const at = Date.now();
             const result = call(id, name, json);
             branchKeys.push(Date.now() - at);
