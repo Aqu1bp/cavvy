@@ -6,7 +6,7 @@ import { fromWireLimits } from "@shared/timeline";
 import { now } from "../../../../gui/src/lib/clock";
 import { plural, tokens } from "../../../../gui/src/lib/format";
 import { meterOf, readPlanLimits } from "../../../../gui/src/lib/limits";
-import { amount, axisTicks, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, share, SHORT, sourceOf, SOURCES, totalFigure, unpricedModels, unsplitCost, usageByModel, usageSources, usageTypes, type Metric } from "../../../../gui/src/lib/usage";
+import { amount, axisTicks, bucketSources, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, share, SHORT, sourceOf, totalFigure, unpricedModels, unsplitCost, usageByModel, usageSources, usageTypes, type Metric } from "../../../../gui/src/lib/usage";
 import { emptyText, planDetails, rangeLabel, usd } from "../../../../gui/src/lib/usage-limits";
 import { linkFor, rpc } from "../../../../gui/src/state/app";
 import type { ProviderInfo } from "@shared/protocol";
@@ -98,7 +98,7 @@ view("usage", () => {
             total: totalFigure(d.totals, m),
             line: `${m === "tokens" ? "" : "At API prices. "}In the last ${rangeLabel(d.days)}, across ${plural(d.sessions, "session")}.${unpriced.length ? ` No price is known for ${unpriced.join(", ")}.` : ""}`,
             sources: usageSources(d).map((s) => ({ id: s.source, name: SHORT[s.source], value: figure(s, m), pct: pct(amount(s, m), total), share: share(amount(s, m), total) })),
-            bars: d.series.map((b) => ({ at: periodName(b.at, hourly), total: amount(b, m) ? f(amount(b, m)) : undefined, parts: SOURCES.filter((s) => b.sources[s] && amount(b.sources[s], m) > 0).map((s) => ({ id: s, v: amount(b.sources[s], m) })), v: amount(b, m) })),
+            bars: d.series.map((b) => ({ at: periodName(b.at, hourly), total: amount(b, m) ? f(amount(b, m)) : undefined, parts: bucketSources(b, m).map((s) => ({ id: s, v: amount(b.sources[s], m) })), v: amount(b, m) })),
             ticks: axisTicks(d.series, hourly),
             types: types.map(([name, , v]) => ({ name, value: f(v), pct: pct(v, total), share: share(v, biggest) })),
             saved: costFigure({ cost: d.totals.cacheSavings, unknown: d.totals.unknown }),

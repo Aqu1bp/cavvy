@@ -86,6 +86,9 @@ export const unpricedModels = (d: UsageSummary) => [...new Set(d.rows.filter((r)
 export const noKnownCost = (t: UsageTotals, m: Metric) => m === "cost" && t.cost === 0 && t.unknown;
 export const usageByModel = (d: UsageSummary, m: Metric) => d.rows.slice().sort((a, b) => amount(b, m) - amount(a, m));
 
+/** The parts of one bar, in legend order. Older machines may omit a source. */
+export const bucketSources = (b: UsageBucket, m: Metric) => SOURCES.filter((s) => b.sources[s] && amount(b.sources[s], m) > 0);
+
 export const unsplitCost = "Unallocated costs include web searches and charges without a token breakdown.";
 
 /** Neither web searches nor an unitemized charge has a token count. */

@@ -52,6 +52,13 @@ export function groupBlocks(blocks: Block[]): Item[] {
     return out;
 }
 
+/** Each tool is also a step, alongside the thoughts between calls. */
+export const itemHasPart = (item: Item, part: string) => item.kind === "block" ? item.block.id === part : item.steps.some((b) => b.id === part);
+
+// Keep the set while the list of agents changes under the same calls.
+export const agentIds = (tools: readonly ToolBlock[]) => new Set(tools.filter((t) => t.agent).map((t) => t.id));
+export const agentsIn = (ids: ReadonlySet<string>, agents?: readonly AgentRun[]) => agents?.filter((a) => ids.has(a.id)) ?? [];
+
 export const toolsInRun = (items: Item[]) => items.flatMap((it) => (it.kind === "activity" && it.card !== "plan" ? it.tools : []));
 export const agentsOnly = (items: Item[], tools: ToolBlock[]) => tools.length > 0 && tools.every((t) => t.agent) && items.every((it) => it.kind === "activity");
 

@@ -1,14 +1,33 @@
 import { expect, test } from "bun:test";
 import type { Block, ToolBlock, Turn } from "../src/server/protocol";
 import { hasReply, replyText } from "../src/transcript/response";
-import { runImages, runStats } from "../gui/src/lib/activity";
+import { itemHasPart, runImages, runStats } from "../gui/src/lib/activity";
 import { workSegments } from "../gui/src/lib/live-line";
-import { sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../gui/src/lib/turn-layout";
+import { promptNotices, sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../gui/src/lib/turn-layout";
 
 const tool = (id: string): ToolBlock => ({ t: "tool", name: "Read", title: "Read", id, status: "ok" });
 const text = (id: string): Block => ({ t: "text", id, text: id });
 const notice = (id: string): Block => ({ t: "notice", level: "info", id, text: id });
 const log = (...blocks: Block[]) => workLog(workSegments(turnItems({ id: "t", blocks, status: "done" }, true)));
+
+test("Find can open a run by a tool or the thought between its tools", () => {
+    const blocks: Block[] = [tool("a"), { t: "thinking", id: "thought", text: "Check" }, tool("b"), text("reply")];
+    const [run, answer] = turnItems({ id: "t", blocks, status: "done" }, true);
+    for (const part of ["a", "thought", "b"]) {
+        expect(itemHasPart(run!, part)).toBe(true);
+        expect(itemHasPart(answer!, part)).toBe(false);
+    }
+    expect(itemHasPart(answer!, "reply")).toBe(true);
+    expect(itemHasPart(run!, "reply")).toBe(false);
+    expect(itemHasPart(run!, "absent")).toBe(false);
+});
+
+test("only the notices in the turn tell a sent prompt about attached files", () => {
+    const first = notice("Attached a.ts");
+    const blocks = [first, text("Attached other.ts"), tool("b"), notice("Attached c.ts")];
+    expect(promptNotices(blocks)).toEqual(["Attached a.ts", "Attached c.ts"]);
+    expect(promptNotices([])).toEqual([]);
+});
 
 test("copy keeps every text block in order and keeps other work off the clipboard", () => {
     const blocks: Block[] = [notice("private"), text("  "), tool("hidden"), { t: "thinking", id: "t", text: "thinking" }];

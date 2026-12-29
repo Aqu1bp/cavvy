@@ -3,7 +3,7 @@
 import { createComputed, createMemo, on } from "solid-js";
 import type { Block, TextBlock, ToolBlock, Turn, TurnPlace } from "@shared/protocol";
 import type { Item } from "../../../../gui/src/lib/activity";
-import { sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../../../../gui/src/lib/turn-layout";
+import { promptNotices, sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../../../../gui/src/lib/turn-layout";
 import { changesOf, FILES_SHOWN, reviewable } from "../../../../gui/src/state/turn-changes";
 import { messageFileSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../../../gui/src/lib/format";
@@ -52,7 +52,7 @@ function promptOf(session: string, t: Turn, sideOf?: string): Record<string, unk
     if (p.wake) return undefined;
     const { text: written, comments } = splitComments(p.text);
     const shell = shellPrompt(written, sideOf);
-    const { text, tags } = shell ? { text: written, tags: undefined } : tagged(written, t.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : [])), p.command);
+    const { text, tags } = shell ? { text: written, tags: undefined } : tagged(written, promptNotices(t.blocks), p.command);
     return {
         text: shell ? text.slice(1) : text, tags, copy: tags && written, shell: shell || undefined, short: (shortPrompt(text) && !comments.length) || undefined,
         long: longPrompt(text) || undefined, steered: p.steered || undefined, scheduled: p.scheduled,

@@ -57,7 +57,7 @@ import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
-import { agentElapsed, agentGroup, agentLine, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
+import { agentElapsed, agentGroup, agentIds, agentLine, agentsIn, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, itemHasPart, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
 import { answersOf, type Card } from "../../../../src/transcript/cards";
 import { Answers } from "./Answers";
 
@@ -127,7 +127,7 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
     createEffect(() => unshown() && folds.get(key()) === undefined && folds.set(key(), true));
     const open = () => folds.get(key()) ?? (unshown() > 0 || prefs.expandActivity);
     // Find's match in one of its steps, or in a thought among them, opens it.
-    createEffect(on(findReveal, (r) => r && p.items.some((it) => (it.kind === "activity" ? it.steps.some((b) => b.id === r.part) : it.block.id === r.part)) && folds.set(key(), true)));
+    createEffect(on(findReveal, (r) => r && p.items.some((it) => itemHasPart(it, r.part)) && folds.set(key(), true)));
     const title = createMemo(() => (done().length === 1 ? oneCall(done()[0]!) : summarize(done())));
     const stats = createMemo(() => runStats(done()));
     // The line, once a step is done. The rows, while it's open; and before any step is done, whatever there is to
@@ -318,8 +318,8 @@ export function Thinking(p: { block: ThinkingBlock; live: boolean }) {
 }
 
 function groupAgents(p: GroupProps) {
-    const agentIds = createMemo(() => new Set(p.tools.filter((t) => t.agent).map((t) => t.id)));
-    const runs = createMemo(() => (p.agents ?? []).filter((a) => agentIds().has(a.id)));
+    const ids = createMemo(() => agentIds(p.tools));
+    const runs = createMemo(() => agentsIn(ids(), p.agents));
     const runIds = createMemo(() => new Set(runs().map((a) => a.id)));
     return { runs, runIds };
 }
