@@ -146,14 +146,20 @@ export function noticeReads(b: NoticeBlock, now: number): string {
     }
 }
 
+export function hasLimitCard(blocks: readonly Block[]): boolean {
+    return blocks.some((b) => b.t === "notice" && b.level === "error" && Boolean(b.limit));
+}
+
+function withoutLimitWarning(blocks: Block[]): Block[] {
+    return blocks.filter((b) => !(b.t === "notice" && b.level === "warn" && b.limit && !b.limit.credits));
+}
+
 /**
  * The blocks a turn shows. A limit that stopped the turn has a card that says it: the turn's earlier "limit reached"
  * warning goes (one on credits stays: it isn't the same news).
  */
 export function shownBlocks(blocks: Block[]): Block[] {
-    const stopped = blocks.some((b) => b.t === "notice" && b.level === "error" && b.limit);
-    if (!stopped) return blocks;
-    return blocks.filter((b) => !(b.t === "notice" && b.level === "warn" && b.limit && !b.limit.credits));
+    return hasLimitCard(blocks) ? withoutLimitWarning(blocks) : blocks;
 }
 
 /** A turn started by a wake event (not by the user or another session): no row of its own; it folds into the work log. */
@@ -171,8 +177,7 @@ export function hasCompactSummary(summary: string): boolean {
  * stand: the reply, or the card of the turn the limit stopped). The last turn keeps it: nothing else says it yet.
  */
 export function quietBlocks(blocks: Block[], quiet: boolean, last: boolean | undefined): Block[] {
-    if (!quiet || last) return blocks;
-    return blocks.filter((b) => !(b.t === "notice" && b.level === "warn" && b.limit && !b.limit.credits));
+    return quiet && !last ? withoutLimitWarning(blocks) : blocks;
 }
 
 /** A turn's row that is work (lib/live-line.ts workSegments): a run of steps, a thought. */
@@ -181,11 +186,6 @@ export function isWorkRow(it: { kind: string; card?: string; block?: { t: string
 }
 
 /** The turn has an error card: it says how the turn ended, so no "Stopped with an error" line under it. */
-/** The turn said nothing and stopped on a plan's limit: its line says all of it, with no row of actions under it. */
-export function onlyLimit(blocks: Block[]): boolean {
-    return blocks.some((b) => b.t === "notice" && b.level === "error" && Boolean(b.limit)) && !blocks.some((b) => b.t === "text" && b.text.trim());
-}
-
 export function hasErrorCard(blocks: Block[]): boolean {
     return blocks.some((b) => b.t === "notice" && b.level === "error" && !b.account);
 }

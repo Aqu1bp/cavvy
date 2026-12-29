@@ -13,7 +13,7 @@ import { changedLabel, losesEdits, restoreAction, rewindChoices, rewindPrompt, r
 import { TurnSnapshots } from "../agent/turn-snapshots";
 import { beforeFork } from "../agent/fork";
 import { APP_TITLE } from "../config/paths";
-import { assistantText, textOf, type Message } from "../providers/types";
+import { lastReply } from "../transcript/response";
 import { displayPath } from "../util/files";
 
 const SHOWN = 10;
@@ -33,16 +33,6 @@ function fileLine(rel: (p: string) => string, it: FileRestoreItem): string {
 
 function listed(lines: string[]): string[] {
     return lines.length > SHOWN ? [...lines.slice(0, SHOWN), theme.muted(`  … and ${lines.length - SHOWN} more`)] : lines;
-}
-
-function lastReply(messages: Message[]): string {
-    const answer = assistantText(messages).trim();
-    if (answer) return answer;
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const m = messages[i]!;
-        if (m.role === "assistant" && textOf(m).trim()) return assistantText(messages.slice(0, i + 1)).trim();
-    }
-    return "";
 }
 
 /** The turn snapshots files are restored from: only in a trusted folder, where they're recorded. */

@@ -2,7 +2,8 @@
 import type { NoticeBlock, SessionState, Turn } from "@shared/protocol";
 import { groupBlocks, type Item } from "./activity";
 import type { Seg } from "./live-line";
-import { leadingNotices, quietBlocks, quietWake, shownBlocks } from "../../../src/transcript/notices";
+import { hasReply } from "../../../src/transcript/response";
+import { hasErrorCard, hasLimitCard, leadingNotices, quietBlocks, quietWake, shownBlocks } from "../../../src/transcript/notices";
 
 /** A wake has no prompt row. What woke the turn is the first line of its work, or a line above the reply. */
 export function wakeNotice(prompt: Turn["prompt"], id = "prompt"): NoticeBlock | null {
@@ -52,7 +53,9 @@ const LEFT_RUNNING = "Still running in the background";
  * How a stopped turn's line reads. A command it started can outlast it (Codex leaves one running; any CLI's
  * background command does): then the line says so.
  */
-export function stoppedText(turn: Turn, state: SessionState): string {
+export function turnEnd(turn: Turn, state: Pick<SessionState, "backgroundTasks">): string | undefined {
+    if (turn.status === "error" && hasErrorCard(turn.blocks)) return;
+    if (turn.status !== "aborted") return END_TEXT[turn.status];
     const calls = new Set(turn.blocks.flatMap((b) => (b.t === "tool" ? [b.id] : [])));
     const left = (state.backgroundTasks ?? []).filter((t) => t.kind === "shell" && t.toolUseId !== undefined && calls.has(t.toolUseId));
     if (left.some((t) => t.status === "running")) return "Stopped. A command it started is still running.";
@@ -61,4 +64,13 @@ export function stoppedText(turn: Turn, state: SessionState): string {
     const after = left.some((t) => turn.endedAt !== undefined && (t.endedAt ?? 0) > turn.endedAt);
     if (after || turn.blocks.some((b) => b.t === "tool" && b.output?.startsWith(LEFT_RUNNING))) return "Stopped. A command it started ran on after that.";
     return END_TEXT.aborted!;
+}
+
+/** Actions under a finished reply. When a limit stopped it before it said a
+ * word, the card stands alone. Each client knows whether it can fork here. */
+export function turnFooter(turn: Turn, canFork: boolean) {
+    const copy = hasReply(turn.blocks);
+    const fork = canFork && !turn.archived;
+    if (!copy && ((!fork && !turn.endedAt) || hasLimitCard(turn.blocks))) return;
+    return { copy, fork, at: turn.endedAt };
 }

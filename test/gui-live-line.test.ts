@@ -1,11 +1,35 @@
 import { expect, test } from "bun:test";
-import { backgroundWait, dwellLeft, DWELL_MS, glideFrom, GLIDE_MAX, heldTurns, linePath, lineTone, liveLine, specialActivity, stepOf, urgent, workedLabel, workSegments, type LiveInput } from "../gui/src/lib/live-line";
+import { backgroundWait, dwellLeft, DWELL_MS, glideFrom, GLIDE_MAX, heldTurns, linePath, lineTone, liveLine, liveThoughtId, specialActivity, stepOf, urgent, workedLabel, workSegments, writingId, type LiveInput } from "../gui/src/lib/live-line";
 
 // The running turn's live line (gui/src/lib/live-line.ts): what it says, which turns a steer keeps open, what a
 // folded turn says, and the glide's arithmetic. LiveLine.tsx, TurnView.tsx and Transcript.tsx draw from these.
 
 const tool = (o: Record<string, unknown>) => ({ t: "tool", id: "t1", name: "Read", title: "Read(src/a.ts)", input: { file_path: "src/a.ts" }, status: "running", startedAt: 5, ...o }) as any;
 const line = (o: Partial<LiveInput>) => liveLine({ blocks: [], interactions: [], showThinking: true, ...o });
+
+test("the caret stays on the last text through notes, until the next call", () => {
+    const a = { label: "Writing", since: 1 };
+    const text = { t: "text", id: "first", text: "Checking" } as const;
+    const note = { t: "notice", level: "info", id: "n", text: "Note" } as const;
+    const call = tool({ status: "ok" });
+    expect(writingId([text, note], a)).toBe("first");
+    expect(writingId([text, call, note], a)).toBeUndefined();
+    expect(writingId([text, call, { ...text, id: "last" }], a)).toBe("last");
+    const unread = { get t(): "text" { throw Error("read old text"); }, id: "old", text: "" };
+    expect(writingId([unread], { label: "Thinking", since: 2 })).toBeUndefined();
+    expect(writingId([unread, call], a)).toBeUndefined();
+});
+
+test("a live thought leaves history only while it owns the line", () => {
+    const activity = { label: "Thinking", since: 1 };
+    const thought = { t: "thinking", id: "one", text: "Checking" } as const;
+    const which = (blocks: LiveInput["blocks"]) => liveThoughtId(line({ blocks, activity, showThinking: false }), blocks);
+    expect(which([thought])).toBe("one");
+    expect(which([{ ...thought, durationMs: 0 }])).toBeUndefined();
+    expect(which([thought, { t: "text", id: "a", text: "Answer" }])).toBeUndefined();
+    expect(which([tool({}), thought])).toBeUndefined();
+    expect(liveThoughtId(undefined, [thought])).toBeUndefined();
+});
 
 test("a request waiting on the user comes first, in its own words", () => {
     const blocks = [tool({ status: "running" })];

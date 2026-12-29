@@ -1,13 +1,47 @@
 import { expect, test } from "bun:test";
 import type { Block, ToolBlock, Turn } from "../src/server/protocol";
+import { hasReply, replyText } from "../src/transcript/response";
 import { runImages, runStats } from "../gui/src/lib/activity";
 import { workSegments } from "../gui/src/lib/live-line";
-import { sameLog, turnItems, wakeNotice, workLog } from "../gui/src/lib/turn-layout";
+import { sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../gui/src/lib/turn-layout";
 
 const tool = (id: string): ToolBlock => ({ t: "tool", name: "Read", title: "Read", id, status: "ok" });
 const text = (id: string): Block => ({ t: "text", id, text: id });
 const notice = (id: string): Block => ({ t: "notice", level: "info", id, text: id });
 const log = (...blocks: Block[]) => workLog(workSegments(turnItems({ id: "t", blocks, status: "done" }, true)));
+
+test("copy keeps every text block in order and keeps other work off the clipboard", () => {
+    const blocks: Block[] = [notice("private"), text("  "), tool("hidden"), { t: "thinking", id: "t", text: "thinking" }];
+    expect(hasReply(blocks)).toBe(false);
+    blocks.push(text("first  "), text(""), tool("second tool"), text("  last\n"));
+    expect(hasReply(blocks)).toBe(true);
+    expect(replyText(blocks)).toBe("  \n\nfirst  \n\n\n\n  last\n");
+});
+
+test("a limit that stopped the turn stands alone until there is text to copy", () => {
+    const t: Turn = {
+        id: "turn", status: "error", endedAt: 1000,
+        blocks: [{ t: "notice", id: "card", level: "error", text: "Stopped", limit: { provider: "test", name: "Test", accountId: "test" } }, text("   ")],
+    };
+    expect(turnEnd(t, {})).toBeUndefined();
+    expect(turnFooter(t, true)).toBeUndefined();
+    t.blocks.unshift(text("Partial"));
+    expect(turnEnd(t, {})).toBeUndefined();
+    expect(turnFooter(t, true)).toEqual({ copy: true, fork: true, at: 1000 });
+    expect(turnFooter({ ...t, archived: true }, true)).toEqual({ copy: true, fork: false, at: 1000 });
+    t.blocks = [{ t: "notice", id: "switch", level: "error", text: "Switched", account: { provider: "test", cli: "Test", name: "Other", how: "native" } }];
+    expect(turnEnd(t, {})).toBe("Stopped with an error");
+    expect(turnFooter(t, false)).toEqual({ copy: false, fork: false, at: 1000 });
+});
+
+test("only a stopped turn checks the fate of its background commands", () => {
+    const state = { get backgroundTasks(): never { throw new Error("read background tasks"); } };
+    const t: Turn = { id: "turn", status: "done", blocks: [tool("call")] };
+    expect(turnEnd(t, state)).toBeUndefined();
+    expect(turnFooter(t, false)).toBeUndefined();
+    expect(turnEnd({ ...t, status: "denied" }, state)).toBe("Stopped after a declined tool call");
+    expect(turnEnd({ ...t, status: "aborted" }, {})).toBe("Stopped");
+});
 
 test("the leading line stays above the log, and the answer and later notices remain outside", () => {
     const layout = log(notice("first"), tool("a"), text("interim"), tool("b"), notice("later"), text("answer"));

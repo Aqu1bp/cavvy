@@ -12,6 +12,7 @@ import * as layout from "../../gui/src/lib/turn-layout";
 import * as toolWords from "../../src/transcript/tool-words";
 import * as liveLine from "../../gui/src/lib/live-line";
 import * as runSummary from "../../gui/src/lib/run-summary";
+import * as response from "../../src/transcript/response";
 import * as notices from "../../src/transcript/notices";
 import { BuiltFromEnd, createReveal, DrawnAgain } from "../../gui/src/lib/reveal";
 import { offStep, onStep } from "../../gui/src/lib/stream-clock";
@@ -91,7 +92,7 @@ for (const kind of ["Markdown", "CodeBlock", "DiffView", "ToolRow", "ToolDetails
         const Widget = component(source(file), kind, {
             RenderBoundary: boundary(undefined, (error) => errors.push(error)),
             MarkdownRenderer: class { segments() { throw Error("bad markdown"); } },
-            codeTitle, ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...cards, ...activity, ...layout, now: () => 0, prefs: {}, findReveal: () => undefined, motionMs: () => 0,
+            codeTitle, ...format, ...toolWords, ...liveLine, ...runSummary, ...response, ...notices, ...cards, ...activity, ...layout, now: () => 0, prefs: {}, findReveal: () => undefined, motionMs: () => 0,
             ...Object.fromEntries(["Wrench", "Bot", "FileText", "ChevronRight", "CopyButton"].map((name) => [name, () => node(name)])),
             onMount() {}, highlight: async () => undefined, highlighted: () => undefined, linesOf, createReveal, DrawnAgain, BuiltFromEnd, onStep, offStep, paint() {}, oneSided,
         });

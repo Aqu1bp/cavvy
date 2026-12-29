@@ -94,6 +94,34 @@ for (const action of ["clear", "resume"]) {
     });
 }
 
+test("terminal /copy follows the session through resume, a failed switch and clear", () => {
+    const app = terminal();
+    try {
+        app.lastResponse = "First conversation";
+        const next = Session.create(app.cwd, { persist: false });
+        const reply = (text: string) => next.push({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text }] });
+        reply("Older answer");
+        next.push({ role: "user", content: [{ type: "text", text: "Tell me more" }] });
+        reply("  New an");
+        next.push({ role: "user", content: [], meta: { kind: "continuation" } });
+        reply("swer  ");
+        next.push({ role: "user", content: [{ type: "text", text: "Interrupted question" }] });
+        reply("   ");
+        app.resume(next);
+        expect(app.lastResponse).toBe("New answer");
+        app.resume(app.cwd + "/missing.jsonl");
+        expect(app.lastResponse).toBe("New answer");
+        app.newSession();
+        expect(app.lastResponse).toBe("");
+        app.lastResponse = "Do not carry this over";
+        app.resume(Session.create(app.cwd, { persist: false }));
+        expect(app.lastResponse).toBe("");
+    } finally {
+        app.toolState.wakes?.dispose();
+        app.session.release();
+    }
+});
+
 test("a failed resume leaves this session's tools alone", () => {
     const app = terminal();
     const s = app.toolState;

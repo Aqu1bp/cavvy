@@ -12,7 +12,7 @@ import { backgroundOf } from "../../../gui/src/lib/background";
 import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../src/transcript/cards";
 import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../src/transcript/command-row";
 import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
-import { linePath, lineTone, type LiveLineState } from "../../../gui/src/lib/live-line";
+import { linePath, lineTone, liveThoughtId, type LiveLineState } from "../../../gui/src/lib/live-line";
 import { scheduleBusy } from "../../../gui/src/state/schedules";
 import { cliName, COMPACTED_LABEL, errorParts, GOAL_MARK, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, continuationLabel, waitingResume, warnParts } from "../../../src/transcript/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
@@ -202,8 +202,8 @@ function thoughtRow(w: Where, b: ThinkingBlock, d = 1): Row[] {
 export const here = (session: string, key: string) => prefs.expandActivity || touched(session, key) || undefined;
 
 /** The step a live line is on, when there's something of it to see. */
-export function liveStep(l: LiveLineState, blocks: readonly Block[], thought: string | undefined): string | undefined {
-    if (l.kind === "think") return thought && blocks.at(-1)?.t === "thinking" && prefs.showThinking ? thought : undefined;
+export function liveStep(l: LiveLineState, blocks: readonly Block[]): string | undefined {
+    if (l.kind === "think") return prefs.showThinking ? liveThoughtId(l, blocks) : undefined;
     const b = l.kind === "tool" ? blocks.find((x) => x.id === l.toolId) : undefined;
     return b?.t === "tool" && b.status === "running" && !b.agent && !b.name.startsWith("Task") ? b.id : undefined;
 }
