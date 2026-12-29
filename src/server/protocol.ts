@@ -5,6 +5,7 @@
 // Requests:  client -> { id, method, params }      server -> { id, result } | { id, error }
 // Events:    server -> { event }                   (session timelines, sidebar updates, notifications)
 
+import type { NotifyKind } from "../agent/turn-end";
 import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BackgroundTaskInfo } from "../backends/live/info";
@@ -2670,7 +2671,7 @@ export type ServerEvent =
      * it's said for several at once (more of them ask than are passed on one by one). `lent`: it's this computer
      * that asks, for a session there that uses a tool it lends: the server itself says nothing of it.
      */
-    | { type: "servers.notify"; name?: string; sessionId: string; kind: "done" | "permission" | "question" | "plan" | "error"; title: string; body: string; lent?: true }
+    | { type: "servers.notify"; name?: string; sessionId: string; kind: NotifyKind; title: string; body: string; lent?: true }
     /** What this machine has for a server's session that's lent its tools changed (offers.session), to its windows that are on that server. */
     | { type: "offers.session"; name: string; sessionId: string; lent: LentSession }
     /**
@@ -2720,7 +2721,7 @@ export type ServerEvent =
           type: "notify";
           sessionId: string;
           /** background: a background task ended on its own (task says which, and how). */
-          kind: "done" | "permission" | "question" | "plan" | "error" | "background";
+          kind: NotifyKind | "background";
           title: string;
           body: string;
           /** Names what it's about: one notification per tag (a background task's). */

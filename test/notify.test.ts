@@ -367,3 +367,18 @@ describe("the app notifies at the right moments", () => {
         expect(written).toHaveLength(3);
     });
 });
+
+test("the terminal and server use the same outcome and duration rules", async () => {
+    const { turnNotice, notificationDue } = await import("../src/agent/turn-end");
+    expect(turnNotice("aborted")).toBeUndefined();
+    expect(turnNotice(undefined)).toBeUndefined();
+    for (const reason of ["done", "denied", "max_turns", "blocked", "error"] as const) {
+        const kind = turnNotice(reason)!;
+        expect(kind).toBe(reason === "error" ? "error" : "done");
+        for (const elapsedMs of [0, MIN - 1, MIN, MIN + 1]) {
+            const due = notificationDue(kind, elapsedMs, MIN);
+            expect(due).toBe(reason === "error" || elapsedMs >= MIN);
+            expect(shouldNotify({ kind, elapsedMs, afterMs: MIN, focused: false, interactive: true })).toBe(due);
+        }
+    }
+});

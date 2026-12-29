@@ -28,6 +28,18 @@ export function effortFor(model: { effortLevels?: Effort[] } | undefined, effort
 export type NotificationMode = "auto" | "terminal" | "bell" | "system" | "off";
 export const NOTIFICATION_MODES: NotificationMode[] = ["auto", "terminal", "bell", "system", "off"];
 
+const DEFAULT_NOTIFY_AFTER_SECONDS = 30;
+
+export function notificationMode(s: Settings): NotificationMode {
+    return s.notifications && NOTIFICATION_MODES.includes(s.notifications) ? s.notifications : "auto";
+}
+
+export function notifyAfterMs(s: Settings): number {
+    const n = s.notifyAfterSeconds;
+    return (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : DEFAULT_NOTIFY_AFTER_SECONDS) * 1000;
+}
+
+
 export interface McpServerConfig {
     /**
      * The transport. Unset: stdio with a command; with a url, Streamable
