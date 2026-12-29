@@ -52,6 +52,11 @@ if (!isElectron) rpc.onState((s) => s === "open" && problemsToServer((p) => rpc.
 const away = new Map<string, Rpc>();
 /** And the machine each is on ("" for this computer). */
 const awayOn = new Map<string, string>();
+const handles = new Map<string, SessionHandle>();
+/** Each open under way: one asked for again meanwhile (the other of two side by side, state/split.ts) waits for it. */
+const openingNow = new Map<string, Promise<SessionHandle>>();
+let ahead: { id: string; connection: number; opened: Promise<SessionHandle> } | undefined;
+const aheadFor = (id: string | undefined) => (ahead && ahead.id === id && ahead.connection === connectionVersion ? ahead.opened : undefined);
 /** Counts each session recorded in `away`: what reads them (linkedMachine) is run again. */
 const [awayCount, setAwayCount] = createSignal(0);
 /** The machine `id` is opened here from and the connection to it, once it's recorded (another machine's session). */
@@ -81,6 +86,9 @@ export function knownMachineOf(id: string): string | undefined | null {
     // A fork opened on another machine can arrive before its row.
     const opened = awayOn.get(id);
     if (opened !== undefined) return opened || undefined;
+    // The list can lose a row on refresh. A cached chat or a read already under way on
+    // the window's connection still belongs to it, even if a server lists the same id.
+    if (!isPhone && (handles.has(id) || openingNow.has(id) || aheadFor(id))) return machine;
     const at = rowOf(id);
     if (at) return at.machine;
     // A saved chat can be read while the list is still arriving.
@@ -863,7 +871,6 @@ export interface SessionHandle {
     lastUsed: number;
 }
 
-const handles = new Map<string, SessionHandle>();
 /**
  * A session opens with its last this many turns at most, and no more than fit OPEN_BYTES (its first screens: with their
  * work folded, 7 to 17 of a long session's turns, against 100 that were 2.4 MB). The rest of its first page comes after
@@ -1206,9 +1213,6 @@ export function dropHandle(id: string) {
     setHandleVersion((v) => v + 1);
 }
 
-/** Each open under way: one asked for again meanwhile (the other of two side by side, state/split.ts) waits for it. */
-const openingNow = new Map<string, Promise<SessionHandle>>();
-
 export function openSession(id: string): Promise<SessionHandle> {
     const h = handles.get(id);
     if (h) {
@@ -1246,8 +1250,6 @@ async function openNow(id: string): Promise<SessionHandle> {
  * The answer belongs to the connection that asked: one from before a reconnect, or left over from a start that
  * failed, is nobody's.
  */
-let ahead: { id: string; connection: number; opened: Promise<SessionHandle> } | undefined;
-const aheadFor = (id: string | undefined) => (ahead && ahead.id === id && ahead.connection === connectionVersion ? ahead.opened : undefined);
 function openAhead() {
     ahead = undefined;
     const id = app.activeId;
