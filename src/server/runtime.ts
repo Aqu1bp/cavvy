@@ -21,7 +21,7 @@ import type { ScheduledJob } from "../agent/schedule";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
 import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
-import { turnDuration } from "./duration";
+import { turnDuration } from "../util/duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join } from "path";
 import { sharedLocal } from "../config/shared-local";

@@ -15,6 +15,7 @@
 // actions, with the agent named in the prompt. They can't delegate further,
 // and only one that can change files runs at a time.
 
+import { taskDuration } from "../util/duration";
 import { EFFORT_LEVELS, effortFor, type Effort } from "../config/settings";
 import type { ModelInfo } from "../providers/types";
 import { modelRef, parseModelRef } from "../providers/types";
@@ -197,11 +198,6 @@ export interface DelegatedTask {
     controller: AbortController;
 }
 
-function duration(ms: number): string {
-    const s = Math.round(ms / 1000);
-    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-}
-
 /** Stopped, by the user or by the agent, though it may have finished as it was. */
 export function wasStopped(t: DelegatedTask): boolean {
     return t.status === "cancelled" || t.controller.signal.aborted;
@@ -212,11 +208,11 @@ export function taskReport(t: DelegatedTask): string {
     const head = `Task ${t.id} "${t.description}" (${t.agent} on ${t.model}${t.effort ? `, ${t.effort} effort` : ""})`;
     if (t.status === "running") {
         const { asking, step } = t.doing ?? {};
-        const now = asking ? ` It's waiting for the user to approve: ${asking}` : step ? ` Its last step began ${duration(Date.now() - step.at)} ago: ${step.title}` : "";
-        return `${head} is still running (${duration(Date.now() - t.startedAt)} so far).${now}`;
+        const now = asking ? ` It's waiting for the user to approve: ${asking}` : step ? ` Its last step began ${taskDuration(Date.now() - step.at)} ago: ${step.title}` : "";
+        return `${head} is still running (${taskDuration(Date.now() - t.startedAt)} so far).${now}`;
     }
     const r = t.result!;
-    const spend = [`${formatTokens(r.tokens)} tokens`, r.cost === undefined ? "" : r.cost === 0 ? "on a plan" : formatUsd(r.cost), duration(r.durationMs)].filter(Boolean).join(", ");
+    const spend = [`${formatTokens(r.tokens)} tokens`, r.cost === undefined ? "" : r.cost === 0 ? "on a plan" : formatUsd(r.cost), taskDuration(r.durationMs)].filter(Boolean).join(", ");
     const what = t.status === "done" ? "finished" : t.status !== "cancelled" ? "failed" : t.stoppedByUser ? "was stopped by the user" : "was cancelled";
     return `${head} ${what} (${spend}).${r.report ? `\n\n${r.report}` : ""}`;
 }

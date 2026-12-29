@@ -18,6 +18,7 @@ on:
       - src/agent/path-index.ts
       - src/agent/prompt-images.ts
       - src/util/ansi.ts
+      - src/util/duration.ts
       - src/util/file-content.ts
       - src/util/image-header.ts
       - src/util/image-scale.ts

@@ -20,7 +20,7 @@ import type { Agent, TurnEndReason } from "./agent";
 import type { Message } from "../providers/types";
 import { redact } from "../util/redact";
 import { askedText } from "./asked";
-import { duration } from "../server/duration";
+import { turnDuration } from "../util/duration";
 import { formatTokens } from "../providers/pricing";
 import type { ToolState } from "../tools/types";
 import { agentCli, baseCli } from "../backends/defs";
@@ -515,7 +515,7 @@ export const CONTINUE_DISPLAY = "/goal · keep going";
 const SELF_REPORT_RULE = "End your final message with one line saying where the goal stands: `GOAL: met`, `GOAL: not met — <what's left>` or `GOAL: impossible — <why>`. Say met only when the conversation shows the evidence; say impossible only when the goal can never hold, not when it's just hard.";
 
 export function goalSummary(turns: number, ms: number, tokens: number): string {
-    const parts = [`${turns} turn${turns === 1 ? "" : "s"}`, ms < 1000 ? "0s" : duration(ms)];
+    const parts = [`${turns} turn${turns === 1 ? "" : "s"}`, turnDuration(ms)];
     if (tokens > 0) parts.push(`${formatTokens(tokens)} tokens`);
     return parts.join(" · ");
 }
