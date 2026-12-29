@@ -92,6 +92,29 @@ describe("without a browser", () => {
         await expect(call("browser.state", next, stream)).rejects.toMatchObject({ code: "not_open" });
     });
 
+    test("a late lending lookup cannot replace a newer folder or reopen a closed window", async () => {
+        const owner = window();
+        const lend = engine["lendingFolder"];
+        const lookup = Promise.withResolvers<string>();
+        engine["lendingFolder"] = () => lookup.promise;
+        try {
+            const delayed = call("projects.browser", { cwd: "/old", server: "server" }, owner);
+            const current = await call("projects.browser", { cwd }, owner);
+            const closed = window();
+            const abandoned = call("projects.browser", { cwd: "/other", server: "server" }, closed);
+            engine.dropClient(closed);
+            const answers = Promise.allSettled([delayed, abandoned]);
+            lookup.resolve(cwd);
+            expect((await answers).map(a => a.status)).toEqual(["rejected", "rejected"]);
+            expect(await call("projects.browser", { cwd }, owner)).toEqual(current);
+            expect(engine["projectBrowsers"].has(closed)).toBe(false);
+        } finally {
+            lookup.resolve(cwd);
+            engine["lendingFolder"] = lend;
+            engine.dropClient(owner);
+        }
+    });
+
     test("the pane is told there is none to run, and how to fix it", async () => {
         const state: BrowserState = await call("browser.state", { id });
         expect(state.status).toBe("unavailable");
@@ -313,6 +336,9 @@ for (const browser of browsers) {
             engine.clients.add(me);
             const call = (method: string, params: Record<string, unknown> = {}) => engine.handle(me, method as never, params as never) as Promise<any>;
             const folder = realpathSync(createDemoProject(tempDir("cavvy-browser-gui-"), { git: false }));
+            const other = realpathSync(createDemoProject(tempDir("cavvy-other-project-"), { git: false }));
+            const earlier = await call("projects.browser", { cwd: other });
+            const delayed = ((await call("session.create", { cwd: other })) as SessionSnapshot).state.id;
             const project = await call("projects.browser", { cwd: folder });
             const sid = ((await call("session.create", { cwd: folder })) as SessionSnapshot).state.id;
             // Nothing open yet: nothing to move, and the project's browser stays.
@@ -321,6 +347,11 @@ for (const browser of browsers) {
             const two: BrowserState = await call("browser.command", { id: project.id, command: "new_tab", url: `${site.url}/?second` });
             expect(two.tabs.map((t) => t.url)).toEqual([`${site.url}/`, `${site.url}/?second`]);
             await call("browser.command", { id: project.id, command: "switch_tab", tab: two.tabs[0]!.id });
+            // A late first send from the earlier folder must leave the new folder's pages alone.
+            expect(await call("projects.browserMove", { sessionId: delayed, projectId: earlier.id })).toBeNull();
+            expect(((await call("browser.state", project)) as BrowserState).tabs).toHaveLength(2);
+            await (engine as any).runtimes.get(delayed).close();
+            // An older window can still carry its pages without supplying the project id.
             const moved = await call("projects.browserMove", { sessionId: sid });
             expect(moved.state.tabs.map((t: { url: string }) => t.url)).toEqual([`${site.url}/`, `${site.url}/?second`]);
             expect(moved.state.active).toBe(moved.state.tabs[0].id);

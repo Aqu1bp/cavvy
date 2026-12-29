@@ -3331,9 +3331,10 @@ export interface Methods {
     "projects.browser": { params: { cwd: string; server?: string }; result: { id: string } };
     /**
      * The first message was sent: the window's new-session pages open in `sessionId`'s browser instead (the same
-     * addresses and tab). Null when it had none. `id`: the session here that lends its browser, for a server's.
+     * addresses and tab). Null if empty or replaced since the window opened `projectId`. Older clients omit it.
+     * `id`: the session here that lends its browser, for a server's.
      */
-    "projects.browserMove": { params: { sessionId: string; title?: string }; result: { state: BrowserState; id?: string } | null };
+    "projects.browserMove": { params: { sessionId: string; title?: string; projectId?: string }; result: { state: BrowserState; id?: string } | null };
     "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
     /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
     "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
