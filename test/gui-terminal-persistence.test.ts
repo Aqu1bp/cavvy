@@ -1,7 +1,26 @@
 import { expect, test } from "bun:test";
-import { TerminalClosures, parseTabs, restoreTabs, tabsKey, type SavedTabs } from "../gui/src/lib/terminal";
+import { TerminalClosures, parseTabs, restoreTabs, tabLabel, tabScript, tabsKey, type SavedTabs } from "../gui/src/lib/terminal";
 import type { Rpc } from "../gui/src/lib/rpc";
 import { isTerminalReply } from "../src/server/terminal-reply";
+
+test("script and login tab names keep their meaning without saving the first shell's ticket", () => {
+    const script = { id: "dev", name: "Start", command: "start", setup: true };
+    const setup = { ticket: "first-shell-only", label: "Setup · example", command: script.command };
+    expect(tabScript(script)).toEqual({ id: "dev", name: "Start" });
+    expect(tabLabel({ script: tabScript(script) })).toBe("Start");
+    const saved = tabScript(script, setup);
+    expect(saved).toEqual({ id: "dev", name: "Start", setup: { label: setup.label, command: "start" } });
+    expect(tabLabel({ script: saved })).toBe(setup.label);
+    const login = { provider: "test", accountId: "default", name: "Example" };
+    expect(tabLabel({ login })).toBe("Sign in · Example");
+    expect(tabLabel({ login: { ...login, install: true } })).toBe("Example");
+    expect(tabLabel({})).toBeUndefined();
+    const loaded = (data: unknown) => parseTabs(JSON.stringify({
+        tabs: [{ id: "a", cwd: "/project", terminal: "b", number: 1, script: { ...script, setup: data } }],
+    })).tabs[0]?.script;
+    expect(loaded(setup)).toEqual(saved);
+    expect(loaded({ ...setup, command: 0 })).toEqual(tabScript(script));
+});
 
 function transport() {
     const calls: string[] = [];
@@ -177,7 +196,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: { conn?: string
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
     const noop = () => ({});
     const deps = {
-        renderer, ...solid, rpc, app: { get conn() { return conn(); } }, connOn: () => conn(), machine: undefined, setTerminalLogin() {}, RpcError, MAX_TABS, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
+        renderer, ...solid, rpc, app: { get conn() { return conn(); } }, connOn: () => conn(), machine: undefined, setTerminalLogin() {}, RpcError, MAX_TABS, tabLabel, tabScript, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
         loadTabs: () => opts.saved ?? { tabs: [], next: 1, open: false }, restoreTabs, saveTabs: (value: SavedTabs, at?: string) => (saved.push(value), savedAt.push(at)),
         terminalOpen: panelOpen, setTerminalOpen: setPanelOpen, terminalActions: {}, prefs: { terminalHeight: 200, fontSize: 14 }, terminalFontSize, setPrefs: opts.setPrefs ?? (() => {}),
         setTerminalDrag: opts.setTerminalDrag ?? (() => {}), frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames: opts.frames ?? fakeFrames() }),

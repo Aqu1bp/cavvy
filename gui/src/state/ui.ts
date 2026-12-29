@@ -116,7 +116,13 @@ export const [railFree, setRailFree] = createSignal(false);
 export const freeRail = () => { setRailFree(true); queueMicrotask(() => setRailFree(false)); };
 
 /** A worktree's setup run: the server's single-use ticket, the tab's name, and the command for its tooltip. */
-export interface SetupRun { ticket: string; label: string; command: string }
+export interface SetupRun {
+    ticket: string;
+    label: string;
+    command: string;
+    /** Recheck before opening a delayed tab or retrying from a toast. */
+    current(): boolean;
+}
 
 /**
  * Set by state/split.ts. `leave`: `id` leaves the screen (archived); in a split only its pane closes. True when it was

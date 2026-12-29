@@ -6,17 +6,16 @@
 
 import { createSignal, For, Show } from "solid-js";
 import { Check, ShieldAlert } from "lucide-solid";
-import type { CreateWorktreeResult, WorktreeInfo } from "@shared/protocol";
+import type { WorktreeInfo } from "@shared/protocol";
 import { createWorktreeForm, createWorktreeRemoval, type Field } from "../lib/worktree-form";
 import { worktreeParent, WORKTREES } from "../../../src/util/worktree-path";
 import { worktreeHome } from "../state/worktree-home";
 import { tildify } from "../lib/format";
 import { draftedBy } from "../lib/model-name";
-import { setupTabLabel } from "../lib/setup";
 import { app, homeDraftKey, homeOn, rpcFor, toast, trustRequest } from "../state/app";
 import { composerStorage } from "../lib/drafts";
 import { chooseFolder } from "../state/actions";
-import { requestComposerFocus, setFolderPickerOpen, setupObscured, terminalActions } from "../state/ui";
+import { requestComposerFocus, setFolderPickerOpen, setupObscured } from "../state/ui";
 import { Dialog } from "./ui/Dialog";
 import { Spinner } from "./ui/bits";
 import "../styles/worktree-dialogs.css";
@@ -52,15 +51,6 @@ export function NewWorktreeDialog(p: { request: NewWorktreeRequest; onClose: () 
     const untrusted = () => { const n = note(); return n.kind === "untrusted" ? n : undefined; };
     const unreadable = () => { const n = note(); return n.kind === "error" ? n : undefined; };
 
-    /** In the new worktree, now open: a tab of its own, with the command typed once its shell is reading. */
-    const startSetup = (made: CreateWorktreeResult, setup: NonNullable<CreateWorktreeResult["setup"]>) => {
-        // Run tries it again as a plain script run, as the project scripts menu does.
-        const didnt = () => toast("Setup script didn't run", "warn", terminalActions.runScript ? { label: "Run", run: () => terminalActions.runScript?.(made.path, setup.script) } : undefined);
-        // A tab outside the project on screen would run where nobody sees it; so would one under Settings or a dialog.
-        if (app.activeId || homeOn() !== on || rpcFor(undefined) !== rpc || app.homeCwd !== made.path || setupObscured() || trustRequest() || !terminalActions.runScript) return didnt();
-        terminalActions.runScript(made.path, setup.script, { ticket: setup.ticket, label: setupTabLabel(made.path), command: setup.script.command });
-    };
-
     const choose = async () => {
         const o = { title: "Choose where to create the worktree", action: "Create it here", start: r.main };
         // Another machine's folders are chosen from its own, not this computer's picker.
@@ -72,10 +62,7 @@ export function NewWorktreeDialog(p: { request: NewWorktreeRequest; onClose: () 
         const made = await submit(trust, parent() ? target() : undefined);
         if (!made) return;
         p.onClose();
-        if (made.setupError) toast("Worktree created. Setup didn't run.", "warn");
-        else toast("Created worktree " + made.branch, "success");
-        if (await home.created(made.path)) requestComposerFocus();
-        if (made.setup) startSetup(made, made.setup);
+        await home.created(made, { focus: requestComposerFocus, obscured: () => setupObscured() || Boolean(trustRequest()) });
     };
 
     return (
