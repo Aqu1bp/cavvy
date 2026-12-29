@@ -13,7 +13,8 @@ import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../src/tran
 import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../src/transcript/command-row";
 import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
 import { linePath, lineTone, type LiveLineState } from "../../../gui/src/lib/live-line";
-import { cliName, COMPACTED_LABEL, errorParts, GOAL_MARK, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, untilLabel, waitingResume, warnParts } from "../../../src/transcript/notices";
+import { scheduleBusy } from "../../../gui/src/state/schedules";
+import { cliName, COMPACTED_LABEL, errorParts, GOAL_MARK, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, continuationLabel, waitingResume, warnParts } from "../../../src/transcript/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
 import { askedOf, commandDescription, editFailure, isLive, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel } from "../../../src/transcript/tool-words";
@@ -407,7 +408,8 @@ function noticeRow(w: Where, b: NoticeBlock, d: number): Row[] {
             const live = Boolean(latest && account && (l!.resetsAt === undefined || l!.resetsAt > now()));
             return [{
                 k: "error", id: b.id, title: plainOf(p.title), text: p.body && plainOf(p.body), mono: (p.body && !b.title) || undefined, copy: l ? undefined : b.text, limit: l ? true : undefined,
-                note: resume ? `Continues at ${untilLabel(resume.nextAt, now())}` : undefined, resume: resume?.id, canResume: (!resume && live && l!.resetsAt !== undefined) || undefined,
+                note: resume ? continuationLabel(resume, now()) : undefined, resume: resume?.id, canResume: (!resume && live && l!.resetsAt !== undefined) || undefined,
+                scheduling: (latest && w.state && scheduleBusy(w.state.id)) || undefined,
                 accounts: live ? l!.provider : undefined, account: live ? l!.accountId : undefined,
             }];
         }

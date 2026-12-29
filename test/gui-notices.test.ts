@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import type { Block, NoticeBlock, ScheduleInfo } from "../src/server/protocol";
 
-const { codeRuns, errorParts, hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, limitTitle, listedSchedules, noticeKind, noticeReads, plainOf, quietBlocks, quietWake, shownBlocks, switchLine, waitingResume, warnParts } = await import("../src/transcript/notices");
+const { codeRuns, continuationLabel, errorParts, hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, limitTitle, listedSchedules, noticeKind, noticeReads, plainOf, quietBlocks, quietWake, shownBlocks, switchLine, waitingResume, warnParts } = await import("../src/transcript/notices");
 
 const at = (h: number, m = 0) => new Date(2026, 9, 23, h, m).getTime();
 const NOW = at(13, 35);
@@ -140,6 +140,10 @@ test("the waiting resume shows on the last turn's latest limit card only, and th
     const turn: Block[] = [earlier, n({ id: "x", text: "note" }), card];
     expect(waitingResume(card, turn, [loop, resume])).toBe(resume as ScheduleInfo & { nextAt: number });
     expect(listedSchedules([loop, resume], turn)).toEqual([loop]);
+    const waiting = waitingResume(card, turn, [resume])!;
+    expect(continuationLabel(waiting, NOW)).toStartWith("Continues at ");
+    expect(continuationLabel(waiting, NOW, true)).toEndWith(" · in 2h 6m");
+    expect(continuationLabel({ ...waiting, due: true }, NOW, true)).toBe("Continues when this turn ends");
     // With no limit card in the last turn, the composer lists it (it's the only place to see it, and call it off).
     expect(listedSchedules([loop, resume], [n({ id: "x", text: "note" })])).toEqual([loop, resume]);
     expect(listedSchedules([loop, resume], undefined)).toEqual([loop, resume]);

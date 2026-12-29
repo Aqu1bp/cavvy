@@ -9,11 +9,12 @@ import { baseCli } from "../../../../src/backends/cli-id";
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
 import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
-import { cliName, codeRuns, GOAL_MARK, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../../../src/transcript/notices";
-import { limitAlternatives, until } from "../../lib/limits";
+import { cliName, codeRuns, GOAL_MARK, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, continuationLabel, waitingResume, warnParts } from "../../../../src/transcript/notices";
+import { limitAlternatives } from "../../lib/limits";
 import { now } from "../../lib/clock";
 import { copyText, openExternal } from "../../lib/platform";
 import { app, handleFor, reportError, rpc, toast } from "../../state/app";
+import { changeSchedule, continueAfterLimit, scheduleBusy } from "../../state/schedules";
 import { findReveal } from "../../state/ui";
 import { ProviderIcon } from "../ui/ProviderIcon";
 import { Answers } from "./Answers";
@@ -214,12 +215,7 @@ function ErrorCard(p: { block: NoticeBlock; state?: SessionState }) {
                 </span>
             </div>
             <Show when={resume()}>
-                {(r) => (
-                    <p class="errcard-detail" data-find-skip>
-                        Continues at {untilLabel(r().nextAt, now())}
-                        <Show when={r().nextAt - now() >= 60_000}> · in {until(r().nextAt, now())}</Show>
-                    </p>
-                )}
+                {(r) => <p class="errcard-detail" data-find-skip>{continuationLabel(r(), now(), true)}</p>}
             </Show>
             <Show when={parts().body}>
                 {(b) => (
@@ -265,7 +261,6 @@ function ErrorCard(p: { block: NoticeBlock; state?: SessionState }) {
 function LimitActions(p: { provider: string; accountId: string; resetsAt?: number; state?: SessionState; latest: boolean; resume?: string }) {
     const [accounts, setAccounts] = createSignal<AccountInfo[]>([]);
     const [switching, setSwitching] = createSignal(false);
-    const [toggling, setToggling] = createSignal(false);
     const current = () => currentLimitAccount(p.state, p.provider, p.accountId);
     // A memo: it reads the clock, and what follows should run when its answer changes, not at each tick.
     const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));
@@ -301,17 +296,9 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     }
     // A reset time to wait for, on the account that's out: the server checks it all again (Runtime.resumeAfterLimit).
     const canResume = () => !p.resume && live() && p.resetsAt !== undefined;
-    async function toggleResume() {
+    function toggleResume() {
         if (!p.state) return;
-        setToggling(true);
-        try {
-            if (p.resume) await rpc.call("session.schedule", { id: p.state.id, scheduleId: p.resume, action: "delete" });
-            else await rpc.call("session.resumeAfterLimit", { id: p.state.id });
-        } catch (error) {
-            reportError(error);
-        } finally {
-            setToggling(false);
-        }
+        return p.resume ? changeSchedule(p.state.id, p.resume, "delete") : continueAfterLimit(p.state.id);
     }
     return (
         <Show when={others().length || p.resume || canResume()}>
@@ -324,7 +311,7 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
                     )}
                 </For>
                 <Show when={p.resume || canResume()}>
-                    <button class="btn btn-sm" disabled={toggling()} title={p.resume ? "Wait for your next message instead" : "Pick up where it left off once the limit resets"} onClick={() => void toggleResume()}>
+                    <button class="btn btn-sm" disabled={p.state && scheduleBusy(p.state.id)} title={p.resume ? "Wait for your next message instead" : "Pick up where it left off once the limit resets"} onClick={() => void toggleResume()}>
                         {p.resume ? "Don't continue" : "Continue after the limit resets"}
                     </button>
                 </Show>

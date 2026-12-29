@@ -6,6 +6,7 @@
 
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import type { Tool, ToolResult } from "../tools/types";
+import { schedulePhase } from "./schedule-info";
 import { CronError } from "../util/cron";
 import { clipPrompt, describeJob, MAX_JOBS, MAX_PROMPT, RECURRING_TTL_MS, shortTime, type Scheduler, type ScheduledJob } from "./schedule";
 
@@ -42,7 +43,8 @@ const CREATE_SCHEMA = {
 const DELETE_SCHEMA = { type: "object", properties: { id: { type: "string", description: "The schedule's id." } }, required: ["id"] };
 
 export function jobLine(j: ScheduledJob, now = Date.now()): string {
-    const state = j.paused ? "paused" : j.due ? "due now (runs when the session is idle)" : j.nextAt ? `next ${shortTime(j.nextAt, now)}` : "no further runs";
+    const phase = schedulePhase(j);
+    const state = phase === "due" ? "due now (runs when the session is idle)" : phase === "paused" ? "paused" : phase === "next" ? `next ${shortTime(j.nextAt!, now)}` : "no further runs";
     const extra = [j.durable ? "durable" : "", j.recurring && j.expiresAt ? `expires ${shortTime(j.expiresAt, now)}` : "", j.runs ? `ran ${j.runs}×` : ""].filter(Boolean).join(", ");
     return `${j.id}  ${describeJob(j)}${j.cron ? ` (${j.cron})` : ""}: ${state}${extra ? `; ${extra}` : ""}\n    ${clipPrompt(j.prompt, 200)}`;
 }

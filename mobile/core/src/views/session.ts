@@ -3,6 +3,8 @@
 
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
+import { scheduleControls } from "../../../../src/agent/schedule-info";
+import { scheduleBusy } from "../../../../gui/src/state/schedules";
 import { sessionTitle } from "../../../../gui/src/state/session-row";
 import { listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { needsAttention } from "../../../../gui/src/lib/mcp";
@@ -215,7 +217,16 @@ view<{ id: string }>("goal", (p) => () => {
 view<{ id: string }>("schedules", (p) => () => {
     const h = handleFor(p.id);
     const list = listedSchedules(h?.view.state.schedules ?? [], h?.view.turns.at(-1)?.blocks);
-    return { rows: list.map((s) => ({ id: s.id, kind: s.kind, text: s.kind === "resume" ? resumeText(s, now()) : s.prompt, when: s.kind === "resume" ? undefined : nextText(s, now()) || s.when, every: s.when, paused: s.paused || undefined, due: s.due || undefined, recurring: s.recurring || undefined })) };
+    return {
+        rows: list.map((s) => ({
+            id: s.id, kind: s.kind,
+            text: s.kind === "resume" ? resumeText(s, now()) : s.prompt,
+            when: s.kind === "resume" ? undefined : nextText(s, now()) || s.when,
+            every: s.when, paused: s.paused || undefined, due: s.due || undefined, recurring: s.recurring || undefined,
+            ...scheduleControls(s),
+            busy: scheduleBusy(p.id, s) || undefined,
+        })),
+    };
 });
 
 /** The background work: sub-agents and commands, running then finished. */

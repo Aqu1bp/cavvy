@@ -7,6 +7,9 @@ on:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
       - src/backends/limit-time.ts
+      - src/util/time.ts
+      - src/agent/schedule*.ts
+      - gui/src/state/schedules.ts
       - src/agent/commands.ts
       - src/agent/command-text.ts
       - src/agent/completion.ts
@@ -223,7 +226,9 @@ on:
       - mobile/core/src/views/find.ts
       - mobile/core/src/views/inside.ts
       - mobile/app/App/SessionView.swift
+      - mobile/core/src/actions.ts
       - mobile/app/App/Sheets.swift
+      - mobile/app/App/Rows.swift
 
 permissions:
   contents: read

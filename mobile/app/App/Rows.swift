@@ -426,8 +426,8 @@ struct NoticeCard: View {
             if r.resume.exists || r.canResume.bool || r.accounts.exists || r.copy.exists {
                 VStack(alignment: .leading, spacing: 8) {
                     if let a = r.accounts.string { OtherAccounts(session: session, provider: a, now: r.account.str) }
-                    if r.canResume.bool { Button("Continue after the limit resets") { store.act("resumeAfterLimit", ["id": session]) }.buttonStyle(Press(kind: .quiet, height: 42)) }
-                    if let s = r.resume.string { Button("Don't continue") { store.act("schedule", ["id": session, "schedule": s, "do": "delete"]) }.buttonStyle(Press(kind: .quiet, height: 42)) }
+                    if r.canResume.bool { Button("Continue after the limit resets") { store.act("resumeAfterLimit", ["id": session]) }.disabled(r.scheduling.bool).buttonStyle(Press(kind: .quiet, height: 42)) }
+                    if let s = r.resume.string { Button("Don't continue") { store.act("schedule", ["id": session, "schedule": s, "do": "delete"]) }.disabled(r.scheduling.bool).buttonStyle(Press(kind: .quiet, height: 42)) }
                     if let c = r.copy.string { Button("Copy error") { store.act("copy", ["text": c, "said": "Copied error"]) }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.fg3) }
                 }
             }

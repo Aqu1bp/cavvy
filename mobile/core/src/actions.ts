@@ -2,6 +2,7 @@
 
 import { batch } from "solid-js";
 import type { EffortLevel, InteractionResponse, MachineCardInfo, PermissionModeId, SignInAction } from "@shared/protocol";
+import { changeSchedule, continueAfterLimit } from "../../../gui/src/state/schedules";
 import { neverSettle, regenerateTitle, snoozeSessions, wakeSessions } from "../../../gui/src/state/row-actions";
 import { signInPressed } from "../../../gui/src/lib/card-keys";
 import { composerDrafts } from "../../../gui/src/lib/composer-draft";
@@ -269,7 +270,7 @@ act({
         return rpc.call("session.signIn", { id: p.id, watchId: p.watch }).catch((e) => { drop(); throw e; });
     },
     stopWatch: (p) => rpc.call("session.stopWatch", { id: p.id, watchId: p.watch }),
-    resumeAfterLimit: (p) => rpc.call("session.resumeAfterLimit", { id: p.id }),
+    resumeAfterLimit: (p) => continueAfterLimit(p.id),
 
     // ---- the message box
     typed(p) {
@@ -332,7 +333,7 @@ act({
     stopTasks: (p) => stopBackground(p.id, p.tasks),
     clearTasks: (p) => clearBackground(p.id),
     goal: (p) => rpc.call("session.send", { id: p.id, text: `/goal ${p.do}` }),
-    schedule: (p) => rpc.call("session.schedule", { id: p.id, scheduleId: p.schedule, action: p.do }),
+    schedule: (p) => changeSchedule(p.id, p.schedule, p.do),
     forgetSecret: (p) => rpc.call("session.forgetSecret", { id: p.id, name: p.name }),
     restartCli: (p) => rpc.call("session.restartCli", { id: p.id }),
 
