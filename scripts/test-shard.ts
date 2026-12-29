@@ -75,6 +75,13 @@ function timingsFromJUnit(paths: string[]): Record<string, number> {
         .map(([file, time]) => [file, Math.round(time * 10) / 10]));
 }
 
+// Keep both JUnit files for --timings. Bun accepts the output path either as a separate argument or after "=".
+function sizeReport(options: string[]): string[] {
+    const flag = "--reporter-outfile";
+    return options.map((arg, i) => options[i - 1] === flag || arg.startsWith(flag + "=")
+        ? arg.replace(/(?:\.xml)?$/, "-size.xml") : arg);
+}
+
 if (import.meta.main) {
     const args = process.argv.slice(2);
     if (args[0] === "--timings") {
@@ -96,9 +103,20 @@ if (import.meta.main) {
     }
     const expected = files.reduce((sum, f) => sum + (timings[f] ?? 0), 0);
     console.log(`Shard ${shard}/${total}: ${files.length} files, about ${Math.round(expected)}s by the last timings`);
-    // A leading "./" makes bun take each argument as a path rather than a substring filter.
-    const proc = Bun.spawn([process.execPath, "--no-env-file", "test", ...args.slice(2), ...files.map(f => `./${f}`)], {
-        cwd: root, stdio: ["inherit", "inherit", "inherit"],
-    });
-    process.exit(await proc.exited);
+    // The heap measurement subtracts two readings of the whole Bun process. After the phone tests,
+    // even an idle runner released 4.5 MB between readings (#632). Give the measurement a fresh process.
+    const size = "test/perf-size.test.ts";
+    const tests = files.filter(f => f !== size);
+    const options = args.slice(2);
+    const run = (paths: string[], flags: string[]) => {
+        // A leading "./" makes bun take each argument as a path rather than a substring filter.
+        return Bun.spawn([process.execPath, "--no-env-file", "test", ...flags, ...paths.map(f => `./${f}`)], {
+            cwd: root, stdio: ["inherit", "inherit", "inherit"],
+        }).exited;
+    };
+    if (!tests.length || !files.includes(size)) process.exit(await run(files, options));
+    // Run both even when one fails, and pass either failure on to CI.
+    const measured = await run([size], sizeReport(options));
+    const rest = await run(tests, options);
+    process.exit(measured || rest);
 }
