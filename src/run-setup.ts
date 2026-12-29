@@ -9,7 +9,7 @@ import { fireHooks, type HookNotice } from "./agent/hooks";
 import { sessionHookServices, sessionStartHooks } from "./agent/session-hooks";
 import { sessionHookSettings } from "./plugins/native";
 import { Session } from "./agent/session";
-import { buildSystemPrompt } from "./agent/system-prompt";
+import { buildSessionPrompt } from "./agent/session-prompt";
 import { asLoaded, loadSettings, type Effort, type Settings } from "./config/settings";
 import type { PermissionMode } from "./permissions/modes";
 import { PermissionChecker } from "./permissions/checker";
@@ -177,7 +177,7 @@ async function setupWith(o: RunSetupOptions, settings: Settings, resumed: Sessio
         session, model, client, settings, listings, onUsage: (usage, cost) => o.onUsage?.(usage, cost.usd),
     }, system, prompt, signal, opts);
 
-    const prompt = () => buildSystemPrompt({ cwd: o.cwd, model, append: mcp.instructions() || undefined, projectFiles: o.trusted });
+    const prompt = () => buildSessionPrompt({ cwd: o.cwd, model, mcp, projectFiles: o.trusted });
     if (!session.meta.system) session.setSystem(await prompt());
     // A resumed session's prompt was frozen with the project's memory files when it was trusted; a run
     // that doesn't trust the folder sends one without them, and leaves the saved one as it was.
