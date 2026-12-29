@@ -28,7 +28,7 @@ import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { Accounts } from "./Accounts";
 import { providerBusy, providerKey, removeProvider } from "../state/provider-keys";
-import { ProvidersAtContext, useProvidersAt, type ProvidersAt } from "../state/providers-at";
+import { ProvidersAtContext, useProvidersAt } from "../state/providers-at";
 import type { Rpc } from "../lib/rpc";
 import { createUpdateAction } from "./UpdateAction";
 import { MessageText } from "./ErrorCards";
@@ -626,25 +626,12 @@ function Appearance() {
 const [servers, setServers] = createSignal<typeof import("./Servers")>();
 const serverList = () => servers()?.serverList() ?? [];
 
-/** connectCli (state/connect.ts) for a server shown from here: asked of the Cavvy there, whose providers are read again. */
-async function connectThere(pr: ProviderInfo, at: ProvidersAt, failed: (e: unknown) => void): Promise<boolean> {
-    try {
-        const r = await at.link.call("providers.connectCli", { provider: pr.id });
-        toast(`Using your ${pr.agentCli?.plan ?? pr.name} on ${at.server}`, "success");
-        if (r.warning) toast(r.warning, "warn");
-    } catch (e) {
-        failed(e);
-        return false;
-    }
-    await at.changed().catch(reportError);
-    return true;
-}
-
 function ProviderRow(p: { pr: ProviderInfo }) {
     const at = useProvidersAt();
     const [confirmRemove, setConfirmRemove] = createSignal(false);
     const [adding, setAdding] = createSignal(false);
-    const [connecting, setConnecting] = createSignal(false);
+    let closed = false;
+    onCleanup(() => { closed = true; });
     // A failure of the row's own action (connecting, saving its key) shows on the row, with its fix,
     // for as long as it's true, and not also as an error card.
     const [failure, setFailure] = createSignal<{ message: string; tag: string }>();
@@ -661,27 +648,20 @@ function ProviderRow(p: { pr: ProviderInfo }) {
         const copied = await copyText(command);
         toast(copied ? `Copied ${command}` : "Couldn't copy the command", copied ? "success" : "info");
     };
-    const { value: key, edit: setKey, save, busy: saving } = providerKey(at, {
+    const { value: key, edit: setKey, save, busy } = providerKey(at, {
         provider: () => p.pr,
         failed: (e) => failed(e, "Key not saved"),
         saved: () => { setFailure(undefined); setAdding(false); },
     });
-    const busy = () => connecting() || saving();
     const remove = () => removeProvider(at, p.pr).catch(reportError);
-    // connectCli's request (state/connect.ts), with its failure kept for the row: "Use my plan", and Check again.
     const connect = async () => {
-        if (busy()) return;
-        setConnecting(true);
+        const pr = p.pr;
         try {
-            // A failure shows on this row, not as an error card.
-            const refused = (e: unknown) => {
-                const code = (e as { code?: string }).code;
-                failed(e, code === "not_signed_in" ? "Not signed in" : code === "not_installed" ? "Not installed" : "Couldn't connect");
-            };
-            const ok = at.server ? await connectThere(p.pr, at, refused) : await connectCli(p.pr, refused);
-            if (ok) setFailure(undefined);
-        } finally {
-            setConnecting(false);
+            if (await connectCli(at, pr, { where: at.server })) setFailure(undefined);
+        } catch (e) {
+            if (closed || p.pr.id !== pr.id) return reportError(e);
+            const code = (e as { code?: string }).code;
+            failed(e, code === "not_signed_in" ? "Not signed in" : code === "not_installed" ? "Not installed" : "Couldn't connect");
         }
     };
     const badTag = (tag: string) => (
@@ -714,7 +694,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
         : !p.pr.configured ? (p.pr.requiresKey ? "Not set up" : p.pr.id === "vertex" ? "Run cavvy auth add vertex in a terminal" : "Set up in the terminal")
         : p.pr.local ? "Running" : "Connected";
     const closeAdd = () => {
-        if (saving()) return;
+        if (busy()) return;
         setAdding(false);
         setKey("");
     };
@@ -814,7 +794,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
                                 autofocus
                                 aria-label={`${p.pr.name} key`}
                                 placeholder="Paste the key"
-                                readOnly={saving()}
+                                readOnly={busy()}
                                 value={key()}
                                 onInput={(e) => setKey(e.currentTarget.value)}
                                 onKeyDown={(e) => {
@@ -828,7 +808,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
                             <button type="button" class="btn btn-sm btn-primary" disabled={!key().trim() || busy()} onClick={() => void save()}>
                                 {busy() ? "Saving…" : "Save"}
                             </button>
-                            <button type="button" class="btn btn-sm btn-ghost" disabled={saving()} onClick={closeAdd}>
+                            <button type="button" class="btn btn-sm btn-ghost" disabled={busy()} onClick={closeAdd}>
                                 Cancel
                             </button>
                         </form>

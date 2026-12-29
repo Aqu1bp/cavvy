@@ -63,11 +63,12 @@ import { cachedListings, clientFor, defaultModelFrom, forgetClient, listAllModel
 import { oneOff } from "../agent/helper-requests";
 import { bindModel, initialModel, resolveTarget } from "../providers/model-choice";
 import { clearModelSettings, type ModelSetting } from "../providers/model-refs";
-import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, saveAgentConfig, SEARCH_PROVIDERS } from "../providers/registry";
+import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, SEARCH_PROVIDERS } from "../providers/registry";
 import { WholeTurnsOnly } from "../backends/one-off";
 import { agentEnvInfo, saveAgentEnv } from "../providers/agent-env";
 import { addInstance, listInstances, removeInstance, updateInstance, type InstanceInput } from "../providers/instances";
 
+import { cliActivation } from "../backends/activate";
 import { checkAgentPlan, checkPlanLimits, vendorOf, type AgentCliStatus } from "../backends/index";
 import { loadPlanLimits, loadServedModels, savePlanLimits } from "./limits-store";
 import { reportedOf } from "./plan-meter";
@@ -4807,16 +4808,16 @@ export class Engine {
         const def = getProvider(providerId);
         if (def?.auth !== "cli") throw new RpcError(`${providerId} isn't used through a CLI`);
         const { status: st, limits } = await checkAgentPlan(def.id);
-        if (!st.installed) throw new RpcError(`${def.name} isn't installed. ${st.installHint}, sign in with \`${st.signIn}\`, then try again.`, "not_installed");
-        if (st.problem) throw new RpcError(st.problem, "cli_failed");
-        if (!st.signedIn) throw new RpcError(`${def.name} isn't signed in. Run \`${st.signIn}\` in a terminal (${vendorOf(def.id)}'s own sign-in), then try again.`, "not_signed_in");
-        saveAgentConfig(def.id);
-        forgetClient(def.id);
+        const use = cliActivation(providerId, st);
+        if (use.code === "not_installed") throw new RpcError(`${def.name} isn't installed. ${st.installHint}, sign in with \`${st.signIn}\`, then try again.`, use.code);
+        if (use.code === "cli_failed") throw new RpcError(use.message, use.code);
+        if (use.code === "not_signed_in") throw new RpcError(`${def.name} isn't signed in. Run \`${st.signIn}\` in a terminal (${vendorOf(def.id)}'s own sign-in), then try again.`, use.code);
+        use.enable();
         // Its own models only (its named instances' with it): the others' are as they were, and take seconds each to list.
         await this.afterKeyChange(def.id, allProviders().filter((x) => x.id === def.id || x.instanceOf === def.id).map((x) => x.id));
         this.noteStatus(def.id, "default", st);
         if (limits) this.limitsReported(limits, false, true);
-        return { description: st.description, warning: st.apiKey ? `${def.name} is signed in with an API key, so usage is billed to that key, not a subscription.` : undefined, model: this.adoptDefaultModel(def.id) };
+        return { description: st.description, warning: use.warning, model: this.adoptDefaultModel(def.id) };
     }
 
     /**

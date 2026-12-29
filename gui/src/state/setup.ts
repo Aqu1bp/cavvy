@@ -4,10 +4,12 @@
 import { createEffect, createRoot, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { AccountInfo, CliSignIn, ProviderInfo, SignInAction } from "@shared/protocol";
-import { app, noModel, refreshModels, refreshProviders, refreshSettings, rpc, toast } from "./app";
+import { app, noModel, refreshProviders, rpc, toast } from "./app";
 import { terminalActions } from "./ui";
 import { machine } from "../lib/platform";
 import { providerKey } from "./provider-keys";
+import { connectCli } from "./connect";
+import { windowProviders } from "./providers-at";
 
 export interface CliState {
     /** Asked whether it's signed in, with no answer yet. */
@@ -139,7 +141,7 @@ export function onCliSignIn(ev: CliSignIn) {
     }
     patch(ev.provider, { busy: undefined, signIn: undefined, error: ev.error });
     // Signed in and on: its row says so from the providers; signed in but not on, it's ready to be.
-    if (ev.end === "in") void Promise.all([checkCli(ev.provider), refreshProviders(), refreshModels(), refreshSettings()]).catch(() => undefined);
+    if (ev.end === "in") void Promise.all([checkCli(ev.provider), windowProviders.changed()]).catch(() => undefined);
 }
 
 /** Installs a CLI with its own installer, here in the background: the providers say while it runs and how it ended. */
@@ -171,25 +173,21 @@ export async function connectWanted(): Promise<boolean> {
 
 async function connect(pr: ProviderInfo): Promise<boolean> {
     patch(pr.id, { busy: "connect", error: undefined });
-    let ok = true;
     try {
-        const r = await rpc.call("providers.connectCli", { provider: pr.id });
-        // Billed to a key, not a plan: also said here, for one that has changed since it was asked.
-        if (r.warning) toast(r.warning, "warn");
+        return !!(await connectCli(windowProviders, pr, { quiet: true }));
     } catch (e) {
-        ok = false;
         patch(pr.id, { wanted: false, error: message(e) });
         void checkCli(pr.id);
+        await windowProviders.changed().catch(() => undefined);
+        return false;
+    } finally {
+        patch(pr.id, { busy: undefined });
     }
-    await Promise.all([refreshProviders(), refreshModels(), refreshSettings()]).catch(() => undefined);
-    patch(pr.id, { busy: undefined });
-    return ok;
 }
 
 /** The configured provider appears among the choices. A warning still needs saying. */
 export function setupKey(saved: () => void, failed: (e: unknown) => void) {
-    const changed = async () => { await Promise.all([refreshProviders(), refreshModels(), refreshSettings()]); };
-    return providerKey({ link: rpc, changed }, { quiet: true, saved, failed });
+    return providerKey(windowProviders, { quiet: true, saved, failed });
 }
 
 const FIRST_FOLDER_KEY = "cavvy.firstFolder";

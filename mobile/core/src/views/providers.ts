@@ -10,6 +10,7 @@ import { accountProblem, accountStatus, instanceMeta, isDefaultAccount, mainAcco
 import { createEnvEditor, instanceFields, valueHint, type EnvEditorState } from "../../../../gui/src/lib/cli-env";
 import { now } from "../../../../gui/src/lib/clock";
 import { plural } from "../../../../gui/src/lib/format";
+import { connectCli } from "../../../../gui/src/state/connect";
 import { accountForm } from "../../../../gui/src/state/account-form";
 import { providerBusy, providerKey, removeProvider, type KeyStore } from "../../../../gui/src/state/provider-keys";
 import { removedToast, resetToast, shortName } from "../../../../gui/src/lib/reset-toast";
@@ -109,22 +110,30 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
         checked = true;
         void again().catch((e) => setError(said(e)));
     });
-    const signIn = (account: string, name: string) => loginOn(key, { provider: id, accountId: account, name: [it()!.name, account === "default" ? undefined : name].filter(Boolean).join(" · ") });
+    const canConnect = () => {
+        const p = it();
+        return p?.agentCli && p.agentCli.installed !== false && !p.configured && !list.busy() ? p : undefined;
+    };
+    const signIn = (p: ProviderInfo, account: string, name?: string) => loginOn(key, { provider: id, accountId: account, name: [p.name, account === "default" ? undefined : name].filter(Boolean).join(" · ") });
     act({
-        [action("provider.signin")](p) {
-            signIn(p.account, it()!.agentCli!.accounts!.find((x) => x.id === p.account)!.name);
+        [action("provider.signin")]({ account }) {
+            const p = it();
+            const a = p?.agentCli?.accounts?.find((x) => x.id === account);
+            if (p && a && p.agentCli?.installed !== false) signIn(p, a.id, a.name);
         },
-        [action("provider.install")]: () => loginOn(key, { provider: id, accountId: "default", install: true, name: `Install · ${it()!.name}` }),
+        [action("provider.install")]() {
+            const p = it(), cli = p?.agentCli;
+            if (p && cli?.installed === false && cli.installable && !cli.installing) loginOn(key, { provider: id, accountId: "default", install: true, name: `Install · ${p.name}` });
+        },
         [action("provider.connect")]: () => work("connect", async () => {
-            const r = await call(key, "providers.connectCli", { provider: id }).catch((e) => {
-                // Signed in first: that turns it on.
-                if ((e as { code?: string }).code !== "not_signed_in") throw e;
-                signIn("default", "Default");
-            });
-            if (!r) return;
-            toast(`Using your ${it()?.agentCli?.plan ?? it()?.name}`, "success");
-            if (r.warning) toast(r.warning, "warn");
-            await changed(key);
+            const p = canConnect();
+            if (!p) return;
+            try {
+                await connectCli(at, p);
+            } catch (e) {
+                if (closed || !canConnect() || (e as { code?: string }).code !== "not_signed_in") throw e;
+                signIn(p, "default");
+            }
         }),
         [action("provider.refresh")]: () => work("refresh", again),
         [action("provider.key")]: (p) => { secret.edit(p.text); setAck(p.edit ?? 0); setError(undefined); },
@@ -178,7 +187,7 @@ page<{ key: string; id: string }>("provider", ({ key, id }) => {
             title: p.name, sub: nameOn(key),
             sections: [
                 !installed && { foot: cli.installError, rows: [{ k: "note", id: "state", label: cli.installing ? "Installing…" : "Not installed" }, !cli.installing && (cli.installable ? { k: "button", id: "install", label: "Install", do: [action("provider.install")] } : p.keyUrl ? { k: "button", id: "site", label: "Install", do: [action("provider.site")] } : undefined)] },
-                installed && !p.configured && { rows: [{ k: "button", id: "connect", label: `Use my ${cli.plan}`, busy: busy() === "connect", off: busy() !== undefined, do: [action("provider.connect")] }, wrong] },
+                installed && !p.configured && { rows: [{ k: "button", id: "connect", label: `Use my ${cli.plan}`, busy: busy() === "connect", off: busy() !== undefined || providerBusy(at, id) || list.busy(), do: [action("provider.connect")] }, wrong] },
                 installed && Boolean(cli.accounts?.length) && {
                     title: "Accounts", foot: cli.accounts!.some((a) => a.sharing) ? `Some of your ${p.name} setup isn't shared with every account.` : undefined,
                     rows: [...cli.accounts!.map((a) => account(p, a)), cli.multiAccount !== false && { k: "row", id: "add", icon: "plus", label: "Add account…", go: ["account", { key, provider: id }] }, p.configured && wrong],

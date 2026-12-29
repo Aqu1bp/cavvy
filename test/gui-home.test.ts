@@ -346,7 +346,8 @@ test("the row lists each coding agent there that isn't turned on, by its plan, a
     const row = (providers: unknown[]) => {
         const ServerConnect = componentCode("ServerConnect", {
             node, For, createSignal, React: { Fragment: "Fragment" }, KeyRound: "KeyRound", ProviderIcon: tagged("ProviderIcon"), app: { providers },
-            connectCli: async (pr: { id: string }) => (connected.push(pr.id), true), setSettingsTab: (t: string) => void tabs.push(t),
+            reportError: () => {}, windowProviders: {}, providerBusy: () => false,
+            connectCli: async (_at: unknown, pr: { id: string }) => (connected.push(pr.id), true), setSettingsTab: (t: string) => void tabs.push(t),
         }) as () => unknown;
         return elements(ServerConnect(), "button");
     };
