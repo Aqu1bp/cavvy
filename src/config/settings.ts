@@ -680,6 +680,15 @@ function ensureLocalGitignore(cwd: string) {
     }
 }
 
+/** Only user settings can supply a sign-in. Preserve unrelated entries,
+ * including ones this version doesn't know how to read. */
+export function saveSignInRecipe(cwd: string, recipe: Omit<import("../agent/sign-in-recipes").SignInRecipe, "status">) {
+    updateSettings("user", cwd, (s) => {
+        const current = Array.isArray(s.signIns) ? s.signIns : [];
+        s.signIns = [...current.filter((r) => (r as { id?: unknown })?.id !== recipe.id), recipe];
+    });
+}
+
 export function addPermissionRule(scope: SettingsScope, cwd: string, list: "allow" | "deny" | "ask", rule: string) {
     updateSettings(scope, cwd, (s) => {
         const p = (s.permissions ??= {});

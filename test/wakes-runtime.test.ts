@@ -855,7 +855,7 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
             const later: ((signedIn: boolean) => void)[] = [];
             rt.toolState.wakes.push = (e: { source: string }) => void pushed.push(e.source);
             rt.signIns.ask = async (_req: unknown, then: (signedIn: boolean) => void) => (later.push(then), "later");
-            const stopped = () => rt.offerSignIn({ target: "claude", account: "", advice: "" });
+            const stopped = () => rt.signIns.turnEnded("error", "prompt", { signedOutStop: { target: "claude", account: "", advice: "" } });
             stopped();
             later[0]!(true);
             expect(pushed).toEqual(["sign-in"]);
