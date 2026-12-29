@@ -72,6 +72,11 @@ export function shellPrompt(text: string, sideOf?: string): boolean {
     return !sideOf && text.startsWith("!");
 }
 
+/** Blank lines between Markdown paragraphs do not make a quoted message long. */
+export function longPeerMessage(text: string): boolean {
+    return text.length > 900 || text.split("\n").filter((line) => line.trim()).length > 10;
+}
+
 export function longPrompt(text: string): boolean {
     return text.length > 1400 || text.split("\n").length > 14;
 }

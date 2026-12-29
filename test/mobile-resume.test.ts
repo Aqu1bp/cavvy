@@ -550,3 +550,46 @@ test("the phone restores a steer after a command and keeps returned comments and
     expect(box().comments[0]).toMatchObject({ path: "note.txt", start: 1, text: "explain this" });
     expect(box().comments[0].id).not.toBe(note.id);
 }, 15_000);
+
+test("a sender on a renamed server opens by its own id, even while the computer's list is late", async () => {
+    const host = "a".repeat(64);
+    phone = startPhone(machine, { waitingFor: host, storage: {
+        "phone.machines": JSON.stringify([
+            { key: "Mac", name: "Laptop", id: host, platform: "darwin" },
+            { key: "node 2", name: "Lab", as: "box", id: machine.id, platform: "linux", via: host },
+        ]),
+        "phone.recent": "node 2",
+    } });
+    const id = machine.session;
+    await until(() => list()?.rows.some((r: any) => r.id === id && r.machine === "node 2"));
+    const sender = (session: string, from: string) => phone.run("peer.open", { session, from });
+    // A sender on the computer, before its row is listed. A message there links back to the server.
+    await show(id);
+    const socket = [...phone.sockets].find(([, s]) => s.opens.includes(id))![0];
+    const quoted = {
+        id: "quoted", status: "done",
+        prompt: { from: { id: "mac/other", title: "From home" }, text: "Hello" },
+        blocks: [{ t: "peer", id: "note", from: { id: "same-machine", title: "Neighbor" }, text: "x".repeat(901) }],
+    };
+    phone.tell("socket", socket, "message", JSON.stringify({
+        event: { type: "session.ops", sessionId: id, seq: 10001, ops: [{ op: "reset", turns: [quoted] }] },
+    }));
+    await until(() => session().turns.at(-1) === quoted.id);
+    phone.tell("open", "quote", "turn", JSON.stringify({ session: id, turn: quoted.id }));
+    const view = await until(() => phone.views.get("quote")?.prompt?.peer && phone.views.get("quote"));
+    const prompt = view.prompt.peer, later = view.rows.find((r: any) => r.k === "peer");
+    expect([prompt.on, prompt.long, later.on, later.long]).toEqual(["mac", undefined, undefined, true]);
+    expect(await phone.run(prompt.do[0], prompt.do[1])).toEqual({ open: "other" });
+    await expect(sender("other", "Lab/" + id)).rejects.toThrow("Couldn't locate this chat");
+    await expect(sender("other", id)).rejects.toThrow("Couldn't locate this chat");
+    await expect(sender("other", "box/other")).rejects.toThrow("Couldn't locate this chat");
+    for (const bad of ["box/", "/chat", "box/extra/chat", "unknown/" + id]) {
+        await expect(sender("other", bad)).rejects.toThrow("Couldn't locate this chat");
+    }
+    const target = await sender("other", "box/" + id);
+    expect(target).toEqual({ open: id });
+    await show(target.open);
+    expect(session().machine).toBe("node 2");
+    expect(await phone.run(later.do[0], later.do[1])).toEqual({ open: "same-machine" });
+    await expect(sender("other", "same-machine")).rejects.toThrow("Couldn't locate this chat");
+}, 15_000);

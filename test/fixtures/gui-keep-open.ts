@@ -27,6 +27,7 @@ class ServerSocket extends Socket {
         const reply = (result: unknown) => queueMicrotask(() => this.message({ id, result }));
         if (method === "hello") reply({ startCwd: "/p" });
         else if (method === "session.create") reply({ seq: 0, state: state(ids[made++]!, false), turns: [], agents: [] });
+        else if (method === "session.open" && params.id === "older") reply({ seq: 0, state: state(params.id, false), turns: [], agents: [] });
         else if (method === "session.close") closed.push(params.id), reply(null);
         else if (method === "sessions.lists") reply({ sessions: ids.map(summary), archived: [], seq: 0 });
         else if (method === "settings.get") reply({});
@@ -70,4 +71,17 @@ await appState.createSession("/p");
 await settle();
 assert.deepEqual(closed, ["s1", "s10"]);
 assert.ok(appState.handleFor("s18") && appState.handleFor("s2"), "the one just made, and those waiting, stay open");
+// A refresh may omit an older row even while the chat is still in this window.
+appState.setApp("sessions", (rows) => rows.filter((s) => s.id !== "s2"));
+assert.equal(appState.rowOf("s2"), undefined);
+assert.equal(appState.senderSession("box/s2", "", (on) => on), undefined, "a remote quote must not open the cached local chat");
+assert.equal(appState.senderSession("s2", "", (on) => on), "s2", "the local quote still opens its chat");
+appState.dropHandle("s2");
+assert.equal(appState.senderSession("box/s2", "", (on) => on), "s2", "a rejected quote left no stale route once closed");
+assert.equal(appState.machineOf("s2"), "box");
+// Opening a chat from search can also get ahead of the list.
+const read = appState.openSession("older");
+assert.equal(appState.senderSession("box/older", "", (on) => on), undefined, "a local read in progress belongs to this window");
+assert.equal((await read).id, "older");
+assert.equal(appState.machineOf("older"), undefined);
 process.exit(0);

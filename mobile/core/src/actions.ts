@@ -15,7 +15,7 @@ import { restoreWaits } from "../../../gui/src/lib/queue";
 import { moveQueued, sendQueuedNow, takeQueued } from "../../../gui/src/state/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
 import { undoRestore } from "../../../gui/src/state/rewind-undo";
-import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
+import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, senderSession, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparison } from "../../../gui/src/state/comparison";
@@ -25,6 +25,7 @@ import { attach, attachedText, boxFor, detach, going, history, pasted, pastedBac
 import { sendToSeveral } from "./compare";
 import { fetched, setOpen } from "./folds";
 import { bulkPlan } from "../../../gui/src/lib/rail-select";
+import { peerMachine } from "./whose";
 import { addMachine, askAgain, cutOff, forgets, heard, machineList, machineOfKey, onMachines, onWake, overviewOf, removeMachine, renameMachine, retryLists } from "./hub";
 import { backOn } from "./lane";
 import { sendAnswer } from "./outside";
@@ -139,6 +140,12 @@ act({
     "machine.ask": (p) => askAgain(machineOfKey(p.key)!),
 
     // ---- sessions
+    "peer.open"(p) {
+        const here = machineOfKey(machineOf(p.session));
+        const id = here && !here.removed && !here.old && senderSession(p.from, here.key, (name) => peerMachine(machineList(), here, name));
+        if (!id) throw new Error("Couldn't locate this chat");
+        return { open: id };
+    },
     async activate(p) {
         homing++, setGoing(undefined);
         // Stop waiting for a late row even while reading the next chat's saved copy.

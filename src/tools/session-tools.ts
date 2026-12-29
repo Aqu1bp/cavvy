@@ -4,6 +4,7 @@
 // server, checked as these. The terminal offers the first two: it can't drive
 // sessions another process has open.
 
+import { remotePeer } from "../agent/peer-address";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { checkMessage, deliveryText, farId, farListText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
 import { EFFORTS } from "../config/settings";
@@ -208,7 +209,7 @@ const previewSend = async (input: { id?: unknown; message?: unknown }, ctx: Tool
     const id = str(input.id).trim();
     const title = id && id !== ctx.state.peers?.self && !farId(id) ? ctx.state.peers?.read(id)?.summary.title : undefined;
     // One on another machine: which machine, at least (its title is that machine's to say).
-    const on = id && farId(id) ? id.slice(0, id.indexOf("/")) : undefined;
+    const on = remotePeer(id)?.on;
     return { summary: title ? `Send a message to “${title}”` : on ? `Send a message to a session on ${on}` : "Send a message to another session", body: str(input.message).trim() || undefined };
 };
 

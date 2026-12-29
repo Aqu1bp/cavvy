@@ -1,9 +1,10 @@
+import { peerServer, remotePeer } from "../../../src/agent/peer-address";
 import { RenderBoundary } from "./ui/ErrorBoundary";
 import { createComputed, createEffect, createMemo, createResource, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
-import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt, stripAnsi, tildify } from "../lib/format";
+import { basename, plural, promptTime, longPeerMessage, longPrompt, shellPrompt, shortPrompt, stripAnsi, tildify } from "../lib/format";
 import { placeName, PLACES_SHOWN, placeSub, placesTotal, WHO_NAMED } from "../lib/turn-places";
 import { createLiveLine, liveThoughtId, workedLabel, workSegments, writingId } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
@@ -17,7 +18,7 @@ import { ActivityGroup, Stat, Thinking, WorkRun } from "./blocks/Activity";
 import { Markdown } from "./blocks/Markdown";
 import { CopyButton, Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { activate, app, awayMachine, editorReaches, handleFor, loadTurn, openFileLabel, restoredFrom, toast } from "../state/app";
+import { activate, app, editorReaches, handleFor, loadTurn, machineOf, openFileLabel, senderSession, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
@@ -99,27 +100,21 @@ function PromptImages(p: { sessionId?: string; turn: Turn; count: number }) {
  */
 function PeerQuote(p: { from: { id: string; title: string }; /** The session it came to. */ in?: string; text: string; find?: string; reveal?: boolean }) {
     const [open, setOpen] = createSignal(false);
-    // Lines that show: Markdown's blank lines between paragraphs don't make a message long.
-    const long = () => p.text.split("\n").filter((l) => l.trim()).length > 10 || p.text.length > 900;
+    const long = () => longPeerMessage(p.text);
     createEffect(() => p.reveal && setOpen(true));
-    // One on another machine than the session it came to is named `<machine>/<id>`; one on the same, by its id alone.
-    const at = () => /^([^/]+)\/(.+)$/.exec(p.from.id);
-    const from = () => `“${p.from.title}”${at() ? ` on ${at()![1]}` : ""}`;
+    const on = () => remotePeer(p.from.id)?.on;
+    const from = () => `“${p.from.title}”${on() ? ` on ${on()}` : ""}`;
     const show = () => {
-        const m = at();
-        // The machine this session is on, as this window names it: a server's name, "" this computer, none the window's own.
-        const here = p.in === undefined ? undefined : awayMachine(p.in);
-        // To a session on a server, this computer goes by a name of its own (far-peers.ts HOME_NAME).
-        const home = os === "macos" ? "mac" : "desktop";
-        const on = !m ? here : m[1] === home && (here ?? machine) ? "" : m[1]!;
-        if (on !== undefined) restoredFrom(m ? m[2]! : p.from.id, on);
-        void activate(m ? m[2]! : p.from.id);
+        const here = (p.in === undefined ? machine : machineOf(p.in)) ?? "";
+        const id = senderSession(p.from.id, here, (name) => peerServer(name, !!here, os === "macos"));
+        if (id) void activate(id);
+        else toast("Couldn't locate this chat", "warn");
     };
     return (
         <div class="peer-card">
             <button class="peer-head" title={`Open ${from()}`} aria-label={`Message from ${from()}`} onClick={show}>
                 <MessageSquareText size={14} aria-hidden="true" />
-                <span class="truncate">{p.from.title}{at() ? ` · ${at()![1]}` : ""}</span>
+                <span class="truncate">{p.from.title}{on() ? ` · ${on()}` : ""}</span>
                 <ArrowUpRight size={14} aria-hidden="true" />
             </button>
             <div class={`peer-body ${long() && !open() ? "clamped" : ""}`} data-find={p.find}>

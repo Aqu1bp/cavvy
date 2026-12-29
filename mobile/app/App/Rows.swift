@@ -403,7 +403,7 @@ struct PeerView: View {
     @Environment(\.p) private var p
     var body: some View {
         Card { VStack(alignment: .leading, spacing: 10) {
-            Button { Store.shared.show(r.from.str) } label: { HStack(spacing: 7) { Image(systemName: "arrow.turn.down.right").font(.system(size: 12)); Text("From \(r.title.str)").lineLimit(1); if let o = r.on.string { Text(o).foregroundStyle(p.fg4) } }.font(.ui(14)).foregroundStyle(p.fg3) }.buttonStyle(.plain)
+            Button { Store.shared.perform(r["do"], in: Store.shared.nav) } label: { HStack(spacing: 7) { Image(systemName: "arrow.turn.down.right").font(.system(size: 12)); Text("From \(r.title.str)").lineLimit(1); if let o = r.on.string { Text(o).foregroundStyle(p.fg4) } }.font(.ui(14)).foregroundStyle(p.fg3) }.buttonStyle(.plain)
             Prose(md: r.md, size: 15.5).equatable().environment(\.said, r.id.str).frame(maxHeight: r.long.bool && !whole ? 200 : nil, alignment: .top).clipped()
             if r.long.bool { Button(whole ? "Show less" : "Show more") { withAnimation { whole.toggle() } }.buttonStyle(.plain).font(.ui(14, .medium)).foregroundStyle(p.fg2) }
         }.padding(15) }

@@ -1,3 +1,4 @@
+import { remotePeer } from "../../../src/agent/peer-address";
 import { stepText } from "../../../src/transcript/steps";
 import { currentLimitAccount } from "../../../gui/src/lib/account-pick";
 // A turn (or a sub-agent's work) as rows for Swift to draw, each by its `id`: what the window's transcript shows and
@@ -12,7 +13,7 @@ import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
 import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../src/transcript/cards";
 import { commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../src/transcript/command-row";
-import { duration, plural, promptTime, stripAnsi } from "../../../gui/src/lib/format";
+import { duration, plural, promptTime, longPeerMessage, stripAnsi } from "../../../gui/src/lib/format";
 import { linePath, lineTone, liveThoughtId, type LiveLineState } from "../../../gui/src/lib/live-line";
 import { scheduleBusy } from "../../../gui/src/state/schedules";
 import { cliName, COMPACTED_LABEL, errorParts, GOAL_MARK, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, continuationLabel, waitingResume, warnParts } from "../../../src/transcript/notices";
@@ -369,8 +370,11 @@ function importedRow(b: ImportedBlock): Row {
 }
 
 export function peerRow(w: Where, b: Pick<PeerBlock, "id" | "from" | "text">): Row {
-    const at = /^([^/]+)\/(.+)$/.exec(b.from.id);
-    return { k: "peer", id: b.id, title: b.from.title, on: at?.[1], from: b.from.id, md: words(w, b.text), long: b.text.split("\n").filter((l) => l.trim()).length > 10 || b.text.length > 900 || undefined };
+    return {
+        k: "peer", id: b.id, title: b.from.title, on: remotePeer(b.from.id)?.on,
+        do: ["peer.open", { session: w.session, from: b.from.id }],
+        md: words(w, b.text), long: longPeerMessage(b.text) || undefined,
+    };
 }
 
 function shellRow(b: ShellBlock): Row {

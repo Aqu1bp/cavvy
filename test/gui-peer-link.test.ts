@@ -1,25 +1,41 @@
-// "Message from another session" for a sender on another of the user's machines (`<machine>/<id>`): the click opens
-// that session on its machine, where it used to say "No session box/<id>".
 import { expect, test } from "bun:test";
+import { farId, peerHome, peerServer, remotePeer } from "../src/agent/peer-address";
+import { longPeerMessage } from "../gui/src/lib/format";
 
-test("the sender of a message from another machine is opened there, and the hover says where it is", async () => {
-    const src = await Bun.file(new URL("../gui/src/components/TurnView.tsx", import.meta.url)).text();
-    const body = src.slice(src.indexOf("function PeerQuote"), src.indexOf("function PeerQuote") + 2200);
-    const at = (id: string) => /^([^/]+)\/(.+)$/.exec(id);
-    // The same split the component makes: the machine's name, then the session's id on it.
-    expect(body).toContain("/^([^/]+)\\/(.+)$/.exec(p.from.id)");
-    expect(at("box/20261118-100828-a60d26")!.slice(1)).toEqual(["box", "20261118-100828-a60d26"]);
-    expect(at("20261118-100828-a60d26")).toBeNull();
-    // The user's own computer goes by "mac" or "desktop" to a session on a server (far-peers.ts HOME_NAME): "" to
-    // the window. The same word in a message to one of this computer's own sessions is a server's name.
+test("a server addresses the computer by its home name, a computer can have a server with that name", async () => {
     const { HOME_NAME } = await import("../src/server/far-peers");
-    expect(/^(mac|desktop)$/.test(HOME_NAME)).toBe(true);
-    expect(body).toContain('const home = os === "macos" ? "mac" : "desktop";');
-    expect(body).toContain('const on = !m ? here : m[1] === home && (here ?? machine) ? "" : m[1]!;');
-    // A sender named by its id alone is on the machine of the session its message came to.
-    expect(body).toContain("const here = p.in === undefined ? undefined : awayMachine(p.in);");
-    expect(body).toContain("if (on !== undefined) restoredFrom(m ? m[2]! : p.from.id, on);");
+    expect(HOME_NAME).toBe(peerHome(process.platform === "darwin"));
+    for (const mac of [true, false]) {
+        const home = mac ? "mac" : "desktop";
+        expect(peerServer(home, true, mac)).toBe("");
+        expect(peerServer(home, false, mac)).toBe(home);
+        expect(peerServer("box", true, mac)).toBe("box");
+    }
+});
+
+test("the sender is relative to the recipient, and a partial address is never local", () => {
+    expect(remotePeer("box/chat")).toEqual({ on: "box", id: "chat" });
+    expect(remotePeer("chat")).toBeUndefined();
+    expect(farId("chat")).toBe(false);
+    for (const bad of ["/chat", "box/", "/"]) {
+        expect(remotePeer(bad)).toBeUndefined();
+        expect(farId(bad)).toBe(true);
+    }
+});
+
+test("both quoted message views fold after ten nonblank lines or 900 characters", () => {
+    const lines = "x\n \n".repeat(10);
+    expect(longPeerMessage(lines)).toBe(false);
+    expect(longPeerMessage(lines + "y")).toBe(true);
+    expect(longPeerMessage("x".repeat(900))).toBe(false);
+    expect(longPeerMessage("x".repeat(901))).toBe(true);
+});
+
+test("the prompt and later quotes supply the receiving session to the sender link", async () => {
+    const src = await Bun.file(new URL("../gui/src/components/TurnView.tsx", import.meta.url)).text();
     expect(src.split("<PeerQuote ").length).toBe(3);
     expect(src).toContain("<PeerQuote from={from} in={p.sessionId}");
     expect(src).toContain("<PeerQuote from={m().from} in={p.state.id}");
+    expect(src).toContain("senderSession(p.from.id, here,");
+    expect(src).toContain('aria-label={`Message from ${from()}`}');
 });

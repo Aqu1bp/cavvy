@@ -772,6 +772,7 @@ describe("in the app", () => {
         await expect(mac.start({ cwd: strange, prompt: "Look around.", title: "Look" }, from)).rejects.toThrow("isn't a folder the user has opened in Cavvy on this machine");
         // In one they have (a session of their own was made there): started, with the prompt as a message from that session, named by its machine.
         await (await engine.createSession(project, { mode: "default" })).ready;
+        await expect(mac.start({ cwd: project, prompt: "Look around.", title: "Look" }, { ...from, id: "box/" })).rejects.toThrow("Missing the sender's machine");
         const s = await mac.start({ cwd: project, prompt: "Write a README section about SSO sign-in.", title: "From box" }, from);
         const n = engine.runtimes.get(s.id)!;
         expect([n.ws.cwd, n.title, s.model]).toEqual([project, "From box", "mock:mock-opus"]);

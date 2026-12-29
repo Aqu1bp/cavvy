@@ -13,7 +13,7 @@ import { relayedCall } from "../../../src/servers/relay";
 import { MachineWatch } from "../../../src/servers/watch";
 import { quickRetry } from "../../../src/util/quick-retry";
 import { ask, AskError, own } from "./shims";
-import { ofItsMachine } from "./whose";
+import { calledBy, ofItsMachine } from "./whose";
 
 /** One of the user's machines, as the phone keeps it. */
 export interface Machine {
@@ -238,8 +238,6 @@ export async function laneTo(key: string): Promise<Credentials> {
     return localCredentials(r, true);
 }
 
-/** What the machine `by` calls `m`, when it brings it. */
-const calledBy = (m: Machine, by: string) => (m.via === by ? (m.as ?? m.name) : m.also?.[by]);
 /** What a machine brings: the user's servers it introduces this phone to, and which of those it brought it no longer has. */
 async function introductions(from: Machine) {
     const r = await ask<{ machines: MachineCardInfo[]; names: string[]; waiting: { name: string; why: "away" | "old" }[] }>("machines", { id: from.id });
