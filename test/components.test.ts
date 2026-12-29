@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { SelectList, box, diffSummary, formatDuration, fuzzyScore, renderDiff, renderFilePreview, resultLines, type SelectItem } from "../src/ui/components";
+import { fuzzyScore } from "../src/util/fuzzy";
+import { SelectList, box, diffSummary, formatDuration, renderDiff, renderFilePreview, resultLines, type SelectItem } from "../src/ui/components";
 import { colorEnabled, stripAnsi, theme, width } from "../src/ui/ansi";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 

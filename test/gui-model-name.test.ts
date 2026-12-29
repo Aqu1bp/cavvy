@@ -1,6 +1,6 @@
 // Who drafted a commit message, pull request text or branch name, as Generate's and Suggest's tooltips name it.
 import { expect, test } from "bun:test";
-import { defaultRef, pickerGroups } from "../gui/src/lib/model-catalog";
+import { defaultRef, favoriteModels, modelSearch, pickerGroups } from "../gui/src/lib/model-catalog";
 import { readFileSync } from "fs";
 
 function load(groups: { provider: string; providerName: string; models: { ref: string; id: string; name?: string }[] }[]) {
@@ -36,4 +36,25 @@ test("a missing provider falls back to Automatic once the list arrives, while ty
     expect(defaultRef({ ...settings, model: "mock:typed" }, groups)).toBe("mock:typed");
     expect(pickerGroups(groups, "mock:old")[0]!.models).toHaveLength(2);
     expect(pickerGroups(groups, "mock:auto")[0]!.models).toHaveLength(1);
+});
+
+test("search keeps provider order and full aliases while favorite rows keep saved order", () => {
+    const groups = ["First", "Second"].map((provider) => ({
+        provider, providerName: "Example " + provider, billing: "local" as const, status: "ok" as const,
+        models: [
+            { provider, ref: provider + ":auto", name: "Sky (cloud-7)", id: "auto" },
+            { provider, ref: provider + ":old", name: "Sky Blue", id: "old", deprecated: true },
+        ],
+    }));
+    const available = pickerGroups(groups, "First:old");
+    const search = modelSearch(available);
+    const refs = (q: string) => search(q).flatMap(({ g, rows }) => rows.map((i) => g.models[i]!.ref));
+    expect(refs("sky")).toEqual(["First:auto", "First:old", "Second:auto"]);
+    expect(refs("cLd7")).toEqual(["First:auto", "Second:auto"]);
+    expect(refs("Second")).toEqual(["Second:auto"]);
+    expect(refs("aut")).toEqual(["First:auto", "Second:auto"]);
+    expect(refs("Sky Blue")).toEqual(["First:old"]);
+    expect(refs("🌿")).toEqual([]);
+    expect(favoriteModels(available, ["Second:auto", "First:old", "Second:old", "First:auto"]).map((m) => m.ref))
+        .toEqual(["Second:auto", "First:old", "First:auto"]);
 });

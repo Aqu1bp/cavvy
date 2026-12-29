@@ -1,6 +1,7 @@
 // Reusable UI pieces: spinner, diff view, select lists, boxes, tool lines.
 
 import { bold, dim, inverse, padEnd, theme, truncate, width, wrapLine, stripAnsi } from "./ansi";
+import { fuzzyScore } from "../util/fuzzy";
 import { diffLines, hunks, diffStats, type DiffOp } from "../util/diff";
 import { Highlighter, langFromPath } from "./highlight";
 import { summaryLine, type DiagnosticReport } from "../lsp/diagnostics";
@@ -131,26 +132,6 @@ export interface SelectItem<T = string> {
     disabled?: boolean;
     /** Extra text matched by the filter but not shown. */
     keywords?: string;
-}
-
-export function fuzzyScore(query: string, text: string): number {
-    if (!query) return 1;
-    const q = query.toLowerCase();
-    const t = text.toLowerCase();
-    const idx = t.indexOf(q);
-    if (idx >= 0) return 1000 - idx - t.length * 0.01 + (idx === 0 || /[\s/:._-]/.test(t[idx - 1] ?? "") ? 200 : 0);
-    // subsequence match
-    let ti = 0;
-    let score = 0;
-    let last = -2;
-    for (const c of q) {
-        const found = t.indexOf(c, ti);
-        if (found < 0) return -1;
-        score += found === last + 1 ? 5 : 1;
-        last = found;
-        ti = found + 1;
-    }
-    return score;
 }
 
 export class SelectList<T = string> {

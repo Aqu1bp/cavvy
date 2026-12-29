@@ -309,6 +309,19 @@ final class SearchTest: XCTestCase {
         XCTAssert(second.waitForExistence(timeout: 5), "No second model")
         // An odd number of taps leaves the second model selected.
         for _ in 0..<7 { second.tap() }
+        let search = app.textFields["Search models"].firstMatch
+        XCTAssert(search.waitForExistence(timeout: 5))
+        search.tap()
+        let opus = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mock Opus")).firstMatch
+        search.typeText("opus")
+        XCTAssert(second.waitForNonExistence(timeout: 5), "Search didn't narrow the list")
+        XCTAssert(opus.waitForExistence(timeout: 5), "The matching model disappeared")
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+        let term = "@BUILD@" == "after" ? "snnt" : "sonnet"
+        search.typeText(term)
+        XCTAssertEqual((search.value as? String)?.lowercased(), term)
+        XCTAssert(opus.waitForNonExistence(timeout: 5), "The previous result stayed on screen")
+        XCTAssert(second.waitForExistence(timeout: 5), "Search lost the selected model")
         let back = app.buttons["Back"].firstMatch
         XCTAssert(back.waitForExistence(timeout: 5))
         back.tap()

@@ -1,13 +1,5 @@
 import type { GuiSettings, ModelSummary, ProviderModels } from "@shared/protocol";
-
-export function fuzzy(q: string, s: string): boolean {
-    q = q.toLowerCase();
-    s = s.toLowerCase();
-    if (s.includes(q)) return true;
-    let i = 0;
-    for (const ch of s) if (ch === q[i]) i++;
-    return i === q.length;
-}
+import { fuzzyMatch } from "../../../src/util/fuzzy";
 
 /** What a parenthesis holds when it's an id ("claude-opus-5-5", "openai/gpt-6"), not words ("recommended"). */
 const ID_LIKE = /^[\w.:/@-]*[\d/-][\w.:/@-]*$/;
@@ -58,4 +50,26 @@ export function pickerGroups(listed: readonly ProviderModels[], current: string 
     return listed
         .map((g) => ({ ...g, models: g.models.filter((m) => !m.deprecated || m.ref === current) }))
         .filter((g) => g.models.length || g.status === "error");
+}
+
+/** Keep the provider's order. Search the full name, even when the label omits a model id. */
+export function modelSearch(groups: readonly ProviderModels[]) {
+    const byProvider = groups.map((g) => ({
+        g, words: g.models.map((m) => `${g.providerName} ${m.name} ${m.id}`.toLowerCase()),
+    }));
+    return (query: string) => {
+        const q = query.toLowerCase();
+        return byProvider.map(({ g, words }) => {
+            const rows: number[] = [];
+            for (let i = 0; i < words.length; i++) if (fuzzyMatch(q, words[i]!)) rows.push(i);
+            return { g, rows };
+        });
+    };
+}
+
+/** Saved order, with missing models left out until their provider returns. */
+export function favoriteModels(groups: readonly ProviderModels[], refs: readonly string[]): ModelSummary[] {
+    if (!refs.length) return [];
+    const all = new Map(groups.flatMap((g) => g.models.map((m) => [m.ref, m] as const)));
+    return refs.map((ref) => all.get(ref)).filter((m): m is ModelSummary => Boolean(m));
 }

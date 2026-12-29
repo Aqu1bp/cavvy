@@ -1,5 +1,7 @@
 // A project's paths, as @-mention completion searches them (mentions.ts FileIndex), and on worker threads for a big
-// repository (mention-worker.ts): nothing here but the paths, so a worker loads only this.
+// repository (mention-worker.ts). Keep the worker independent of the terminal and its rendering code.
+
+import { isBoundary, scoreIn } from "../util/fuzzy";
 
 /** Most paths a project's index keeps (git ls-files, or a walk): a repository of a million files is all in it. */
 export const MAX_INDEXED = 2_000_000;
@@ -20,39 +22,6 @@ function charBit(c: number): number {
     if (c === 95) return 1 << 29;
     if (c === 45) return 1 << 30;
     return 1 << 31;
-}
-/** Where a word starts in a path (/[\s/:._-]/), by character code below 128. */
-const BOUNDARY = (() => {
-    const t = new Uint8Array(128);
-    for (let c = 0; c < 128; c++) t[c] = /[\s/:._-]/.test(String.fromCharCode(c)) ? 1 : 0;
-    return t;
-})();
-/** Whitespace above 127 /\s/ counts too: a word starts after it. */
-const isBoundary = (c: number) => (c < 128 ? BOUNDARY[c] === 1 : /\s/.test(String.fromCharCode(c)));
-
-/**
- * fuzzyScore(q, t.slice(from, end)), for `q` and `t` lower-cased already, without making the slice: as fuzzyScore scores
- * it (a substring first, by where it is; else each character in order).
- */
-function scoreIn(q: string, t: string, from: number, end: number): number {
-    if (!q) return 1;
-    const len = end - from;
-    const at = t.indexOf(q, from);
-    if (at >= 0 && at + q.length <= end) {
-        const idx = at - from;
-        return 1000 - idx - len * 0.01 + (idx === 0 || isBoundary(t.charCodeAt(at - 1)) ? 200 : 0);
-    }
-    let ti = from;
-    let score = 0;
-    let last = -2;
-    for (const c of q) {
-        const found = t.indexOf(c, ti);
-        if (found < 0 || found >= end) return -1;
-        score += found - from === last + 1 ? 5 : 1;
-        last = found - from;
-        ti = found + 1;
-    }
-    return score;
 }
 
 /** A path found, its score, and where it comes among all of a project's paths on a tie (PathIndex.top). */
