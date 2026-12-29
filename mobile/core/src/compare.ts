@@ -1,12 +1,9 @@
 // One prompt to several models, on the machine Home is on: the window's own steps (gui/src/lib/run-sheet.ts), as a
 // sheet. The window offers it on its own machine alone; every machine here is another one, so it's asked of that one.
 
-import type { Rpc } from "../../../gui/src/lib/rpc";
-import { toWire } from "../../../gui/src/lib/attachments";
 import { basename } from "../../../gui/src/lib/format";
-import { branchName } from "../../../gui/src/lib/home-project";
 import { modelName, runModelName } from "../../../gui/src/lib/model-name";
-import { createRunSheet } from "../../../gui/src/lib/run-sheet";
+import { createRunSheet, runOn, runPrompt, runSource } from "../../../gui/src/lib/run-sheet";
 import { createEffect, createRoot, createSignal, on } from "solid-js";
 import { activate, app, clearHomeChoice, connFor, homeOn, homeShownMode, homeSettings, homeStartsFrom, linkedMachine, modelsFor, refreshSessions, rpcFor, startPicked, toast } from "../../../gui/src/state/app";
 import { comparison } from "../../../gui/src/state/comparison";
@@ -16,12 +13,7 @@ import { act } from "./act";
 import { boxFor, clearSubmitted, misplaced, typed } from "./composer";
 import { page, type PageRow } from "./page";
 
-let link: Rpc | undefined;
-const run = createRunSheet({
-    start: (req, confirmPaid) => link!.call("runs.start", { path: req.path, models: req.models, text: req.text, ...toWire(req.attachments), mode: req.mode, from: req.from, confirmPaid }),
-    trust: (folder, trust) => link!.call("projects.trust", { path: folder, trust }),
-    refresh: () => void refreshSessions(),
-});
+const run = createRunSheet(() => runOn(rpcFor(undefined), () => void refreshSessions()));
 /** Put away while the models start: it's back once there's something to say or ask. */
 const [hidden, setHidden] = createSignal(false);
 createRoot(() => createEffect(on(() => run.sheet()?.phase.kind, () => void setHidden(false))));
@@ -40,7 +32,6 @@ export async function sendToSeveral(picks: string[], text: string | undefined, d
     const at = b.draft.capture();
     const blocked = comparison.problem(homeComparison()) ?? comparisonAttachmentProblem(at.draft.attachments, picks, modelsFor(undefined));
     if (blocked) return toast(blocked, "warn"), { how: "kept" };
-    link = rpcFor(undefined);
     const path = app.homeCwd!, where = homeOn(), start = startPicked(path, where);
     const ok = await run.startRun({ path, from: homeStartsFrom(), models: picks, text: at.draft.text, attachments: [...at.draft.attachments], mode: homeShownMode() ?? homeSettings().defaultMode ?? "acceptEdits" });
     if (ok) {
@@ -64,15 +55,15 @@ page("run", () => () => {
     const p = s.phase;
     const n = s.req.models.length;
     const note = (label: string, tone?: PageRow["tone"]): PageRow => ({ k: "note", id: "note", label, tone });
-    const sub = `“${s.req.text.replace(/\s+/g, " ").trim().slice(0, 90) || "Attached files"}”`;
+    const title = run.title(), sub = runPrompt(s.req);
     switch (p.kind) {
         case "starting":
-            return { title: `Starting ${n} models…`, sub, sections: [{ rows: s.req.models.map((m) => ({ k: "row", id: m, provider: m.split(":")[0], label: modelName(m), detail: "Creating its worktree…", busy: true })) }] };
+            return { title, sub, sections: [{ rows: s.req.models.map((m) => ({ k: "row", id: m, provider: m.split(":")[0], label: modelName(m), detail: "Creating its worktree…", busy: true })) }] };
         case "confirm":
-            return { title: "Start paid models?", sub, sections: [{ rows: [note(p.message)] }], buttons: [{ k: "button", id: "yes", label: `Start ${n} models`, tone: "accent", do: ["run.confirm"] }] };
+            return { title, sub, sections: [{ rows: [note(p.message)] }], buttons: [{ k: "button", id: "yes", label: `Start ${n} models`, tone: "accent", do: ["run.confirm"] }] };
         case "trust":
             return {
-                title: "Trust this project first?", sub, sections: [{ rows: [note(p.message)] }],
+                title, sub, sections: [{ rows: [note(p.message)] }],
                 buttons: [
                     { k: "button", id: "yes", label: `Trust ${basename(p.folder)} and start`, tone: "accent", do: ["run.trust", { folder: p.folder, yes: true }] },
                     p.project && { k: "button", id: "no", label: "Open without its configuration", do: ["run.trust", { folder: p.folder, yes: false }] },
@@ -80,11 +71,11 @@ page("run", () => () => {
             };
         case "done":
             return {
-                title: `Sent to ${p.results.filter((r) => r.ok).length} of ${p.results.length} models`, sub,
-                sections: [{ foot: `Each worktree starts from ${s.req.from ? branchName(s.req.from) : `${basename(s.req.path)}'s last commit`}.`, rows: p.results.map((r) => ({ k: "row", id: r.model, provider: r.model.split(":")[0], label: runModelName(r), detail: r.ok ? r.branch : r.error, tone: r.ok ? undefined : "danger", do: r.ok && r.sessionId ? ["run.open", { id: r.sessionId }] : undefined, closes: true })) }],
+                title, sub,
+                sections: [{ foot: runSource(s.req), rows: p.results.map((r) => ({ k: "row", id: r.model, provider: r.model.split(":")[0], label: runModelName(r), detail: r.ok ? r.branch : r.error, tone: r.ok ? undefined : "danger", do: r.ok && r.sessionId ? ["run.open", { id: r.sessionId }] : undefined, closes: true })) }],
             };
         default:
-            return { title: p.kind === "unknown" ? "Run outcome unknown" : "The run didn't start", sub, sections: [{ rows: [note(p.message, p.kind === "error" ? "danger" : undefined)] }] };
+            return { title, sub, sections: [{ rows: [note(p.message, p.kind === "error" ? "danger" : undefined)] }] };
     }
 });
 export { linkedMachine };

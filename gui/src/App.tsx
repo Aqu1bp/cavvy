@@ -34,7 +34,7 @@ import { gitModule, openGit } from "./components/git-dialogs";
 import { Home } from "./components/Home";
 import { CommandPalette } from "./components/CommandPalette";
 import { TrustDialog } from "./components/TrustDialog";
-import { RunSheet } from "./components/RunSheet";
+import { RunSheetSlot } from "./components/RunSheetSlot";
 import { Mark, Spinner } from "./components/ui/bits";
 
 function Disconnected() {
@@ -828,7 +828,7 @@ export function App() {
             <Show when={planShown()}><PlanDialogs /></Show>
             <Show when={archiveShown()}><ArchiveDialog /></Show>
             <Show when={deletedShown()}><RecentlyDeleted /></Show>
-            <RunSheet />
+            <RunSheetSlot />
             <Show when={commitShown()}><CommitDialog /></Show>
             <Show when={gitDialog()}><GitDialogs /></Show>
             <Show when={imageShown()}><ImageViewer /></Show>

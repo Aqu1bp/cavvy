@@ -13,7 +13,7 @@ import { comparison } from "../state/comparison";
 import { comparisonAttachmentProblem, enoughModels, type CompareOption } from "../lib/comparison";
 import { defaultRef, listedModel } from "../lib/model-catalog";
 import { ModelPicker } from "./ModelPicker";
-import { startRun } from "./RunSheet";
+import { startRun } from "./RunSheetSlot";
 import { ModePicker } from "./ModePicker";
 import { nextMode } from "../lib/permission-modes";
 import { keysHere, usePane } from "../state/split";
@@ -423,7 +423,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (quick) sent();
         const opening = p.aside && !sessionId ? p.aside.open : undefined;
         const ran = picks && { path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode(), from: homeStartsFrom() };
-        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
+        // A first comparison can still be loading its view. Don't send the old prompt or selection after leaving Home.
+        const currentRun = () => Boolean(ran && draft.holds(submitted) && picks === runPicks() && !runProblem() && canSend()
+            && app.homeCwd === home && homeStartsFrom() === ran.from && mode() === ran.mode && connFor(onId()) === "open");
+        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
             // project's Home gone to meanwhile.
