@@ -16,6 +16,9 @@ on:
       - src/agent/mentions.ts
       - src/agent/mention-*.ts
       - src/agent/path-index.ts
+      - src/agent/rewind*.ts
+      - gui/src/state/rewind*.ts
+      - gui/src/components/RewindDialog.tsx
       - src/agent/prompt-images.ts
       - src/util/ansi.ts
       - src/util/duration.ts

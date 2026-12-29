@@ -69,7 +69,7 @@ import { bindModel, initialModel, startupNotice } from "../providers/model-choic
 import { getProvider } from "../providers/registry";
 import { accountNeeded, modelIdentity, SessionAccounts } from "../agent/session-account";
 import { catalogNote, removedAccountNote } from "../providers/accounts";
-import { assistantText, modelRef, parseModelRef, textOf, type ImagePart, type Message, type ModelInfo, type ProviderClient, type TextPart, type ToolCallPart, type UserContent } from "../providers/types";
+import { assistantText, modelRef, parseModelRef, textOf, type Message, type ModelInfo, type ProviderClient, type TextPart, type ToolCallPart, type UserContent } from "../providers/types";
 import { formatCost, formatTokens } from "../providers/pricing";
 import { attachmentsNote } from "../providers/files";
 import { configuredProviders, storageDescription } from "../auth/credentials";
@@ -2575,7 +2575,7 @@ export class App {
         e.set("");
         saved.forEach((q, i) => {
             if (i) e.insert("\n");
-            this.fillEditor(q);
+            this.editor.insertSaved(q);
         });
         if (typed) e.restore([typed]);
         this.queueUpdated();
@@ -2589,30 +2589,11 @@ export class App {
         const e = this.editor;
         const typed = e.text ? e.capture() : undefined;
         e.set("");
-        this.fillEditor(q);
+        this.editor.insertSaved(q);
         const draft = e.capture();
         e.set("");
         if (typed) e.restore([typed]);
         return { ...draft, mode: q.mode };
-    }
-
-    /** A saved message into the editor at the cursor: its text, with each image where its label was. */
-    private fillEditor(q: StoredQueued) {
-        const e = this.editor;
-        const images = (q.attachments ?? []).filter((a): a is ImagePart => a.type === "image");
-        let n = 0;
-        // Each [Image #k] label gets its image again, in order (the editor numbers them afresh).
-        const attach = (image: ImagePart) => e.attachImage({ name: `image ${++n}`, bytes: Math.floor((image.data.length * 3) / 4), part: image });
-        for (const piece of q.text.split(/(\[Image #\d+\])/)) {
-            const image = /^\[Image #\d+\]$/.test(piece) ? images[n] : undefined;
-            if (image) attach(image);
-            else if (piece) e.insert(piece);
-        }
-        // The app keeps a message's images beside its text, with no labels in it: they go after the text.
-        for (const image of images.slice(n)) {
-            if (e.text && !/\s$/.test(e.text)) e.insert(" ");
-            attach(image);
-        }
     }
 
     // ---- /queue: what's waiting, with send now, reorder and remove

@@ -11,6 +11,7 @@ import { checkReview, reviewReply } from "./review";
 import { checkProjectSearch } from "./project-search";
 import { branchReply, checkBranches } from "./branches";
 import { checkPublish, publishReply } from "./publish";
+import { checkRewind } from "./rewind";
 import { checkCommit } from "./commit";
 import { checkMachines } from "./machines";
 import { inSidebar, medianUpdate } from "./rows";
@@ -90,6 +91,9 @@ try {
     const git = await client.send("Runtime.evaluate", { expression: `(${checkCommit})()`, awaitPromise: true, returnByValue: true });
     if (git.exceptionDetails || !Number.isFinite(git.result?.value?.commitOpenMs)) throw new Error(git.exceptionDetails?.exception?.description ?? "No Commit measurement");
     console.log("Mac", git.result.value);
+    const rewind = await client.send("Runtime.evaluate", { expression: `(${checkRewind})()`, awaitPromise: true, returnByValue: true });
+    if (rewind.exceptionDetails || !Number.isFinite(rewind.result?.value)) throw new Error(rewind.exceptionDetails?.exception?.description ?? "No rewind preview");
+    console.log("Mac rewind preview", rewind.result.value);
     const publish = await client.send("Runtime.evaluate", { expression: `(${checkPublish})(${publishReply})`, awaitPromise: true, returnByValue: true });
     if (publish.exceptionDetails || !Number.isFinite(publish.result?.value?.[0])) throw new Error(publish.exceptionDetails?.exception?.description ?? "No Push preview");
     console.log("Mac", { publishOpenMs: publish.result.value[0] });

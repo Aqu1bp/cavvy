@@ -1,17 +1,18 @@
 // The window's dialogs as pages (views/sheets.ts says which is up): what each shows and what its buttons do, as the
 // component of the same name in gui/src/components has it.
 
-import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
-import { IMPLEMENT_MODES, type ImplementMode, type ImplementPlanResult, type PlanInfo, type RewindPlanInfo } from "@shared/protocol";
+import { createSignal } from "solid-js";
+import { IMPLEMENT_MODES, type ImplementMode, type ImplementPlanResult, type PlanInfo } from "@shared/protocol";
 import { MODE_CHOICES } from "../../../../gui/src/lib/permission-modes";
 import { errorOf, type FormError } from "../../../../gui/src/lib/worktree-form";
-import { basename, plural } from "../../../../gui/src/lib/format";
+import { basename } from "../../../../gui/src/lib/format";
 import { RpcError } from "../../../../gui/src/lib/rpc";
 import { customProblem, snoozeChoices } from "../../../../gui/src/lib/snooze";
 import { archivedWithWorktree, trustAndContinue } from "../../../../gui/src/state/actions";
-import { undoRestore } from "../../../../gui/src/state/rewind-undo";
-import { activate, connFor, handleFor, reportError, rpc, rpcFor, sameMachine, setTrustRequest, toast, trustRequest } from "../../../../gui/src/state/app";
-import { archiveRequest, folderPickerOpen, rewindTarget, setArchiveRequest, setFolderPickerOpen, setPlanDialog, setRewindOpen } from "../../../../gui/src/state/ui";
+import { createRewind } from "../../../../gui/src/state/rewind";
+import { changedLabel, confirmRestore, restoreAction, rewindChoices, rewindPrompt } from "../../../../src/agent/rewind-options";
+import { activate, rpc, rpcFor, sameMachine, setTrustRequest, toast, trustRequest } from "../../../../gui/src/state/app";
+import { archiveRequest, folderPickerOpen, setArchiveRequest, setFolderPickerOpen, setPlanDialog, setRewindOpen } from "../../../../gui/src/state/ui";
 import { act } from "../act";
 import { words } from "../rows";
 import { asked, page, type PageRow } from "../page";
@@ -144,86 +145,58 @@ page("archive", () => {
 });
 
 // ---- RewindDialog
+let nextRewind = 0;
 page<{ id: string }>("rewind", ({ id }) => {
-    const [chosen, setChosen] = createSignal<number | undefined>(rewindTarget.get());
-    rewindTarget.set(undefined);
-    const [plan, setPlan] = createSignal<RewindPlanInfo>();
-    const [busy, setBusy] = createSignal(false);
-    const running = createMemo(() => { const s = handleFor(id)?.view.state; return Boolean(s?.busy && !s.activity?.idle); });
-    const targets = asked(() => (running() ? undefined : rpc.call("session.rewindTargets", { id })));
-    const canUndo = asked(() => (running() ? undefined : rpc.call("session.rewindCanUndo", { id }).catch(() => false)));
-    // The user's here: the session doesn't compact while idle under it.
-    void rpc.call("session.draft", { id, present: true, dialog: true }).catch(() => undefined);
-    onCleanup(() => void rpc.call("session.draft", { id, present: false, dialog: true }).catch(() => undefined));
-    createEffect(on(() => connFor(id), (c, was) => was === "open" && c !== "open" && setRewindOpen(false)));
-    createEffect(on(running, (now, was) => { if (was && !now) void targets.again(), void canUndo.again(); }));
-    createEffect(
-        on([chosen, running], ([index, wait]) => {
-            let mine = true;
-            onCleanup(() => (mine = false));
-            setPlan(undefined);
-            if (index === undefined || wait) return;
-            rpc.call("session.rewindPlan", { id, index }).then((v) => mine && setPlan(v), (e) => mine && (reportError(e), setChosen(undefined)));
-        }),
-    );
-    const go = async (code: boolean, conversation: boolean) => {
-        const p = plan();
-        if (!p || busy()) return;
-        setBusy(true);
-        try {
-            const r = await rpc.call("session.rewind", { id, index: p.index, planId: p.planId, code, conversation });
-            const whole = conversation && !r.failed.length;
-            if (whole) handleFor(id)?.setDraft({ text: r.text, images: r.images, files: r.files });
-            for (const f of r.failed) toast(`Couldn't restore ${f.path}: ${f.error}`, "error");
-            const undo = r.undo;
-            // Nothing came back: what failed was said.
-            if (whole || r.restored.length) toast(code && r.restored.length ? `Restored ${plural(r.restored.length, "file")}${whole ? " and the conversation" : ""}` : "Rewound the conversation", "success", undo ? { label: whole ? "Undo files" : "Undo", run: () => undoRestore(id, undo) } : undefined);
-            setRewindOpen(false);
-            return { close: 1 };
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setBusy(false);
-        }
-    };
+    const form = createRewind(() => id, () => setRewindOpen(false));
+    const seq = ++nextRewind;
+    const action = (name: string) => `rewind.${name}:${seq}`;
     act({
-        "rewind.pick": (p) => void setChosen(p.index),
-        "rewind.go": (p) => go(p.code, p.conversation),
-        "rewind.undo": () => (setRewindOpen(false), undoRestore(id)),
+        [action("pick")]: (p) => form.pick(p.index),
+        [action("go")]: async (p) => {
+            if (await form.go(p.key, p.planId, p.confirmed)) return { close: 1 };
+        },
+        [action("undo")]: () => form.undo() ? { close: 1 } : undefined,
     });
     return () => {
-        if (running()) return { title: "Rewind", sections: [], empty: "Wait for the response to finish, or stop it." };
-        const list = targets.get();
-        if (!list) return { title: "Rewind", sections: [], loading: !targets.error(), error: targets.error() };
-        if (!list.length) return { title: "Rewind", sections: [], empty: "Nothing to rewind to yet." };
-        const p = plan();
-        const outside = p?.restore.some((r) => r.outside);
-        const sure = outside ? { title: "Lose edits made outside Cavvy?", text: "Restoring files marked “changed outside” loses the edits made to them since.", yes: "Restore anyway" } : undefined;
-        const names = (l: string[]) => l.map((b) => (b === "claude-code" ? "Claude Code" : b === "codex" ? "Codex" : b)).join(" and ");
+        if (form.running()) return { title: "Rewind", sections: [], empty: "Wait for the response to finish, or stop it." };
+        const list = form.list();
+        const busy = form.busy();
+        const undo: PageRow = { k: "button", id: "undo", label: "Undo last restore", off: busy, do: [action("undo")] };
+        const last = form.canUndo() && { rows: [undo] };
+        if (!list?.length) return {
+            title: "Rewind", sections: [last], loading: !list && !form.error(),
+            error: form.error(), empty: "Nothing to rewind to yet.",
+        };
+        const p = form.plan();
+        const warnings = form.warnings();
         return {
             title: "Rewind to before",
             sections: [
-                { rows: list.map((t) => ({ k: "row", id: String(t.index), label: t.text.replace(/\s+/g, " ").trim().slice(0, 160) || "(empty prompt)", detail: t.files ? plural(t.files, "changed file") : undefined, on: chosen() === t.index, do: ["rewind.pick", { index: t.index }] })) },
-                chosen() !== undefined && !p && { rows: [{ k: "wait", id: "wait", label: "Checking what it changes" }] },
-                p && {
+                { rows: list.map((t) => ({ k: "row", id: String(t.index), label: rewindPrompt(t.text).slice(0, 160), detail: changedLabel(t) || undefined, on: form.chosen() === t.index, off: busy, do: [action("pick"), { index: t.index }] })) },
+                form.planning() && { rows: [{ k: "wait", id: "wait", label: "Checking what it changes" }] },
+                p && warnings && {
                     title: p.restore.length ? "Files it puts back" : undefined,
-                    foot: [p.more ? `and ${p.more} more` : "", !p.whole && !p.refused ? "Changes made by shell commands aren't undone." : ""].filter(Boolean).join(" ") || undefined,
+                    foot: [p.more ? `and ${p.more} more` : "", warnings.shell].filter(Boolean).join(" ") || undefined,
                     rows: [
-                        note("forked", p.forked && "Files changed before the fork can only be restored in the original session.", "warning"),
-                        note("refused", p.refused, "warning"),
-                        note("backends", p.backends?.length && !p.whole && !p.refused ? `What ${names(p.backends)} changed in files isn't undone${p.restore.length ? ", except in the files below" : ""}. Use git for that.` : undefined, "warning"),
-                        !p.restore.length && !p.refused && note("none", "No file changes to undo."),
-                        ...p.restore.map((r): PageRow => ({ k: "row", id: r.path, label: basename(r.path), detail: r.path.slice(0, -basename(r.path).length) || undefined, mono: true, value: r.outside ? "changed outside" : r.action === "delete" ? "Delete" : r.action === "create" ? "Recreate" : "Restore", tone: r.outside ? "warning" : r.action === "delete" ? "danger" : undefined })),
+                        note("forked", warnings.forked, "warning"),
+                        note("refused", warnings.refused, "warning"),
+                        note("backends", warnings.backends, "warning"),
+                        note("none", warnings.none),
+                        ...p.restore.map((r): PageRow => ({ k: "row", id: r.path, label: basename(r.path), detail: r.path.slice(0, -basename(r.path).length) || undefined, mono: true, value: r.outside ? "changed outside" : restoreAction(r.action), tone: r.outside ? "warning" : r.action === "delete" ? "danger" : undefined })),
                         ...p.skipped.map((s) => note(`skip:${s.path}`, `${s.path} ${s.reason}`, "warning")),
                     ],
                 },
-                canUndo.get() === true && { rows: [{ k: "button", id: "undo", label: "Undo last restore", do: ["rewind.undo"] }] },
+                last,
             ],
-            buttons: [
-                { k: "button", id: "both", label: "Restore both", tone: "accent", off: !p?.restore.length, busy: busy(), sure, do: ["rewind.go", { code: true, conversation: true }] },
-                { k: "button", id: "talk", label: "Conversation only", off: !p, busy: busy(), do: ["rewind.go", { code: false, conversation: true }] },
-                { k: "button", id: "code", label: "Code only", off: !p?.restore.length, busy: busy(), sure, do: ["rewind.go", { code: true, conversation: false }] },
-            ],
+            buttons: rewindChoices.map((choice): PageRow => {
+                // Changing the plan retires the old Swift confirmation as well as the action it would send.
+                const key = choice.value;
+                const sure = choice.code && form.outside() ? confirmRestore : undefined;
+                return {
+                    k: "button", id: `${key}:${p?.planId ?? ""}`, label: choice.label, tone: key === "both" ? "accent" : undefined,
+                    off: !form.allowed(choice), busy, sure, do: [action("go"), { key, planId: p?.planId, confirmed: !!sure }],
+                };
+            }),
         };
     };
 });

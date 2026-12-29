@@ -5944,13 +5944,13 @@ export class Engine {
                 const rt = this.runtime(p.id);
                 if (rt.compactingWhileIdle) await rt.yieldIdleCompaction();
                 await rt.allTurns();
-                return rt.rewindPlan(num(p.index, -1), this.workingFolders(rt));
+                return rt.rewindPlan(num(p.index, -1), this.workingFolders(rt), dialogOf(client));
             }
             case "session.rewind": {
                 const rt = this.runtime(p.id);
                 await rt.yieldIdleCompaction();
                 await rt.allTurns();
-                return rt.rewind(num(p.index, -1), str(p.planId, "planId"), Boolean(p.code), Boolean(p.conversation), this.workingFolders(rt));
+                return rt.rewind(num(p.index, -1), str(p.planId, "planId"), Boolean(p.code), Boolean(p.conversation), this.workingFolders(rt), dialogOf(client));
             }
             case "session.rewindUndo":
                 return this.runtime(p.id).rewindUndo(optStr(p.undo));
