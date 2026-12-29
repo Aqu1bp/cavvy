@@ -3,8 +3,10 @@
 
 import type { AccountInfo, PlanLimits, ProviderInfo } from "@shared/protocol";
 import { covers, planNow, planTitle, STALE_MS } from "@shared/plan-meter";
+import { clock, sameDay, resetLabel } from "../../../src/backends/limit-time";
 
-export { STALE_MS };
+export { resetLabel, STALE_MS };
+export { untilText as until, resetsBrief } from "../../../src/backends/limit-time";
 
 export interface MeterWindow {
     label: string;
@@ -43,45 +45,6 @@ export interface Meter {
     reportedAt: number;
     /** The fullest window that hasn't reset since the report, for the compact chip. */
     top?: MeterWindow;
-}
-
-function clock(ms: number): string {
-    return new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-}
-
-function sameDay(a: number, b: number): boolean {
-    return new Date(a).toDateString() === new Date(b).toDateString();
-}
-
-/** "2h 5m", "3d 4h", "12m". */
-export function until(ms: number, now: number): string {
-    const mins = Math.max(1, Math.round((ms - now) / 60_000));
-    if (mins < 60) return `${mins}m`;
-    const h = Math.floor(mins / 60);
-    if (h < 24) return mins % 60 ? `${h}h ${mins % 60}m` : `${h}h`;
-    const d = Math.floor(h / 24);
-    return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
-}
-
-/**
- * A time beside its verb ("resets", "reset", "as of"): today's as a time, another day less than a week either side
- * by weekday, else by date; `exact` adds the time, and how long until it when it's ahead. A weekday names
- * one day only within that span, so a past time never reads as the next one. One under half a day ahead is a
- * time too, past midnight or not: "1:33 AM" says when a 5-hour window resets, "Tue" doesn't.
- */
-export function resetLabel(ms: number, now: number, exact = false): string {
-    const d = new Date(ms);
-    const day = sameDay(ms, now) ? "" : Math.abs(ms - now) < 6.5 * 86_400_000 ? d.toLocaleDateString(undefined, { weekday: "short" }) : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    if (!exact) return day && !(ms > now && ms - now < SOON_MS) ? day : clock(ms);
-    return `${day ? `${day} ` : ""}${clock(ms)}${ms > now ? `, in ${until(ms, now)}` : ""}`;
-}
-
-/** A clock time this near ahead can only be its next one. */
-const SOON_MS = 12 * 3_600_000;
-
-/** A reset as a row has room for it: "Wed 5:32 PM", without how long until then ("Wed 5:32 PM, in 1d 17h"). */
-export function resetsBrief(resets: string): string {
-    return resets.replace(/, in .*$/, "");
 }
 
 export function meterOf(l: PlanLimits | undefined, now: number): Meter | undefined {
