@@ -621,7 +621,7 @@ const titleOf = (id: string) => rowOf(id)?.title ?? handleFor(id)?.view.state.ti
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Each id through `one`, a few at a time: those done and those that failed (both in the order given), and the first failure. */
-async function eachSession(ids: readonly string[], one: (id: string) => Promise<unknown>) {
+export async function eachSession(ids: readonly string[], one: (id: string) => Promise<unknown>) {
     const done = new Set<string>();
     const failed = new Set<string>();
     let error: unknown;

@@ -4,6 +4,7 @@ import "../../mobile/core/src/main";
 import { reconcile } from "solid-js/store";
 import { renameMachine } from "../../mobile/core/src/hub";
 import { app, setApp } from "../../gui/src/state/app";
+import { snoozeSessions } from "../../gui/src/state/row-actions";
 import type { SessionSummary } from "../../src/server/protocol";
 
 let reads = 0;
@@ -16,6 +17,7 @@ function summary(i: number, title: string): SessionSummary {
 }
 Object.assign((globalThis as any).phone, {
     currentList: () => new WeakRef(app.sessions),
+    snoozeSessions,
     seed(n: number) {
         reads = 0;
         setApp("sessions", Array.from({ length: n }, (_, i) => summary(i, `Title ${i}`)));
