@@ -1,5 +1,6 @@
 // Which machine something asked of several is taken from.
 
+import { SERVER_NAME } from "../../../src/servers/name";
 import { peerHome, peerServer } from "../../../src/agent/peer-address";
 import type { Machine } from "./hub";
 
@@ -17,7 +18,7 @@ export function ofItsMachine<T extends { session: string; machine?: string }>(sa
 /** A machine as others know it, for an agent there: a server by its name, a computer as its servers call it (src/server/far-peers.ts HOME_NAME). */
 export function peerName(m: { key: string; as?: string; via?: string; platform: string } | undefined): string {
     const mac = m?.platform === "darwin";
-    const name = [m?.as, m?.key].find((n) => n !== undefined && /^[a-z0-9][a-z0-9-]{0,39}$/.test(n));
+    const name = [m?.as, m?.key].find((n) => n !== undefined && SERVER_NAME.test(n));
     // A Mac with a plain name may be either: one that another machine brought is that one's server.
     return name && (m!.via || !mac) ? name : peerHome(mac);
 }

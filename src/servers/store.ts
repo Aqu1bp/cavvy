@@ -8,6 +8,7 @@ import { existsSync, linkSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { hostname } from "os";
 import { isAbsolute, join, resolve } from "path";
 import { cavvyHome, ensureDir } from "../config/paths";
+import { SERVER_NAME } from "./name";
 import { writeJson } from "../config/settings";
 
 export interface ServerEntry {
@@ -55,9 +56,7 @@ export const serversFile = () => join(cavvyHome(), "servers.json");
 /** This machine's id, as servers know it: its sign-ins and its runs on a server are under it. A file of its own, so making it never rewrites the list. */
 export const desktopIdFile = () => join(cavvyHome(), "servers-id");
 
-const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
-/** What a server's name may be (and so how another machine is named: `mac`, `build-box`). */
-export const SERVER_NAME = NAME;
+export { SERVER_NAME };
 /** `user@host` or a config Host: nothing ssh could take for an option, and nothing a shell or a URL would read into. */
 const DESTINATION = /^[A-Za-z0-9_][A-Za-z0-9_.@:%+[\]-]{0,252}$/;
 
@@ -88,7 +87,7 @@ function write(data: StoreFile) {
 /** The entry as it's saved, or why it can't be. */
 function checked(e: Partial<ServerEntry>): ServerEntry {
     const name = String(e.name ?? "");
-    if (!NAME.test(name)) throw new ServerError("A server's name is lowercase letters, digits and dashes, up to 40 (like build-box).");
+    if (!SERVER_NAME.test(name)) throw new ServerError("A server's name is lowercase letters, digits and dashes, up to 40 (like build-box).");
     const destination = String(e.destination ?? "");
     if (!DESTINATION.test(destination)) throw new ServerError(`${JSON.stringify(destination)} isn't an SSH destination. Use user@host, or a Host from your SSH config.`);
     const out: ServerEntry = { name, destination, addedAt: typeof e.addedAt === "string" ? e.addedAt : new Date().toISOString() };
