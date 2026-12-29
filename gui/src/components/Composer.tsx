@@ -67,7 +67,7 @@ const SIZED_BY_CSS = typeof CSS !== "undefined" && typeof CSS.supports === "func
  */
 export interface ComposerAside {
     of: string;
-    open?: (text: string, attachments: Attachment[]) => Promise<boolean>;
+    open?: (text: string, attachments: Attachment[], settled: (id: string, sent: boolean) => void) => Promise<boolean>;
 }
 
 export function Composer(p: { sessionId?: string; placeholder?: string; autofocus?: boolean; variant?: "home" | "session"; aside?: ComposerAside; /** A row at the top of the card (Home: trusting the folder). */ lead?: JSX.Element; /** Under the card, at its far end (Home: the composer's prefixes). */ under?: JSX.Element; /** Home: sending to several models at once. */ compare?: CompareOption; /** Home: told what's in the box each time it changes. */ onText?: (text: string) => void }) {
@@ -406,7 +406,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // A first comparison can still be loading its view. Don't send the old prompt or selection after leaving Home.
         const currentRun = () => Boolean(ran && draft.holds(submitted) && picks === runPicks() && !runProblem() && canSend()
             && app.homeCwd === home && homeStartsFrom() === ran.from && mode() === ran.mode && connFor(onId()) === "open");
-        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
+        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : opening ? await opening(message, atts, (id, sent) => draft.openedChat(submitted, id, sent)) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId } } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
             // project's Home gone to meanwhile.

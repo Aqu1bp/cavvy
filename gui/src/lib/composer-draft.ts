@@ -89,6 +89,24 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         if (to !== k) putDraft(k, empty());
         putDraft(to, { text: text.slice(sent.text.length), attachments });
     };
+    /** Transfer the first question to its new side chat. Keep a refused question
+     * intact, or just the follow-up typed while the first send was pending. */
+    const openedChat = (submitted: ReturnType<typeof capture>, to: string, sent: boolean) => {
+        const { key: from, draft: question } = submitted;
+        if (wasDeleted(from) || wasDeleted(to)) return;
+        const now = shows(from) ? draft() : composerDrafts.get(from);
+        if (!now || (now !== question && now !== draft())) return;
+        const next = !sent ? now : {
+            text: whole === question.text && now.text.startsWith(whole) ? now.text.slice(whole.length) : now.text,
+            attachments: now.attachments.filter((a) => !question.attachments.includes(a)),
+        };
+        putDraft(from, empty());
+        if (filled(next)) {
+            if (composerDrafts.has(to) || composerStorage.draft(to)) putStashes(to, [next, ...stashesOf(to)]);
+            else putDraft(to, next);
+        }
+        composerStorage.flush();
+    };
     const clearSent = (submitted: ReturnType<typeof capture>, keepAttachments = false) => {
         // Local commands never send the files, so leave them ready for the next message.
         const cleared = keepAttachments ? { text: "", attachments: submitted.draft.attachments } : empty();
@@ -179,5 +197,5 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         }));
         composerStorage.flush();
     };
-    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, moveTyped, clearSent, clearHome, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
+    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, moveTyped, openedChat, clearSent, clearHome, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
 }

@@ -3103,10 +3103,10 @@ export interface Methods {
     "session.close": { params: { id: string }; result: null };
     /** The session's side chat (opened if it has none), with `text` sent to it. */
     "session.sideChat": { params: { id: string; text?: string }; result: { id: string } };
-    /** Close the session's side chat: it's discarded, once a while for Undo has passed. */
-    "session.closeSideChat": { params: { id: string }; result: null };
-    /** The side chat closed a moment ago, back (Undo). Fails once it's been discarded. */
-    "session.reopenSideChat": { params: { id: string }; result: { id: string } };
+    /** Close the side chat the user saw. Older clients name only the parent. */
+    "session.closeSideChat": { params: { id: string; chat?: string }; result: null };
+    /** Undo that close. An expired action must not reopen a later chat. */
+    "session.reopenSideChat": { params: { id: string; chat?: string }; result: { id: string } };
     /** The session this window has on screen, or none: the others' words can come less often. */
     /**
      * `reading`: those on screen there that can be read (`id` and a split's other pane; not covered, their transcripts

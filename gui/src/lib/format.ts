@@ -67,6 +67,15 @@ export function promptTime(ms: number, now = Date.now()): string {
     return (d.getFullYear() !== today.getFullYear() ? f.dayYearTime : f.dayTime).format(d);
 }
 
+/** A side chat takes even a leading exclamation mark as part of the question. */
+export function shellPrompt(text: string, sideOf?: string): boolean {
+    return !sideOf && text.startsWith("!");
+}
+
+export function longPrompt(text: string): boolean {
+    return text.length > 1400 || text.split("\n").length > 14;
+}
+
 /** A prompt short enough to be a rounder bubble, like a message: one line of under 60 characters. */
 export function shortPrompt(text: string): boolean {
     return text.length < 60 && !text.includes("\n");

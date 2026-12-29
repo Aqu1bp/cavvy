@@ -10,12 +10,11 @@
 
 import "../styles/side-chat.css";
 import { CornerDownLeft, Trash2 } from "lucide-solid";
-import { createEffect, createResource, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js";
-import { lastAnswer } from "../lib/side-chat";
+import { createEffect, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { columnSteps, PANE_NARROW } from "../lib/layout";
-import { sideChatText, type Attachment } from "../lib/attachments";
-import { dismissToast, openSession, reportError, rpcFor, sameMachine, toast, toasts, type SessionHandle } from "../state/app";
-import { send } from "../state/actions";
+import type { Attachment } from "../lib/attachments";
+import type { SessionHandle } from "../state/app";
+import { askInSideChat, closeSideChat, createSideChat, sideChatAttachment } from "../state/side-chat";
 import { askSideChat, setAskSideChat, setComposerAdd } from "../state/ui";
 import { asideFocused, PaneContext, setAsideFocused, showAside } from "../state/split";
 import type { Transcript } from "./Transcript";
@@ -34,20 +33,14 @@ export interface ChatViews {
 /** The keyboard and the composer's menus are the side chat's while a press or the focus is in it (state/split.ts asideFocused). */
 const pane = { aside: true, focused: asideFocused, parked: () => false, split: () => false, rightmost: () => false, share: () => 1, wasFocused: asideFocused };
 
-/** Each session's "Side chat closed" Undo, while its toast may be up. */
-const closedUndo = new Map<string, () => unknown>();
-
 export default function SideChatPane(p: { handle: SessionHandle; views: ChatViews }) {
     const { Composer } = p.views;
     let root: HTMLDivElement | undefined;
-    // A side chat there again (a new one, or that one brought back): the closed one's Undo has nothing left to undo.
-    createEffect(on(() => p.handle.view.state.sideChat?.id, (id) => {
-        const run = id ? closedUndo.get(p.handle.id) : undefined;
-        if (!run) return;
-        closedUndo.delete(p.handle.id);
-        const t = toasts.find((x) => x.action?.run === run);
-        if (t) dismissToast(t.id);
-    }));
+    const side = createSideChat(() => p.handle.id);
+    const [opening, setOpening] = createSignal<string>();
+    // Keep the same empty key while opening. Changing even from undefined
+    // to false would replace the keyed fallback and dispose its draft.
+    const displayed = () => opening() === p.handle.id ? undefined : side.chat();
     // Its own widths' steps, as a split's pane has (shell.css data-narrow): request cards and the composer's bar give way.
     const [narrow, setNarrow] = createSignal<string>();
     onMount(() => {
@@ -78,24 +71,22 @@ export default function SideChatPane(p: { handle: SessionHandle; views: ChatView
         }),
     );
     /** With none open: the question opens one, and goes to it with what's attached. */
-    const open = async (text: string, attachments: Attachment[]) => {
-        // Asked from here: the side chat's own box keeps the keyboard once it's shown.
-        setAskSideChat(p.handle.id);
+    const open = async (text: string, attachments: Attachment[], settled: (id: string, sent: boolean) => void) => {
+        const parent = p.handle.id;
+        setAskSideChat(parent);
+        // Keep the first composer until we know which edits belong in the next one.
+        setOpening(parent);
         try {
-            const { id } = await rpcFor(p.handle.id).call("session.sideChat", { id: p.handle.id });
-            // On the session's machine: what's sent to it, and what it says, go over that machine's connection.
-            sameMachine(p.handle.id, id);
-            return Boolean(await send(text, attachments, { to: { id }, literal: true }));
-        } catch (e) {
-            reportError(e);
-            return false;
+            return await askInSideChat(parent, text, attachments, settled);
+        } finally {
+            setOpening((id) => id === parent ? undefined : id);
         }
     };
     return (
         <PaneContext.Provider value={pane}>
             <div ref={root} class="side-chat stage-pane" data-narrow={narrow()}>
                 <Show
-                    when={p.handle.view.state.sideChat?.id}
+                    when={displayed()}
                     keyed
                     fallback={
                         <>
@@ -112,7 +103,7 @@ export default function SideChatPane(p: { handle: SessionHandle; views: ChatView
                         </>
                     }
                 >
-                    {(id) => <Chat parent={p.handle} id={id} views={p.views} />}
+                    {(id) => <Chat side={side} parent={p.handle} id={id} views={p.views} />}
                 </Show>
             </div>
         </PaneContext.Provider>
@@ -128,12 +119,9 @@ function Dock(p: { ref?: (el: HTMLDivElement) => void; children: JSX.Element }) 
     );
 }
 
-function Chat(p: { parent: SessionHandle; id: string; views: ChatViews }) {
+function Chat(p: { side: ReturnType<typeof createSideChat>; parent: SessionHandle; id: string; views: ChatViews }) {
     const { Transcript, Composer } = p.views;
-    // On the session's machine (another's, opened here): opened over its connection, as after a reload or Undo.
-    sameMachine(p.parent.id, p.id);
-    // Opened once its session's connection is up: again when it's back, if it couldn't be before.
-    const [h] = createResource(() => p.parent.ready() && p.id, (id) => openSession(id).catch((e) => (reportError(e), undefined)));
+    const { handle: h, answer } = p.side;
     showAside(p.id);
     onCleanup(() => showAside(undefined));
     let stage: HTMLDivElement | undefined;
@@ -154,24 +142,13 @@ function Chat(p: { parent: SessionHandle; id: string; views: ChatViews }) {
         }),
     );
 
-    /** Closed at once; Undo brings it back as it was, for a while (the server keeps it: Engine.closeSideChat). */
-    const close = () => {
-        const rpc = rpcFor(p.parent.id);
-        const id = p.parent.id;
-        void rpc.call("session.closeSideChat", { id }).then(() => {
-            const run = () => rpc.call("session.reopenSideChat", { id }).then(() => undefined, reportError);
-            closedUndo.set(id, run);
-            toast("Side chat closed", "info", { label: "Undo", run });
-        }, reportError);
-    };
-    const answer = () => lastAnswer(h()?.view.turns ?? []);
-    /** What's selected in its conversation, else its last answer, attached to the session's message. */
+    const close = () => void closeSideChat(p.parent.id, p.id);
     const bringBack = () => {
         const sel = window.getSelection();
-        const picked = sel && !sel.isCollapsed && stage?.querySelector(".transcript")?.contains(sel.anchorNode) ? sel.toString() : "";
-        const text = picked.trim() || answer();
-        if (!text?.trim()) return;
-        setComposerAdd({ sessionId: p.parent.id, attach: (list) => sideChatText(text, list) });
+        const transcript = stage?.querySelector(".transcript");
+        const picked = sel && !sel.isCollapsed && transcript?.contains(sel.anchorNode) && transcript.contains(sel.focusNode) ? sel.toString() : undefined;
+        const attach = sideChatAttachment(p.parent.id, p.id, picked);
+        if (attach) setComposerAdd({ sessionId: p.parent.id, attach });
     };
 
     return (
@@ -186,10 +163,13 @@ function Chat(p: { parent: SessionHandle; id: string; views: ChatViews }) {
                 </button>
             </header>
             <div class="sc-body">
-                <Show when={h()}>
+                <Show when={p.side.error()}>
+                    {(why) => <div class="blank"><p>{why()}</p><button type="button" class="btn btn-sm" onClick={() => p.side.retry(p.id)}>Retry</button></div>}
+                </Show>
+                <Show when={h()} keyed>
                     {(handle) => (
                         <div class="stage" ref={stage}>
-                            <Transcript handle={handle()} dock={dockH()} aside />
+                            <Transcript handle={handle} dock={dockH()} aside />
                             <Dock ref={observeDock}>
                                 <Composer sessionId={p.id} aside={{ of: p.parent.id }} placeholder="Ask a follow-up" />
                             </Dock>

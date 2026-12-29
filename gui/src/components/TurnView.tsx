@@ -3,7 +3,7 @@ import { createComputed, createEffect, createMemo, createResource, createSignal,
 import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
-import { basename, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
+import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt, stripAnsi, tildify } from "../lib/format";
 import { placeName, PLACES_SHOWN, placeSub, placesTotal, WHO_NAMED } from "../lib/turn-places";
 import { createLiveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
@@ -133,15 +133,15 @@ function PeerQuote(p: { from: { id: string; title: string }; /** The session it 
     );
 }
 
-export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (index: number) => void }) {
+export function UserPrompt(p: { turn: Turn; sessionId?: string; sideOf?: string; onRewind?: (index: number) => void }) {
     const [expanded, setExpanded] = createSignal(false);
     const raw = () => p.turn.prompt?.text ?? "";
     const canRewind = () => p.turn.prompt?.index != null && Boolean(p.onRewind) && !p.turn.archived;
     /** What was typed, and the review comments sent with it (drawn as cards, not markup). */
     const parts = createMemo(() => splitComments(raw()));
     const text = () => parts().text;
-    const long = () => text().split("\n").length > 14 || text().length > 1400;
-    const shell = () => text().startsWith("!");
+    const long = () => longPrompt(text());
+    const shell = () => shellPrompt(text(), p.sideOf);
     /** A command's "/name", drawn as the composer draws it. */
     const lead = () => (p.turn.prompt?.command ? commandLead(text()) : "");
     const words = () => text().slice(lead().length);
@@ -772,7 +772,7 @@ function TurnViewContent(p: TurnViewProps) {
             <Show when={!p.gone?.()}>
             <Show when={p.turn.prompt && !quiet}>
                 <h2 class="sr-only" data-find-skip>{said}</h2>
-                <UserPrompt turn={p.turn} sessionId={p.state.id} onRewind={p.onRewind} />
+                <UserPrompt turn={p.turn} sessionId={p.state.id} sideOf={p.state.sideOf} onRewind={p.onRewind} />
             </Show>
             <Show when={hasOutput()}>
                 <div class="reply">
