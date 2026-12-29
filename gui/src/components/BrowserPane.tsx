@@ -8,7 +8,7 @@ import type { BrowserCommand, BrowserInput } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor, toast } from "../state/app";
 import { adoptBrowserState, br, browserState, loadBrowserState, setBrowserShown, type BrowserFrame } from "../state/browser";
-import { handOver } from "../state/actions";
+import { openProjectBrowser } from "../state/project-browser";
 import { panelHold, settingsTab } from "../state/ui";
 import { electron, machine } from "../lib/platform";
 import type { Follow } from "../lib/follow-box";
@@ -44,31 +44,6 @@ export function BrowserPane(p: { handle?: SessionHandle }) {
     return <Show when={p.handle} fallback={<ProjectBrowser />}>{(handle) => <SessionBrowser handle={handle()} />}</Show>;
 }
 
-/** How long a first message waits for the new-session screen's pages to open in its session's browser: they go on opening after that. */
-const CARRY_MS = 2000;
-
-/** The new-session screen's browser, its folder and machine, and the connection it was asked for over: its pages follow the first message from there. */
-let projectAt: { id: string; cwd: string; on?: string; link: ReturnType<typeof rpcFor> } | undefined;
-
-/**
- * The first message made session `id`: the pages open on the new-session screen open in its browser instead. One on a
- * server gets them in this computer's browser, where they already were when it lends one (lib/lent.ts hears of them).
- */
-async function carryProjectPages(id: string, cwd: string, on?: string): Promise<void> {
-    const from = projectAt;
-    if (!from || from.cwd !== cwd || from.on !== on || !browserState(from.id)?.tabs.length) return;
-    projectAt = undefined;
-    try {
-        const moved = await from.link.call("projects.browserMove", { sessionId: id });
-        if (!moved) return;
-        if (awayMachine(id) === undefined) return adoptBrowserState(id, moved.state);
-        await import("../lib/lent");
-        await loadBrowserState(id);
-    } catch (e) {
-        reportError(e);
-    }
-}
-
 function ProjectBrowser() {
     const [browser, { refetch }] = createResource(
         () => {
@@ -76,15 +51,14 @@ function ProjectBrowser() {
             const on = homeOn();
             return !!cwd && connOn(on) === "open" && { cwd, on, link: rpcFor(undefined) };
         },
-        async ({ cwd, on, link }) => {
-            // A server's folder in this computer's window: its pages open here, as that server's sessions' do, when
-            // this computer lends its browser. Otherwise (lending off, or a window on the server) in the server's own.
-            const here = on && electron && !machine ? await rpc.call("projects.browser", { cwd, server: on }).catch(() => undefined) : undefined;
-            const at = here ? { id: here.id, on: undefined, link: rpc } : { id: (await link.call("projects.browser", { cwd })).id, on, link };
-            projectAt = { id: at.id, cwd, on, link: at.link };
-            handOver.pages = (session, from, there) => Promise.race([carryProjectPages(session, from, there), new Promise((r) => setTimeout(r, CARRY_MS))]);
-            return at;
-        },
+        folder => openProjectBrowser(folder, {
+            local: electron && !machine ? rpc : undefined,
+            async moved(id, state) {
+                if (awayMachine(id) === undefined) return adoptBrowserState(id, state);
+                await import("../lib/lent");
+                await loadBrowserState(id);
+            },
+        }),
     );
     return (
         <Show when={!browser.error} fallback={
@@ -249,8 +223,6 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
             if (e.type === "browser.frame") onFrame(e);
             else if (e.type === "browser.state" && e.sessionId === id()) adoptBrowserState(id(), e.state);
         });
-        // A folder's browser on another machine: how it changes is said on the connection it was asked for over.
-        const unlink = p.project && p.project.link !== rpc ? p.project.link.onEvent((e) => e.type === "browser.state" && e.sessionId === id() && adoptBrowserState(id(), e.state)) : undefined;
         const unstate = stream.onState(s => setConnected(s === "open"));
         void stream.connect();
         setBrowserShown(id(), true);
@@ -271,7 +243,6 @@ function Pane(p: { handle: Pick<SessionHandle, "id" | "ready">; project?: { on?:
         stop = () => {
             unframe();
             unevent();
-            unlink?.();
             unstate();
             observer.disconnect();
             document.removeEventListener("visibilitychange", seen);

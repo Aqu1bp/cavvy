@@ -1,5 +1,6 @@
 // Mount the production pane: real layout, canvas decoding, subscriptions and DOM input events.
 import { render } from "solid-js/web";
+import { handOver } from "../src/state/actions";
 import { BrowserPane } from "../src/components/BrowserPane";
 import { rpc, setApp, type SessionHandle } from "../src/state/app";
 import { adoptBrowserState, browserState } from "../src/state/browser";
@@ -50,6 +51,46 @@ const data = (() => {
 })();
 const frame = (tab: number, frameId: string) => emit({ type: "browser.frame", sessionId: id, tab, frameId, data, width: 480, height: 500 });
 const mount = () => render(() => <div class="insp-body br-body" style="width:100%"><div class="pane"><BrowserPane handle={handle}/></div></div>, root);
+
+async function checkHomePages() {
+    const cwd = "/example";
+    const project = "project-first";
+    const moved: { projectId: string; sessionId: string }[] = [];
+    const opening = Promise.withResolvers<void>();
+    rpc.call = (async (method: string, params: any) => {
+        if (method === "projects.browser") return { id: project };
+        if (method === "projects.browserMove") {
+            moved.push(params);
+            await opening.promise;
+            return { state: state(2) };
+        }
+        return browserState(params.id);
+    }) as typeof rpc.call;
+    setApp("homeCwd", cwd);
+    adoptBrowserState(project, { status: "idle", tabs: [] });
+    let dispose = render(() => <BrowserPane/>, root);
+    try {
+        await tick();
+        const send = handOver.pages!;
+        await send(id, cwd);
+        adoptBrowserState(project, state(2));
+        await tick();
+        check(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent === "Page 2", "Home lost the active tab");
+        await send(id, "/elsewhere");
+        await send(id, cwd, "another machine");
+        check(moved.length === 0, "empty or unrelated pages moved");
+        const moving = send(id, cwd);
+        void send("second", cwd);
+        check(Number(moved.length) === 1 && moved[0]?.projectId === project && moved[0].sessionId === id, "wrong handoff");
+        dispose();
+        opening.resolve();
+        await moving;
+        dispose = mount();
+        await tick();
+        check(root.querySelectorAll('[role="tab"]').length === 2, "the chat lost pages");
+        check(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent === "Page 2", "the chat lost the active tab");
+    } finally { opening.resolve(); dispose(); }
+}
 
 async function run() {
     adoptBrowserState(id, { status: "idle", tabs: [] });
@@ -146,6 +187,7 @@ async function run() {
         resolve(afterUnmount); await tick();
         check(Number(closed) === 2, "late bitmap leaked after unmount");
         window.createImageBitmap = decode;
+        await checkHomePages();
         result.dataset.status = "passed";
         result.textContent = "Mounted pane: layout, frames, stale decode, drag/key cleanup and IME passed.";
     } finally { dispose(); }
