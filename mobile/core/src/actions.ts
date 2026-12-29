@@ -9,7 +9,8 @@ import { composerDrafts } from "../../../gui/src/lib/composer-draft";
 import { composerStorage } from "../../../gui/src/lib/drafts";
 import { dropLink, linkOf } from "../../../gui/src/lib/machine-links";
 import { forkAnchor } from "../../../gui/src/lib/fork";
-import { pickOption } from "../../../gui/src/lib/question-pick";
+import { pickOption, questionAnswer } from "../../../gui/src/lib/question-pick";
+import { permissionAnswer } from "../../../gui/src/lib/card-input";
 import { restoreWaits } from "../../../gui/src/lib/queue";
 import { moveQueued, sendQueuedNow, takeQueued } from "../../../gui/src/state/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
@@ -241,7 +242,7 @@ act({
     // ---- what it waits for
     respond: async (p) => (cutOff(machineOf(p.id)) || (await opened(p.id)), respond(p.id, p.it, p.response as InteractionResponse)),
     /** From the Lock Screen or a notification, with nothing open yet. */
-    answer: (p) => sendAnswer(() => opened(p.id), () => rpc.call("session.respond", { id: p.id, interactionId: p.it, response: { kind: "permission", choice: p.allow ? "yes" : "no" } }), p.until),
+    answer: (p) => sendAnswer(() => opened(p.id), () => rpc.call("session.respond", { id: p.id, interactionId: p.it, response: permissionAnswer(p.allow ? "yes" : "no") }), p.until),
     pickAnswer(p) {
         const b = boxFor(p.id);
         const it = b.state()?.interactions[0];
@@ -249,7 +250,7 @@ act({
         if (it?.kind !== "question" || it.id !== p.it) return;
         const next = pickOption(p.label, { multi: it.multi, reviewing: Boolean(b.draft.text().trim() || b.draft.attachments().length), picked: b.picked() });
         if ("picked" in next) b.setPicked(next.picked);
-        else return respond(p.id, it.id, { kind: "question", answers: next.send });
+        else return respond(p.id, it.id, questionAnswer(next.send));
     },
     signin(p) {
         const a = p.do as SignInAction;

@@ -79,6 +79,11 @@ on:
       - gui/src/state/plan-form.ts
       - gui/src/components/PlanDialogs.tsx
       - gui/src/lib/approval.ts
+      - gui/src/lib/card-answer.ts
+      - gui/src/lib/card-input.ts
+      - gui/src/lib/question-pick.ts
+      - gui/src/components/QuestionCard.tsx
+      - src/agent/question.ts
       - gui/src/lib/permission-modes.ts
       - src/permissions/mode-list.ts
       - src/permissions/plan.ts

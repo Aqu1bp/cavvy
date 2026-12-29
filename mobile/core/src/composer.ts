@@ -6,11 +6,12 @@ import { stashIndex, stashKey } from "../../../src/agent/prompt-stash";
 import { cutOff } from "./hub";
 import { fromBefore } from "./saved";
 import { came, lastOf, marked, still, unsentOf, unwait, wait, waited, type Unsent } from "./unsent";
-import type { Interaction, InteractionResponse } from "@shared/protocol";
+import type { Interaction } from "@shared/protocol";
+import { composerFileProblem, feedbackField, permissionAnswer, planFeedback } from "../../../gui/src/lib/card-input";
 import { followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../../gui/src/lib/queue";
-import { blockedBy, extensionOf, formatSize, fromBase64, isLongPaste, pastedText, readAttachment, tintOf, toWire, type Attachment } from "../../../gui/src/lib/attachments";
+import { extensionOf, formatSize, fromBase64, isLongPaste, pastedText, readAttachment, tintOf, type Attachment } from "../../../gui/src/lib/attachments";
 import { plural } from "../../../gui/src/lib/format";
-import { heldPicks, holdPicks } from "../../../gui/src/lib/question-pick";
+import { heldPicks, holdPicks, questionAnswer, questionField } from "../../../gui/src/lib/question-pick";
 import { useSessionDraft } from "../../../gui/src/state/session-draft";
 import { composerDrafts, createComposerDraft } from "../../../gui/src/lib/composer-draft";
 import { comparison } from "../../../gui/src/state/comparison";
@@ -43,24 +44,16 @@ export const attachmentId = (a: Attachment) => {
     return id;
 };
 
-/** Who takes what's typed: the first card up, if it takes words. */
-export interface Answering {
-    id: string;
-    placeholder: string;
-    send: string;
-    attach: boolean;
-}
-export function answeringOf(it: Interaction | undefined): Answering | undefined {
-    if (it?.kind === "permission") return { id: it.id, placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false };
-    if (it?.kind === "plan") return { id: it.id, placeholder: "What should change in the plan?", send: "Send feedback", attach: false };
-    if (it?.kind === "question") return { id: it.id, placeholder: it.options.length ? "Type your own answer…" : "Type your answer…", send: "Answer", attach: Boolean(it.attach) };
-    return undefined;
+/** The phone draws cards from data. Only the front card can take over the box. */
+function answerField(it: Interaction | undefined) {
+    if (it?.kind === "question") return questionField(it);
+    if (it?.kind === "permission" || it?.kind === "plan") return feedbackField(it);
 }
 
 function makeBox(session: string | undefined) {
     return createRoot(() => {
         const state = () => handleFor(session)?.view.state;
-        const card = () => (session !== undefined && fromBefore(session) ? undefined : answeringOf(state()?.interactions[0]));
+        const card = () => (session !== undefined && fromBefore(session) ? undefined : answerField(state()?.interactions[0]));
         const base = () => session ?? (going() !== undefined ? `${HOME}@${going()}` : homeDraftKey());
         /** Which draft what's typed is for. */
         const due = () => (card() ? `${base()}${CARD}${card()!.id}` : base());
@@ -242,8 +235,7 @@ function attachmentProblem(b: Box, files: Attachment[]) {
     if (!files.length) return;
     const picks = b.session === undefined && comparison.picks();
     if (picks) return comparisonAttachmentProblem(files, picks, modelsFor(undefined));
-    const m = modelOfBox(b);
-    return blockedBy(files, m?.supportsPdf !== false, m?.supportsImages !== false);
+    return composerFileProblem(files, modelOfBox(b), b.card());
 }
 /** A machine's own settings: the phone has none for a session. */
 const settingsOf = (session: string | undefined) => (session ? machinesInside.machineSettings[machineOf(session) ?? ""] : homeSettings()) ?? app.settings;
@@ -263,7 +255,7 @@ export function boxView(session: string | undefined) {
         draft: b.key(),
         rev: b.rev(), text: untrack(() => b.draft.text()), sending: b.sending() || undefined,
         attachments: list.map((a) => ({ id: attachmentId(a), name: a.name, kind: a.kind, ext: extensionOf(a.name), tint: tintOf(a.name), size: formatSize(a.size), meta: a.kind === "text" ? plural(a.lines, "line") : undefined, why: a.kind === "refused" ? a.reason : undefined, pasted: (a.kind === "text" && a.pasted) || undefined, thumb: thumbs.get(a) })),
-        blocked: card ? undefined : attachmentProblem(b, list),
+        blocked: attachmentProblem(b, list),
         comments: comments.map((c) => ({ id: c.id, path: c.path, start: c.start.line, text: c.text })),
         answering: card, picked: b.picked(),
         stashes: b.draft.stashes().map((d) => ({ key: stashKey(d), text: d.text, files: d.attachments.length || undefined })),
@@ -345,12 +337,10 @@ export const history = (session: string | undefined) => composerStorage.history(
 /** What a card is answered with from the box: the way each card of the window's takes it. */
 function answer(b: Box, it: Interaction, text: string, files: Attachment[]): Promise<boolean> {
     const id = b.session!;
-    if (it.kind === "permission") return respond(id, it.id, { kind: "permission", choice: "no", feedback: text || undefined });
-    if (it.kind === "plan") return respond(id, it.id, { kind: "plan", approved: false, feedback: text || undefined });
-    if (it.kind !== "question") return Promise.resolve(false);
-    const blocked = blockedBy(files, true, modelOfBox(b)?.supportsImages !== false);
-    if (blocked) return toast(blocked, "warn"), Promise.resolve(false);
-    return respond(id, it.id, { kind: "question", answers: [...b.picked(), ...(text ? [text] : [])], ...(files.length ? toWire(files) : {}) } as InteractionResponse);
+    if (it.kind === "permission") return respond(id, it.id, permissionAnswer("no", text));
+    if (it.kind === "plan") return respond(id, it.id, planFeedback(text));
+    if (it.kind === "question") return respond(id, it.id, questionAnswer(b.picked(), text, files));
+    return Promise.resolve(false);
 }
 
 /** What was typed on after `at` was sent, into the box of the chat it went to: one already open shows it after what's in it. */
@@ -403,8 +393,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
     // They wait: a command doesn't take them.
     const comments = session && !card && takesComments(text) ? [...reviewComments.list(session)] : [];
     if (b.sending() || !(text.trim() || attachments.length || comments.length || (card && b.picked().length))) return { how: "kept" };
-    if (card && attachments.length && !card.attach) return toast("This answer can't take files", "warn"), { how: "kept" };
-    const blocked = card ? undefined : attachmentProblem(b, attachments);
+    const blocked = attachmentProblem(b, attachments);
     if (blocked) return toast(blocked, "warn"), { how: "kept" };
     const busy = Boolean(b.state()?.busy);
     const message = withComments(text, comments);

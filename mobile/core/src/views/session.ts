@@ -26,6 +26,7 @@ import { createAgentLine, liveLine, liveThoughtId, specialActivity, workSegments
 import { listedSchedules } from "../../../../src/transcript/notices";
 import { showSteps, stepsLine } from "../../../../gui/src/lib/plan-chat";
 import { queueRow, stepTarget } from "../../../../gui/src/lib/queue";
+import { questionHint } from "../../../../gui/src/lib/question-pick";
 import { splitComments } from "../../../../src/transcript/review-comments";
 import { canStop } from "../../../../gui/src/lib/session-status";
 import { shortModelRef } from "../../../../src/transcript/tool-words";
@@ -75,7 +76,7 @@ export function cardOf(session: string, it: Interaction, count: number): Record<
             };
         }
         case "question":
-            return { ...card, title: it.question, multi: it.multi || undefined, options: it.options.map((o) => ({ label: o.label, detail: o.description })), sub: !it.options.length ? "Type your answer below" : it.multi ? "Pick any, or add your own below" : "Pick one, or type your own below" };
+            return { ...card, title: it.question, multi: it.multi || undefined, options: it.options.map((o) => ({ label: o.label, detail: o.description })), sub: questionHint(it) };
         case "plan": {
             const { title, body } = planParts(it.plan);
             return { ...card, title: "Go ahead with this plan?", sub: "Nothing has been changed yet", plan: title, md: words({ session }, body), tool: it.toolId ?? it.id, choices: PLAN_APPROVALS };

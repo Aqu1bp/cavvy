@@ -114,3 +114,23 @@ test("an edit returned after switching belongs to the original draft", () =>
         await until(() => p.views.get("box")?.text === "third\njust typed");
         expect(p.views.get("other").text).toBe("another chat");
     }), 30_000);
+
+test("editing a queued duplicate behind a request keeps its image out of the reply", () =>
+    inQueue(async (p, id, rows, m) => {
+        const box = () => p.views.get("box");
+        await m.handle("session.send", { id, text: "demo" });
+        await until(() => box()?.answering);
+        const ask = box().answering.id;
+        await p.run("typed", { id, ask, draft: box().draft, text: "unsent notes" });
+        await p.run("queueEdit", { id, queue: rows()[1]!.id, edit: true });
+        await until(() => rows().length === 3 && box().text === "unsent notes");
+        expect(box().attachments).toHaveLength(0);
+        expect(rows()[0]?.text).toBe("same");
+        for (const row of rows()) await p.run("queueEdit", { id, queue: row.id });
+        await until(() => rows().length === 0);
+        expect(box().answering.send).toBe("Deny, with this");
+        await m.handle("session.respond", { id, interactionId: ask, response: { kind: "permission", choice: "no" } });
+        await until(() => !box().answering);
+        expect(box().text).toBe("same\n\nunsent notes");
+        expect(box().attachments).toHaveLength(1);
+    }), 30_000);
