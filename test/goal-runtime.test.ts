@@ -261,6 +261,37 @@ test("a background shell still running holds the goal check until it exits", asy
     }
 }, 15_000);
 
+for (const stopped of [false, true]) test(`a goal waiting for a watch takes its report${stopped ? ", after a stop and /goal resume too" : ""}, then waits again`, async () => {
+    const engine = new Engine({ listModels: async () => [] });
+    try {
+        const rt = await engine.createSession(realpathSync(tempDir("goal-watch-")), { mode: "bypassPermissions" });
+        await rt.ready;
+        const watch = { id: "b1", command: "tail -f log", startedAt: Date.now(), output: "", readOffset: 0, exitCode: null as number | null };
+        rt.toolState.shells.set(watch.id, watch as any);
+        const report = () => rt.toolState.wakes!.push({ source: "monitor", key: "b1", label: "log: a line", text: "A-LINE" });
+        const reports = () => rt.session.messages.filter((m) => m.role === "user" && m.meta?.kind === "wake").length;
+        const waiting = () => !rt.busy && rt.snapshot().state.goal?.state === "waiting";
+        await rt.send("/goal goaldemo: the log is clean");
+        await until(waiting);
+        if (stopped) rt.interrupt();
+        report();
+        if (stopped) {
+            // Held by the stop, until the person resumes the goal.
+            await Bun.sleep(400);
+            expect([rt.snapshot().state.goal?.state, reports()]).toEqual(["paused", 0]);
+            await rt.send("/goal resume");
+        }
+        await until(() => reports() === 1 && waiting());
+        // The watch still runs, so the goal isn't checked before it ends.
+        expect(rt.snapshot().state.goal?.turns).toBe(0);
+        watch.exitCode = 0;
+        await until(() => !rt.goal.active && !rt.busy);
+        expect(notices(rt).some((n) => n.startsWith("✓ Goal achieved: goaldemo: the log is clean"))).toBe(true);
+    } finally {
+        await engine.stop();
+    }
+}, 20_000);
+
 test("scheduled prompts wait while a goal is between turns, and leave a paused goal paused", async () => {
     const engine = new Engine({ listModels: async () => [] });
     try {

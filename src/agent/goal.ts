@@ -98,6 +98,8 @@ export interface GoalHost {
     judge(system: string, prompt: string, signal: AbortSignal): Promise<string>;
     /** Delegated tasks or background commands still running: the check waits for them. */
     backgroundRunning(): number;
+    /** /goal resume: reports of a watch or a task held since a stop may start turns again. */
+    releaseReports?(): void;
     /** No turn, command or task is running and nothing is queued. */
     idle(): boolean;
     /** Show a line in the transcript (and keep it, so a reopened session shows it). */
@@ -125,6 +127,7 @@ export function sessionGoal(
         tokens: () => sessionTokens(session),
         judge: (system, prompt, signal) => owner.complete(system, prompt, signal),
         backgroundRunning: () => backgroundWork(owner.agent?.delegatedTasks, owner.toolState.shells),
+        releaseReports: () => owner.toolState.wakes?.resume(),
         notice: (text, level) => {
             session.recordNotice(level, text);
             options.notice(text, level);
@@ -198,6 +201,20 @@ export class GoalController {
         return s === "checking" || s === "waiting" || (s === "active" && this.timer !== undefined);
     }
 
+    /** Waiting for background work: a report from it goes first, or the two would wait for each other. */
+    get awaitsReports(): boolean {
+        return this.goal?.state === "waiting";
+    }
+
+    /** A report's turn started while the goal waited for background work: it waits or checks again once that turn ends. */
+    reportTurn() {
+        if (!this.awaitsReports) return;
+        this.cancelPending();
+        this.goal!.state = "active";
+        this.goal!.note = undefined;
+        this.host.changed();
+    }
+
     view(): GoalView | undefined {
         const g = this.goal;
         if (!g) return undefined;
@@ -259,6 +276,7 @@ export class GoalController {
         g.idleTurns = 0;
         g.retries = 0;
         this.host.changed();
+        this.host.releaseReports?.();
         // The last turn may not have been checked (it was interrupted, or the goal was paused or restored): check first,
         // once delegated work still running is done.
         if (this.host.idle()) {
@@ -361,7 +379,6 @@ export class GoalController {
             const overdue = this.now() - (g.waitingSince ?? 0) >= BACKGROUND_WAIT_MS;
             if (this.host.backgroundRunning() > 0 && !overdue) return this.schedule(poll, BACKGROUND_POLL_MS);
             this.timer = undefined;
-            g.waitingSince = undefined;
             g.note = undefined;
             g.state = "active";
             void this.check(this.host.session.messages.slice(-40));
@@ -371,6 +388,7 @@ export class GoalController {
 
     private async check(turn: Message[]) {
         const g = this.goal!;
+        g.waitingSince = undefined;
         const gen = this.gen;
         let ev: Evaluation | undefined;
         if (this.host.canJudge()) {

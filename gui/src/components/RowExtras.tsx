@@ -6,7 +6,8 @@ import "../styles/snooze.css";
 import { createSignal, For, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { AlarmClock, AlarmClockOff, Anchor, Archive, ArchiveRestore, Check, CheckCheck, Ellipsis, Plus, Sparkles, Trash2, Undo2, X } from "lucide-solid";
-import { isSnoozed } from "../lib/session-order";
+import { basename } from "../lib/format";
+import { isSnoozed, projectCwd } from "../lib/session-order";
 import type { SessionSummary } from "@shared/protocol";
 import { activeSummary, neverSettle, regenerateTitle, snoozeProblem, snoozeSessions, wakeSessions } from "../state/row-actions";
 import { sessionCount, type BulkPlan } from "../lib/rail-select";
@@ -64,8 +65,8 @@ function MoreItems(p: { id: string; close: () => void }) {
             <KeepItem id={p.id} close={p.close} />
             <Show when={s()}>
                 {(s) => (
-                    <button role="menuitem" class="menu-item" title={s().cwd} onClick={() => (p.close(), newSession(s().from ?? s().cwd, s()))}>
-                        <Plus size={14} /><span class="menu-item-name">New session in {s().projectName}</span>
+                    <button role="menuitem" class="menu-item" title={s().cwd} onClick={() => (p.close(), newSession(projectCwd(s()), s()))}>
+                        <Plus size={14} /><span class="menu-item-name">New session in {basename(projectCwd(s()))}</span>
                     </button>
                 )}
             </Show>

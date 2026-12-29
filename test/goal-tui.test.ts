@@ -177,6 +177,23 @@ test("a background shell still running holds the goal check until it exits", asy
     expect(checks).toHaveLength(1);
 }, 15_000);
 
+test("a goal stopped while it waits for a watch takes the watch's report after /goal resume", async () => {
+    const { app } = testApp([]);
+    const watch = { id: "b1", command: "tail -f log", startedAt: Date.now(), output: "", readOffset: 0, exitCode: null as number | null };
+    app.toolState.shells.set(watch.id, watch as any);
+    const reports = () => app.session.messages.filter((m) => m.role === "user" && m.meta?.kind === "wake").length;
+    await runCommand(app, "/goal the log is clean");
+    await until(() => app.goal!.view()?.state === "waiting");
+    (app as any).escapeKey();
+    app.toolState.wakes!.push({ source: "monitor", key: "b1", label: "log: a line", text: "A-LINE" });
+    await Bun.sleep(400);
+    expect([app.goal!.view()?.state, reports()]).toEqual(["paused", 0]);
+    await runCommand(app, "/goal resume");
+    await until(() => reports() === 1 && !app.busy && app.goal!.view()?.state === "waiting");
+    watch.exitCode = 0;
+    await until(() => !app.goal!.active && !app.busy);
+}, 15_000);
+
 test("setting a goal counts as a user command, its automatic follow-up does not", async () => {
     const { app, checks } = testApp(['{"verdict":"not_met","reason":"keep going"}', '{"verdict":"met","reason":"done"}']);
     const stream = app.client!.stream.bind(app.client);

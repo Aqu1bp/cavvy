@@ -6158,7 +6158,7 @@ export class Runtime {
     get wakeWaitsFor(): "turn" | "user" | undefined {
         if (this.needsAccount()) return "user";
         if (this.queued.length && !this.nextQueued()) return "user";
-        return this.queued.length || this.goal.pending() ? "turn" : undefined;
+        return this.queued.length || (this.goal.pending() && !this.goal.awaitsReports) ? "turn" : undefined;
     }
 
     /** Messages waiting to go after the turn. */

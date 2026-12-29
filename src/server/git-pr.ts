@@ -28,7 +28,7 @@ export async function githubRemote(cwd: string): Promise<{ remote: string; url: 
     if (!remote) throw fail(remotes.length ? "Set an upstream for this branch to choose the GitHub remote." : "This repository has no remote on GitHub.", "not_github");
     const url = await remoteUrl(cwd, remote, false);
     const repo = githubRepo(url);
-    if (!repo) throw fail("Pull requests work only with GitHub for now.", "not_github");
+    if (!repo) throw fail("This repository's remote isn't on GitHub.", "not_github");
     return { remote, url, repo };
 }
 
@@ -36,7 +36,7 @@ export async function githubRemote(cwd: string): Promise<{ remote: string; url: 
 export async function needGh(cwd: string) {
     const state = await ghState(cwd);
     if (state === "signed-out") throw fail("GitHub isn't signed in.", "sign_in");
-    if (state === "missing") throw fail("Pull requests need the GitHub CLI (gh).", "gh_missing");
+    if (state === "missing") throw fail("The GitHub CLI (gh) isn't installed.", "gh_missing");
 }
 
 /** `missing`: what to say when gh answers that there's no such pull request (its GraphQL "Could not resolve to a PullRequest"). */

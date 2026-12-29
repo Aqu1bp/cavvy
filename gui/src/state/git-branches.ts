@@ -40,7 +40,7 @@ export function branchSearch(list: () => GitBranchList | undefined, id: string |
 }
 
 /** The project a dialog opened from session `id` is in, as its row is listed (projectOf); none: `cwd`, Home's. */
-export const projectAt = (id: string | undefined, cwd: string) => id === undefined ? cwd : (rowOf(id)?.run?.cwd ?? homeFolderOf(id, cwd));
+export const projectAt = (id: string | undefined, cwd: string) => id === undefined ? cwd : homeFolderOf(id, cwd);
 
 type BranchFolder = { cwd: string; sessionId?: string };
 type Navigation = { close: 1; home?: true; open?: string };

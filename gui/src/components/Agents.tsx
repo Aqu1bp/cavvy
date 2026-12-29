@@ -14,7 +14,7 @@ import { app, homeFolderOf, loadAgent, machineFor, type SessionHandle } from "..
 import { modelName, refLabel } from "../lib/model-catalog";
 import { newSession, stopAgent } from "../state/actions";
 import { paneDock, setAgentFocus } from "../state/ui";
-import { clock, plural } from "../lib/format";
+import { basename, clock, plural } from "../lib/format";
 import { now } from "../lib/clock";
 import { agentElapsed, agentResult, agentWriting, groupBlocks, type Item } from "../lib/activity";
 import { unfinishedAgent } from "@shared/timeline";
@@ -144,7 +144,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
     return (
         <>
             <TitleBar end={<ClosePane />}>
-                <Crumb title={`New session in ${st().projectName}`} onClick={() => newSession(homeFolderOf(p.handle.id, st().cwd), machineFor(p.handle.id))}>
+                <Crumb title={`New session in ${basename(homeFolderOf(p.handle.id, st().cwd))}`} onClick={() => newSession(homeFolderOf(p.handle.id, st().cwd), machineFor(p.handle.id))}>
                     <Monogram name={st().projectName} size={14} />
                     <span class="truncate">{st().projectName}</span>
                 </Crumb>
