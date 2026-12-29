@@ -1,3 +1,22 @@
+import type { InteractionResponse, QuestionInteraction } from "@shared/protocol";
+import { questionAnswers } from "../../../src/agent/question";
+import { toWire, type Attachment } from "./attachments";
+import type { AnswerField } from "./card-input";
+
+/** A question is loaded with its own card on desktop. */
+export function questionField(it: QuestionInteraction): AnswerField {
+    return { id: it.id, placeholder: it.options.length ? "Type your own answer…" : "Type your answer…", send: "Answer", attach: Boolean(it.attach) };
+}
+
+export function questionHint(it: QuestionInteraction): string {
+    return !it.options.length ? "Type your answer below" : it.multi ? "Pick any, or add your own below" : "Pick one, or type your own below";
+}
+
+export function questionAnswer(picks?: readonly string[], text?: string, files: readonly Attachment[] = []): InteractionResponse {
+    if (!picks) return { kind: "question" };
+    return { kind: "question", answers: questionAnswers(picks, text?.trim() || undefined), ...(files.length ? toWire(files) : {}) };
+}
+
 // A click on a question's option (or its number), in the question card (QuestionCard.tsx).
 
 /**

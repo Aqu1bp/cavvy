@@ -23,6 +23,7 @@ import { SelectDialog, InputDialog, MessageDialog, type Dialog } from "./dialogs
 import type { Ask as WorktreeAsk } from "./worktree";
 import { BULLET, SPINNER_FRAMES, SPINNER_VERBS, formatDuration, renderDiagnostics, renderDiff, renderFilePreview, resultLines, toolLine, type SelectItem } from "./components";
 import { promptParts } from "../agent/prompt";
+import { questionAnswers } from "../agent/question";
 import { TerminalFiles } from "./mentions";
 import { searchResources } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
@@ -1723,7 +1724,7 @@ export class App {
         if (!options.length) {
             // Nothing to pick from: straight to typing the answer.
             const text = await this.showDialog(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
-            return text === undefined ? undefined : [text];
+            return text === undefined ? undefined : questionAnswers([], text);
         }
         const items: SelectItem<string>[] = options.map((o) => ({ label: redact(o.label), value: o.label, description: o.description && redact(o.description) }));
         items.push({ label: theme.muted("Type something else…"), value: OTHER });
@@ -1734,7 +1735,7 @@ export class App {
         if (arr.includes(OTHER)) {
             const text = await this.showDialog(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
             if (text === undefined) return undefined;
-            return [...arr.filter((x) => x !== OTHER), text];
+            return questionAnswers(arr.filter((x) => x !== OTHER), text);
         }
         return arr;
     }

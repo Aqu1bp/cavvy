@@ -19,6 +19,7 @@ import { nextMode } from "../lib/permission-modes";
 import { keysHere, usePane } from "../state/split";
 import { InteractionTab } from "./InteractionDock";
 import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
+import { composerFileProblem, takesPdf } from "../lib/card-input";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
@@ -31,7 +32,7 @@ import { fitComposerBar } from "../lib/composer-fit";
 import { plural } from "../lib/format";
 import { putOffSignIn, signInCardFor, signInMark, signInPressed } from "../lib/card-keys";
 import { reviewComments } from "../state/review-comments";
-import { blockedBy, isLongPaste, pastedText, readAttachment, type Attachment } from "../lib/attachments";
+import { isLongPaste, pastedText, readAttachment, type Attachment } from "../lib/attachments";
 import { createLifetimeGuard } from "../lib/lifetime";
 import { useSessionDraft } from "../state/session-draft";
 import { createComposerDraft } from "../lib/composer-draft";
@@ -372,7 +373,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (!canSend() || sending()) return;
         // The card that's up takes what's in the box as its answer, not the agent.
         const card = answering();
-        if (card && attachments().length && !card.attach) return toast("This answer can't take files", "warn");
+        if (card && blocked()) return toast(blocked()!, "warn");
         const picks = runPicks();
         if (runProblem()) return toast(runProblem()!, "warn");
         setSending(true);
@@ -617,12 +618,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const savedRef = () => defaultRef(settings(), modelsFor(p.sessionId));
     const model = createMemo(() => st()?.model ?? listedModel(savedRef(), modelsFor(p.sessionId)));
     // A comparison checks the selected models instead of the default.
-    const readsPdf = () => Boolean(runPicks()) || model()?.supportsPdf !== false;
+    const readsPdf = () => Boolean(runPicks()) || takesPdf(model(), answering());
     const blocked = createMemo(() => {
         const files = attachments();
         if (!files.length) return;
         const refs = runPicks();
-        return refs ? comparisonAttachmentProblem(files, refs, modelsFor(undefined)) : blockedBy(files, readsPdf(), model()?.supportsImages !== false);
+        return refs ? comparisonAttachmentProblem(files, refs, modelsFor(undefined)) : composerFileProblem(files, model(), answering());
     });
 
     const sendFirstQueued = () => {
@@ -665,7 +666,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const otherKey = shortcutHint("chat:submitOtherWay");
         return [[enter, FOLLOW_UP_WORDS[shown()]], [otherKey || `${mod}-click`, FOLLOW_UP_WORDS[other]]];
     };
-    // An answer's files are the card's to judge (a question's PDF goes as a file whichever the model).
+    // An answer can also be sent from its card. Explain a blocked file the same way from either button.
     const canSend = createMemo(() => hasContent() && (Boolean(answering()) || !blocked()));
     // The pickers open from their own button, left-aligned with it (design/glass placePop), above it: the composer is
     // at the column's foot, on Home too. Each flips if there's no room.
