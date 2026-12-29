@@ -38,7 +38,8 @@ import { canUndoRestore, changedBy, dropUndo, lastUndo, planFileRestore, restore
 import { beforeFork, forkCut, isForkTarget } from "../agent/fork";
 import { sideChatReminder, type SideChatOrigin } from "../agent/side-chat";
 import { fireHooks, type HookEvent } from "../agent/hooks";
-import { backgroundWork, canAnswerOneOff, GoalController, goalClearedNotice, limitedCodexGoal, loopGoalDropped, nativeGoalBack, nativeGoalEnd, nativeGoalLeft, nativeGoals, nativeGoalStatus, nativeGoalView, parseGoalCommand, queuedGoalSet, sessionTokens, type NativeGoal } from "../agent/goal";
+import { canAnswerOneOff, goalAction, type GoalController, limitedCodexGoal, parseGoalCommand, sessionGoal } from "../agent/goal";
+import { CliGoals } from "../agent/cli-goals";
 import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
 import { Session, type TurnNotice } from "../agent/session";
 import { buildSystemPrompt } from "../agent/system-prompt";
@@ -1001,17 +1002,10 @@ export class Runtime {
             this.queued = loadQueue(session.path, session.meta.id).map((q) => ({ ...q, id: ++this.queueSeq, held: true }));
             if (this.queued.length) Object.assign(this.view.state, this.queueState());
         }
-        this.goal = new GoalController({
-            session,
-            tokens: () => sessionTokens(session),
-            canJudge: () => this.helperAnswers(),
-            judge: (system, prompt, signal) => this.complete(system, prompt, signal),
-            backgroundRunning: () => backgroundWork(this.agent?.delegatedTasks, this.toolState.shells),
+        this.goal = sessionGoal(this, {
+            canJudge: () => canAnswerOneOff(this.settings().smallModel, this.model?.provider),
             idle: () => !this.busy && !this.nextQueued() && !this.switching && !this.committing && !this.closed,
-            notice: (text, level) => {
-                this.session.recordNotice(level, text);
-                this.notice(text, level);
-            },
+            notice: (text, level) => this.notice(text, level),
             changed: () => this.goalChanged(),
             alert: (kind, text) => this.engine.notify(this, kind, text.replace(/^[◎✓✗] /, "").split("\n")[0]!),
             startTurn: (prompt, display) => void this.startTurn(prompt, { display, kind: "command", goal: true }).catch((e) => this.notice(redact((e as Error).message), "error")),
@@ -1507,7 +1501,7 @@ export class Runtime {
             this.scheduledLabel = label;
             this.scheduledResume = job.kind === "resume";
             // Codex stopped its goal at the limit: the resume makes it active again, for Codex to go on with.
-            return this.dispatch(job.kind === "resume" && limitedCodexGoal(this.nativeGoal) ? "/goal resume" : prompt);
+            return this.dispatch(job.kind === "resume" && limitedCodexGoal(this.cliGoals.active) ? "/goal resume" : prompt);
         };
         // An idle compaction stops: the prompt runs on the cache that's still warm, not alongside it.
         return (this.idleCompacting ? this.yieldIdleCompaction().then(start) : start())
@@ -2428,16 +2422,7 @@ export class Runtime {
         this.schedules.cancelLimitResume("model");
         // A CLI's own goal stays with that CLI: another provider doesn't carry it on, and it pauses there (#412). The
         // pause goes on while the agent takes the new model, never with the agent still on the CLI's (waited on below).
-        const leaving = this.switchNativeGoal(this.agent?.model.provider, info);
-        // Nor does the loop's go on with a CLI, which keeps goals of its own (and gets /goal and the tab's buttons).
-        if (nativeGoals(info.provider)) {
-            const dropped = this.goal.clear();
-            const said = dropped && loopGoalDropped(dropped, info.provider);
-            if (said) {
-                this.session.recordNotice("info", said);
-                this.notice(said, "info");
-            }
-        }
+        const leaving = this.cliGoals.switched();
         this.classifier.setComplete((system, prompt, signal, o) => this.complete(system, prompt, signal, o));
         if (!this.agent) this.makeAgent();
         else {
@@ -2447,6 +2432,7 @@ export class Runtime {
             else this.agent.dropStateNote("model");
         }
         await leaving;
+        if (this.closed) return false;
         if (opts.persist) {
             try {
                 updateSettings("user", this.ws.cwd, (s) => (s.model = ref));
@@ -2516,11 +2502,6 @@ export class Runtime {
         }, system, prompt, signal, opts);
     }
 
-    /** Whether one-off requests (the /goal check) have a model that answers them: not Claude Code or Codex, which run whole turns only. */
-    private helperAnswers(): boolean {
-        return canAnswerOneOff(this.settings().smallModel, this.model?.provider);
-    }
-
     /** A goal check or retry is coming: the session isn't free for other automatic prompts (scheduled ones). */
     goalPending(): boolean {
         return this.goal.pending();
@@ -2532,10 +2513,14 @@ export class Runtime {
     /** The sidebar says Working between a goal's turns (a check, a retry), not Done. */
     private goalShowsRunning = false;
 
-    /** Claude Code's or Codex's own goal, as it last reported it (src/agent/goal.ts NativeGoal). */
-    private nativeGoal?: NativeGoal;
-    /** After the running turn has been stopped: the /goal command that stopped it (clear, pause), sent to the CLI then. */
-    private afterStop?: string;
+    readonly cliGoals = new CliGoals(this, {
+        changed: () => this.goalChanged(),
+        notice: (text, level) => this.notice(text, level),
+        invalid: (text) => { throw new RpcError(text, "invalid"); },
+        interrupt: () => this.interrupt({ queueBack: true }),
+        stopHint: "stop the turn",
+    });
+
     /**
      * The turn the user stopped, while it stops (interrupt): what waits goes on after it as its CLI has it
      * (afterStopRule), or goes back to the message box all the same (`back`).
@@ -2544,69 +2529,8 @@ export class Runtime {
     /** Turns of messages steered in that the stopped turn never took and that go on after it: out once it has stopped (unsteered). */
     private leaving: string[] = [];
 
-    /** /goal goes to the session's agent CLI (Claude Code, Codex) rather than the loop here. */
-    private nativeGoals(): boolean {
-        return nativeGoals(this.agent?.model.provider ?? this.model?.provider);
-    }
-
     private goalView() {
-        return this.goal.view() ?? (this.nativeGoal ? nativeGoalView(this.nativeGoal, this.busy) : undefined);
-    }
-
-    /** The CLI's goal changed: shown, and its end said (Codex says when it's met; Claude Code says so itself). */
-    private nativeGoalReported(g: NativeGoal | null) {
-        const end = g && nativeGoalEnd(g);
-        if (end) {
-            // Said once, as it ends: Codex still reports a met goal at the start of later runs.
-            if (this.nativeGoal?.condition === g!.condition) {
-                const level = g!.status === "failed" ? "warn" : "info";
-                this.session.recordNotice(level, end);
-                this.notice(end, level);
-            }
-            g = null;
-        }
-        this.nativeGoal = g ?? undefined;
-        this.goalChanged();
-    }
-
-    /** A CLI's goal paused as the session switched away from that CLI (#412): shown again, with how to go on, back on it. */
-    private goalLeft?: NativeGoal;
-
-    /**
-     * The model switched from provider `from` to `to`. A CLI's own goal stays with that CLI: another provider doesn't
-     * carry it on, and one going on pauses there, so the CLI starts no turns of its own for it while the session is on
-     * another model (its background work goes on). Back on that CLI, a goal left paused shows again, and how to go on is said.
-     */
-    private async switchNativeGoal(from: string | undefined, to: ModelInfo) {
-        const had = this.nativeGoal;
-        if (had && had.provider !== to.provider) this.nativeGoalReported(null);
-        const left = this.goalLeft;
-        if (left && left.provider === to.provider) {
-            this.goalLeft = undefined;
-            this.nativeGoalReported(left);
-            const message = nativeGoalBack(left);
-            this.session.recordNotice("info", message);
-            this.notice(message, "info");
-        }
-        if (from && from !== to.provider && nativeGoals(from) && this.agent) {
-            const name = getProvider(from)?.name ?? from;
-            let paused: NativeGoal | undefined;
-            try {
-                paused = await this.agent.pauseNativeGoal(from);
-            } catch (e) {
-                const message = `Couldn't pause ${name}'s goal (${redact((e as Error).message)}). ${name} may go on with it by itself; its turns aren't taken up while this session is on another model.`;
-                this.session.recordNotice("warn", message);
-                this.notice(message, "warn");
-            }
-            if (paused) {
-                const background = this.agent.backgroundTasks().filter((t) => t.provider === from && t.status === "running").length;
-                const message = nativeGoalLeft(paused, background);
-                this.session.recordNotice("info", message);
-                this.notice(message, "info");
-            }
-            const kept = paused ?? (had?.provider === from && had.status === "paused" ? had : undefined);
-            if (kept) this.goalLeft = kept;
-        }
+        return this.goal.view() ?? this.cliGoals.state();
     }
 
     private goalChanged() {
@@ -2629,32 +2553,6 @@ export class Runtime {
         }
     }
 
-    /**
-     * /goal on Claude Code or Codex: their own goals. What needs no turn is answered here (the goal as last
-     * reported while one runs; Claude Code has no pause); a clear or pause mid-turn stops the turn and is sent
-     * after; the rest goes to the CLI as a turn. False: it's sent as it is.
-     */
-    private nativeGoalCommand(text: string, args: string): boolean {
-        const c = parseGoalCommand(args);
-        if (c.kind === "invalid") throw new RpcError(c.message, "invalid");
-        const claude = baseCli(this.nativeGoal?.provider) === "claude-code" || baseCli(this.agent?.model.provider ?? this.model?.provider) === "claude-code";
-        if (claude && (c.kind === "pause" || c.kind === "resume")) {
-            this.notice(c.kind === "pause" ? "Claude Code's goals don't pause: stop the turn (it carries on with your next message), or /goal clear." : "Claude Code carries on with the goal when you send a message.");
-            return true;
-        }
-        if (!this.busy) return false;
-        if (c.kind === "status") {
-            this.notice(nativeGoalStatus(this.nativeGoal, true));
-            return true;
-        }
-        if (c.kind === "clear" || c.kind === "pause") {
-            this.afterStop = text;
-            this.interrupt({ queueBack: true });
-            return true;
-        }
-        return false;
-    }
-
     /** /goal: answered at once, even while a turn runs (it isn't queued). */
     private async goalCommand(args: string, attachments?: AttachedPart[]) {
         const c = parseGoalCommand(args);
@@ -2669,29 +2567,23 @@ export class Runtime {
                 if (last && last.result !== "cleared") return this.notice(`${last.result === "met" ? "✓ Last goal achieved" : "✗ Last goal judged impossible"}: ${last.condition}`);
                 return this.notice("No goal set. /goal <condition> keeps working, turn after turn, until the condition holds.");
             }
-            case "clear": {
-                const was = this.goal.clear();
-                // A new goal sent mid-turn waits in the queue: cleared with it, not set after.
-                const dropped = this.queued.filter((q) => !q.literal && queuedGoalSet(q.text) !== undefined);
-                if (dropped.length) {
-                    this.queued = this.queued.filter((q) => !dropped.includes(q));
+            case "clear":
+            case "pause":
+            case "resume": {
+                const { remaining, message } = this.goal.control(c.kind, this.queued, (q) => q.literal ? undefined : q.text);
+                if (remaining) {
+                    this.queued = remaining;
                     this.queueUpdated();
                 }
-                return this.notice(goalClearedNotice(was, dropped.map((q) => queuedGoalSet(q.text)!)));
+                if (message) this.notice(message);
+                return;
             }
-            case "pause":
-                if (!this.goal.active) return this.notice("No goal set");
-                this.goal.pause("Paused with /goal pause. /goal resume continues it.");
-                return;
-            case "resume":
-                if (!this.goal.active) return this.notice("No goal set. /goal <condition> sets one.");
-                this.goal.resume();
-                return;
             case "set": {
                 if (!this.agent) await this.ready.catch(() => undefined);
                 if (!this.agent) throw new RpcError(NO_MODEL);
                 const { prompt, display } = this.goal.set(c.condition);
-                if (!this.helperAnswers()) this.notice(`No model besides ${this.model?.name ?? "this one"} can check the goal, so it reports for itself each turn. Set a small model on another provider in Settings for an independent check.`);
+                const note = this.goal.selfCheckNotice(this.model?.name, "Set a small model on another provider in Settings for an independent check.");
+                if (note) this.notice(note);
                 void this.startTurn(prompt, { display, kind: "command", attachments, goal: true }).catch((e) => this.notice(redact((e as Error).message), "error"));
                 return;
             }
@@ -3245,9 +3137,7 @@ export class Runtime {
                 else this.subagentEvent(e.parentId, e.label, e.event);
                 break;
             case "goal":
-                // Not from a CLI the session has switched away from (its goal paused there as the switch went through).
-                if (e.goal && e.goal.provider !== this.model?.provider) break;
-                this.nativeGoalReported(e.goal);
+                this.cliGoals.report(e.goal);
                 break;
             case "cli_commands":
                 this.engine.cliCommandsReported(e.provider, this.ws.cwd, e.names);
@@ -4947,12 +4837,16 @@ export class Runtime {
         if (unknown) throw new RpcError(`Unknown command /${unknown}`, "unknown_command");
         // /goal answers at once, even mid-turn; only a new goal waits its turn in the queue, with what's attached.
         const goal = command?.name === "goal" ? command : undefined;
-        if (goal && this.nativeGoals()) {
-            if (attachments?.length && parseGoalCommand(goal.args).kind !== "set") throw new RpcError("Only /goal <condition> takes attachments.");
-            if (this.nativeGoalCommand(trimmed, goal.args)) return { queued: false };
-        } else if (goal && !(this.busy && parseGoalCommand(goal.args).kind === "set")) {
-            await this.goalCommand(goal.args, attachments);
-            return { queued: false };
+        if (goal) {
+            const action = goalAction(goal.args, !!attachments?.length, this.busy);
+            if (action === "refuse") throw new RpcError("Only /goal <condition> takes attachments.");
+            if (action === "now") {
+                if (!this.cliGoals.enabled) {
+                    await this.goalCommand(goal.args, attachments);
+                    return { queued: false };
+                }
+                if (this.cliGoals.command(trimmed, goal.args)) return { queued: false };
+            }
         }
         // /btw asks in the side chat, at once, even mid-turn: nothing of it comes here. Without a question, there's
         // nothing to open one with: a window shows the side chat's tab, which asks for one.
@@ -5027,7 +4921,7 @@ export class Runtime {
                 const r = this.schedules.manage(args) ?? { text: this.scheduleList() };
                 return this.notice(r.text, r.level ?? "info");
             }
-            if (cmd === "goal") return this.nativeGoals() ? this.startTurn(trimmed, { display: trimmed, kind: "command", attachments }) : this.goalCommand(args, attachments);
+            if (cmd === "goal") return this.cliGoals.enabled ? this.startTurn(trimmed, { display: trimmed, kind: "command", attachments }) : this.goalCommand(args, attachments);
             if (cmd === "trust") return this.trustCommand();
             if (cmd === "init") return this.startTurn(INIT_PROMPT, { display: "/init", kind: "command", attachments });
             if (cmd === "review") return this.startTurn(reviewPrompt(args), { display: `/review${args ? ` ${args}` : ""}`, kind: "command", attachments });
@@ -5114,7 +5008,7 @@ export class Runtime {
         this.busy = true;
         // A CLI's goal shows as waiting for the user while no turn runs: a turn starting (the goal's next, Codex's
         // own, adopted here) makes it active again (#431). The goal's own events may not come until the turn ends.
-        if (this.nativeGoal) this.goalChanged();
+        if (this.cliGoals.active) this.goalChanged();
         this.idleCompact.disarm();
         const scheduled = this.scheduledLabel;
         this.scheduledLabel = undefined;
@@ -5220,7 +5114,7 @@ export class Runtime {
             });
             this.setStatus(reason === "error" ? "error" : this.pending.size ? "waiting" : "idle");
             // A CLI's goal shows as waiting for the user once its turn is over.
-            if (this.nativeGoal) this.goalChanged();
+            if (this.cliGoals.active) this.goalChanged();
             this.flush();
             this.engine.sessionChanged(this);
             settled();
@@ -5350,8 +5244,7 @@ export class Runtime {
             if (rule === "together") this.joinQueued();
             await this.settleGoal(true);
             // The /goal clear or pause that stopped the turn: now the CLI gets it.
-            const after = this.afterStop;
-            this.afterStop = undefined;
+            const after = this.cliGoals.takeAfterStop();
             if (after) await this.dispatch(after).catch((e) => this.notice(redact((e as Error).message), "error"));
             if (!rule || !this.nextQueued()) {
                 // A turn its agent CLI started by itself runs whatever the user stopped: it's taken now.
@@ -6733,6 +6626,7 @@ export class Runtime {
     async close() {
         this.schedules.dispose();
         this.goal.dispose();
+        this.cliGoals.reset();
         this.idleCompact.disarm();
         this.abort?.abort();
         this.commitAbort?.abort();

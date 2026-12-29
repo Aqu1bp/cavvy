@@ -2266,12 +2266,12 @@ export class Agent {
     }
 
     /** Session-level news from a backend: its background tasks, a notice outside any turn. */
-    private sessionEvent(e: SessionEvent, hostAccount: string) {
+    private sessionEvent(e: SessionEvent, hostAccount: string, provider: string, thread?: string) {
         // Disposed: the session is let go, or another took its place (the TUI's /new rebinds the background list
         // first), and what its CLI reports now (its tasks stopping with the process, say) is no longer this one's.
         if (this.disposed) return;
         if (e.type === "notice") return this.emit(e);
-        if (e.type === "event") return this.emitFromBackend(e.event);
+        if (e.type === "event") return this.emitFromBackend(e.event, provider, hostAccount, thread);
         // The account its process signed in with, as the backend says; else the one the reporting turn ran on.
         // Never the session's selection now: an old process can report new work after a switch.
         const key = `${e.task.provider}\0${e.task.id}`;
@@ -2796,8 +2796,8 @@ export class Agent {
                 thread = id;
                 this.session.setBackendSession(provider, id, this.session.messageCount, place, this.adoptedUnsent?.provider === provider ? this.adoptedUnsent.text : undefined, canFork);
             },
-            limits: (limits, partial, full) => this.emitFromBackend({ type: "limits", limits, partial, ...(full ? { full } : {}) }),
-            emitSession: (e) => this.sessionEvent(e, hostAccount),
+            limits: (limits, partial, full) => this.emitFromBackend({ type: "limits", limits, partial, ...(full ? { full } : {}) }, provider, hostAccount),
+            emitSession: (e) => this.sessionEvent(e, hostAccount, provider, thread),
             // Not once disposed: a wake its backend reports late (its label was still being read) isn't the session's
             // that took its place (the TUI's /new keeps the same host).
             onWake: (w) => {
@@ -2813,7 +2813,7 @@ export class Agent {
                     this.noteAsked(askedQuestions(asker(), [{ question: q.question, options: q.options, answers: answers?.map(redact) }]), inTurn);
                     return answers;
                 }),
-            emit: (e) => this.emitFromBackend(e),
+            emit: (e) => this.emitFromBackend(e, provider, hostAccount, thread),
             onQueued: (listener) => {
                 this.queueListeners.add(listener);
                 if (this.queuedEarly) listener();
@@ -3251,6 +3251,7 @@ export class Agent {
         if (ownHooks && !(await this.preCompact(opts))) return false;
         this.emit({ type: "compact_start", auto: opts.auto, ...(opts.idle ? { idle: true } : {}) });
         const hostAccount = this.session.accountId(provider);
+        let thread = resume.id;
         const session: SessionHost = {
             ...this.backendHooks(opts.signal),
             mode: () => this.o.mode.get(),
@@ -3263,9 +3264,12 @@ export class Agent {
             // of this session's, so what it missed (other models' turns, Cavvy's notes) goes with its next ordinary
             // prompt, once and whole. Not into the compaction: Codex's (thread/compact/start) takes no input, and
             // Claude Code's /compact only instructions for its summary, which would keep a summary of them at best.
-            sessionId: (id, canFork) => this.session.setBackendSession(provider, id, this.session.backends.get(provider)?.synced ?? resume.synced, place, undefined, canFork),
+            sessionId: (id, canFork) => {
+                thread = id;
+                this.session.setBackendSession(provider, id, this.session.backends.get(provider)?.synced ?? resume.synced, place, undefined, canFork);
+            },
             limits: (limits, partial, full) => this.emit({ type: "limits", limits, partial, ...(full ? { full } : {}) }),
-            emitSession: (e) => this.sessionEvent(e, hostAccount),
+            emitSession: (e) => this.sessionEvent(e, hostAccount, provider, thread),
         };
         const sink: TurnSink = {
             emit: (e) => {
@@ -3346,7 +3350,13 @@ export class Agent {
      * and rendering. Their output is redacted here, as Cavvy's own tools
      * redact theirs (keys in a file the backend read, say).
      */
-    private emitFromBackend(e: AgentEvent) {
+    private emitFromBackend(e: AgentEvent, provider: string, hostAccount: string, thread?: string) {
+        // The event itself only names the CLI (and a clear has no name).
+        // Check the exact instance, account and native thread of the source.
+        if (e.type === "goal") {
+            if (this.disposed || provider !== this.model.provider || hostAccount !== this.session.accountId(provider)) return;
+            if (thread && this.session.backends.get(provider)?.id !== thread) return;
+        }
         if (e.type === "text" || e.type === "thinking" || e.type === "tool_call_start" || e.type === "tool_start") this.modelTookPrompt = true;
         // Tools' results go back to the model in its next request: the cache is read from about now.
         if (e.type === "tool_end") this.backendRequestAt = Date.now();

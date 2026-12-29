@@ -379,18 +379,18 @@ run("new sessions freeze each configured default and reopening does not replace 
 });
 
 run("terminal /account switches with the same handoff and refuses changes during a turn", async () => {
-    const { SessionAccounts } = await import("../src/agent/session-account");
     const { App } = await import("../src/ui/app");
+    // Use the conversation's own account and goal state during the handoff.
     const { runCommand } = await import("../src/commands/index");
     const session = Session.create(root, { persist: false });
     session.push({ role: "user", content: [{ type: "text", text: "Keep this conversation" }] });
     session.setBackendSession("codex", "default-thread", 1);
     const notices: string[] = [];
-    const app: any = {
-        session, busy: false, model: { provider: "codex" }, customCommands: [], accounts: new SessionAccounts(), releaseForAccount() {}, schedules: { cancelLimitResume() {} },
-        print() {}, renderLive() {}, notice: (text: string) => notices.push(text),
-    };
-    app.setAccount = App.prototype.setAccount.bind(app);
+    const app = new App({ cwd: root, trusted: true, mode: "default", allowBypass: false, startupNotes: [] });
+    app.session = session;
+    app.model = { provider: "codex", id: "default" };
+    app.renderLive = () => {};
+    app.notice = (text) => { notices.push(text); };
     await runCommand(app, "/account codex personal");
     expect(session.accountId("codex")).toBe("personal");
     expect(session.backends.has("codex")).toBe(false);

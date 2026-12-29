@@ -117,6 +117,29 @@ test("/goal status, pause, resume and clear answer at once, even mid-turn, and a
     }
 });
 
+test("a goal control can't consume an attachment, and clear keeps a literal message", async () => {
+    const engine = new Engine({ listModels: async () => [] });
+    try {
+        const rt = await engine.createSession(realpathSync(tempDir("goal-literal-")), { mode: "bypassPermissions" });
+        await rt.ready;
+        const image = { type: "image", mediaType: "image/png", data: "AA==" } as const;
+        for (const arg of ["", "clear", "resume", "pause"]) {
+            await expect(rt.send(`/goal ${arg}`, [image])).rejects.toThrow("Only /goal <condition> takes attachments.");
+        }
+        expect(rt.snapshot().turns.filter((t) => t.prompt)).toHaveLength(0);
+        void rt.send("pause for a moment");
+        await until(() => rt.busy);
+        expect((await rt.send("/goal goaldemo: checks pass")).queued).toBe(true);
+        expect((await rt.send("/goal literal message", undefined, true)).queued).toBe(true);
+        await rt.send("/goal clear");
+        expect(rt.snapshot().state.queued).toEqual(["/goal literal message"]);
+        await until(() => !rt.busy && !rt.snapshot().state.queued.length);
+        expect(rt.goal.active).toBe(false);
+    } finally {
+        await engine.stop();
+    }
+});
+
 test("/goal clear mid-turn also takes out a /goal still waiting in the queue", async () => {
     const engine = new Engine({ listModels: async () => [] });
     try {

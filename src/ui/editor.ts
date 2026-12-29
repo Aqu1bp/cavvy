@@ -49,6 +49,12 @@ export function plainText(s: string): string {
     return s.replace(MARKS, "");
 }
 
+/** For commands that distinguish an argument from an attachment. Keep text
+ * the user typed, even when it looks like an image label. */
+export function withoutImageLabels(draft: Draft): string {
+    return plainText(draft.text.replace(TOKEN, (token, mark) => draft.attachments.has(uidOf(mark)) ? " " : token));
+}
+
 export interface Attachment {
     /** The number shown in its placeholder. */
     n: number;
