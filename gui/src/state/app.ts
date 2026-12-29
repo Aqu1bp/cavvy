@@ -7,7 +7,7 @@ import { createStore, produce, reconcile, unwrap, type SetStoreFunction } from "
 import { planLimitKey, RELAYED_SESSION_METHODS, type PlanLimits } from "@shared/protocol";
 import type { AgentRun, AgentsMore, AppUpdateInfo, GuiSettings, HelloResult, PermissionModeId, ProjectInfo, ProviderInfo, ProviderModels, ServerEvent, SessionOp, SessionResumed, SessionSnapshot, SessionSummary, SessionTurnsPage, WireFile } from "@shared/protocol";
 import { agentsAfterDrop, applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
-import { servedKey } from "../lib/limits";
+import { readPlanLimits, servedKey } from "../lib/limits";
 import { ConnectionLost, Rpc, RpcError, type ConnectionState } from "../lib/rpc";
 import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
 import { canReveal, credentials, focused, isElectron, isPhone, machine, notify, isDesktop, showWindow, windowKey, serversUi, setupUi, themeEvents } from "../lib/platform";
@@ -321,7 +321,7 @@ export function providersFor(sessionId: string | undefined): ProviderInfo[] {
 }
 function machineProvidersAgain(on: string, link: Rpc): Promise<unknown> {
     const listed = link.call("providers.list", {}).then((p) => setMachineProviders(on, reconcile(p, { key: "id" })), () => undefined);
-    void link.call("limits.get", {}).then((l) => Array.isArray(l) && setMachineLimits(on, reconcile(Object.fromEntries(l.map((x) => [planLimitKey(x.provider, x.accountId), fromWireLimits(x)])))), () => undefined);
+    void readPlanLimits(link).then((l) => setMachineLimits(on, reconcile(byAccount(l))), () => undefined);
     return listed;
 }
 /** Each other machine's plan limits, as its Cavvy knows them: its accounts are its own ("Default" there isn't this computer's). */
@@ -1955,9 +1955,12 @@ export function checkLimits(sessionId?: string, plans?: { provider: string; acco
     return rpcFor(sessionId).call("limits.refresh", { ...(plans ? { plans } : {}), ...(force ? { force } : {}) }).then(() => undefined, () => undefined);
 }
 
+function byAccount(limits: PlanLimits[]) {
+    return Object.fromEntries(limits.map((l) => [planLimitKey(l.provider, l.accountId), l]));
+}
+
 export async function refreshLimits() {
-    const limits = await rpc.call("limits.get", {});
-    setApp("limits", reconcile(Object.fromEntries(limits.map((l) => [planLimitKey(l.provider, l.accountId), fromWireLimits(l)]))));
+    setApp("limits", reconcile(byAccount(await readPlanLimits(rpc))));
     // A server from before served.get has none to say: aliases are then told by their listing alone.
     const served = await rpc.call("served.get", {}).catch(() => []);
     setApp("served", reconcile(Object.fromEntries(served.map((s) => [servedKey(s.provider, s.accountId, s.model), s.served]))));

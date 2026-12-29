@@ -5,10 +5,8 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as usage from "../gui/src/lib/usage";
-import { creditLabel } from "../src/server/plan-credits";
 import * as limits from "../gui/src/lib/limits";
 import * as usageLimits from "../gui/src/lib/usage-limits";
-import { scopedSummary, windowRow } from "../gui/src/lib/rail-plans";
 import { plural, tokens } from "../gui/src/lib/format";
 import { planLimitKey } from "../src/server/protocol";
 import type { UsageSummary, UsageTotals } from "../src/server/protocol";
@@ -34,7 +32,7 @@ function mount(call = async (_method: string, _params: any): Promise<UsageSummar
     const source = readFileSync(new URL("../gui/src/components/UsageView.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
     const compiled = transformSync(source, { filename: "UsageView.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
-    const scope = { renderer, creditLabel, ...solid, ...usage, ...limits, ...usageLimits, scopedSummary, windowRow, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
+    const scope = { renderer, ...solid, ...usage, ...limits, ...usageLimits, tokens, plural, planLimitKey, now: () => 1_800_000_000_000,
         app: { limits: limitReports, providers }, windowMachine: undefined, refreshLimits: async () => { limitRefreshes++; }, checkLimits: async () => { limitChecks++; },
         noModel: () => noModel, setSettingsTab: (t: string) => void tabs.push(t),
         rpc: { call: (method: string, params: any) => { requests.push({ method, params }); return call(method, params); } },
@@ -137,6 +135,26 @@ test("limits: a model's limit reached is an amber line of its own, not the plan'
         expect(f.cls("bar").map((n) => n.props["aria-valuenow"])).toEqual([86, 100]);
         expect(f.text()).toContain("97%");
         expect(f.text()).toContain("Resets");
+    } finally { f.dispose(); }
+});
+
+test("grouped limits keep full accessible labels and clear a reset meter's numeric value", async () => {
+    const at = 1_800_000_000_000;
+    const reports = { [planLimitKey("antigravity")]: { provider: "antigravity", at: at - 1, windows: [
+        { id: "g1", label: "Gemini daily", scope: "Gemini", models: ["g"], usedPercent: 80, resetsAt: at },
+        { id: "g2", label: "Gemini weekly", scope: "Gemini", models: ["g"], usedPercent: 45 },
+        { id: "c1", label: "Claude daily", scope: "Claude", models: ["c"], reached: true },
+    ] } };
+    const f = mount(async () => summary(), reports, []);
+    try {
+        await tick();
+        f.segment("Usage view").onChange("limits"); await tick();
+        expect(f.cls("limit-group")).toHaveLength(2);
+        const bars = f.cls("bar").map((n) => n.props);
+        expect(bars.map((b) => b["aria-label"])).toEqual(["Gemini daily limit used", "Gemini weekly limit used", "Claude daily limit used"]);
+        expect(bars.map((b) => b["aria-valuenow"])).toEqual([undefined, 45, 100]);
+        expect(bars[0]["aria-valuetext"]).toMatch(/^Reset /);
+        expect(bars[1]["aria-valuetext"]).toBeUndefined();
     } finally { f.dispose(); }
 });
 
