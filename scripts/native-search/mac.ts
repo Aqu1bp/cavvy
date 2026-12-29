@@ -8,6 +8,7 @@ import { checkPlugins, pluginsReply } from "./plugins";
 import { checkProviders, providerReply } from "./providers";
 import { checkUsage, usageReply } from "./usage";
 import { checkReview, reviewReply, savedReview } from "./review";
+import { checkMcp, mcpReply } from "./mcp";
 import { checkProjectSearch } from "./project-search";
 import { branchReply, checkBranches } from "./branches";
 import { checkPublish, publishReply } from "./publish";
@@ -103,6 +104,8 @@ try {
     const project = await client.send("Runtime.evaluate", { expression: `(${checkProjectSearch})()`, awaitPromise: true, returnByValue: true });
     if (project.exceptionDetails || !Number.isFinite(project.result?.value?.projectSearchMs)) throw new Error(project.exceptionDetails?.exception?.description ?? "No project search");
     console.log("Mac project search", project.result.value);
+    const mcp = await client.send("Runtime.evaluate", { expression: `(${checkMcp})(${mcpReply})`, awaitPromise: true, returnByValue: true });
+    if (mcp.exceptionDetails || mcp.result?.value?.join(",") !== "list,books") throw new Error(mcp.exceptionDetails?.exception?.description ?? "Incomplete MCP check");
     const review = await client.send("Runtime.evaluate", { expression: `(${checkReview})(${reviewReply}, ${JSON.stringify(savedReview("", cwd))}, ${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
     if (review.exceptionDetails || !Number.isFinite(review.result?.value)) throw new Error(review.exceptionDetails?.exception?.description ?? "No review files");
     console.log("Mac review files", review.result.value);

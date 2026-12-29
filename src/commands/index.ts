@@ -84,6 +84,7 @@ import { planLimitKey } from "../server/protocol";
 import { describeJob, shortTime } from "../agent/schedule";
 import { NO_SCHEDULES } from "../agent/schedule-host";
 import { approvalMeaning, maskConfigValues, McpApprovalError, visible } from "../mcp/approval";
+import { mcpChoices, offerCounts, offers, transportName } from "../mcp/presentation";
 import type { McpServerInfo } from "../mcp/info";
 import { mayStart } from "../mcp/manager";
 import { ACTIONS, CONTEXTS, KEYBINDINGS_DOCS } from "../keybindings/core";
@@ -1517,7 +1518,7 @@ function mcpCardLines(app: App, info: McpServerInfo): string[] {
     if (info.why) out.push(theme.warning(info.why));
     out.push("");
     if (info.transport !== "stdio") {
-        out.push(row("URL", `${info.url ?? ""}${info.transport !== "http" ? theme.muted(` (${info.transport === "sse" ? "SSE" : "WebSocket"})`) : ""}`));
+        out.push(row("URL", `${info.url ?? ""}${info.transport !== "http" ? theme.muted(` (${transportName(info.transport)})`) : ""}`));
         out.push(row("Headers", info.headerNames?.length ? `${info.headerNames.join(", ")} ${theme.muted("(values not shown)")}` : theme.muted("none")));
     } else {
         out.push(row("Command", info.command ?? ""));
@@ -1595,16 +1596,6 @@ async function approveMcp(app: App, name: string): Promise<boolean> {
     }
 }
 
-/** What a connected server offers, in a few words. */
-function offered(s: { tools: unknown[]; resources?: unknown[]; templates?: unknown[]; prompts?: unknown[] }): string {
-    const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
-    const parts = [n(s.tools.length, "tool")];
-    const res = (s.resources?.length ?? 0) + (s.templates?.length ?? 0);
-    if (res) parts.push(n(res, "resource"));
-    if (s.prompts?.length) parts.push(n(s.prompts.length, "prompt"));
-    return parts.join(" · ");
-}
-
 async function mcpCommand(app: App, args: string) {
     const [sub, name] = args.split(/\s+/);
     const guarded = async (fn: () => Promise<unknown>) => {
@@ -1640,7 +1631,7 @@ async function mcpCommand(app: App, args: string) {
         const statusText = (s: (typeof servers)[number]) => {
             switch (s.status) {
                 case "connected":
-                    return theme.success(`✔ connected · ${offered(s)}${s.era ? ` · ${s.era}` : ""}`);
+                    return theme.success(`✔ connected · ${offers(offerCounts(s))}${s.era ? ` · ${s.era}` : ""}`);
                 case "needs-auth":
                     return theme.warning("needs sign-in");
                 case "failed":
@@ -1671,26 +1662,26 @@ async function mcpCommand(app: App, args: string) {
         const actions: SelectItem<A>[] = [];
         const project = st.source === "project";
         const approval = st.approval?.state;
-        const offInFile = st.config.disabled === true;
-        if (project && !offInFile && (approval === "needs-approval" || approval === "rejected")) actions.push({ label: approval === "rejected" ? "Enable (review and approve)…" : "Review and approve…", value: "approve", description: "saved to this folder's local settings" });
-        if (project && (approval === "needs-approval" || approval === "approved")) actions.push({ label: "Reject", value: "reject", description: "keeps it off until you approve it again" });
-        if (st.status === "needs-auth") actions.push({ label: "Sign in…", value: "signin", description: "opens your browser" });
+        const choices = mcpChoices(info);
+        if (choices.approve) actions.push({ label: approval === "rejected" ? "Enable (review and approve)…" : "Review and approve…", value: "approve", description: "saved to this folder's local settings" });
+        if (choices.reject) actions.push({ label: "Reject", value: "reject", description: "keeps it off until you approve it again" });
+        if (choices.signin) actions.push({ label: "Sign in…", value: "signin", description: "opens your browser" });
         if (st.status === "connected") {
             actions.push({ label: "Show tools", value: "tools" });
-            if (st.resources?.length || st.templates?.length) actions.push({ label: "Show resources", value: "resources", description: "attach one with @" });
-            if (st.prompts?.length) actions.push({ label: "Show prompts", value: "prompts", description: "run one as /mcp__…" });
+            if (info.resources) actions.push({ label: "Show resources", value: "resources", description: "attach one with @" });
+            if (info.prompts) actions.push({ label: "Show prompts", value: "prompts", description: "run one as /mcp__…" });
             actions.push({ label: "Reconnect", value: "reconnect" }, { label: "Disable for this session", value: "disable" });
         }
-        if (info.transport !== "stdio" && app.mcp.signedIn(st.name)) actions.push({ label: "Sign out", value: "signout", description: "forgets the stored token" });
+        if (choices.signout) actions.push({ label: "Sign out", value: "signout", description: "forgets the stored token" });
         if (st.status === "failed") actions.push({ label: "Show error", value: "error" }, { label: "Reconnect", value: "reconnect" });
         // A rejected project server is enabled through the card above, never straight away.
         if (st.status === "disabled" && (!project || mayStart(st))) actions.push({ label: "Enable", value: "enable", description: "for this session" });
-        if (project && approval === "approved" && !st.approval?.viaAll) actions.push({ label: "Revoke approval", value: "revoke", description: "stops it; it asks again" });
+        if (choices.revoke) actions.push({ label: "Revoke approval", value: "revoke", description: "stops it; it asks again" });
         const header = project
             ? mcpCardLines(app, info)
-            : [theme.muted(info.transport !== "stdio" ? `${info.url ?? ""}${info.transport !== "http" ? ` (${info.transport === "sse" ? "SSE" : "WebSocket"})` : ""}` : [info.command, ...(info.args ?? []).map((a) => `‹${a}›`)].join(" ")), theme.muted(st.config.plugin ? `source: plugin ${st.config.plugin}` : "source: settings")];
-        if (st.status === "needs-auth") header.unshift(theme.warning("This server needs you to sign in. Choose Sign in to open the sign-in page in your browser."));
-        if (project && offInFile) header.unshift(theme.muted('Turned off in .mcp.json ("disabled": true).'));
+            : [theme.muted(info.transport !== "stdio" ? `${info.url ?? ""}${info.transport !== "http" ? ` (${transportName(info.transport)})` : ""}` : [info.command, ...(info.args ?? []).map((a) => `‹${a}›`)].join(" ")), theme.muted(st.config.plugin ? `source: plugin ${st.config.plugin}` : "source: settings")];
+        if (choices.signin) header.unshift(theme.warning("This server needs you to sign in. Choose Sign in to open the sign-in page in your browser."));
+        if (info.disabledInFile) header.unshift(theme.muted('Turned off in .mcp.json ("disabled": true).'));
         if (approval === "rejected") header.unshift(theme.muted("You rejected this server."));
         const a = (await app.showDialog(new SelectDialog<A>({ title: info.label, header, items: actions, numbers: true }))) as A | undefined;
         if (!a) continue;
