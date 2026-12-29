@@ -20,7 +20,7 @@ import { panelFull, review, reviewSplit, setReviewSplit } from "../state/ui";
 import { openPanelFile, projectKey } from "../state/file-panel";
 import { canCommit } from "../lib/commit-form";
 import { askToCommit } from "../state/git-commit";
-import { changedOutside, commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useGitChanges, type ReviewScope } from "../state/changes";
+import { changedOutside, commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
 import { plural, since } from "../lib/format";
@@ -28,13 +28,12 @@ import { incompleteLine, unrecorded } from "../lib/turn-places";
 import { dirOf, nameOf } from "../lib/inspector";
 import { Counts, DiffView, type DiffComments } from "./blocks/DiffView";
 import { CommentBox, CommentCard } from "./blocks/DiffComments";
-import { expand, gaps, shapeOf } from "../lib/diff-expand";
-import { buildComment } from "../../../src/transcript/review-comments";
+import { createFileDiff, useFileChanges } from "../state/file-diff";
 import { findPick, pickGone, pickHeld, pickKey, pickParams, type ReviewPick } from "../lib/review-pick";
 import { holdOf, type DiffHold, type Spot } from "../lib/diff-hold";
 import { anchorShift, cardAt, foldsSmoothly, oneSided, pieceDiffs, shownFor, SINCE, stackRows } from "../lib/review-stack";
 import { BLURB, changeOf, fileTag, kindOf, viewLabel, viewMenu, type ReviewFile as Row, type TurnItem, type ViewItem } from "../lib/review-menu";
-import { newCommentId, reviewComments } from "../state/review-comments";
+import { leaveComment, reviewComments } from "../state/review-comments";
 import { PublishStatus } from "./PublishStatus";
 import { BasePicker, CommitPicker } from "./BasePicker";
 import { facts, rankedWorktrees, ReviewWorktreePicker, usable, workNamed, worktreeLabel } from "./ReviewWorktreePicker";
@@ -427,10 +426,8 @@ function FileCard(p: {
     onReveal?: () => void;
     /** Its path to the clipboard: as listed, or (`absolute`) in full. */
     onCopy: (absolute: boolean) => void;
-    /** A file whose hunks didn't fit in the list's reply: fetched by itself once drawn. */
-    full: (f: Row) => Promise<{ file?: Row; error?: string }>;
-    /** The file with every line, for the lines its diff leaves out (lib/diff-expand.ts); not in Cavvy's record of its edits. */
-    whole?: (f: Row) => Promise<{ file?: Row; error?: string }>;
+    listing: ReturnType<typeof useFileChanges>;
+    showGaps: boolean;
     /** In view as the reader opens: drawn at once, not a frame later when the stack sees it near. */
     eager?: boolean;
 }) {
@@ -478,61 +475,17 @@ function FileCard(p: {
         ),
     );
 
-    // Its hunks, when the list's reply left them out: asked for once the diff is drawn, and again for each new
-    // listing (a refresh: the file may have changed even if its counts didn't), not when it's only drawn again.
-    // The last ones stay on screen while new ones load, so a comment being written stays with them.
-    type Full = { of: Row; file?: Row; error?: string };
-    let last: Full | undefined;
-    const [full, { refetch }] = createResource<Full, Row>(
-        () => drawn() && p.file.deferred && p.file,
-        async (f, { refetching }) => (last = !refetching && last?.of === f ? last : { of: f, ...(await p.full(f)) }),
-    );
-    const [got, setGot] = createSignal<Row>();
-    createEffect(() => {
-        const r = full();
-        if (r?.file) setGot(r.file);
-        // Not another listing's lines in place of why this one's didn't come (another view's, kept by the same card).
-        else if (r?.error) setGot(undefined);
-    });
-    const shown = (): Row => (p.file.deferred ? (got() ?? p.file) : p.file);
-    // The lines its diff leaves out, opened run by run: the whole file is fetched at the first, and kept while the diff
-    // keeps its shape. One fetched again with other hunks starts closed.
-    const [opened, setOpened] = createSignal<ReadonlySet<number>>(new Set());
-    const [whole, setWhole] = createSignal<Row>();
-    const [fetching, setFetching] = createSignal(false);
-    const shape = createMemo(() => shapeOf(shown()));
-    createEffect(on(shape, () => batch(() => {
-        setOpened(new Set<number>());
-        setWhole(undefined);
-    }), { defer: true }));
-    const expanded = createMemo(() => expand(shown(), whole(), opened()));
-    const drawnDiff = (): Row => (opened().size && whole() ? { ...shown(), hunks: expanded().hunks } : shown());
-    const openGap = async (at: number) => {
-        let all = whole();
-        if (!all) {
-            setFetching(true);
-            const was = shape();
-            const r = await p.whole!(shown()).finally(() => setFetching(false));
-            if (!r.file) return void toast(r.error ?? "Couldn't load the file", "warn");
-            if (shape() !== was) return;
-            setWhole((all = r.file));
-        }
-        const next = new Set(opened()).add(at);
-        if (expand(shown(), all, next).stale.includes(at)) {
-            // The whole file was cut short before this gap's end: it's too long, not changed.
-            const g = gaps(shown()).find((x) => x.at === at);
-            const reached = Math.max(0, ...all.hunks.flatMap((h) => h.lines.map((l) => l.b ?? 0)));
-            return void toast(all.truncated && g && g.newFrom + g.count - 1 > reached ? "Too long to show here." : "The file changed. Refresh to see it.", "warn");
-        }
-        setOpened(next);
-    };
+    const detail = createFileDiff(() => p.listing, () => p.file, drawn);
+    const shown = () => detail.shown()!;
+    const drawnDiff = () => detail.drawn()!;
+    const { expanded, fetching, openGap } = detail;
     /** A hunk header's button for the lines hidden before hunk `h` (the number of hunks: after the last). */
     const gap = (h: number) => {
         const g = () => expanded().before[h];
         return (
             <Show when={g()}>
                 {(x) => (
-                    <button class="dv-gapbtn" disabled={fetching()} onClick={() => void openGap(x().at)}>
+                    <button class="dv-gapbtn" disabled={fetching() || !detail.ready()} onClick={() => void openGap(x().at)}>
                         {fetching() ? "Loading…" : x().count === 1 ? "Show 1 hidden line" : `Show ${x().count.toLocaleString()} hidden lines`}
                     </button>
                 )}
@@ -634,9 +587,9 @@ function FileCard(p: {
                             when={!shown().deferred}
                             fallback={
                                 <div class="rf-wait selectable">
-                                    <Show when={!full.loading && full()?.error} fallback={<span class="dim">Loading…</span>}>
-                                        {full()!.error}{" "}
-                                        <button class="link-btn" onClick={() => void refetch()}>
+                                    <Show when={detail.error()} fallback={<span class="dim">Loading…</span>}>
+                                        {detail.error()}{" "}
+                                        <button class="link-btn" onClick={() => void detail.retry()}>
                                             Try again
                                         </button>
                                     </Show>
@@ -645,7 +598,7 @@ function FileCard(p: {
                         >
                             <Show
                                 when={pieces()}
-                                fallback={<DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.whole ? gap : undefined} tail={!!p.whole && expanded().before.at(-1) !== undefined} />}
+                                fallback={<DiffView diff={drawnDiff()} split={p.split && !one()} oneSide={one()} windowed comments={p.comments} gap={p.showGaps ? gap : undefined} tail={p.showGaps && expanded().before.at(-1) !== undefined} />}
                             >
                                 <For each={pieces()}>
                                     {(piece) => (
@@ -747,7 +700,8 @@ function DiffReader(p: { handle: SessionHandle }) {
     const gitScope = (): GitScope => (viewScope() === "cavvy" ? "uncommitted" : (viewScope() as GitScope));
     const commitOf = () => (gitScope() === "commit" ? commitSha() : undefined);
     readerOpened();
-    const [git] = useGitChanges(() => p.handle, gitScope, () => (gitScope() === "branch" ? base() : undefined), () => (gitScope() === "turn" ? turnId() : undefined), worktree, commitOf, { first: true });
+    const listingFiles = useFileChanges(() => p.handle, gitScope, base, turnId, worktree, commitSha);
+    const { git } = listingFiles;
 
     // The repository's worktrees: listed once, and again each time the view menu opens, on Refresh, and when the
     // worktree looked at fails to load, so one that's been removed falls back to the session's folder.
@@ -872,15 +826,6 @@ function DiffReader(p: { handle: SessionHandle }) {
     };
     /** The requested file isn't in the list: it's shown on its own, or why it can't be. */
     const askedFor = () => unlistedKey() !== undefined;
-    // A file whose hunks didn't fit in the list's reply, fetched on its own (for the card that draws it).
-    // `whole`: with every line as context, for the lines its diff leaves out.
-    const fetchFull = (f: Row, whole = false) => {
-        const k = { id: id(), scope: gitScope(), base: base(), turnId: turnId(), worktree: worktree(), commit: commitOf() };
-        return fetchGitChanges(k.id, k.scope, k.base, f.path, k.turnId, k.worktree, f.pathToken, { commit: k.commit, full: whole }).then((r) => {
-            const got = r.files[0];
-            return { file: got && !got.deferred ? got : undefined, error: r.error ?? (got ? "Couldn't load this diff." : "No longer changed. Refresh.") };
-        });
-    };
     const loadLog = () => rpc.call("session.gitLog", { id: id(), ...(worktree() !== undefined ? { worktree: worktree() } : {}) });
     /** A commit picked (beside Branch's base, or in the Commit view): that commit, in the Commit view. */
     const chooseCommit = (sha: string) => batch(() => {
@@ -919,10 +864,7 @@ function DiffReader(p: { handle: SessionHandle }) {
         get list() {
             return reviewComments.list(id()).filter((c) => (f.pathToken ? c.fileKey === f.pathToken : !c.fileKey && same(c.path, f.path)));
         },
-        add: (lines, text, around) => {
-            const c = buildComment({ id: newCommentId(), path: f.path, ...(f.pathToken ? { fileKey: f.pathToken } : {}), lines, text, ...around });
-            if (c) reviewComments.add(id(), c);
-        },
+        add: (lines, text, around) => leaveComment(id(), f, { lines, text, ...around }),
         edit: (commentId, text) => reviewComments.edit(id(), commentId, text),
         remove: (commentId) => reviewComments.remove(id(), [commentId]),
     });
@@ -1096,8 +1038,8 @@ function DiffReader(p: { handle: SessionHandle }) {
             // The Files tab reads the session's folder as it is now: not another worktree's file, a deleted one, or a commit's.
             onView={own() && !commitOf() && !f().pathToken && changeOf(f()) !== "deleted" && f().kind !== "repo" && f().kind !== "submodule" ? () => openPanelFile(projectKey(p.handle.view.state.cwd, id()), { path: f().path, line: f().hunks[0]?.newStart ?? f().at }) : undefined}
             onReveal={revealsIn(id()) ? () => void (f().pathToken ? openInEditor("", undefined, { gitToken: f().pathToken, editor: "finder" }) : revealPath(absolute(f().path))).catch(reportError) : undefined}
-            full={fetchFull}
-            whole={shownScope() !== "cavvy" ? (x) => fetchFull(x, true) : undefined}
+            listing={listingFiles}
+            showGaps={shownScope() !== "cavvy"}
             onCopy={(abs) => void copyPath(f(), abs)}
             eager={eager().has(k) || (jump() !== undefined && listedPick() !== undefined && cardKey(listedPick()!) === k)}
         />
