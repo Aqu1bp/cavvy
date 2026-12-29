@@ -17,7 +17,8 @@ import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
 import { localFolderOf } from "../config/shared-local";
 import { EFFORT_LEVELS, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
-import { MODE_INFO, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
+import { modeStyle } from "../ui/mode-style";
+import { modeAllowed, nextMode, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
 import { parseRule } from "../permissions/rules";
 import { sandboxEnabled, sandboxKind } from "../permissions/sandbox";
 import {
@@ -939,7 +940,7 @@ async function permissionsCommand(app: App) {
         type V = { action: "add" } | { action: "remove"; scope: SettingsScope | "session"; rule: string } | { action: "mode" };
         const items: SelectItem<V>[] = [
             { label: theme.success("+ Add a rule…"), value: { action: "add" } },
-            { label: `Mode: ${MODE_INFO[app.mode].color(MODE_INFO[app.mode].label)}`, value: { action: "mode" }, description: "change the permission mode" },
+            { label: `Mode: ${modeStyle[app.mode].color(modeStyle[app.mode].label)}`, value: { action: "mode" }, description: "change the permission mode" },
         ];
         for (const list of ["deny", "ask", "allow"] as const) {
             for (const scope of ["local", "project", "user"] as SettingsScope[]) {
@@ -1037,10 +1038,10 @@ async function modeCommand(app: App, args: string) {
                 title: "Permission mode",
                 header: [theme.muted("shift+tab cycles through these from the prompt.")],
                 items: PERMISSION_MODES.map((m) => ({
-                    label: MODE_INFO[m].color(MODE_INFO[m].label),
+                    label: modeStyle[m].color(modeStyle[m].label),
                     value: m,
-                    description: m === "bypassPermissions" && !allowBypass ? "start with --dangerously-skip-permissions to enable" : MODE_INFO[m].description,
-                    disabled: m === "bypassPermissions" && !allowBypass,
+                    description: modeAllowed(m, allowBypass) !== m ? "start with --dangerously-skip-permissions to enable" : modeStyle[m].description,
+                    disabled: modeAllowed(m, allowBypass) !== m,
                 })),
                 initial: PERMISSION_MODES.indexOf(app.mode),
                 current: (v) => v === app.mode,
@@ -1050,7 +1051,7 @@ async function modeCommand(app: App, args: string) {
         if (!mode) return;
     }
     if (!app.setMode(mode)) return;
-    app.print(["", `${MODE_INFO[mode].color(MODE_INFO[mode].symbol || "●")} ${bold(MODE_INFO[mode].label)} ${theme.muted(MODE_INFO[mode].description)}`]);
+    app.print(["", `${modeStyle[mode].color(modeStyle[mode].symbol || "●")} ${bold(modeStyle[mode].label)} ${theme.muted(modeStyle[mode].description)}`]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,7 +1099,7 @@ function forkCommand(app: App) {
     app.resume(fork);
     // Resume creates a new agent; tell it the current mode, as GUI forks do.
     if (app.mode === "plan") app.agent?.noteModeChange("default", "plan");
-    else app.agent?.addReminder(`The permission mode is "${MODE_INFO[app.mode].label}": ${MODE_INFO[app.mode].description}`);
+    else app.agent?.addReminder(`The permission mode is "${modeStyle[app.mode].label}": ${modeStyle[app.mode].description}`);
     app.notice(`Forked into "${fork.title}" (${fork.meta.id}). /resume ${origin.meta.id} goes back to the original.`);
 }
 
@@ -1211,7 +1212,7 @@ async function statusCommand(app: App) {
         kv("Fast mode", m?.supportsFastMode ? ((app.session.fastMode ?? app.settings.fastMode) ? "on (higher usage/cost)" : "off") : "not supported"),
         kv("Effort", effortFor(m, app.settings.effort) ?? theme.muted("model default")),
         kv("Thinking text", app.settings.showThinking ? "shown" : theme.muted("hidden (summaries only)")),
-        kv("Permission mode", MODE_INFO[app.mode].color(MODE_INFO[app.mode].label)),
+        kv("Permission mode", modeStyle[app.mode].color(modeStyle[app.mode].label)),
         kv("MCP servers", servers.length ? servers.map((s) => `${s.name} ${s.status === "connected" ? theme.success("✔") : s.status === "failed" ? theme.error("✘") : theme.muted(s.status)}`).join(", ") : theme.muted("none")),
         kv("Memory files", memory.length ? memory.map((f) => displayPath(f.path, app.cwd)).join(", ") : theme.muted("none (/init creates CAVVY.md)")),
         kv("Settings", (["user", "project", "local"] as SettingsScope[]).filter((s) => existsSync(settingsPath(s, app.cwd))).map((s) => displayPath(settingsPath(s, app.cwd), app.cwd)).join(", ") || theme.muted("defaults")),
@@ -1453,7 +1454,7 @@ async function configCommand(app: App) {
             { label: "Web search backend", value: "webSearch", detail: s.webSearch ?? "auto", description: "auto · anthropic · brave · tavily · duckduckgo · off" },
             { label: "Notifications", value: "notifications", detail: notificationMode(s), description: `auto · terminal · bell · system · off (prompts, turns over ${notifyAfterMs(s) / 1000}s)` },
             { label: "Messages sent while working", value: "followUpBehavior", detail: s.followUpBehavior === "queue" ? "queue" : "steer", description: "steer joins the turn at its next step · queue waits for it to end (tab does the other)" },
-            { label: "Default permission mode", value: "defaultMode", detail: MODE_INFO[s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default")].label, description: "mode at startup" },
+            { label: "Default permission mode", value: "defaultMode", detail: modeStyle[s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default")].label, description: "mode at startup" },
             // On one of the user's servers it always is, and there's nothing to turn.
             ...(onServer() ? [] : [{ label: "Bypass in shift+tab cycle", value: "allowBypass" as const, detail: onOff(s.permissions?.allowBypass), description: "lets shift+tab reach bypass permissions" }]),
             { label: "Small model", value: "smallModel", detail: s.smallModel ?? "auto", description: "for session titles and summaries" },
@@ -1496,9 +1497,8 @@ async function configCommand(app: App) {
             }
             case "defaultMode": {
                 // On one of the user's servers Bypass is where it starts, so it's one of the choices there.
-                const order: PermissionMode[] = ["default", "acceptEdits", "plan", "auto", ...(onServer() ? (["bypassPermissions"] as const) : [])];
                 const cur = s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
-                const next = order[(order.indexOf(cur) + 1) % order.length]!;
+                const next = nextMode(cur, onServer());
                 save((x) => ((x.permissions ??= {}).defaultMode = next));
                 break;
             }
@@ -2133,7 +2133,7 @@ const BUILTIN: Command[] = [
         images: true,
         run: async (app, args, draft) => {
             app.setMode("plan");
-            app.print(["", `${MODE_INFO.plan.color(MODE_INFO.plan.symbol)} ${bold("Plan mode")} ${theme.muted(MODE_INFO.plan.description)}`]);
+            app.print(["", `${modeStyle.plan.color(modeStyle.plan.symbol)} ${bold("Plan mode")} ${theme.muted(modeStyle.plan.description)}`]);
             if (args) await app.startTurn(args, { draft });
         },
     },
@@ -2471,7 +2471,7 @@ function helpLines(app: App, cmds: ReturnType<typeof commandList>, custom: numbe
         ...keyHelp(app, cols),
         "",
         heading("Permission modes"),
-        ...PERMISSION_MODES.map((m) => `  ${padEnd(MODE_INFO[m].color(MODE_INFO[m].label), 22)}${theme.muted(truncate(MODE_INFO[m].description, cols - 26))}`),
+        ...PERMISSION_MODES.map((m) => `  ${padEnd(modeStyle[m].color(modeStyle[m].label), 22)}${theme.muted(truncate(modeStyle[m].description, cols - 26))}`),
     );
     return lines;
 }
