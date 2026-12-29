@@ -55,6 +55,27 @@ function waiting(a: any, w: BackendWake) {
     a.adoptWake(w);
 }
 
+test("a background report from the CLI keeps a paused resume in the terminal", async () => {
+    const { app, a, sent, text } = testApp();
+    try {
+        expect(app.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+        const job = app.schedules.scheduler.list()[0]!;
+        app.schedules.scheduler.setPaused(job.id, true);
+        a.adoptWake({ provider: "claude-code", ref: "turn-auto", label: "Background task finished: Map auth" });
+        await until(() => app.session.messages.some((m) => m.meta?.kind === "wake") && !app.busy);
+        expect(sent()).toBe("[]");
+        expect(app.schedules.scheduler.list()).toMatchObject([{ id: job.id, paused: true }]);
+        expect(text()).not.toContain("you sent a message yourself");
+        await app.startTurn("continue", { kind: "command" });
+        expect(app.schedules.resuming).toBe(false);
+        expect(sent()).toContain("continue");
+    } finally {
+        app.schedules.dispose();
+        app.toolState.wakes?.dispose();
+        app.session.release();
+    }
+});
+
 test("a report waiting to be taken over is shown, and goes to the model with the next prompt", async () => {
     const { app, a, sent, text } = testApp();
     waiting(a, { provider: "claude-code", ref: "turn-r", label: "Background task finished: Map auth", report: "AUTH-REPORT-408" });

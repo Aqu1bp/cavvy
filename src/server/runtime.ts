@@ -21,7 +21,7 @@ import type { ScheduledJob } from "../agent/schedule";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
 import { wakeTurn } from "../agent/wake-turn";
-import { WakeQueue, WatcherMap, stopWatchers, type Wake } from "../agent/wakes";
+import { WakeQueue, WatcherMap } from "../agent/wakes";
 import { turnDuration } from "../util/duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join } from "path";
@@ -62,7 +62,7 @@ import { partialInput, PARTIAL_SCAN } from "../tools/partial-input";
 import { formatSkill } from "../agent/skills";
 import { cliRunsSkill } from "../backends/native-skills";
 import { loadsPluginsNatively, onlyPluginHooks, runsPluginCommand, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
-import { killAllShells } from "../tools/bash";
+import { disposeSessionTools, stopToolEvents } from "../agent/session-tools";
 import { userShell } from "../tools/user-shell";
 import { stoppedMonitorNote } from "../tools/monitor";
 import type { Tool, ToolResult, ToolState } from "../tools/types";
@@ -79,6 +79,7 @@ import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backen
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
 import { sessionCompactAt } from "../backends/compact-at";
 import { SessionModels } from "../agent/session-model";
+import { prepareTurn, turnStarted, type SessionTurn } from "../agent/session-turn";
 import { accountNeeded, heldAfterChoice, modelIdentity, SessionAccounts } from "../agent/session-account";
 import { removedAccount, removedAccountNote } from "../providers/accounts";
 import { readsPdf } from "../providers/files";
@@ -1012,7 +1013,7 @@ export class Runtime {
             notice: (text, level) => this.notice(text, level),
             changed: () => this.goalChanged(),
             alert: (kind, text) => this.engine.notify(this, kind, text.replace(/^[◎✓✗] /, "").split("\n")[0]!),
-            startTurn: (prompt, display) => void this.startTurn(prompt, { display, kind: "command", goal: true }).catch((e) => this.notice(redact((e as Error).message), "error")),
+            startTurn: (prompt, display) => void this.startTurn(prompt, { display, kind: "command", goal: "continue" }).catch((e) => this.notice(redact((e as Error).message), "error")),
         });
         // A reopened session's goal waits, paused, for the user's next message (or /goal resume).
         if (opts.resumed) this.goal.restore(session.goal);
@@ -2555,7 +2556,7 @@ export class Runtime {
                 const { prompt, display } = this.goal.set(c.condition);
                 const note = this.goal.selfCheckNotice(this.model?.name, "Set a small model on another provider in Settings for an independent check.");
                 if (note) this.notice(note);
-                void this.startTurn(prompt, { display, kind: "command", attachments, goal: true }).catch((e) => this.notice(redact((e as Error).message), "error"));
+                void this.startTurn(prompt, { display, kind: "command", attachments, goal: "set" }).catch((e) => this.notice(redact((e as Error).message), "error"));
                 return;
             }
         }
@@ -2634,6 +2635,7 @@ export class Runtime {
                     // Themes show in this machine's windows: a server's sessions have none of their own.
                     ...(onServer() ? {} : { showTheme: (id: string | null, entry?: ThemeEntry, replaced?: ThemeReplaced) => this.engine.showTheme(id, entry, replaced), themeWindows: () => this.engine.themeWindows(), themeShowing: () => this.engine.themeShowing() }),
                 },
+                tookMessage: () => this.schedules.userSent(),
                 drainQueued: (record, admit, id) => this.drainQueued(record, admit, id),
                 drainWaiting: (record) => this.drainWaiting(record),
                 unsteered: (steers) => this.unsteered(steers),
@@ -4749,15 +4751,7 @@ export class Runtime {
 
     /** `about`: what to name the session after, when the text sent isn't the best guide (a skill's instructions). */
     /** `mentionsIn`: the part of `text` the user wrote, whose @mentions attach files and MCP resources (a skill's or an MCP prompt's text is sent as written). */
-    /** `goal`: a turn the goal started (src/agent/goal.ts). */
-    /** `adopt`: a wake turn its agent CLI started by itself (AgentHost.wake): nothing is sent, the turn takes its events. */
-    async startTurn(text: string, opts: { display?: string; kind?: "prompt" | "command" | "wake"; attachments?: AttachedPart[]; about?: string; mentionsIn?: string; wakes?: Wake[]; goal?: boolean; adopt?: BackendWake; admitted?: { context?: string }; from?: { id: string; title: string }; /** How this prompt's run ended, said before what's queued runs; kept: whether the prompt was stored. True back: the prompt went back to its composer, so its turn comes off the transcript once it ends (as reopening the session would have it), what it said kept with the session. */ ran?: (reason: TurnEndReason, kept: boolean) => boolean | void; /** Its UserPromptSubmit hooks decided (RunOptions.admission). */ admission?: (blocked?: string) => void } = {}) {
-        // The user's own turn overtakes a pending goal check, and a paused goal picks up after it. A scheduled prompt
-        // leaves a paused goal paused; the resume after a usage limit is the exception, as in Claude Code.
-        // A watch's events don't either: they aren't the user's.
-        if (!opts.goal && opts.kind !== "wake" && (!this.scheduledLabel || this.scheduledResume)) this.goal.userTurn();
-        // This turn's end decides for the goal.
-        this.goalOwed = undefined;
+    async startTurn(text: string, opts: SessionTurn & { attachments?: AttachedPart[]; about?: string; admitted?: { context?: string }; from?: { id: string; title: string }; /** How this prompt's run ended, said before what's queued runs; kept: whether the prompt was stored. True back: the prompt went back to its composer, so its turn comes off the transcript once it ends (as reopening the session would have it), what it said kept with the session. */ ran?: (reason: TurnEndReason, kept: boolean) => boolean | void; /** Its UserPromptSubmit hooks decided (RunOptions.admission). */ admission?: (blocked?: string) => void } = {}) {
         if (!this.agent) {
             await this.ready.catch(() => undefined);
             if (this.closed) return;
@@ -4766,27 +4760,23 @@ export class Runtime {
                 return;
             }
         }
-        // The session's CLI account was removed (#410): nothing is stored or sent. A message of the user's that gets
-        // here (a command's prompt) waits for an account as one sent does; a watch's events go back in their queue.
-        const gone = opts.adopt ? undefined : this.needsAccount();
-        if (gone) {
-            if (opts.wakes) return void this.toolState.wakes?.requeue(opts.wakes);
-            if (!opts.goal && !this.scheduledLabel && opts.kind !== "wake") return this.holdForAccount(gone, { text: opts.display ?? text, attachments: opts.attachments });
-            return this.notice(removedAccountNote(getProvider(gone.provider)?.name ?? gone.provider, gone.id, false), "warn");
-        }
+        const scheduled = this.scheduledLabel;
+        const source = prepareTurn(this, opts, scheduled && this.scheduledResume ? "resume" : !!scheduled, {
+            missing: () => this.needsAccount(),
+            hold: (gone) => this.holdForAccount(gone, { text: opts.display ?? text, attachments: opts.attachments }),
+            warn: (message) => this.notice(message, "warn"),
+        });
+        if (!source) return;
         this.checkCommitting();
+        // This turn's end decides for the goal.
+        this.goalOwed = undefined;
         const agent = this.agent;
         this.busy = true;
         // A CLI's goal shows as waiting for the user while no turn runs: a turn starting (the goal's next, Codex's
         // own, adopted here) makes it active again (#431). The goal's own events may not come until the turn ends.
         if (this.cliGoals.active) this.goalChanged();
-        this.idleCompact.disarm();
-        const scheduled = this.scheduledLabel;
         this.scheduledLabel = undefined;
-        // The user's own turn: a resume waiting for the usage limit isn't needed.
-        if (!scheduled) this.schedules.userSent();
-        // What a stop held back may start turns again: this one is the user's.
-        if (!scheduled && opts.kind !== "wake") this.toolState.wakes?.resume();
+        turnStarted(this, source);
         let settled!: () => void;
         this.turnDone = new Promise<void>((r) => (settled = r));
         const ac = (this.abort = new AbortController());
@@ -6324,11 +6314,9 @@ export class Runtime {
         this.commitAbort?.abort();
         this.titleAbort?.abort();
         this.cancelInteractions();
-        this.toolState.secrets?.clear();
+        stopToolEvents(this.toolState);
         this.signIns.dispose();
         clearTimeout(this.replyTimer);
-        stopWatchers(this.toolState);
-        this.toolState.wakes?.dispose();
         if (this.shellTimer) clearInterval(this.shellTimer);
         clearTimeout(this.findForget);
         this.flush();
@@ -6344,10 +6332,7 @@ export class Runtime {
             this.ws.absent ? undefined : this.hook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000)),
             // Its live CLI processes too, and what they run in the background.
             this.agent?.dispose(),
-            killAllShells({ state: this.toolState }),
-            this.toolState.lsp?.dispose(),
-            this.toolState.browser?.dispose(),
-            this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(),
+            disposeSessionTools(this.toolState),
             commit,
         ]);
         try {
