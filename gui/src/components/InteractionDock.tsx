@@ -6,6 +6,8 @@
 // themselves, so an Enter meant for the input can't approve anything; the
 // number keys and Esc work when you're not typing.
 
+import { PLAN_APPROVALS, type PlanMode } from "../../../src/permissions/plan";
+import { planParts } from "../../../src/transcript/plan";
 import { createEffect, createMemo, createResource, createUniqueId, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, Eye, EyeOff } from "lucide-solid";
 import type { ConfirmInteraction, Interaction, PermissionInteraction, PlanInteraction, QuestionInteraction, SecretInteraction, SignInInteraction } from "@shared/protocol";
@@ -377,7 +379,7 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
     // What should change is typed in the message box (lib/card-answer.ts): Keep planning then sends it.
     const box = useComposerBox();
     const noted = () => Boolean(box?.text().trim());
-    const approve = (mode: "acceptEdits" | "default" | "auto") => respond(p.sessionId, p.it.id, { kind: "plan", approved: true, mode });
+    const approve = (mode: PlanMode) => respond(p.sessionId, p.it.id, { kind: "plan", approved: true, mode });
     const reject = (feedback?: string) => respond(p.sessionId, p.it.id, { kind: "plan", approved: false, feedback: feedback?.trim() || undefined });
     /** Keep planning: with what's in the box as what should change (and the box is cleared). */
     const keepPlanning = () => (box && noted() ? box.send() : reject());
@@ -386,11 +388,7 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
         onCleanup(box.offer({ id: p.it.id, placeholder: "What should change in the plan?", send: "Send feedback", attach: false, answer: (text) => reject(text) }));
     });
     let body: HTMLDivElement | undefined;
-    // The plan's first heading is its title, over the rest.
-    const planParts = () => {
-        const m = /^\s*#{1,3}\s+(.+)\n+/.exec(p.it.plan);
-        return m ? { title: m[1]!.trim(), body: p.it.plan.slice(m[0].length) } : { title: undefined, body: p.it.plan };
-    };
+    const parts = createMemo(() => planParts(p.it.plan));
     createEffect(on(() => p.it.id, () => body?.scrollTo({ top: 0 })));
     // Whether there's a repository to make a worktree in (and, if not, why).
     const [info] = createResource(() => p.it.id, () => rpc.call("session.planInfo", { id: p.sessionId, toolId: p.it.toolId ?? p.it.id }).catch(() => undefined));
@@ -398,9 +396,8 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
     const worktree = () => info()?.git && setPlanDialog({ kind: "worktree", sessionId: p.sessionId, planId: planId() });
     const save = () => setPlanDialog({ kind: "save", sessionId: p.sessionId, planId: planId() });
     useKeys((k) => {
-        if (k === "1") return void approve("acceptEdits"), true;
-        if (k === "2") return void approve("default"), true;
-        if (k === "3") return void approve("auto"), true;
+        const answer = PLAN_APPROVALS.find((_, i) => k === String(i + 1));
+        if (answer) return void approve(answer.mode), true;
         if (k === "4") return void keepPlanning(), true;
         // Not a way to reject it by mistake: to the box, to say what should change.
         if (k === "Escape") return box?.focus(), true;
@@ -412,22 +409,16 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
         <>
             <Head title="Go ahead with this plan?" sub="Nothing has been changed yet" />
             <div class="dock-plan" ref={body} tabIndex={0}>
-                <Show when={planParts().title}>{(t) => <h4 class="dock-plan-title">{t()}</h4>}</Show>
-                <Markdown text={planParts().body} />
+                <Show when={parts().title}>{(t) => <h4 class="dock-plan-title">{t()}</h4>}</Show>
+                <Markdown text={parts().body} />
             </div>
             <div class="dock-actions">
-                <button class="btn btn-primary" onClick={() => void approve("acceptEdits")}>
-                    <span class="dock-btn-label">Approve, auto-accept edits</span>
-                    <Key k="1" />
-                </button>
-                <button class="btn" onClick={() => void approve("default")}>
-                    <span class="dock-btn-label">Approve, ask for edits</span>
-                    <Key k="2" />
-                </button>
-                <button class="btn" onClick={() => void approve("auto")}>
-                    <span class="dock-btn-label">Auto mode</span>
-                    <Key k="3" />
-                </button>
+                {PLAN_APPROVALS.map(({ mode, label }, i) => (
+                    <button class={i ? "btn" : "btn btn-primary"} onClick={() => void approve(mode)}>
+                        <span class="dock-btn-label">{mode === "auto" ? "Auto mode" : label}</span>
+                        <Key k={String(i + 1)} />
+                    </button>
+                ))}
                 <button class="btn" onClick={() => void keepPlanning()}>
                     <span class="dock-btn-label">{noted() ? "Send feedback" : "Keep planning"}</span>
                     <Key k="4" />

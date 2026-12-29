@@ -26,7 +26,7 @@ import { basename, dirname, join, resolve } from "path";
 import type { HiddenReason, Tool } from "../tools/types";
 import type { PermissionMode } from "./modes";
 import { sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
-import { findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type RuleTarget } from "./rules";
+import { bashGrantLabel, domainGrantLabel, findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type RuleTarget } from "./rules";
 import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
@@ -341,11 +341,11 @@ export class PermissionChecker {
             }
             if (d.listedHosts?.length) return { label: d.listedHosts.join(", "), hosts: d.listedHosts };
             const rules = d.suggestions ?? [];
-            return rules.length ? { label: rules.map((r) => r.replace(/^Bash\((.*?)(:\*)?\)$/, "$1")).join(", "), rules } : undefined;
+            return rules.length ? { label: bashGrantLabel(rules), rules } : undefined;
         }
         const rules = d.suggestions ?? [];
         if (!rules.length) return undefined;
-        if (tool.name === "WebFetch" || tool.name === "BrowserNavigate") return { label: rules[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"), rules };
+        if (tool.name === "WebFetch" || tool.name === "BrowserNavigate") return { label: domainGrantLabel(rules[0]!), rules };
         if (tool.name === "SimulatorControl") return { label: SIMULATOR_CONTROL_NOUNS[String(input?.action)] ?? rules[0]!, rules };
         if (isComputerTool(tool.name)) return { label: appOf(input)?.name ?? "this app", rules };
         return { label: toolNoun(tool.name), rules };

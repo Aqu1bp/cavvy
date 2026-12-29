@@ -155,6 +155,15 @@ function matchCommandSpec(spec: string, command: string): boolean {
  */
 const syntaxWord = (w: string | undefined) => !w || SHELL_WORDS.has(w) || w === "!" || w === "noglob" || w === "nocorrect" || w.startsWith("[[") || w.startsWith("((") || /^[{}()]|[{}()]$/.test(w);
 
+/** A scoped session grant and a saved rule must describe the same target the same way. */
+export function bashGrantLabel(rules: readonly string[]): string {
+    return rules.map((r) => r.replace(/^Bash\((.*?)(:\*)?\)$/, "$1")).join(", ");
+}
+
+export function domainGrantLabel(rule: string): string {
+    return rule.replace(/^WebFetch\(domain:(.*)\)$/, "$1");
+}
+
 /**
  * The Bash rules to offer as Always allow: only ones that, saved, would let this command through by themselves (one
  * rule has to match every command on the line), and none for shell syntax.

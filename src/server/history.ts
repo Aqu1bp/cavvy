@@ -10,6 +10,8 @@ import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync,
 import { chmod, mkdir, open, rename, unlink } from "fs/promises";
 import { dirname, join } from "path";
 import { isEffort } from "../config/settings";
+import { toolStatus } from "../permissions/outcome";
+import type { ToolResult } from "../tools/types";
 import type { Message, ToolCallPart, ToolResultPart, UserMessage } from "../providers/types";
 import { toolCallsOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
@@ -698,11 +700,10 @@ function diffFromInput(call: ToolCallPart): FileDiff | undefined {
 }
 
 /** `agent`: a sub-agent's call, whose report can end with a backend's actions note (for models, not the reader), dropped before it's clipped. */
-export function resultPatch(text: string, isError: boolean | undefined, agent = false): Partial<ToolBlock> {
-    const denied = /^The user declined/.test(text);
+export function resultPatch(result: ToolResult, agent = false, text = result.content): Partial<ToolBlock> {
     const out = truncateText(agent ? withoutActionsNote(text) : text, INLINE_OUTPUT);
     return {
-        status: denied ? "denied" : isError ? "error" : "ok",
+        status: toolStatus(result),
         output: out.text,
         ...(out.truncated ? { outputTruncated: true } : {}),
     };
@@ -1126,7 +1127,7 @@ function ended<B extends Block>(b: B): B {
 function applyResult(b: ToolBlock | undefined, p: ToolResultPart, ui: UiLog) {
     if (!b) return;
     const rec = ui.tools.get(p.toolCallId);
-    Object.assign(b, resultPatch(p.content, p.isError, b.agent));
+    Object.assign(b, resultPatch(p, b.agent));
     // A diff built from the call's input is of an edit that never happened when the call failed.
     // A declined one keeps it: that's what the user was shown and said no to.
     if (b.status === "error" && !rec?.diff) delete b.diff;

@@ -4,9 +4,7 @@
 
 import type { SessionView } from "@shared/timeline";
 import type { TodoEntry, ToolBlock } from "@shared/protocol";
-import { planTitle } from "@shared/plan-title";
-
-export { planTitle };
+export { planBody, planTitle } from "../../../src/transcript/plan";
 
 /** The Steps strip's one line: how far along, and the step under way (or "All steps done"). `working` false (the
  * turn has ended): a step left under way is named as a step still to do, not as something happening now. */
@@ -49,16 +47,6 @@ export function stepsStale(todos: readonly TodoEntry[], turns: readonly { blocks
 export function showSteps(view: SessionView, hidden?: string): boolean {
     const todos = view.state.todos;
     return todos.length > 0 && !view.state.interactions.length && (hidden === undefined || hidden !== stepsKey(todos)) && !stepsStale(todos, view.turns, view.earlier);
-}
-
-/** The plan under its title: what the card's preview shows (the title's own line isn't repeated). */
-export function planBody(plan: string): string {
-    const lines = plan.split("\n");
-    const trimmed = lines.map((l) => l.trim());
-    let at = trimmed.findIndex((l) => /^#{1,6}\s+\S/.test(l));
-    if (at < 0) at = trimmed.findIndex(Boolean);
-    if (at >= 0) lines.splice(at, 1);
-    return lines.join("\n").trim();
 }
 
 /** What the card says about where the plan stands: waiting on you (amber), approved (green), or set aside. */
