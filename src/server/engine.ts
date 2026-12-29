@@ -70,7 +70,7 @@ import { findCli, stopTiming } from "../backends/cli";
 import { AGENT_CLIS, agentCli, baseCli } from "../backends/defs";
 import { forgetCachedKeys, getKey, removeKey, setKey } from "../auth/credentials";
 import { detectKeyProvider, validateKey } from "../auth/detect";
-import { FileIndex } from "../ui/mentions";
+import { FileIndex } from "../agent/mentions";
 import { gitRoot, gitBranch, mainOfWorktree, withoutCommits } from "../util/git";
 import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";

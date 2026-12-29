@@ -6,6 +6,16 @@ on:
     paths:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
+      - src/agent/mentions.ts
+      - src/agent/mention-*.ts
+      - src/agent/path-index.ts
+      - src/agent/prompt-images.ts
+      - src/util/file-content.ts
+      - src/util/image-header.ts
+      - src/util/image-scale.ts
+      - gui/src/lib/attachments.ts
+      - gui/src/lib/image-view.ts
+      - src/server/attachments.ts
       - mobile/core/src/views/home.ts
       - gui/src/components/WorktreeDialogs.tsx
       - gui/src/components/WorktreePicker.tsx

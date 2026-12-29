@@ -16,7 +16,7 @@ setDefaultTimeout(60_000);
 
 const { BrowserNavigateTool, BrowserSnapshotTool, BrowserActTool, BrowserScreenshotTool, BrowserEvalTool, BrowserLogsTool } = await import("../src/tools/browser-tools");
 const { BrowserSession } = await import("../src/browser/session");
-const { imageSize } = await import("../src/ui/images");
+const { imageSize } = await import("../src/util/image-header");
 
 const site = fixtureServer();
 const root = tempDir("cavvy-browser-project-");

@@ -38,7 +38,7 @@ export class MentionShards {
         // Built into one binary (bun build --compile, with the worker as an entry point of its own), this module's url is
         // the binary's, at the root of src/; run from source, it's this file's.
         const bundled = !import.meta.path.endsWith("mention-shards.ts");
-        const w = new Worker(new URL(bundled ? "./ui/mention-worker.ts" : "./mention-worker.ts", import.meta.url).href);
+        const w = new Worker(new URL(bundled ? "./agent/mention-worker.ts" : "./mention-worker.ts", import.meta.url).href);
         // It never keeps the process alive by itself.
         w.unref();
         w.onmessage = (e: MessageEvent<ShardReply>) => {

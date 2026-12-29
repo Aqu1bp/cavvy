@@ -32,7 +32,7 @@ const { Session, findSessionAnywhere } = await import("../src/agent/session");
 const { redactedJson, registerSecret } = await import("../src/util/redact");
 const { App } = await import("../src/ui/app");
 const { stripAnsi } = await import("../src/ui/ansi");
-const { expandMentions } = await import("../src/ui/mentions");
+const { expandMentions } = await import("../src/agent/mentions");
 const gui = await import("../gui/src/lib/attachments");
 import type { Admitted } from "../src/agent/agent";
 import type { AttachedPart, FilePart, Message, ToolResultPart, UserMessage } from "../src/providers/types";
@@ -508,6 +508,31 @@ describe("review comments and @mentions", () => {
 
 describe("the composer's sorting (gui/src/lib/attachments)", () => {
     const file = (bytes: string | Uint8Array, name: string, type = "") => new File([bytes], name, { type });
+
+    test("the composer and the server agree at the text file boundaries", async () => {
+        const cases = [
+            ["", "text", 0],
+            ["\ufeffone\n🦀\n", "text", 2],
+            ["a".repeat(9) + "\x01", "text", 1],
+            ["a".repeat(8) + "\x01", "file"],
+            ["a".repeat(7999) + "\0", "file"],
+            [new Uint8Array([0xc3]), "file"],
+            ["%PDF-", "pdf"],
+            ["%PDF", "text", 1],
+        ] as const;
+        for (const [bytes, kind, lines] of cases) {
+            const attached = await gui.readAttachment(file(bytes, "sample.bin"), []);
+            expect(attached.kind).toBe(kind);
+            const wire = gui.toWire([attached]);
+            const [part] = checkFiles(wire.files, () => "saved");
+            expect(part?.kind).toBe(kind === "file" ? "saved" : kind);
+            expect(gui.fromWire(undefined, wire.files)[0]?.kind).toBe(kind);
+            if (kind === "text") {
+                expect(attached).toMatchObject({ lines });
+                expect(part).toMatchObject({ lines });
+            }
+        }
+    });
 
     test("judged by the bytes: code and logs are text, a PDF is a PDF whatever it's called, anything else a file to save", async () => {
         expect(await gui.readAttachment(file("const a = 1;\n", "a.ts", "video/mp2t"), [])).toMatchObject({ kind: "text", name: "a.ts", lines: 1 });

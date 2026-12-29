@@ -1,8 +1,9 @@
-// @-mention completion over a project's files (src/ui/mentions.ts FileIndex): what it offers, in its order, is what
+// @-mention completion over a project's files (src/agent/mentions.ts FileIndex): what it offers, in its order, is what
 // scoring every path with fuzzyScore and sorting them gave, however it gets there (a mask passes paths over, a query
 // typed on from the last looks only where that one was found).
 import { expect, test } from "bun:test";
-import { FileIndex } from "../src/ui/mentions";
+import { FileIndex } from "../src/agent/mentions";
+import { TerminalFiles } from "../src/ui/mentions";
 import { fuzzyScore } from "../src/ui/components";
 
 /** What search did before: every path scored, all of them sorted (but a path the query isn't in at all, which it offered). */
@@ -23,7 +24,7 @@ function reference(dirs: string[], files: string[], query: string, limit: number
 const pathsOf = (idx: FileIndex): string[] => Array.from({ length: (idx as any).index.size }, (_, i) => (idx as any).index.path(i));
 
 function index(files: string[]) {
-    const idx = new FileIndex("/nonexistent");
+    const idx = new TerminalFiles("/nonexistent");
     void (idx as any).take(files);
     // Listed: not again.
     (idx as any).builtAt = Date.now();
@@ -42,7 +43,7 @@ test("it offers what scoring every path did, in the same order, typed on or aske
     const idx = index(files);
     expect(pathsOf(idx).slice(0, dirs.length).sort()).toEqual([...dirs].sort());
     // Made in slices (as the server's are, and a worker's): each character's best, and each two's, worked out ahead.
-    const sliced = new FileIndex("/nonexistent");
+    const sliced = new TerminalFiles("/nonexistent");
     await (sliced as any).take(files, () => Promise.resolve());
     (sliced as any).builtAt = Date.now();
     const queries = ["s", "sr", "src", "src/", "src/c", "src/co", "srv", "Serv", "server", "mai", "main.", "main.t", "./ind", "ap", "app.c", "a_", "x-", "ün", "café", "zzz", "comp ts", "/", "md", "ME", "e", "", "2", "29", "copy", "izm", "istanbul", "notes", "ts"];
@@ -71,8 +72,8 @@ test("a repository of a million files is all in it, and a keystroke doesn't scor
 // A big project's paths on worker threads (mention-shards.ts), each with a part of them: what they offer together is
 // what one index of all of them offers, in its order (folders split between parts included).
 test("on workers, each with a part of the paths, it offers what one index of them all does", async () => {
-    const { MentionShards, mentionSharding } = await import("../src/ui/mention-shards");
-    const { PathIndex } = await import("../src/ui/path-index");
+    const { MentionShards, mentionSharding } = await import("../src/agent/mention-shards");
+    const { PathIndex } = await import("../src/agent/path-index");
     let seed = 5;
     const r = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
     const words = ["src", "Lib", "components", "Server", "index", "main", "a_b", "x-y", "ünï", "café", "test"];
@@ -105,7 +106,7 @@ test("on workers, each with a part of the paths, it offers what one index of the
 }, 60_000);
 
 test("a project's index on workers lists it with git and finds in it, and here again once they're let go of", async () => {
-    const { mentionSharding } = await import("../src/ui/mention-shards");
+    const { mentionSharding } = await import("../src/agent/mention-shards");
     const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("fs");
     const { join } = await import("path");
     const { tmpdir } = await import("os");
@@ -137,7 +138,7 @@ test("a project's index on workers lists it with git and finds in it, and here a
 // A search on workers isn't left waiting when the listing shrinks to fewer parts (a worker let go of mid-search), and
 // a project's index let go of while it's listed doesn't start workers after.
 test("the terminal's index stays its own, a shrinking listing answers every search, and one let go of starts no workers", async () => {
-    const { MentionShards, mentionSharding } = await import("../src/ui/mention-shards");
+    const { MentionShards, mentionSharding } = await import("../src/agent/mention-shards");
     const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("fs");
     const { join } = await import("path");
     const { tmpdir } = await import("os");
@@ -148,7 +149,7 @@ test("the terminal's index stays its own, a shrinking listing answers every sear
         for (const f of ["src/server/engine.ts", "src/server/find.ts", "docs/plan.md"]) writeFileSync(join(root, f), "x");
         Bun.spawnSync(["git", "init", "-q"], { cwd: root });
         Object.assign(mentionSharding, { from: 0, perPart: 20, most: 2 });
-        const tui = new FileIndex(root);
+        const tui = new TerminalFiles(root);
         expect(tui.search("find", 12)).toEqual(["src/server/find.ts"]);
         // Listed again (it's been 30 s), in the background: still answered here.
         (tui as any).builtAt = 1;
@@ -186,7 +187,7 @@ test("the terminal's index stays its own, a shrinking listing answers every sear
 // part it asked of is let go of, which isn't a worker stopping. It's asked again; the project stays on workers (it was
 // moved to the server's own thread for good, there to hold every session's replies at each keystroke).
 test("a search as the listing shrinks is asked again, and the project stays on its workers", async () => {
-    const { mentionSharding } = await import("../src/ui/mention-shards");
+    const { mentionSharding } = await import("../src/agent/mention-shards");
     const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("fs");
     const { join } = await import("path");
     const { tmpdir } = await import("os");
@@ -231,7 +232,7 @@ test("a search as the listing shrinks is asked again, and the project stays on i
 
 // Made from git's listing as it came (on a worker: no string for each path), it's the same index as made from its paths.
 test("made from the listing's bytes, it's what it is made from its paths", async () => {
-    const { PathIndex } = await import("../src/ui/path-index");
+    const { PathIndex } = await import("../src/agent/path-index");
     let seed = 13;
     const r = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
     const words = ["src", "Lib", "components", "Server", "index", "main", "a_b", "x-y", "ünï", "café", "test", "/lead"];

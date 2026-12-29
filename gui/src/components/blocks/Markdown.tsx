@@ -8,7 +8,7 @@ import { openInEditor } from "../../state/actions";
 import { linksVersion, paths } from "../../state/filelinks";
 import { imagesReady, replyImages, transient } from "../../state/images";
 import { setViewedImage } from "../../state/ui";
-import { pathScale } from "../../lib/image-view";
+import { pathScale } from "../../../../src/util/image-scale";
 import { CodeBlock } from "./CodeBlock";
 
 function openFile(a: HTMLElement) {

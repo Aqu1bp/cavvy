@@ -7,6 +7,7 @@
 // with its reason, before it's sent. The server checks it all again.
 
 import { ATTACH_LIMITS, LONG_PASTE, MEDIA_BUDGET, base64Size, type AttachedFrom, type WireFile } from "@shared/protocol";
+import { fileText, isPdf, lineCount } from "../../../src/util/file-content";
 import { thumbnail } from "./thumbnail";
 
 export type Attachment =
@@ -32,23 +33,6 @@ export function formatSize(n: number): string {
     if (n < 1024) return `${n} B`;
     if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/** The same test as the server's (src/util/files.ts): a NUL, or many control characters. */
-function looksBinary(buf: Uint8Array): boolean {
-    const n = Math.min(buf.length, 8000);
-    let suspicious = 0;
-    for (let i = 0; i < n; i++) {
-        const c = buf[i]!;
-        if (c === 0) return true;
-        if (c < 7 || (c > 13 && c < 32)) suspicious++;
-    }
-    return n > 0 && suspicious / n > 0.1;
-}
-
-function lineCount(text: string): number {
-    if (!text) return 0;
-    return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
 type NativeBase64 = { toBase64?: (this: Uint8Array) => string };
@@ -103,21 +87,14 @@ export function previewNow(a: ImageAttachment): string | undefined {
     return made.get(a);
 }
 
-const isPdf = (b: Uint8Array) => b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 && b[4] === 0x2d; // %PDF-
-
 /** Bytes as a text file or a PDF, or past their caps or neither, a file to save. */
 function fromBytes(name: string, bytes: Uint8Array, pasted = false, from?: AttachedFrom): Attachment {
     const size = bytes.length;
     const saved = (): Attachment => ({ kind: "file", name: pasted ? "Pasted text.txt" : name, size, data: toBase64(bytes) });
-    if (!pasted && isPdf(bytes)) return size > ATTACH_LIMITS.pdfBytes ? saved() : { kind: "pdf", name, size, data: toBase64(bytes) };
+    if (isPdf(bytes, pasted)) return size > ATTACH_LIMITS.pdfBytes ? saved() : { kind: "pdf", name, size, data: toBase64(bytes) };
     if (size > ATTACH_LIMITS.textBytes) return saved();
-    let text: string;
-    try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-        return saved();
-    }
-    if (looksBinary(bytes)) return saved();
+    const text = fileText(bytes);
+    if (text === undefined) return saved();
     return { kind: "text", name, size, data: toBase64(bytes), text, lines: lineCount(text), ...(pasted ? { pasted: true } : {}), ...(from ? { from } : {}) };
 }
 
