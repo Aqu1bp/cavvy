@@ -3,7 +3,7 @@
 
 import { planLimitKey } from "@shared/protocol";
 import { createMemo } from "solid-js";
-import { defaultRef, modelName, pickerGroups } from "../../../../gui/src/lib/model-catalog";
+import { defaultRef, favoriteModels, modelName, modelSearch, pickerGroups } from "../../../../gui/src/lib/model-catalog";
 import { pickerAccounts, sendsAccountPick } from "../../../../gui/src/lib/account-pick";
 import { now } from "../../../../gui/src/lib/clock";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, resolvedOn } from "../../../../gui/src/lib/limits";
@@ -18,18 +18,37 @@ import { modelView } from "./session";
 
 const accountsOf = (id?: string) => pickerAccounts(providersFor(id), id ? handleFor(id)?.view.state ?? {} : undefined);
 
-view<{ id?: string }>("models", (p) => {
+function picker(id?: string) {
+    const state = handleFor(id)?.view.state;
+    const listed = modelsFor(id);
+    const saved = id ? undefined : defaultRef(homeSettings(), listed);
+    const current = state?.model?.ref ?? saved;
+    return { state, saved, current, loading: !listed.length, groups: pickerGroups(listed, current) };
+}
+
+view<{ id?: string }>("models", (p, id) => {
+    // Positions belong to one list in one open picker. A whole group (for
+    // example when the provider matches) crosses the bridge as a single flag.
+    const ask = `models.find:${id}`;
+    let revision = 0;
+    const book = createMemo(() => {
+        const available = picker(p.id);
+        return { ...available, version: `${id}:${++revision}`, search: modelSearch(available.groups) };
+    });
+    act({ [ask]: ({ text, version }) => {
+        const current = book();
+        if (!text || version !== current.version) return;
+        const groups = current.search(text).map(({ g, rows }) => rows.length === g.models.length || rows);
+        return { text, version, groups };
+    } });
     if (!modelsFor(p.id).length) queueMicrotask(() => void refreshModelsFor(p.id).catch(reportError));
     // Toggling one pick only changes the selection. Keep the catalogue and account meters.
     const catalog = createMemo(() => {
-        const state = handleFor(p.id)?.view.state;
-        const listed = modelsFor(p.id);
-        const saved = p.id ? undefined : defaultRef(homeSettings(), listed);
-        const current = state?.model?.ref ?? saved;
+        const { state, saved, current, loading, groups: available, version } = book();
         const limits = limitsFor(p.id);
-        const favorites = prefs.favoriteModels;
+        const favorites = favoriteModels(available, prefs.favoriteModels).map((m) => m.ref);
         const accounts = accountsOf(p.id);
-        const groups = pickerGroups(listed, current).map((g) => {
+        const groups = available.map((g) => {
             const acc = accounts(g.provider);
             const meter = acc && meterOf(limits[planLimitKey(g.provider, acc.selected)], now());
             return {
@@ -47,8 +66,8 @@ view<{ id?: string }>("models", (p) => {
         });
         const used = modelView(p.id, state, saved, p.id ? app.settings.effort : homeSettings().effort);
         return {
-            now: used, effort: used.effort, fast: (p.id ? state?.fastMode : homeSettings().fastMode) || undefined,
-            busy: (state?.busy && !state.activity?.idle) || undefined, loading: !listed.length || undefined, groups, favorites,
+            ask, version, now: used, effort: used.effort, fast: (p.id ? state?.fastMode : homeSettings().fastMode) || undefined,
+            busy: (state?.busy && !state.activity?.idle) || undefined, loading: loading || undefined, groups, favorites,
         };
     });
     return () => {

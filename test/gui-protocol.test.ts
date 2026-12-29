@@ -774,6 +774,28 @@ describe("engine", () => {
         await engine.stop();
     });
 
+    test("a renamed or retired model refreshes an open picker once, even with the same id", async () => {
+        const provider = getProvider("openai")!;
+        let name: string | undefined, deprecated = false;
+        const engine = new Engine({ listModels: async () => [{ provider, status: "ok" as const, models: [{ provider: "openai", id: "model-1", name, deprecated }] }] });
+        const events: string[] = [];
+        engine.clients.add({ subs: new Set<string>(), send: (e: { type: string }) => events.push(e.type) } as never);
+        const changes = async () => { events.length = 0; await engine.refreshListings(true); return events.filter((e) => e === "models.changed").length; };
+        try {
+            await changes();
+            name = "model-1";
+            expect(await changes()).toBe(0);
+            name = "Large";
+            expect(await changes()).toBe(1);
+            expect(await changes()).toBe(0);
+            deprecated = true;
+            expect(await changes()).toBe(1);
+            expect(await changes()).toBe(0);
+            deprecated = false;
+            expect(await changes()).toBe(1);
+        } finally { await engine.stop(); }
+    });
+
     test("with nothing cached, the picker waits for the providers", async () => {
         const provider = getProvider("anthropic")!;
         const engine = new Engine({ listModels: async (o) => (o?.cachedOnly ? [] : [{ provider, status: "ok" as const, models: [{ provider: "anthropic", id: "claude-new" }] }]) });

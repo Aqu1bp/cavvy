@@ -126,6 +126,7 @@ struct ModelSheet: View {
     @Environment(Store.self) private var store
     @Environment(\.p) private var p
     @State private var listing = false
+    @State private var matches = J()
     @State private var find = ""
     @State private var tab = ""
     @State private var size = PresentationDetent.height(286)
@@ -137,7 +138,15 @@ struct ModelSheet: View {
     private var at: [String: Any] { id.map { ["id": $0] } ?? [:] }
     var body: some View {
         Watch(name: "models", params: at) { v in
-            Group { if listing { list(v) } else { effort(v) } }
+            Group {
+                if listing {
+                    list(v).task(id: [v.version.str, find]) {
+                        guard let ask = v.ask.string, !find.isEmpty, !Task.isCancelled else { return }
+                        let found = await store.run(ask, ["text": find, "version": v.version.str])
+                        if !Task.isCancelled { matches = found }
+                    }
+                } else { effort(v) }
+            }
                 .onChange(of: v.now.exists ? v.picks.exists || (v.now.efforts.list.isEmpty && !v.now.fastOk.bool) : nil, initial: true) { was, now in
                     guard let now, now != bare else { return }
                     bare = now
@@ -159,13 +168,37 @@ struct ModelSheet: View {
             if v.now.fastOk.bool { Toggle(isOn: .init(get: { v.fast.bool }, set: { store.act("fast", at.merging(["on": $0]) { a, _ in a }) })) { HStack(spacing: 8) { Image(systemName: "bolt.fill").font(.system(size: 14)).foregroundStyle(v.fast.bool ? p.warn : p.fg3); Text("Fast mode").font(.ui(16, .medium)).foregroundStyle(p.fg) } }.tint(p.ok) }
         }.padding(.horizontal, 24).padding(.top, 30).padding(.bottom, 22).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in if h > 60, h.rounded() != tall { tall = h.rounded(); if !listing { size = .height(tall) } } }.frame(maxHeight: .infinity, alignment: .top).transition(.opacity)
     }
+    private func rows(_ groups: [J], inOrder refs: [String]) -> [(J, J)] {
+        guard !refs.isEmpty else { return [] }
+        var byRef: [String: (J, J)] = [:]
+        for g in groups {
+            for m in g.models.list { byRef[m.ref.str] = (g, m) }
+        }
+        return refs.compactMap { byRef[$0] }
+    }
+    private func matching(_ groups: [J], version: String) -> [(J, J)] {
+        guard matches.text.str == find, matches.version.str == version else { return [] }
+        return zip(groups, matches.groups.list).flatMap { group, hits -> [(J, J)] in
+            if hits.bool { return group.models.list.map { (group, $0) } }
+            let indices = hits.list
+            guard !indices.isEmpty else { return [] }
+            let models = group.models.list
+            return indices.compactMap { hit in
+                guard let i = hit.int, models.indices.contains(i) else { return nil }
+                return (group, models[i])
+            }
+        }
+    }
     private func list(_ v: J) -> some View {
         let groups = v.groups.list, favs = v.favorites.strings, several = v.picks.exists
         let tabs = (favs.isEmpty ? [] : ["favorites"]) + groups.map(\.provider.str)
         // Where the model in use lives, as in the Mac's.
         let on = tabs.contains(tab) ? tab : groups.contains { $0.provider.str == v.now.provider.str } ? v.now.provider.str : tabs.first ?? ""
-        let shown: [(J, J)] = find.isEmpty ? (on == "favorites" ? groups.flatMap { g in g.models.list.filter(\.fav.bool).map { (g, $0) } } : groups.filter { $0.provider.str == on }.flatMap { g in g.models.list.map { (g, $0) } }) : groups.flatMap { g in g.models.list.filter { $0.name.str.localizedCaseInsensitiveContains(find) || g.name.str.localizedCaseInsensitiveContains(find) }.map { (g, $0) } }
         let group = find.isEmpty ? groups.first { $0.provider.str == on } : nil
+        let shown: [(J, J)]
+        if !find.isEmpty { shown = matching(groups, version: v.version.str) }
+        else if let group { shown = group.models.list.map { (group, $0) } }
+        else { shown = rows(groups, inOrder: favs) }
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button { back() } label: { Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundStyle(p.fg).frame(width: 40, height: 44) }.buttonStyle(.plain).accessibilityLabel("Back")

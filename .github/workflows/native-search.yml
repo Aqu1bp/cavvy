@@ -16,6 +16,7 @@ on:
       - src/agent/mentions.ts
       - src/agent/mention-*.ts
       - src/agent/path-index.ts
+      - src/util/fuzzy.ts
       - src/agent/rewind*.ts
       - gui/src/state/rewind*.ts
       - gui/src/components/RewindDialog.tsx
