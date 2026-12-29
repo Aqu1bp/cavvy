@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { toast, toasts, pauseToast, dismissToast, runToastAction, runToastChoice, rpc } from "../gui/src/state/app";
+import { app, homeHere, homeOn, homeOnLink, setApp, toast, toasts, pauseToast, dismissToast, runToastAction, runToastChoice, rpc } from "../gui/src/state/app";
 import { archive, archivedWithWorktree, deleteSession, send, setArchived, settle } from "../gui/src/state/actions";
 import { archiveRequest, setArchiveRequest } from "../gui/src/state/ui";
 import { UNDO_DELETE_MS } from "../gui/src/lib/toasts";
@@ -464,6 +464,56 @@ test("managed worktree archive waits for the dialog, while ordinary folders arch
     } finally {
         setArchiveRequest(undefined);
         call.mockRestore();
+    }
+});
+
+test("an unrelated ordinary archive doesn't swallow a worktree question or replace a newer one", async () => {
+    const offer = { removable: true, worktree: { path: "/repo/.claude/worktrees/plan", main: "/repo" } };
+    let held = Promise.withResolvers<typeof offer>();
+    const call = spyOn(rpc, "call").mockImplementation(async (method, params: any) => {
+        if (method === "session.archiveOffer") {
+            if (params.id === "waiting") return held.promise;
+            return params.id === "ordinary" ? { removable: false } : offer;
+        }
+        return null;
+    });
+    try {
+        const first = archive("waiting", true);
+        await archive("ordinary", true);
+        held.resolve(offer);
+        await first;
+        expect(archiveRequest()?.id).toBe("waiting");
+        setArchiveRequest(undefined);
+
+        held = Promise.withResolvers<typeof offer>();
+        const earlier = archive("waiting", true);
+        await archive("another", true);
+        expect(archiveRequest()?.id).toBe("another");
+        held.resolve(offer);
+        await earlier;
+        expect(archiveRequest()?.id).toBe("another");
+    } finally {
+        held.resolve(offer);
+        setArchiveRequest(undefined);
+        call.mockRestore();
+    }
+});
+
+test("removal follows Home to the main folder only on the machine the worktree was on", () => {
+    const cwd = app.homeCwd, active = app.activeId;
+    const link = { state: "open", call: async (method: string) => method === "settings.get" ? {} : [] } as never;
+    const removed = { archived: true, removed: true, worktree: "/project/feature", main: "/project" } as const;
+    try {
+        homeOnLink("archive-box", "/project/feature/src", link);
+        archivedWithWorktree("session", removed, "elsewhere");
+        expect(app.homeCwd).toBe("/project/feature/src");
+        expect(homeOn()).toBe("archive-box");
+        archivedWithWorktree("session", removed, "archive-box");
+        expect(app.homeCwd).toBe("/project");
+        expect(homeOn()).toBe("archive-box");
+    } finally {
+        homeHere();
+        setApp({ homeCwd: cwd, activeId: active });
     }
 });
 

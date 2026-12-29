@@ -3,7 +3,7 @@
 // of them; the ones that fail are named and stay selected.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { app, dismissToast, rpc, runToastAction, setApp, toasts } from "../gui/src/state/app";
-import { archiveSessions, deleteSessions, settleSessions } from "../gui/src/state/actions";
+import { archive, archiveSessions, deleteSessions, settleSessions } from "../gui/src/state/actions";
 import { railSelection, setRailSelection } from "../gui/src/state/sidebar";
 import { UNDO_DELETE_MS } from "../gui/src/lib/toasts";
 import { RpcError } from "../gui/src/lib/rpc";
@@ -164,4 +164,16 @@ test("deleting asks nothing first, and with nothing picked it does nothing", asy
     } finally {
         call.mockRestore();
     }
+});
+
+test("a worktree offer arriving after the session switched machine cannot remove or archive there", async () => {
+    const pending = Promise.withResolvers<any>();
+    const call = spyOn(rpc, "call").mockImplementationOnce(() => pending.promise).mockResolvedValue(null);
+    try {
+        const asking = archive("a", true);
+        setApp("sessions", [s("a", { machine: "other" })]);
+        pending.resolve({ removable: true, unused: true, worktree: { path: "/repo/work", main: "/repo" } });
+        expect(await asking).toBe(false);
+        expect(call.mock.calls.map(([method]) => method)).toEqual(["session.archiveOffer"]);
+    } finally { call.mockRestore(); }
 });

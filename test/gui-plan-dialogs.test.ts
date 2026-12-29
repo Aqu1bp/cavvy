@@ -1,6 +1,8 @@
 // Render the actual Solid components with client reactivity, without a browser or sockets.
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
+import { errorOf, removalChoice, sameRemoval } from "../gui/src/lib/worktree-form";
+import { RpcError } from "../gui/src/lib/rpc";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
@@ -32,6 +34,7 @@ function component(source: string, name: string, dependencies: Record<string, an
 }
 
 const planSource = readFileSync(new URL("../gui/src/components/PlanDialogs.tsx", import.meta.url), "utf8");
+const archiveForm = readFileSync(new URL("../gui/src/state/archive.ts", import.meta.url), "utf8");
 const archiveSource = readFileSync(new URL("../gui/src/components/ArchiveDialog.tsx", import.meta.url), "utf8");
 
 test("a worktree dialog request without Git safely shows the plan instead of dereferencing git", () => {
@@ -56,19 +59,21 @@ function archiveDialog(removable: boolean, call: (method: string, params: any) =
     const results: any[] = [];
     let closes = 0;
     let dispose!: () => void;
-    const c = component(archiveSource.slice(archiveSource.indexOf("function ArchiveWorktree(")), "ArchiveWorktree", {
+    const request = { id: "session", title: "Planning", seq: 1, offer: { removable, reason: removable ? undefined : "Unpushed commits.", worktree: { path: "/repo/.claude/worktrees/plan", branch: "plan", main: "/repo" } } };
+    const shared = archiveForm.slice(archiveForm.indexOf("function createArchiveForm("));
+    const c = component(shared + "\n" + archiveSource.slice(archiveSource.indexOf("function ArchiveWorktree(")), "ArchiveWorktree", {
         app: {}, tildify: (path: string) => path,
         rpc: { call },
         setArchiveRequest: () => { closes++; },
         archivedWithWorktree: (id: string, result: any) => results.push({ id, ...result }),
-        errorOf: (e: Error) => ({ field: "general", message: e.message }),
+        machine: undefined, machineOf: () => undefined, archiveRequest: () => request, errorOf, removalChoice, sameRemoval,
         // The buttons are the dialog's foot.
         Dialog: (p: any) => [p.children, p.footer],
         Spinner() {},
     });
     solid.createRoot((d: () => void) => {
         dispose = d;
-        c.render({ id: "session", title: "Planning", offer: { removable, reason: removable ? undefined : "Unpushed commits.", worktree: { path: "/repo/.claude/worktrees/plan", branch: "plan", main: "/repo" } } });
+        c.render({ request });
     });
     return { nodes: c.nodes, results, dispose, get closes() { return closes; } };
 }
@@ -192,3 +197,29 @@ test("archive removal forwards an ignored-files token only after the second expl
     } finally { d.dispose(); }
 });
 
+
+test("a stale archive confirmation cannot stand in for trust and leaving while trust is pending stops removal", async () => {
+    const calls: any[] = [];
+    const trusted = Promise.withResolvers<void>();
+    const d = archiveDialog(true, async (method, params) => {
+        calls.push({ method, params });
+        if (method === "projects.trust") return trusted.promise;
+        throw new RpcError("Trust the project", "needs_trust", "/repo");
+    });
+    const last = () => d.nodes.filter((n) => n.props.class === "btn btn-danger").at(-1);
+    try {
+        const first = last();
+        first.props.onClick();
+        await settle();
+        first.props.onClick();
+        expect(calls).toHaveLength(1);
+        last().props.onClick();
+        expect(calls[1]).toEqual({ method: "projects.trust", params: { path: "/repo", trust: true } });
+    } finally {
+        d.dispose();
+        trusted.resolve();
+    }
+    await settle();
+    expect(calls).toHaveLength(2);
+    expect(d.results).toHaveLength(0);
+});

@@ -266,7 +266,7 @@ page<{ cwd: string; main: string; base: string; on?: string }>("new-worktree", (
 page<{ cwd: string; main: string; path: string; branch?: string; on?: string }>("remove-worktree", (r) => {
     const link = rpcFor(undefined);
     const home = worktreeHome(link, r.on, r.cwd);
-    const { busy, error, ignored, submit } = createWorktreeRemoval(link, r.main, r.path, home.current);
+    const { busy, error, ignored, choice, submit } = createWorktreeRemoval(link, r.main, r.path, home.current, "Remove worktree");
     const go = "remove-worktree.go:" + ++worktreePage;
     act({
         async [go](p) {
@@ -277,15 +277,18 @@ page<{ cwd: string; main: string; path: string; branch?: string; on?: string }>(
             return { close: 1 };
         },
     });
-    return () => ({
-        title: "Remove this worktree?", sub: short(r.path),
-        sections: [
-            { rows: [{ k: "note", id: "text", label: r.branch ? `Its branch ${r.branch} is kept.` : "Its commits are kept." }] },
-            ignoredFiles(ignored()),
-            Boolean(error()) && { rows: [{ k: "note", id: "error", tone: "danger", label: error()!.message }] },
-        ],
-        buttons: [error()?.code === "needs_trust" ? { k: "button", id: "trust", label: "Trust and remove", tone: "danger", busy: busy(), do: [go, { confirm: ignored()?.confirm, trust: error()!.folder ?? r.main }] } : { k: "button", id: "go", label: ignored() ? "Delete them and remove" : "Remove worktree", tone: "danger", busy: busy(), do: [go, { confirm: ignored()?.confirm }] }],
-    });
+    return () => {
+        const { confirm, trust, label } = choice();
+        return {
+            title: "Remove this worktree?", sub: short(r.path),
+            sections: [
+                { rows: [{ k: "note", id: "text", label: r.branch ? `Its branch ${r.branch} is kept.` : "Its commits are kept." }] },
+                ignoredFiles(ignored()),
+                Boolean(error()) && { rows: [{ k: "note", id: "error", tone: "danger", label: error()!.message }] },
+            ],
+            buttons: [{ k: "button", id: trust ? "trust" : "go", label: label, tone: "danger", busy: busy(), do: [go, { confirm, trust }] }],
+        };
+    };
 });
 export const ignoredFiles = (i: { names: string[]; total: number } | undefined) =>
     i && { title: "Deletes its ignored files", foot: i.total > i.names.length ? `and ${i.total - i.names.length} more` : undefined, rows: i.names.map((n): PageRow => ({ k: "row", id: n, label: n, mono: true })) };
