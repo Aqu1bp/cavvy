@@ -46,11 +46,22 @@ test("steps follow the session, yield to an approval, and show the next change a
             return handle.call(machine.engine, c, method, params);
         };
         await p.run("schedule", { id, schedule: job.id, do: "run" });
-        update({ interactions: [{ id: "a", kind: "permission", title: "Show", toolName: "Read", heading: "Read a file", path: "report", options: [{ id: "no", label: "Deny" }] }] });
+        p.tell("open", "time", "page:snooze", JSON.stringify({ id }));
+        const sheet = () => p.views.get("time");
+        const [save, choice] = sheet().sections[0].rows[0].do;
+        update({ status: "waiting", interactions: [{ id: "a", kind: "permission", title: "Show", toolName: "Read", heading: "Read a file", path: "report", options: [{ id: "no", label: "Deny" }] }] });
         await until(() => session()?.card?.id === "a");
         expect(session().steps).toBeUndefined();
-        update({ busy: false, interactions: [], goal: { ...goal, canPause: true }, schedules: [{ ...job, kind: "resume", prompt: "Hidden instruction", paused: false, due: true }] });
+        expect(session().noSnooze).toBe(true);
+        expect(sheet().buttons[0].off).toBe(true);
+        expect(sheet().sections[0].rows[0].off).toBe(true);
+        expect(sheet().sections[1].foot).toContain("waiting");
+        expect((await p.run(save, choice))?.close).toBeUndefined();
+        update({ status: "idle", busy: false, interactions: [], goal: { ...goal, canPause: true }, schedules: [{ ...job, kind: "resume", prompt: "Hidden instruction", paused: false, due: true }] });
         await until(() => session()?.steps?.now === "Check");
+        expect(session().noSnooze).toBeUndefined();
+        expect(sheet().buttons[0].off).toBe(false);
+        p.tell("close", "time");
         expect(session().steps.list[1]).toEqual({ text: "Check", s: "in_progress" });
         expect(p.views.get("goal").line).toBe("Paused · 1 check");
         const resume = p.views.get("schedules").rows[0];
@@ -104,6 +115,13 @@ test("failed row actions restore the previous state and a repeated request for a
         const toast = (text: string) => p.views.get("toasts")?.find((t: any) => t.text.includes(text));
         const listed = (key = "rows") => p.views.get("list")?.[key]?.find((s: any) => s.id === id);
         await until(() => listed());
+        const snooze = async () => {
+            p.tell("open", "snooze", "page:snooze", JSON.stringify({ id }));
+            const [name, args] = p.views.get("snooze").sections[0].rows[0].do;
+            const reply = await p.run(name, args);
+            p.tell("close", "snooze");
+            return reply;
+        };
         const title = listed().title;
         const pending = p.run("regenerateTitle", { id });
         await until(() => calls.length > 0);
@@ -114,7 +132,7 @@ test("failed row actions restore the previous state and a repeated request for a
         expect(toast("Title regenerated")?.actions).toEqual(["Undo"]);
         await p.run("toast.do", { id: toast("Title regenerated").id });
         expect(restored).toBe(title);
-        await p.run("snooze", { id, at: Date.now() + 3_600_000 });
+        expect(await snooze()).toEqual({ close: 1 });
         await until(() => listed("snoozed") && toast("Snoozed until"));
         refuse = true;
         await p.run("toast.do", { id: toast("Snoozed until").id });
@@ -125,7 +143,7 @@ test("failed row actions restore the previous state and a repeated request for a
         await p.run("wake", { id });
         await until(() => listed());
         refuse = true;
-        await p.run("snooze", { id, at: Date.now() + 3_600_000 });
+        expect((await snooze())?.close).toBeUndefined();
         expect(listed()).toBeDefined();
         await p.run("neverSettle", { id, on: true });
         expect(listed().neverSettle).toBeUndefined();
@@ -262,3 +280,64 @@ test("a failed schedule change releases its own row, even across two sessions wi
         await m.stop();
     }
 }, 25_000);
+
+test("a snooze action belongs to one page and one choice, including while the machine is busy", async () => {
+    const m = await startMachine();
+    const p = startPhone(m);
+    const held = Promise.withResolvers<void>();
+    try {
+        const id = m.session;
+        await until(() => p.views.get("list")?.rows.some((r: any) => r.id === id));
+        const calls: number[] = [];
+        const handle = m.engine.handle;
+        m.engine.handle = async (client, name, params) => {
+            if (name === "session.snooze") {
+                calls.push((params as { until: number }).until);
+                if (calls.length === 1) await held.promise;
+            }
+            return handle.call(m.engine, client, name, params);
+        };
+        const page = () => p.views.get("time");
+        const open = () => p.tell("open", "time", "page:snooze", JSON.stringify({ id }));
+        const close = () => p.tell("close", "time");
+        const button = () => page().buttons[0];
+        const date = () => page().sections[1].rows[0];
+        const tap = (row: any, extra = {}) => p.run(row.do[0], { ...row.do[1], ...extra });
+        open();
+        const old = date();
+        const first = button();
+        close();
+        open();
+        await expect(tap(old, { value: 1 })).rejects.toThrow("no action");
+        await expect(tap(first)).rejects.toThrow("no action");
+        const stale = button();
+        await tap(date(), { value: 1 });
+        expect(button().off).toBe(true);
+        await tap(button());
+        await tap(stale);
+        expect(calls).toEqual([]);
+        const at = Date.now() + 7_200_000;
+        await tap(date(), { value: at });
+        expect(button().off).toBe(false);
+        const now = button();
+        const pending = tap(now);
+        await until(() => calls.length === 1);
+        expect(date().off).toBe(true);
+        await tap(date(), { value: 1 });
+        expect(date().pct).toBe(at);
+        await tap(now);
+        expect(calls).toEqual([at]);
+        close();
+        open();
+        held.resolve();
+        expect((await pending)?.close).toBeUndefined();
+        expect(page().title).toBe("Snooze until");
+        const beforeArchive = button();
+        await m.handle("session.archive", { id, archived: true });
+        await until(() => p.views.get("list")?.archived === 1);
+        expect(button().off).toBe(true);
+        expect(page().sections[1].foot).toContain("archived");
+        await tap(beforeArchive);
+        expect(calls).toEqual([at]);
+    } finally { held.resolve(); p.end(); await m.stop(); }
+}, 30_000);

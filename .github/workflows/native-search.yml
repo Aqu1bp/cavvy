@@ -187,6 +187,10 @@ on:
       - gui/src/components/GoalTab.tsx
       - gui/src/components/Header.tsx
       - gui/src/components/RowExtras.tsx
+      - mobile/app/App/Home.swift
+      - gui/src/lib/snooze.ts
+      - src/server/snooze-rules.ts
+      - src/servers/relay.ts
       - gui/src/components/ScheduleTab.tsx
       - gui/src/components/StepsTray.tsx
       - gui/src/lib/plan-chat.ts

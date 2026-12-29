@@ -75,6 +75,9 @@ describe("snooze store", () => {
         // A window a little behind: now.
         expect(checkSnoozeUntil(now - 30_000, now)).toBe(now);
         expect(checkSnoozeUntil(now - HOUR, now)).toBeUndefined();
+        expect(checkSnoozeUntil(now + MAX_SNOOZE_MS, now)).toBe(now + MAX_SNOOZE_MS);
+        expect(checkSnoozeUntil(now - 60_000, now)).toBe(now);
+        expect(checkSnoozeUntil(now - 60_001, now)).toBeUndefined();
         expect(checkSnoozeUntil(now + MAX_SNOOZE_MS + 1, now)).toBeUndefined();
         expect(checkSnoozeUntil("soon", now)).toBeUndefined();
         expect(checkSnoozeUntil(Number.NaN, now)).toBeUndefined();
@@ -257,6 +260,8 @@ describe("snoozing sessions", () => {
         const archived = saved();
         await call("session.snooze", { id: archived, until: clock.now() + HOUR });
         await call("session.archive", { id: archived, archived: true });
+        // A choice from a menu opened before Archive can't snooze a session that's now gone from the list.
+        await expect(call("session.snooze", { id: archived, until: clock.now() + HOUR })).rejects.toThrow("archived");
         expect(engine.listSessions(200, true).find((s) => s.id === archived)?.snoozedUntil).toBeUndefined();
         await engine.stop();
     });

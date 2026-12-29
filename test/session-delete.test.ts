@@ -36,7 +36,7 @@ const gone = (p: string) => {
     }
 };
 const mode = (p: string) => lstatSync(p).mode & 0o777;
-const store = () => JSON.parse(readFileSync(join(iso.home, "gui.json"), "utf-8")) as Record<string, string[]>;
+const store = () => JSON.parse(readFileSync(join(iso.home, "gui.json"), "utf-8")) as { pinned?: string[]; archived?: string[]; neverSettle?: string[]; snoozed?: Record<string, { until: number }> };
 const git = (cwd: string, ...args: string[]) => new TextDecoder().decode(Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" }).stdout);
 const fails = (p: Promise<unknown>) => p.then(() => ({ code: "resolved" }) as { code?: string }, (e) => e as { code?: string });
 
@@ -106,6 +106,20 @@ describe("session.delete", () => {
         }
     }, 30_000);
 
+    test("Undo brings an active snoozed session back until the same time", async () => {
+        const { engine, c, id } = await setup();
+        try {
+            const until = Date.now() + 3600_000;
+            await engine.handle(c, "session.snooze", { id, until });
+            await engine.handle(c, "session.delete", { id });
+            expect(store().snoozed?.[id]).toBeUndefined();
+            await engine.handle(c, "session.restore", { id });
+            expect(engine.listSessions(200, false).find((s) => s.id === id)?.snoozedUntil).toBe(until);
+        } finally {
+            await engine.stop();
+        }
+    }, 30_000);
+
     test("moves the session's files out of projects/ and Undo brings back the same bytes, pin, archived and Never auto-settle", async () => {
         const cwd = createDemoProject(tempDir("cavvy-del-git-"));
         const { engine, c, events, id, f } = await setup(cwd);
@@ -122,7 +136,10 @@ describe("session.delete", () => {
             await engine.handle(c, "session.archive", { id, archived: true });
             await engine.handle(c, "session.neverSettle", { id, on: true });
             const until = Date.now() + 3600_000;
-            await engine.handle(c, "session.snooze", { id, until });
+            // Older versions could store a snooze after archiving. Undo must still restore that state.
+            const old = store();
+            writeFileSync(join(iso.home, "gui.json"), JSON.stringify({ ...old, snoozed: { ...old.snoozed, [id]: { until } } }));
+            expect(engine.listSessions(200, true).find((s) => s.id === id)?.snoozedUntil).toBe(until);
             const bytes = { file: readFileSync(f.file), ui: readFileSync(f.ui), queue: readFileSync(f.queue), turns: readFileSync(f.turns), turnsIndex: readFileSync(f.turnsIndex), index: readFileSync(join(f.history, "index.jsonl")), blob: readFileSync(join(f.history, "blobs", "abc")) };
             const before = { status: git(cwd, "status", "--porcelain"), readme: readFileSync(join(cwd, "README.md")) };
             expect(existsSync(f.lock)).toBe(true);

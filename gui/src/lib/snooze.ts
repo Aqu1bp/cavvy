@@ -2,6 +2,7 @@
 // the server is sent the moment. Used by the row menu's Snooze (components/RowExtras.tsx), loaded with it.
 
 import { clock, wakeTime } from "./format";
+export { snoozeTimeProblem as customProblem } from "../../../src/server/snooze-rules";
 
 const HOUR = 3_600_000;
 
@@ -60,12 +61,4 @@ export function fromLocalInput(value: string): number | undefined {
     if (!m) return undefined;
     const at = new Date(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!).getTime();
     return Number.isFinite(at) ? at : undefined;
-}
-
-/** What's wrong with a custom time, if anything: in the past, or more than a year on (the server's limit). */
-export function customProblem(at: number | undefined, now: number): string | undefined {
-    if (at === undefined) return "Choose a date and time.";
-    if (at <= now) return "Choose a time in the future.";
-    if (at > now + 365 * 24 * HOUR) return "Choose a time within a year.";
-    return undefined;
 }

@@ -173,6 +173,10 @@ test("a server's sessions are listed and kept up to date, each change told by it
     const until_ = Date.now() + 3_600_000;
     expect(await here.call("servers.relay", { name: "box", method: "session.snooze", params: { id, until: until_, extra: "x" } })).toBeNull();
     await until("it to be told snoozed", () => here.machine("box")?.sessions.find((s) => s.id === id)?.snoozedUntil === until_);
+    for (const bad of [{ id }, { id, until: "later" }]) {
+        await expect(here.call("servers.relay", { name: "box", method: "session.snooze", params: bad })).rejects.toThrow("time");
+    }
+    expect(here.machine("box")?.sessions.find((s) => s.id === id)?.snoozedUntil).toBe(until_);
     await here.call("servers.relay", { name: "box", method: "session.snooze", params: { id, until: null } });
     await until("it to be told awake", () => here.machine("box")?.sessions.find((s) => s.id === id)?.snoozedUntil === undefined);
     // Named again there, by the server's model; the new title is told back.

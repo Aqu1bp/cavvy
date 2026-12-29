@@ -132,7 +132,10 @@ struct Home: View {
             // Not the list's own: that one keeps its colour when the look changes.
             .overlay(alignment: .top) { if !first { Rectangle().fill(p.line).frame(height: 0.7).padding(.horizontal, 16).allowsHitTesting(false) } }
             .swipeActions(edge: .trailing, allowsFullSwipe: !running) {
-                if !running { Button("Archive", systemImage: "archivebox") { store.act("archive", ["id": s.id.str]) }.tint(p.lineStrong); Button("Snooze", systemImage: "moon") { store.sheet("snooze", ["id": s.id.str]) }.tint(p.lineStrong) }
+                if !running {
+                    Button("Archive", systemImage: "archivebox") { store.act("archive", ["id": s.id.str]) }.tint(p.lineStrong)
+                    if !s.noSnooze.bool { Button("Snooze", systemImage: "moon") { store.sheet("snooze", ["id": s.id.str]) }.tint(p.lineStrong) }
+                }
                 else { Button("Stop", systemImage: "stop.fill") { store.act("stopRow", ["id": s.id.str]) }.tint(p.danger) }
             }
             .swipeActions(edge: .leading) {
@@ -145,7 +148,7 @@ struct Home: View {
         Button("Select", systemImage: "checkmark.circle.badge.plus") { withAnimation(.smooth) { picked = [s.id.str] } }
         Button("Rename", systemImage: "pencil") { name = s.title.str; renaming = s }
         Button(s.pinned.bool ? "Unpin" : "Pin", systemImage: s.pinned.bool ? "pin.slash" : "pin") { store.act("pin", ["id": s.id.str, "on": !s.pinned.bool]) }
-        if s.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", at) } } else if s.status.str != "needs" { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", at) } }
+        if s.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", at) } } else if !s.noSnooze.bool { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", at) } }
         if !running && !s.snoozed.exists { Button(s.settled.bool ? "Back in play" : "Settle", systemImage: s.settled.bool ? "arrow.up" : "checkmark.circle") { store.act("settle", ["id": s.id.str, "on": !s.settled.bool]) } }
         Toggle(isOn: .init(get: { s.neverSettle.bool }, set: { store.act("neverSettle", ["id": s.id.str, "on": $0]) })) { Label("Never auto-settle", systemImage: "pin.circle") }
         Button("Fork", icon: "git.fork") { store.perform(J(["fork", at]), in: store.nav) }

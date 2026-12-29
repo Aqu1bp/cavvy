@@ -3,6 +3,7 @@
 
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { MODE_LABELS, type BackgroundTaskInfo, type Interaction, type SessionState, type TextBlock, type Turn } from "@shared/protocol";
+import { snoozeBlocked } from "../../../../src/server/snooze-rules";
 import { scheduleControls } from "../../../../src/agent/schedule-info";
 import { scheduleBusy } from "../../../../gui/src/state/schedules";
 import { sessionTitle } from "../../../../gui/src/state/session-row";
@@ -176,7 +177,7 @@ view<{ id: string }>("session", (p) => {
         const machine = machineOf(id);
         const conn = connFor(id);
         const opening = app.opening?.id === id ? app.opening : undefined;
-        const base = { id, title: handle ? sessionTitle(handle, r) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine, on: nameOn(machine), pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
+        const base = { id, title: handle ? sessionTitle(handle, r) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine, on: nameOn(machine), pinned: r?.pinned, archived: r?.archived, settled: r?.settled, noSnooze: snoozeBlocked(s?.status ?? r?.status, r?.archived) ? true : undefined, conn, problem: awayLine(id) };
         if (opening?.waitingFor === "machine" && !r) {
             const progress = listProgress();
             return { ...base, loading: progress === "loading", error: progress === "loading" ? undefined : progress === "offline" ? "Can't reach that machine." : "Couldn't find this session." };

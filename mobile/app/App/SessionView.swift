@@ -87,7 +87,7 @@ struct SessionView: View {
             }
             let row = store.row(t.id)
             if row.snoozed.exists { Button("Wake now", systemImage: "sun.max") { store.act("wake", ["id": t.id]) } }
-            else if row.status.str != "needs" && !v.archived.bool { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) } }
+            else if !v.noSnooze.bool { Button("Snooze…", systemImage: "moon") { store.sheet("snooze", ["id": t.id]) } }
             Section {
                 Button("Fork", icon: "git.fork") { store.fork(t.id) }
                 Button("Rewind…", systemImage: "arrow.uturn.backward") { store.sheet("rewind", ["id": t.id]) }
