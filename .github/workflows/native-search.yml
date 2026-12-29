@@ -81,6 +81,8 @@ on:
       - mobile/app/App/Github*.swift
       - gui/src/state/project-search.ts
       - gui/src/state/file-panel.ts
+      - gui/src/state/project-files.ts
+      - gui/src/components/FilesPane.tsx
       - gui/src/components/FileFinder.tsx
       - mobile/core/src/views/files.ts
       - mobile/app/App/Files.swift
