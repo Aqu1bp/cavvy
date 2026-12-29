@@ -103,6 +103,7 @@ import { isReadOnly, type ToolResult } from "../tools/types";
 import type { LentCall, LentResult } from "../servers/watch";
 import { askedModel, peerOps, type PeerHost } from "./session-peers";
 import type { TurnEndReason } from "../agent/agent";
+import { START_LIMITS } from "../agent/suggest-limits";
 import { knownOf, quotedTitle, shownSuggestions, SUGGEST_LIMITS, taskSlug, type KnownSuggestion, type SuggestionRecord } from "../agent/suggestions";
 import { changedNote, noteRef, readNotes, validNote, writeNotes, type NotedTask, type NotesHost } from "../agent/suggestion-notes";
 import { withoutReviewQuotes } from "../util/review-quotes";
@@ -3530,9 +3531,9 @@ export class Engine {
         const before = this.taskStartedFor(origin.key);
         if (before) return { ...before, existing: true };
         if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
-        const title = text(p.title, "title", 200).replace(/\s+/g, " ").trim().slice(0, SUGGEST_LIMITS.title);
+        const title = text(p.title, "title", 200).replace(/\s+/g, " ").trim().slice(0, START_LIMITS.title);
         // The user may have added to the agent's prompt, or put several tasks' together: more than it may write, still bounded.
-        const prompt = text(p.prompt, "prompt", 100_000).trim();
+        const prompt = text(p.prompt, "prompt", START_LIMITS.prompt).trim();
         if (!title || !prompt) throw new RpcError("Give it a title and a prompt.", "invalid");
         const ref = text(p.model, "model", 300);
         const effort = optText(p.effort, "effort", 20);

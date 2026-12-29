@@ -219,6 +219,13 @@ on:
       - gui/src/components/RunSheet.tsx
       - gui/src/lib/run-sheet.ts
       - gui/src/components/Composer.tsx
+      - src/agent/suggest-start.ts
+      - src/agent/suggest-limits.ts
+      - gui/src/components/blocks/SuggestCard.tsx
+      - gui/src/lib/suggestion-form.ts
+      - gui/src/state/suggestions.ts
+      - gui/src/state/suggestion-starts.ts
+      - mobile/core/src/suggest.ts
       - src/config/effort.ts
       - gui/src/lib/effort.ts
       - gui/src/lib/model-catalog.ts

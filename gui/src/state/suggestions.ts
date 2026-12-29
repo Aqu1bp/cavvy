@@ -10,7 +10,8 @@ import { activate, app, knownMachineOf, linkFor, machineOf, machinesInside, refr
 import { createStore } from "solid-js/store";
 import { machine, os } from "../lib/platform";
 import { RpcError, type Rpc } from "../lib/rpc";
-import { effortLevels, takesEffort } from "../lib/effort";
+export { chooseEffort, chooseModel } from "../../../src/agent/suggest-start";
+export { START_LIMITS } from "../../../src/agent/suggest-limits";
 import { tildify } from "../lib/format";
 
 /** What this computer is called among the machines (as Servers.tsx's HERE, without loading it). */
@@ -127,24 +128,6 @@ export function whyLine(s: Pick<SuggestionState, "title" | "why">): string | und
 // ---------------------------------------------------------------------------
 // What the card starts with
 
-/**
- * The model a task starts on: the user's pick; else the agent's hint, then the suggesting session's model, where the
- * target has it; else the target's default. With the target's models not listed (yet), the first of those named.
- */
-export function chooseModel(o: { picked?: string; hint?: string; suggester?: string; targetDefault?: string; models: ModelSummary[] }): string | undefined {
-    const has = (ref: string | undefined): ref is string => Boolean(ref) && o.models.some((m) => m.ref === ref);
-    if (!o.models.length) return o.picked ?? o.hint ?? o.suggester ?? o.targetDefault;
-    for (const ref of [o.picked, o.hint, o.suggester]) if (has(ref)) return ref;
-    return o.targetDefault;
-}
-
-/** The effort it starts with: the first of these the model takes (the user's, the agent's, the suggester's on that model, the target's default). */
-export function chooseEffort(model: ModelSummary | undefined, o: { picked?: EffortLevel; hint?: EffortLevel; suggester?: EffortLevel; targetDefault?: EffortLevel }): EffortLevel | undefined {
-    if (!model || !takesEffort(model)) return undefined;
-    const levels = effortLevels(model).map((e) => e.id);
-    return [o.picked, o.hint, o.suggester, o.targetDefault].find((e): e is EffortLevel => Boolean(e) && levels.includes(e!));
-}
-
 /** The models listed for machine `on`. */
 export const modelsOf = (on: string | undefined): ModelSummary[] => modelsOn(awayKey(on)).flatMap((g) => g.models.filter((m) => !m.deprecated));
 /** Machine `on`'s default model and effort, once its settings are known here. */
@@ -189,9 +172,6 @@ function modelLabel(ref: string, models: ModelSummary[]): string {
 
 /** The connection dropped or never came up: the machine didn't answer. */
 const noAnswer = (e: unknown) => !(e instanceof RpcError) || e.code === "disconnected" || e.code === "unavailable";
-
-/** What tasks.start takes (src/server/engine.ts startTaskOnce): a title is cut at this, a longer prompt is refused. */
-export const START_LIMITS = { title: 80, prompt: 100_000 };
 
 /** What a failed tasks.start says on the card (its codes: StartTaskCode). */
 export function startProblem(e: unknown, pick: Pick<StartPick, "on" | "cwd" | "model" | "effort">, models: ModelSummary[] = []): { message: string; retry?: boolean } {

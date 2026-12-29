@@ -1,11 +1,14 @@
 // A task the agent suggested, as a row: the same choices, checks and words as the window's card
 // (gui/src/components/blocks/SuggestCard.tsx), started by the same code (gui/src/state/suggestions.ts).
 
+import { beginStart, forgetStart, startingTask } from "../../../gui/src/state/suggestion-starts";
+import { suggestionChoices, suggestionSource } from "../../../src/agent/suggest-start";
+import { startBlocked, startOffline } from "../../../gui/src/lib/suggestion-form";
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionCard, SuggestionRow, SuggestionStarted, SuggestionState } from "@shared/protocol";
-import { app, connOn, handleFor, machineOf, toast } from "../../../gui/src/state/app";
-import { awayKey, chooseEffort, chooseModel, defaultsOf, linkOn, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, START_LIMITS, startedOn, startSuggestion, visible, whyLine, windowCalls } from "../../../gui/src/state/suggestions";
+import { connOn, handleFor, machineOf, toast } from "../../../gui/src/state/app";
+import { awayKey, defaultsOf, linkOn, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, START_LIMITS, startedOn, startSuggestion, visible, whyLine, windowCalls } from "../../../gui/src/state/suggestions";
 import { cardOf, combinedTask, keyOf as rowKey, startedFrom, togetherCalls } from "../../../gui/src/state/suggested";
 import { setFolderPickerOpen } from "../../../gui/src/state/ui";
 import { plural } from "../../../gui/src/lib/format";
@@ -28,7 +31,6 @@ interface Draft {
 }
 interface Card {
     draft: Draft;
-    busy?: boolean;
     /** Something it starts with was changed since the last Start. */
     changed?: boolean;
     problem?: { message: string; retry?: boolean };
@@ -36,9 +38,6 @@ interface Card {
     started?: SuggestionStarted;
     /** The target's models couldn't be listed. */
     unlisted?: string;
-    /** When this phone first saw the claim it's under, by its own clock. */
-    claim?: { at: number; seen: number };
-    stale?: boolean;
 }
 
 const [cards, setCards] = createStore<Record<string, Card>>({});
@@ -46,10 +45,6 @@ const [cards, setCards] = createStore<Record<string, Card>>({});
 const [read, setRead] = createStore<Record<string, { card: SuggestionCard; rows: SuggestionRow[] }>>({});
 /** Suggested since the page was last looked at: how many, for the way to it. */
 export const [fresh, setFresh] = createSignal(0);
-const attempts = new Map<string, number>();
-/** A claim this old with no word since may be taken over (the server's SUGGEST_LIMITS.staleClaimMs). */
-const STALE_CLAIM_MS = 60_000;
-
 const keyOf = (session: string, id: string) => `${session}#${id}`;
 const boxOf = (on: string | undefined) => machineOfKey(on)?.name ?? on ?? "this phone";
 const later = (fn: () => void) => queueMicrotask(fn);
@@ -57,22 +52,13 @@ const later = (fn: () => void) => queueMicrotask(fn);
 /** What it would start with now, from what was picked and what the agent and its session say. */
 function picks(session: string, s: SuggestionState, key: string) {
     const d = cards[key]?.draft ?? {};
-    const open = handleFor(session)?.view.state, page = read[key]?.card.from;
-    // The folder as the page read it: with the session's worktree gone, the project it was made from.
-    const from = open ? { title: open.title ?? "", cwd: page?.cwd ?? open.cwd, model: open.model?.ref, effort: open.effort, git: page?.git ?? Boolean(open.branch) } : page;
+    const from = suggestionSource(handleFor(session)?.view.state, read[key]?.card.from);
     const home = machineOf(session);
     const on = d.on ?? home;
-    const models = modelsOf(on);
-    const own = from?.model;
-    const ref = chooseModel({ picked: d.model, hint: s.hint?.model, suggester: own, targetDefault: defaultsOf(on)?.model, models });
-    const model = models.find((m) => m.ref === ref);
     return {
-        on, home, models, ref, model,
+        ...suggestionChoices({ home, on, from, hint: s.hint, models: modelsOf(on), defaults: defaultsOf(on), picked: d }),
         title: d.title ?? visible(s.title),
         prompt: d.prompt ?? visible(s.prompt ?? "", true),
-        cwd: d.cwd ?? (on === home ? (from?.cwd ?? "") : ""),
-        effort: chooseEffort(model, { picked: d.effort, hint: s.hint?.effort, suggester: ref === own ? from?.effort : undefined, targetDefault: defaultsOf(on)?.effort }),
-        worktree: d.worktree ?? Boolean(from?.git),
         resume: d.resume,
         from: from?.title ?? "",
     };
@@ -80,14 +66,7 @@ function picks(session: string, s: SuggestionState, key: string) {
 
 function blockedBy(p: ReturnType<typeof picks>, card: Card | undefined): string | undefined {
     const k = awayKey(p.on);
-    // Where it was found is asked first, wherever it runs.
-    for (const on of [p.home, p.on]) if (["reconnecting", "unavailable", "unauthorized"].includes(connOn(awayKey(on)))) return `${boxOf(on)} isn't connected.`;
-    if (!modelsKnownOn(k)) return card?.unlisted === (k ?? "") ? `${boxOf(p.on)} didn't answer.` : "Loading models…";
-    if (!p.title.trim()) return "Give it a title.";
-    if (!p.prompt.trim()) return "Write what to do.";
-    if (p.prompt.trim().length > START_LIMITS.prompt) return "Shorten the prompt.";
-    if (!p.model) return "Pick a model.";
-    return p.cwd ? undefined : "Choose a folder.";
+    return startBlocked(p, p.title, p.prompt, { known: modelsKnownOn(k), failed: card?.unlisted === (k ?? "") }, (on) => startOffline(connOn(awayKey(on))), boxOf);
 }
 
 const card = (key: string) => {
@@ -107,12 +86,7 @@ export function suggestionRow(session: string, s: SuggestionState, id = s.id): R
     const p = picks(session, s, key);
     const k = awayKey(p.on);
     if (k !== undefined && !modelsKnownOn(k) && c?.unlisted !== k) later(() => void loadMachine(k).then(() => c?.unlisted && setCards(key, "unlisted", undefined), () => (card(key), setCards(key, "unlisted", k))));
-    if (s.state === "starting" && c?.claim?.at !== (s.claimedAt ?? 0)) later(() => {
-        card(key);
-        setCards(key, { claim: { at: s.claimedAt ?? 0, seen: Date.now() }, stale: false });
-        setTimeout(() => cards[key]?.claim?.at === (s.claimedAt ?? 0) && setCards(key, "stale", true), STALE_CLAIM_MS + 50);
-    });
-    const starting = (Boolean(c?.busy) || s.state === "starting") && !c?.stale;
+    const starting = startingTask(key, s);
     const blocked = blockedBy(p, c);
     const why = whyLine(s);
     return {
@@ -152,17 +126,14 @@ export async function readTogether(rows: SuggestionRow[]): Promise<{ session: st
     return { session, task };
 }
 
-/** Let go of the Start under way: where or what it starts changed, or it didn't answer. */
-function forget(key: string) {
-    attempts.set(key, (attempts.get(key) ?? 0) + 1);
-    setCards(key, "busy", false);
-}
-
 export function editSuggestion(session: string, id: string, patch: Draft) {
     const key = keyOf(session, id);
     card(key);
-    if (patch.on !== undefined) forget(key), setCards(key, "draft", (d) => ({ ...d, cwd: undefined, resume: undefined }));
-    if (patch.cwd !== undefined) forget(key), setCards(key, "draft", "resume", undefined);
+    if (patch.on !== undefined || patch.cwd !== undefined || patch.worktree !== undefined) {
+        forgetStart(key);
+        setCards(key, "draft", "resume", undefined);
+        if (patch.on !== undefined) setCards(key, "draft", "cwd", undefined);
+    }
     setCards(key, "draft", (d) => ({ ...d, ...patch }));
     setCards(key, { problem: undefined, changed: true });
 }
@@ -172,23 +143,20 @@ export async function startIt(session: string, id: string, page = false): Promis
     const key = keyOf(session, id);
     const s = suggestion(session, id);
     const c = card(key);
-    if (!s || ((c.busy || s.state === "starting") && !c.stale)) return;
+    if (!s || c.started) return;
     const p = picks(session, s, key);
     const blocked = blockedBy(p, c);
     if (blocked) return void setCards(key, "problem", { message: blocked });
-    const attempt = (attempts.get(key) ?? 0) + 1;
-    const mine = () => attempts.get(key) === attempt;
-    attempts.set(key, attempt);
-    setCards(key, { busy: true, problem: undefined });
+    const attempt = beginStart(key, s);
+    if (!attempt) return;
+    setCards(key, "problem", undefined);
     const rows = page ? (read[key]?.rows ?? []) : [];
-    // A claim that never answers doesn't keep Start away for good.
-    const deadline = setTimeout(() => mine() && forget(key), STALE_CLAIM_MS);
     try {
         const out = await startSuggestion(
             { sessionId: session, from: { title: p.from, on: p.home, peer: peerName(machineOfKey(p.home)) }, suggestion: s, on: p.on, cwd: p.cwd, title: p.title.trim(), prompt: p.prompt.trim(), model: p.ref!, effort: p.effort, worktree: p.worktree, resume: p.resume },
-            { ...windowCalls(() => mine() && void startIt(session, id, page)), ...(rows.length > 1 ? togetherCalls(rows) : {}), alive: mine, claimed: () => clearTimeout(deadline) },
+            { ...windowCalls(() => attempt.alive() && void startIt(session, id, page)), ...(rows.length > 1 ? togetherCalls(rows) : {}), alive: attempt.alive, claimed: attempt.claimed },
         );
-        if (!mine()) return;
+        if (!attempt.alive()) return;
         if ((out.kind === "failed" || out.kind === "trust") && out.resume) setCards(key, "draft", "resume", out.resume);
         if (out.kind === "failed") setCards(key, "problem", out.message ? { message: out.message, retry: out.retry } : undefined);
         else if (out.kind === "started") {
@@ -198,8 +166,7 @@ export async function startIt(session: string, id: string, page = false): Promis
             toast(rows.length > 1 ? `${plural(rows.length, "task")} started` : "Task started", "success", { label: "Open", run: () => openStarted(session, out.started) });
         }
     } finally {
-        clearTimeout(deadline);
-        if (mine()) setCards(key, "busy", false);
+        attempt.finish();
     }
 }
 

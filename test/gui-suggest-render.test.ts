@@ -6,9 +6,16 @@ import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
+import { suggestionChoices, suggestionSource } from "../src/agent/suggest-start";
+import { START_LIMITS, SUGGEST_LIMITS } from "../src/agent/suggest-limits";
+import { LOADING_MODELS, startBlocked, startOffline } from "../gui/src/lib/suggestion-form";
 import { turnAt } from "../src/transcript/position";
 
-const source = readFileSync(new URL("../gui/src/components/blocks/SuggestCard.tsx", import.meta.url), "utf8")
+// The card and its per-window store must use the same Solid instance.
+const startsSource = readFileSync(new URL("../gui/src/state/suggestion-starts.ts", import.meta.url), "utf8")
+    .replace(/^import [^;]*;\n/gm, "")
+    .replaceAll("export function ", "function ");
+const source = startsSource + readFileSync(new URL("../gui/src/components/blocks/SuggestCard.tsx", import.meta.url), "utf8")
     .replace(/^import [^;]*;\n/gm, "")
     .replace("export default function SuggestCard", "function SuggestCard")
     .replace("export function Pending", "function Pending")
@@ -29,7 +36,7 @@ function createStore<T extends Record<string, any>>(init: T) {
     return [new Proxy({}, { get: (_t, k) => at(String(k))[0]() }), (k: string, v: any) => at(k)[1](() => v)] as const;
 }
 
-function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: string; git: boolean }; start?: (pick: any) => Promise<any> } = {}) {
+function card(o: { claimedAt?: number; machine?: string; status?: (on?: string) => string; folder?: string; cwd?: string; page?: { title: string; cwd: string; git: boolean }; start?: (pick: any, calls: any) => Promise<any> } = {}) {
     const nodes: Node[] = [];
     const resolve = (value: any): any => (typeof value === "function" ? resolve(value()) : value);
     const renderer = {
@@ -67,12 +74,22 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
     const folderAsks: any[] = [];
     const models = [{ ref: "mock:a", provider: "mock", id: "a", name: "A" }, { ref: "mock:b", provider: "mock", id: "b", name: "B" }];
     const icon = () => ({});
+    let now = 0;
+    const timers = new Map<() => void, number>();
+    const advance = (ms: number) => {
+        now += ms;
+        for (const [fn, at] of timers) if (at <= now && timers.delete(fn)) fn();
+    };
     const deps = {
+        SUGGEST_LIMITS,
+        Date: { now: () => now },
+        setTimeout: (fn: () => void, ms: number) => (timers.set(fn, now + ms), fn),
+        clearTimeout: (fn: () => void) => timers.delete(fn),
         renderer,
         ...solid,
         createStore,
         app: { hello: { servers: 1, homeDir: "/home/me" } },
-        connOn: () => "open",
+        connOn: o.status ?? (() => "open"),
         handleFor: () => ({ view: { state: { cwd: o.cwd ?? "/home/me/repo", title: "Fix the docs", mode: "default", branch: "main", model: { ref: "mock:a" } } } }),
         loadEarlier: async () => true,
         turnAt,
@@ -85,7 +102,7 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
         modelsKnownOn: () => true,
         chooseFolder: async (ask: any) => {
             folderAsks.push(ask);
-            return undefined;
+            return o.folder;
         },
         setFolderPickerOpen: (ask: any) => {
             folderAsks.push(ask);
@@ -95,20 +112,19 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
         windowMachine: undefined,
         awayKey: (on: string | undefined) => (on === undefined ? undefined : on),
         boxName: (on: string | undefined) => on ?? "This Mac",
-        chooseEffort: () => undefined,
-        chooseModel: (x: any) => x.picked ?? x.suggester,
+        suggestionSource, suggestionChoices, startBlocked, startOffline, LOADING_MODELS,
         defaultsOf: () => ({}),
         HERE: "This Mac",
-        START_LIMITS: { title: 80, prompt: 100_000 },
+        START_LIMITS,
         linkOn: async () => ({}),
         listServers: async () => [],
         modelsOf: () => models,
         openStarted: () => undefined,
         setSuggestion: async () => true,
         startedOn: () => undefined,
-        startSuggestion: async (pick: any) => {
+        startSuggestion: async (pick: any, calls: any) => {
             starts.push(pick);
-            return o.start ? o.start(pick) : { kind: "failed", message: "A isn't available on box. Pick another.", retry: false };
+            return o.start ? o.start(pick, calls) : { kind: "failed", message: "A isn't available on box. Pick another.", retry: false };
         },
         visible: (s: string) => s,
         whyLine: (s: any) => s.why,
@@ -128,7 +144,7 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
         Check: icon, ChevronDown: icon, CircleAlert: icon, Folder: icon, Laptop: icon, Server: icon, TriangleAlert: icon, X: icon,
     };
     const made = new Function(...Object.keys(deps), `${js}; return { SuggestCard, Pending, SuggestJump, problemOf };`)(...Object.values(deps));
-    const suggestion = { id: "call-1", title: "Fix the flaky test", prompt: "It fails", why: "Saw it fail twice", at: 0, state: "pending" };
+    const suggestion = { id: "call-1", title: "Fix the flaky test", prompt: "It fails", why: "Saw it fail twice", at: 0, state: o.claimedAt === undefined ? "pending" : "starting", claimedAt: o.claimedAt };
     let dispose!: () => void;
     solid.createRoot((d: () => void) => {
         dispose = d;
@@ -137,7 +153,7 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
     });
     const find = (pred: (n: Node) => boolean) => nodes.find(pred);
     const byClass = (c: string) => find((n) => typeof n.props.class === "string" && n.props.class.split(" ").includes(c));
-    return { nodes, picker, toggle, starts, folderAsks, byClass, problem: () => made.problemOf["s1#call-1"], dispose, SuggestJump: made.SuggestJump, root: solid.createRoot };
+    return { nodes, picker, toggle, starts, advance, folderAsks, byClass, problem: () => made.problemOf["s1#call-1"], dispose, SuggestJump: made.SuggestJump, root: solid.createRoot };
 }
 
 test("it starts on the suggesting session's machine and folder, and nothing in it takes focus", () => {
@@ -261,6 +277,29 @@ test("a server session's card moved to this computer opens the folder picker at 
     }
 });
 
+test("Start on this computer still needs to claim the task on the original machine", async () => {
+    const [connected, connect] = solid.createSignal(false);
+    const c = card({ machine: "box", folder: "/local", status: (on) => on === "box" && !connected() ? "reconnecting" : "open" });
+    try {
+        c.byClass("menu-item")!.props.onClick();
+        c.byClass("sg-folder")!.props.onClick();
+        await Bun.sleep(0);
+        expect(c.byClass("sg-folder")!.props["data-tip"]).toBe("/local");
+        const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
+        expect(start.props.disabled).toBe(true);
+        start.props.onClick();
+        expect(c.starts).toHaveLength(0);
+        connect(true);
+        expect(start.props.disabled).toBe(false);
+        start.props.onClick();
+        expect(c.starts).toHaveLength(1);
+        expect(c.starts[0]).toMatchObject({ cwd: "/local", from: { on: "box" } });
+        expect(c.starts[0].on).toBeUndefined();
+    } finally {
+        c.dispose();
+    }
+});
+
 test("the conversation's pill steps back through the waiting cards, round again from the oldest", () => {
     const c = card();
     const went: string[] = [];
@@ -309,5 +348,56 @@ test("after a Start that can be tried again, the button says Try again, and Star
         expect(c.byClass("sg-title")!.props.maxLength).toBe(80);
     } finally {
         c.dispose();
+    }
+});
+
+test("reclaiming a stale task keeps Start disabled until the new attempt returns or times out", async () => {
+    const first = Promise.withResolvers<any>();
+    const c = card({ claimedAt: 5_000_000, start: () => first.promise });
+    try {
+        const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
+        expect(start.props.disabled).toBe(true);
+        c.advance(59_999);
+        expect(start.props.disabled).toBe(true);
+        c.advance(101);
+        expect(start.props.disabled).toBe(false);
+        start.props.onClick();
+        expect(start.props.disabled).toBe(true);
+        start.props.onClick();
+        expect(c.starts).toHaveLength(1);
+        c.advance(60_100);
+        expect(start.props.disabled).toBe(false);
+        first.resolve({ kind: "failed", message: "Late answer" });
+        await Bun.sleep(0);
+        expect(c.problem()).toBeUndefined();
+    } finally {
+        first.resolve({ kind: "superseded" });
+        c.dispose();
+    }
+});
+
+test("once claimed, a late answer counts unless the user has started another attempt", async () => {
+    for (const again of [false, true]) {
+        const late = Promise.withResolvers<any>();
+        let calls = 0;
+        const c = card({ start: (_pick, controls) => {
+            controls.claimed();
+            return ++calls === 1 ? late.promise : Promise.resolve({ kind: "failed", message: "Second" });
+        } });
+        try {
+            const start = c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!;
+            start.props.onClick();
+            c.advance(59_999);
+            expect(start.props.disabled).toBe(true);
+            c.advance(101);
+            expect(start.props.disabled).toBe(false);
+            if (again) start.props.onClick();
+            late.resolve({ kind: "failed", message: "First" });
+            await Bun.sleep(0);
+            expect(c.problem()?.message).toBe(again ? "Second" : "First");
+        } finally {
+            late.resolve({ kind: "superseded" });
+            c.dispose();
+        }
     }
 });
