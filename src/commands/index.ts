@@ -12,10 +12,9 @@ import { InputDialog, MessageDialog, SelectDialog } from "../ui/dialogs";
 import { bold, padEnd, termCols, theme, truncate, width } from "../ui/ansi";
 import { formatDuration, type SelectItem } from "../ui/components";
 import { renderMarkdown } from "../ui/markdown";
-import { notificationMode, notifyAfterMs } from "../ui/notify";
 import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
 import { localFolderOf } from "../config/shared-local";
-import { EFFORT_LEVELS, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
+import { EFFORT_LEVELS, NOTIFICATION_MODES, notificationMode, notifyAfterMs, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
 import { modeStyle } from "../ui/mode-style";
 import { modeAllowed, nextMode, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
@@ -1490,7 +1489,7 @@ async function configCommand(app: App) {
                 break;
             }
             case "notifications": {
-                const order = ["auto", "terminal", "bell", "system", "off"] as const;
+                const order = NOTIFICATION_MODES;
                 const next = order[(order.indexOf(notificationMode(s)) + 1) % order.length]!;
                 save((x) => (x.notifications = next));
                 break;

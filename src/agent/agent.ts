@@ -8,6 +8,7 @@
 //   - every tool call gets exactly one tool result, even when interrupted
 //   - an interrupted (partial) model response is discarded, never stored
 
+import type { TurnEndReason } from "./turn-end";
 import { randomUUID } from "crypto";
 import type {
     AttachedPart,
@@ -180,7 +181,7 @@ export type AgentEvent =
     | { type: "peer_withdrawn"; key: string }
     | { type: "turn_end"; reason: TurnEndReason };
 
-export type TurnEndReason = "done" | "aborted" | "error" | "denied" | "max_turns" | "blocked";
+export type { TurnEndReason } from "./turn-end";
 
 export interface PermissionRequest {
     tool: Tool<any>;

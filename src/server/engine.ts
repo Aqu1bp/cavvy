@@ -3,6 +3,7 @@
 // once, in different projects; each project gets its own settings, trust
 // decision, MCP servers and file index, shared by its sessions.
 
+import type { NotifyKind } from "../agent/turn-end";
 import { applySync, forgetSyncedFiles, syncedAnswer } from "../servers/sync";
 import { applyStateFrom, forgetSyncedState, syncedStateFor } from "../servers/sync-merge";
 import type { ApplyStateResult } from "../servers/sync-state";
@@ -1270,7 +1271,7 @@ export class Engine {
         return { sessions: this.runtimes.size, working, waiting };
     }
 
-    notify(rt: Runtime, kind: "done" | "permission" | "question" | "plan" | "error", body: string) {
+    notify(rt: Runtime, kind: NotifyKind, body: string) {
         if (this.decidingTasks.has(rt.id)) return;
         if (rt.guestOf !== undefined) return this.notifyLent(rt, rt.guestOf, kind, body);
         // A side chat is shown in its parent's panel: its tab says it's waiting, not a notification.
@@ -4601,7 +4602,7 @@ export class Engine {
      * as the session there, by one window. Only so often (LENT_PER_MINUTE): a server gone wrong can't ring the user
      * without end.
      */
-    private notifyLent(rt: Runtime, name: string, kind: "done" | "permission" | "question" | "plan" | "error", body: string) {
+    private notifyLent(rt: Runtime, name: string, kind: NotifyKind, body: string) {
         this.lentChanged(rt);
         if (!this.lentMay(name, "told")) {
             // Said once that there's more, so the user isn't left waiting on a session that never rang. The count
