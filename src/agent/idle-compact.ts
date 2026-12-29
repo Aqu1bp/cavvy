@@ -9,6 +9,7 @@
 // cache (an Anthropic API key) only with "idleCompaction": "always": a pause of
 // a few minutes doesn't mean the user has left.
 
+import { idleChoice } from "../config/idle-compaction";
 import type { Settings } from "../config/settings";
 import type { Usage } from "../providers/types";
 
@@ -45,8 +46,8 @@ export function idleCompactMinTokens(s: Settings): number {
 
 /** Whether a cache this long qualifies under the settings. */
 export function idleCompactAllows(s: Settings, ttlMs: number): boolean {
-    if (s.autoCompact === false || s.idleCompaction === false) return false;
-    return ttlMs >= ONE_HOUR || s.idleCompaction === "always";
+    const choice = idleChoice(s);
+    return choice === "always" || (choice === "hour" && ttlMs >= ONE_HOUR);
 }
 
 /**

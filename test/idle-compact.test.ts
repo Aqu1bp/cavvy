@@ -847,6 +847,27 @@ describe("the TUI", () => {
         return { app, requests, text: () => printed.map(stripAnsi).join("\n") };
     }
 
+    test("/config ignores the idle shortcut while automatic compaction is off", async () => {
+        const { runCommand } = await import("../src/commands");
+        const { app } = testApp();
+        app.settings = { ...app.settings, autoCompact: false, idleCompaction: "always" };
+        let shown = 0;
+        app.showDialog = async (dialog) => {
+            if (++shown === 1) dialog.onKey({ name: "text", text: "3" });
+            dialog.onKey({ name: "escape" });
+            return dialog.done;
+        };
+        const file = join(iso.home, "settings.json");
+        const before = readFileSync(file, "utf8");
+        try {
+            await runCommand(app, "/config");
+            expect(readFileSync(file, "utf8")).toBe(before);
+            expect(shown).toBe(1);
+        } finally {
+            writeFileSync(file, before);
+        }
+    });
+
     const fire = (app: any) => {
         const due = app.idleCompact.due as number;
         app.idleCompact.clock = { ...app.idleCompact.clock, now: () => due };
