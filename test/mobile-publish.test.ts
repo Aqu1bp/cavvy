@@ -47,7 +47,7 @@ async function controls(m: Awaited<ReturnType<typeof startMachine>>, p: ReturnTy
     await p.run("activate", { id });
     await until(() => p.views.get("session")?.turns?.length && !p.views.get("session").busy);
     await open();
-    return { p, id, info, drafts, pushes, page, row, run, open };
+    return { m, p, id, info, drafts, pushes, page, row, run, open };
 }
 
 test("a disabled or repeated phone tap cannot publish, and a late failure leaves the next form alone", async () => {
@@ -135,3 +135,82 @@ test("typing during a generated pull request wins, Undo keeps the last handwritt
         expect(pushes).toHaveLength(0);
     });
 }, 30_000);
+
+const pull = (number: number) => ({ number, url: `https://github.com/example/project/pull/${number}`, title: `Request ${number}`, state: "open", checks: 2 });
+
+async function branchView({ m, p, id }: Awaited<ReturnType<typeof controls>>) {
+    const calls: ReturnType<typeof Promise.withResolvers<{ pr?: ReturnType<typeof pull> }>>[] = [];
+    const handle = m.engine.handle;
+    let branch = "topic";
+    m.engine.handle = async (c, method, params) => {
+        if (method === "session.gitPrState") {
+            expect(params).toEqual({ id });
+            const result = Promise.withResolvers<{ pr?: ReturnType<typeof pull> }>();
+            calls.push(result);
+            return result.promise as never;
+        }
+        if (method === "session.gitChanges") {
+            return { repo: true, scope: (params as any).scope, head: { branch }, bases: [], files: [], more: 0 } as never;
+        }
+        return handle.call(m.engine, c, method, params);
+    };
+    const view = () => p.views.get("changes");
+    const show = () => p.tell("open", "changes", "changes", JSON.stringify({ id }));
+    const checkout = async (to: string) => {
+        branch = to;
+        await p.run("changes.refresh", {});
+        await until(() => view()?.sub === to && !view().busy);
+    };
+    const answers = () => [...p.sockets.values()].flatMap((s) => s.answers).filter((m) => m === "session.gitPrState").length;
+    show();
+    await until(() => view()?.sub === branch);
+    expect(calls).toHaveLength(0);
+    await p.run("changes.scope", { id, scope: "branch" });
+    await until(() => calls.length && !view().busy);
+    return { calls, view, show, checkout, answers };
+}
+
+test("a terminal checkout refreshes the phone's PR once, rejecting late answers and errors", async () => {
+    await publishing(async (session) => {
+        const { p } = session;
+        const { view, calls, checkout, answers, show } = await branchView(session);
+        await checkout("release");
+        expect(calls).toHaveLength(2);
+        calls[1]!.resolve({ pr: pull(8) });
+        await until(() => view()?.pr?.number === 8);
+        calls[0]!.resolve({ pr: pull(7) });
+        await until(() => answers() === 2);
+        expect(view().pr.number).toBe(8);
+        await checkout("next");
+        expect(view().pr).toBeUndefined();
+        calls[2]!.reject(new Error("Lookup failed"));
+        await until(() => view()?.pr?.text === "Couldn't check the pull request");
+        expect(view().pr.url).toBeUndefined();
+        p.tell("close", "changes");
+        await p.run("changes.refresh", {});
+        show();
+        await until(() => view()?.sub === "next" && !view().busy);
+        expect(calls).toHaveLength(3);
+        await checkout("topic");
+        calls[3]!.resolve({});
+        await until(() => answers() === 4);
+        expect(view().pr).toBeUndefined();
+    });
+}, 20_000);
+
+test("publishing updates the phone's open Changes before a pending PR read answers", async () => {
+    await publishing(async (session) => {
+        const { run, row, pushes } = session;
+        const { view, calls, answers } = await branchView(session);
+        await run(row("sure"), { on: true });
+        const done = run(row("pr"));
+        await until(() => pushes.length);
+        pushes[0]!.result.resolve({ pr: pull(9), created: true });
+        await done;
+        expect(view().pr?.number).toBe(9);
+        calls[0]!.resolve({ pr: pull(7) });
+        await until(() => answers() === 1);
+        expect(view().pr?.number).toBe(9);
+        expect(calls).toHaveLength(1);
+    });
+}, 20_000);

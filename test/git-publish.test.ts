@@ -363,6 +363,26 @@ test("moving the source branch after the last check can only push the confirmed 
     expect(push).toContain("--no-force"); expect(push).not.toContain("-u");
 });
 
+test("a checkout during a push does not attach the new branch's PR to the push", async () => {
+    const { cwd, remote, state } = repo(true);
+    const preview = await gitPublishInfo(cwd);
+    const confirmed = git(cwd, "rev-parse", "HEAD");
+    writeFileSync(state, JSON.stringify({
+        number: 9, url: "https://github.com/example/project/pull/9", title: "Other", state: "OPEN", isDraft: false,
+        headRefName: "main", headRepository: { name: "project" }, headRepositoryOwner: { login: "example" },
+    }));
+    process.env.FAKE_PUBLISH_MODE = "checkout-on-push";
+    try {
+        const result = await gitPublish(cwd, { fingerprint: preview.fingerprint, action: "push" });
+        expect(git(remote, "rev-parse", "feature")).toBe(confirmed);
+        expect(git(cwd, "branch", "--show-current")).toBe("main");
+        expect(result.pr).toBeUndefined();
+        expect((await gitPrState(cwd))?.number).toBe(9);
+    } finally {
+        delete process.env.FAKE_PUBLISH_MODE;
+    }
+});
+
 test("numeric branches select the exact head in this repo, prefer open/draft, then newest history", async () => {
     const { cwd, state } = repo(true); git(cwd, "checkout", "-b", "123");
     const record = (number: number, headRefName: string, prState: string, updatedAt: string) => ({ number, url: `https://github.com/example/project/pull/${number}`, headRefName, state: prState, updatedAt, title: `PR ${number}`, isDraft: prState === "OPEN", headRepository: { name: "project" }, headRepositoryOwner: { login: "example" } });

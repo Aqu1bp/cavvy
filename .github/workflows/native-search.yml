@@ -103,6 +103,7 @@ on:
       - gui/src/components/PublishStatus.tsx
       - gui/src/lib/publish-form.ts
       - gui/src/state/git-publish.ts
+      - gui/src/state/pull-request.ts
       - gui/src/components/CommitDialog.tsx
       - gui/src/components/ReviewPane.tsx
       - src/transcript/review-comments.ts

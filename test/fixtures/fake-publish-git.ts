@@ -13,6 +13,10 @@ if (args.includes("push") && process.env.FAKE_PUBLISH_MOVE_HEAD && !existsSync(`
     if (changed.exitCode) process.exit(changed.exitCode);
     writeFileSync(`${process.env.FAKE_PUBLISH_STATE}.moved`, "moved");
 }
+if (args.includes("push") && process.env.FAKE_PUBLISH_MODE === "checkout-on-push") {
+    const changed = Bun.spawnSync([process.env.FAKE_PUBLISH_GIT!, ...repo, "symbolic-ref", "HEAD", "refs/heads/main"], { stdout: "pipe", stderr: "pipe" });
+    if (changed.exitCode) process.exit(changed.exitCode);
+}
 // A config write at the transport boundary (FAKE_PUBLISH_PUSH_CONFIG="key=value"): a rewrite or remote URL changed after the last check.
 if (args.includes("push") && process.env.FAKE_PUBLISH_PUSH_CONFIG) {
     const setting = process.env.FAKE_PUBLISH_PUSH_CONFIG;

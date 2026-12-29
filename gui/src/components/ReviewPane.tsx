@@ -1102,7 +1102,7 @@ function DiffReader(p: { handle: SessionHandle }) {
                     </Show>
                     {/* Mounted with Push (its dialog is PublishStatus's); its note shows in Branch view. */}
                     <Show when={git()?.repo && own()}>
-                        <PublishStatus handle={p.handle} shown={shownScope() === "branch"} request={publishRequest()} onClose={() => setPublishRequest(undefined)} />
+                        <PublishStatus handle={p.handle} branch={git()?.head?.branchToken ?? git()?.head?.branch} shown={shownScope() === "branch"} request={publishRequest()} onClose={() => setPublishRequest(undefined)} />
                     </Show>
                     <Show when={noRepo() && !away() && git()?.reason}>
                         <div class="note selectable">

@@ -69,6 +69,61 @@ test("engine pushes new upstream, exposes rejection and caches PR state after fa
     } finally { await engine.stop(); }
 });
 
+test("a PR that ended on another branch cannot settle the checked-out branch", async () => {
+    const { engine, client, id, cwd, state } = await session(true);
+    let ended = 0;
+    engine.prEnded = () => { ended++; };
+    const read = () => engine.handle(client, "session.gitPrState", { id });
+    try {
+        await Bun.write(state, JSON.stringify({
+            number: 7, url: "https://github.com/example/project/pull/7", title: "Feature", state: "MERGED", isDraft: false,
+            headRefName: "feature", headRepository: { name: "project" }, headRepositoryOwner: { login: "example" },
+        }));
+        // An external checkout while gh is reading the PR by number.
+        process.env.FAKE_PUBLISH_MODE = "change-branch";
+        const late = await read();
+        expect(git(cwd, "branch", "--show-current")).toBe("main");
+        expect({ ended, pr: late.pr }).toEqual({ ended: 0, pr: undefined });
+        delete process.env.FAKE_PUBLISH_MODE;
+        expect((await read()).pr).toBeUndefined();
+        git(cwd, "checkout", "-q", "feature");
+        const [first, second] = await Promise.all([read(), read()]);
+        expect(first.pr).toMatchObject({ number: 7, state: "merged" });
+        expect(second).toEqual(first);
+        expect(ended).toBe(1);
+        expect(calls(state).filter((args) => args[1] === "view")).toHaveLength(2);
+    } finally {
+        delete process.env.FAKE_PUBLISH_MODE;
+        await engine.stop();
+    }
+});
+
+test("checkouts that need Git to identify the branch still reject a PR from the previous checkout", async () => {
+    const { engine, client, id, cwd, state } = await session(true);
+    let ended = 0;
+    engine.prEnded = () => { ended++; };
+    const read = () => engine.handle(client, "session.gitPrState", { id });
+    try {
+        git(cwd, "branch", "topic#2");
+        git(cwd, "checkout", "-qb", "topic#1");
+        await Bun.write(state, JSON.stringify({
+            number: 7, url: "https://github.com/example/project/pull/7", title: "Feature", state: "MERGED", isDraft: false,
+            headRefName: "topic#1", headRepository: { name: "project" }, headRepositoryOwner: { login: "example" },
+        }));
+        process.env.FAKE_PUBLISH_MODE = "change-topic";
+        const late = await read();
+        expect(git(cwd, "branch", "--show-current")).toBe("topic#2");
+        expect({ ended, pr: late.pr }).toEqual({ ended: 0, pr: undefined });
+        delete process.env.FAKE_PUBLISH_MODE;
+        git(cwd, "checkout", "-q", "topic#1");
+        expect((await read()).pr).toMatchObject({ number: 7, state: "merged" });
+        expect(ended).toBe(1);
+    } finally {
+        delete process.env.FAKE_PUBLISH_MODE;
+        await engine.stop();
+    }
+});
+
 test("engine unauthenticated PR request cannot push; missing upstream remote is actionable", async () => {
     const { engine, client, id, cwd, state } = await session(true);
     try {
