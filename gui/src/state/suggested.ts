@@ -54,7 +54,10 @@ export const isNew = (r: SuggestionRow, seen = prefs.suggestedSeen ?? 0) => r.at
 export const sawSuggested = () => setPrefs("suggestedSeen", Date.now());
 
 /** The session's title: its row's, or as the list has it. */
-export const sessionTitle = (r: SuggestionRow) => app.sessions.find((s) => s.id === r.session)?.title ?? app.archived.find((s) => s.id === r.session)?.title ?? r.from ?? "";
+export function sessionTitle(r: SuggestionRow, sessions?: ReadonlyMap<string, { title?: string }>) {
+    const title = sessions ? sessions.get(r.session)?.title : app.sessions.find((s) => s.id === r.session)?.title ?? app.archived.find((s) => s.id === r.session)?.title;
+    return title ?? r.from ?? "";
+}
 /** It has a question or an approval open. */
 export const asks = (session: string) => app.sessions.find((s) => s.id === session)?.status === "waiting";
 export const projectName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
@@ -85,7 +88,9 @@ export function sectioned(rows: readonly SuggestionRow[]): { name: Section | Age
     const sorted = rows.some((r) => r.note);
     for (const r of rows) {
         const name = sorted ? sectionOf(r) : ageOf(r.at);
-        by.set(name, [...(by.get(name) ?? []), r]);
+        const bucket = by.get(name);
+        if (bucket) bucket.push(r);
+        else by.set(name, [r]);
     }
     if (!sorted) return [...by].map(([name, items]) => ({ name, items }));
     return SECTIONS.flatMap((name) => (by.has(name) ? [{ name, items: by.get(name)!.sort((a, b) => (a.note?.rank ?? 0) - (b.note?.rank ?? 0) || b.at - a.at) }] : []));
