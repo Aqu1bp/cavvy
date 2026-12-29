@@ -7,7 +7,7 @@ import { basename, plural, promptTime, shortPrompt, stripAnsi, tildify } from ".
 import { placeName, PLACES_SHOWN, placeSub, placesTotal, WHO_NAMED } from "../lib/turn-places";
 import { createLiveLine, workedLabel, workSegments } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
-import { linesLabel, linesPhrase, splitComments } from "../lib/review-comments";
+import { linesLabel, linesPhrase, splitComments } from "../../../src/transcript/review-comments";
 import { prefs } from "../state/prefs";
 import { changesOf, FILES_SHOWN, reviewable, type Changed, type ChangesProps } from "../state/turn-changes";
 import { openInEditor, openReview, openWorktreeReview } from "../state/actions";
@@ -22,7 +22,7 @@ import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
 import { commandLead } from "../lib/commands";
-import { hasCompactSummary, hasErrorCard, isWorkRow, onlyLimit } from "../lib/notices";
+import { hasCompactSummary, hasErrorCard, isWorkRow, onlyLimit } from "../../../src/transcript/notices";
 import type { Item } from "../lib/activity";
 import { END_TEXT, sameLog, stoppedText, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
 import { LiveLine, motionMs } from "./LiveLine";
@@ -587,7 +587,7 @@ export function TurnView(p: TurnViewProps) {
 
 function TurnViewContent(p: TurnViewProps) {
     let article: HTMLElement | undefined;
-    // A limit's card takes the place of the turn's earlier "limit reached" (lib/notices.ts).
+    // A limit's card takes the place of the turn's earlier "limit reached" (src/transcript/notices.ts).
     const running = () => p.turn.status === "running";
     // Keep the wake row mounted while new blocks arrive.
     const wokenBy = untrack(() => wakeNotice(p.turn.prompt));

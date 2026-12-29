@@ -6,6 +6,7 @@ import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
+import { turnAt } from "../src/transcript/position";
 
 const source = readFileSync(new URL("../gui/src/components/blocks/SuggestCard.tsx", import.meta.url), "utf8")
     .replace(/^import [^;]*;\n/gm, "")
@@ -74,6 +75,7 @@ function card(o: { machine?: string; cwd?: string; page?: { title: string; cwd: 
         connOn: () => "open",
         handleFor: () => ({ view: { state: { cwd: o.cwd ?? "/home/me/repo", title: "Fix the docs", mode: "default", branch: "main", model: { ref: "mock:a" } } } }),
         loadEarlier: async () => true,
+        turnAt,
         // The pill looks for a card's element in the page: none is drawn here.
         document: { querySelector: () => null },
         CSS: { escape: (s: string) => s },

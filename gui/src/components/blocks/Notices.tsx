@@ -1,13 +1,13 @@
 // A notice, drawn as what it is (#426): the UI explains, not words. An account switch is one centred line between
 // turns; a CLI's compaction is a rule across the column; info is one quiet line (a CLI's logo as its icon); a warning
 // is an amber pill with its title, what the CLI said folded under it; an error is a red card with one short sentence
-// and what to do (a plan's limit, with when it picks up again). lib/notices.ts says what each reads as (find counts
+// and what to do (a plan's limit, with when it picks up again). src/transcript/notices.ts says what each reads as (find counts
 // that), here is how it's drawn.
 
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
 import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
-import { cliName, codeRuns, GOAL_MARK, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
+import { cliName, codeRuns, GOAL_MARK, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../../../src/transcript/notices";
 import { limitAlternatives, until } from "../../lib/limits";
 import { now } from "../../lib/clock";
 import { copyText, openExternal } from "../../lib/platform";
@@ -403,7 +403,7 @@ function CompactedLine(p: { block: NoticeBlock; leaving?: boolean }) {
     );
 }
 
-/** A notice block, drawn as what it is (lib/notices.ts noticeKind). */
+/** A notice block, drawn as what it is (src/transcript/notices.ts noticeKind). */
 /**
  * `leaving`: a compaction or a wake, fading out with the work it folds away with (TurnView). `row`: it folds with
  * the work, so a wake is a line among its steps: their edge, their size, no icon.

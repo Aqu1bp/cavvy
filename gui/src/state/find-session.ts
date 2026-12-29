@@ -1,5 +1,5 @@
 import type { SessionFindMatch, Turn } from "@shared/protocol";
-import { turnAt } from "../lib/find";
+import { turnAt } from "../../../src/transcript/position";
 import { fillGap, handleVersion, loadEarlier, loadTurn, rpc, type SessionHandle } from "./app";
 import type { FindSource } from "./conversation-find";
 
@@ -34,7 +34,7 @@ export function sessionFind(handle: () => SessionHandle | undefined) {
         const h = handle();
         if (!h) return;
         const mine = ++jump;
-        const locate = () => turnAt(turns(), pos.seg, pos.index);
+        const locate = () => turnAt(turns(), pos);
         const found = locate();
         // The last one before a gap might be the target, or it might be in the gap.
         if (h.view.gap ? found && found.id !== h.view.gap.after : found || !earlier()) return land(found);

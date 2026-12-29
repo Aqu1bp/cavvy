@@ -1,6 +1,7 @@
 // Find's count with turns the window has folded (Turn.folded): those the server counts, the rest the window, all in
 // the turns' order (gui/src/lib/find.ts allMatches).
 import { expect, test } from "bun:test";
+import { turnIndexAt } from "../src/transcript/position";
 import { allMatches } from "../gui/src/lib/find";
 import type { Turn } from "../src/server/protocol";
 
@@ -69,4 +70,14 @@ test("a jump within a gap puts earlier matches before the new page", () => {
     const all = allMatches(turns, "apple", there, "t7");
     expect(all.map((m) => m.turnId)).toEqual(["t5", "t6", "t7", "t8", "t9"]);
     expect(all.filter((m) => "gap" in m && m.gap).map((m) => m.turnId)).toEqual(["t8"]);
+});
+
+test("message positions belong to the last eligible turn, even across a compaction", () => {
+    const pos = (seg: number, index: number) => ({ seg, index });
+    const turns = [{}, { pos: pos(1, 9) }, {}, { pos: pos(2, 4) }, { pos: pos(2, 4) }];
+    expect(turnIndexAt(turns, pos(1, 8))).toBe(-1);
+    expect(turnIndexAt(turns, pos(2, 0))).toBe(1);
+    expect(turnIndexAt(turns, pos(2, 4))).toBe(4);
+    expect(turnIndexAt(turns, pos(2, 4), 4)).toBe(3);
+    expect(turnIndexAt(turns, pos(2, 4), 0)).toBe(-1);
 });

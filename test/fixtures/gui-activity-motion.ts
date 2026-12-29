@@ -5,17 +5,18 @@ import { createStore, produce } from "../../gui/node_modules/solid-js/store/dist
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { boundary } from "../helpers/render-boundary";
 import * as format from "../../gui/src/lib/format";
-import * as toolWords from "../../gui/src/lib/tool-words";
+import * as toolWords from "../../src/transcript/tool-words";
 import * as layout from "../../gui/src/lib/turn-layout";
 import * as calls from "../../gui/src/lib/activity";
 import * as liveLine from "../../gui/src/lib/live-line";
 import * as runSummary from "../../gui/src/lib/run-summary";
-import * as notices from "../../gui/src/lib/notices";
-import * as commandRow from "../../gui/src/lib/command-row";
+import * as notices from "../../src/transcript/notices";
+import * as commandRow from "../../src/transcript/command-row";
+import * as shellHighlight from "../../gui/src/lib/shell-highlight";
 import { backgroundOf } from "../../gui/src/lib/background";
 import * as turnPlaces from "../../gui/src/lib/turn-places";
 import * as agentMarks from "../../gui/src/lib/agent-marks";
-import * as cards from "../../gui/src/lib/cards";
+import * as cards from "../../src/transcript/cards";
 import { MarkdownRenderer } from "../../gui/src/lib/markdown";
 import { BuiltFromEnd, createReveal, DrawnAgain } from "../../gui/src/lib/reveal";
 import { linesOf } from "../../gui/src/lib/code-metrics";
@@ -52,7 +53,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     const stops: [string, string[]][] = [];
     const icon = () => { icons++; return node("icon"); };
     const scope = {
-        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
+        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...shellHighlight, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
         // The session the rows are in: its background tasks, and Stop on one (recorded).
         handleFor: () => ({ view }), loadTurn: (_h: unknown, id: string) => { turnLoads.push(id); return Promise.resolve(); }, stopBackground: (id: string, ids: string[]) => { stops.push([id, ids]); }, now: clock, motionMs: () => 0, prefs: { expandActivity: expanded, showThinking: true }, findReveal: reveal,
         CodeBlock: (p: any) => { const n = node("code"); solid.createRenderEffect(() => n.text = p.code); return n; },

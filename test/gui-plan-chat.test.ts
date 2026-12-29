@@ -9,7 +9,7 @@ import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 
-const { cardOf } = await import("../gui/src/lib/cards");
+const { cardOf } = await import("../src/transcript/cards");
 const lib = await import("../gui/src/lib/plan-chat");
 const { linkOwner, planBody, planCalls, planState, planTitle, stepsKey, stepsLine, stepsStale } = lib;
 

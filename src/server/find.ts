@@ -1,17 +1,16 @@
 // Find in a conversation, for the turns a window hasn't been sent: a long session's window has its last turns, and
 // Find loaded all the rest into it to count them (98 MB of a 100,000-item session). Here they're counted where they
-// are, by the window's own code (gui/src/lib/find-text.ts: the text each part shows, as the page shows it), so the
+// are, by the shared transcript reader (src/transcript/find-text.ts: the text each part shows, as the page shows it), so the
 // count is the one the window would make, and only the matches go to it.
 
-import { foldedParts, matchesIn, MAX_MATCHES, setEntityDecoder } from "../../gui/src/lib/find-text";
+import { createFindText, matchesIn, MAX_MATCHES } from "../transcript/find-text";
 import { nextSlice } from "../util/slices";
-import { decodeHTML } from "../../gui/src/lib/entity-decoder";
+import { readReferences } from "../transcript/characters";
 import type { SessionFindMatch, Turn } from "./protocol";
 
 export { MAX_MATCHES };
 
-// No page here to read character references: the table a page reads them by.
-setEntityDecoder(decodeHTML);
+const { foldedParts } = createFindText(readReferences);
 
 /**
  * Each turn's parts as Find searches them, kept with what they were worked out from: a long session has thousands of
@@ -27,7 +26,7 @@ function stampOf(t: Turn): string {
     for (const b of t.blocks) {
         const r = b as { text?: string; status?: string; summary?: string; output?: string; title?: string; command?: string };
         s += `|${b.id}:${r.status ?? ""}:${r.text?.length ?? 0}:${r.summary?.length ?? 0}:${r.output?.length ?? 0}:${r.title?.length ?? 0}:${r.command?.length ?? 0}`;
-        // A notice can read by the time ("resets in 2h": lib/notices.ts noticeReads): worked out again each minute.
+        // A notice can read by the time ("resets in 2h": src/transcript/notices.ts noticeReads): worked out again each minute.
         if (b.t === "notice") s += `@${Math.floor(Date.now() / 60_000)}`;
     }
     return s;

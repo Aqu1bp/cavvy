@@ -1,8 +1,10 @@
 // Markdown as blocks and runs for Swift to draw: the window's lexer (marked) and its rules for text still arriving
-// (settle), safe links, and paths that are files (gui/src/lib/markdown.ts). A finished block is worked out once.
+// (settle), safe links, and paths that are files (src/transcript/markdown.ts). A finished block is worked out once.
 
+import { readReferences } from "../../../src/transcript/characters";
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
-import { hrefPath, numericColumn, openFence, parsePathRef, settle, type PathLookup } from "../../../gui/src/lib/markdown";
+import { numericColumn, openFence, settle } from "../../../src/transcript/markdown";
+import { hrefPath, imagePath, knownFile, parsePathRef, proseFiles, safeHref, type FileLinks, type PathLookup, type PathRef } from "../../../src/transcript/paths";
 
 /** Text with its marks: bold, italic, struck, code; a link's address, or a file's path and line. `p`: a picture in a table's cell, by its path. */
 export type Run = { t: string; b?: 1; i?: 1; s?: 1; c?: 1; a?: string; f?: string; l?: number; p?: string };
@@ -17,44 +19,32 @@ export type Md =
 
 const md = new Marked({ gfm: true, breaks: false, async: false });
 
-const ENTITY: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
-/** The references the renderer writes, as characters. */
-export const plain = (s: string) => s.replace(/&(?:amp|lt|gt|quot|#39);/g, (e) => ENTITY[e]!);
-const LEAD = /^[(\[{"'<`]+/;
-const TRAIL = /[)\]}"'>.,;:!?`]+$/;
-
 class Reader {
-    pending = new Set<string>();
-    answers = new Map<string, string | null | undefined>();
-    private refs = 0;
-    constructor(private lookup?: PathLookup, private flow = false) {}
-
-    private file(text: string, kind: "prose" | "code" | "target"): { f: string; l?: number } | undefined {
-        if (!this.lookup || this.refs >= 200) return undefined;
-        const ref = parsePathRef(text, kind);
-        if (!ref) return undefined;
-        this.refs++;
-        const abs = this.lookup(ref.path);
-        this.answers.set(ref.path, abs);
-        if (abs === undefined) this.pending.add(ref.path);
-        return abs ? { f: abs, ...(ref.line ? { l: ref.line } : {}) } : undefined;
+    readonly answers = new Map<string, string | null | undefined>();
+    private readonly links?: FileLinks;
+    constructor(lookup?: PathLookup, private flow = false) {
+        if (lookup) this.links = { lookup, refs: 0, answers: this.answers };
     }
 
-    private text(text: string, m: Omit<Run, "t">): Run[] {
-        if (!this.lookup || m.a || m.f || !/[./]/.test(text)) return [{ t: text, ...m }];
+    private file(ref?: PathRef): { f: string; l?: number } | undefined {
+        if (!ref) return undefined;
+        const f = knownFile(this.links, ref);
+        return f ? { f, l: ref.line } : undefined;
+    }
+
+    private text(text: string, m: Omit<Run, "t">, inLink: boolean): Run[] {
         const out: Run[] = [];
-        let held = "";
-        for (const part of text.split(/(\s+)/)) {
-            const lead = LEAD.exec(part)?.[0] ?? "";
-            const trail = TRAIL.exec(part.slice(lead.length))?.[0] ?? "";
-            const core = part.slice(lead.length, part.length - trail.length);
-            const at = core && !core.includes("://") && !/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(core) ? this.file(core, "prose") : undefined;
-            if (!at) { held += part; continue; }
-            if (held + lead) out.push({ t: held + lead, ...m });
-            out.push({ t: core, ...m, ...at });
-            held = trail;
-        }
-        if (held) out.push({ t: held, ...m });
+        let start = 0;
+        const words = (s: string) => {
+            const t = readReferences(s);
+            out.push({ t: this.flow ? t.replace(/\s*\n\s*/g, " ") : t, ...m });
+        };
+        if (this.links && !inLink) proseFiles(text, this.links, (from, end, ref, file) => {
+            if (from > start) words(text.slice(start, from));
+            out.push({ t: text.slice(from, end), ...m, f: file, l: ref.line });
+            start = end;
+        });
+        if (start < text.length) words(text.slice(start));
         return out;
     }
 
@@ -63,42 +53,37 @@ class Reader {
         return parts(tokens).flatMap((x) => ("picture" in x ? [{ t: x.picture.text, p: x.path }] : this.inline(x.words)));
     }
 
-    inline(tokens: Token[] | undefined, m: Omit<Run, "t"> = {}): Run[] {
+    inline(tokens: Token[] | undefined, m: Omit<Run, "t"> = {}, inLink = false): Run[] {
         const out: Run[] = [];
         for (const t of tokens ?? []) {
             switch (t.type) {
-                case "strong": out.push(...this.inline(t.tokens, { ...m, b: 1 })); break;
-                case "em": out.push(...this.inline(t.tokens, { ...m, i: 1 })); break;
-                case "del": out.push(...this.inline(t.tokens, { ...m, s: 1 })); break;
+                case "strong": out.push(...this.inline(t.tokens, { ...m, b: 1 }, inLink)); break;
+                case "em": out.push(...this.inline(t.tokens, { ...m, i: 1 }, inLink)); break;
+                case "del": out.push(...this.inline(t.tokens, { ...m, s: 1 }, inLink)); break;
                 case "br": out.push({ t: "\n", ...m }); break;
                 case "codespan": {
-                    const text = plain((t as Tokens.Codespan).text);
-                    out.push({ t: text, ...m, c: 1, ...(m.a || m.f ? {} : this.file(text.trim(), "code")) });
+                    const text = (t as Tokens.Codespan).text;
+                    out.push({ t: text, ...m, c: 1, ...(!inLink && this.links && this.file(parsePathRef(text.trim(), "code"))) });
                     break;
                 }
                 case "link": {
-                    const href = (t as Tokens.Link).href.trim();
-                    if (/^(https?:\/\/|mailto:)/i.test(href)) out.push(...this.inline(t.tokens, { ...m, a: href }));
-                    else {
-                        let at: { f: string; l?: number } | undefined;
-                        if (href && !href.startsWith("#") && !/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(href)) try { at = this.file(decodeURI(href), "target"); } catch { /* not a path */ }
-                        out.push(...this.inline(t.tokens, { ...m, ...at }));
-                    }
+                    const href = (t as Tokens.Link).href;
+                    const url = safeHref(href);
+                    const link = url ? { a: url } : this.links && this.file(hrefPath(href));
+                    out.push(...this.inline(t.tokens, { ...m, ...link }, true));
                     break;
                 }
                 // One that isn't drawn (parts): its words. From the web it isn't loaded, as in the window: a link to it.
                 case "image": {
-                    const i = t as Tokens.Image, web = /^https?:/i.test(i.href) && !m.a && !m.f;
-                    out.push({ t: i.text || (web ? i.href : "Image"), ...m, ...(web ? { a: i.href } : {}) });
+                    const i = t as Tokens.Image, web = !inLink && safeHref(i.href, "web");
+                    out.push({ t: i.text || web || "Image", ...m, ...(web ? { a: web } : {}) });
                     break;
                 }
                 case "text":
                 case "escape":
-                    if ((t as Tokens.Text).tokens) out.push(...this.inline((t as Tokens.Text).tokens, m));
-                    else {
-                        const text = plain((t as Tokens.Text).text);
-                        out.push(...this.text(this.flow ? text.replace(/\s*\n\s*/g, " ") : text, m));
-                    }
+                    if ((t as Tokens.Text).tokens) out.push(...this.inline((t as Tokens.Text).tokens, m, inLink));
+                    else if (t.type === "escape") out.push({ t: t.text, ...m });
+                    else out.push(...this.text((t as Tokens.Text).text, m, inLink));
                     break;
                 default: out.push({ t: (t as { text?: string }).text ?? t.raw, ...m });
             }
@@ -157,15 +142,6 @@ class Reader {
     }
 }
 
-/** The path of a picture drawn here: a file's (the window's rule), one whose name isn't written as an address's included ("100%.png"). */
-function pathOf(i: Tokens.Image): string | undefined {
-    try {
-        decodeURI(i.href);
-    } catch {
-        return /^[a-z][a-z0-9+.-]*:/i.test(i.href) ? undefined : i.href;
-    }
-    return hrefPath(i.href)?.path;
-}
 /** A line's pictures, and the words between them. One in bold or a link's words splits those: what's around it stays bold, or the link. */
 function parts(tokens: Token[]): ({ picture: Tokens.Image; path: string } | { words: Token[] })[] {
     const out: ReturnType<typeof parts> = [];
@@ -175,7 +151,7 @@ function parts(tokens: Token[]): ({ picture: Tokens.Image; path: string } | { wo
         else out.push({ words: [t] });
     };
     for (const t of tokens) {
-        const path = t.type === "image" ? pathOf(t as Tokens.Image) : undefined;
+        const path = t.type === "image" ? imagePath((t as Tokens.Image).href) : undefined;
         if (path) out.push({ picture: t as Tokens.Image, path });
         else if (t.type === "strong" || t.type === "em" || t.type === "del" || t.type === "link") {
             const inner = parts(t.tokens ?? []);
@@ -207,7 +183,7 @@ function read(raw: string, tokens: Token[], lookup: PathLookup | undefined, pend
     }
     const r = new Reader(lookup, flow);
     const out = r.blocks(tokens, streaming);
-    for (const p of r.pending) pending.add(p);
+    for (const [p, a] of r.answers) if (a === undefined) pending.add(p);
     if (!streaming) {
         if (!was) chars += key.length;
         kept.set(key, { md: out, answers: [...r.answers] });

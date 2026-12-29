@@ -15,6 +15,7 @@ const gui = join(root, "gui", "src");
 const out = join(root, "mobile", "app", "Script");
 
 const STANDS_IN: Record<string, string> = {
+    [join(gui, "lib", "entity-decoder")]: join(here, "src", "entity-decoder.ts"),
     [join(gui, "lib", "platform")]: join(here, "src", "platform.ts"),
     [join(root, "src", "servers", "bounded-socket")]: join(here, "src", "bounded-socket.ts"),
     [join(root, "src", "tools", "lent")]: join(here, "src", "lent.ts"),
@@ -42,8 +43,6 @@ export async function buildCore(o: { minify?: boolean; outdir?: string; entry?: 
                 setup(b) {
                     b.onResolve({ filter: /^@shared\// }, (a) => ({ path: join(root, "src", "server", `${a.path.slice(8)}.ts`) }));
                     b.onResolve({ filter: /^solid-js(\/|$)/ }, (a) => (SOLID[a.path] ? { path: SOLID[a.path]! } : undefined));
-                    // What the window's own packages give, from its folder.
-                    b.onResolve({ filter: /^marked$/ }, () => ({ path: Bun.resolveSync("marked", gui) }));
                     b.onResolve({ filter: /^\.\.?\// }, (a) => {
                         const path = resolve(dirname(a.importer), a.path).replace(/\.tsx?$/, "");
                         if (STANDS_IN[path]) return { path: STANDS_IN[path]! };

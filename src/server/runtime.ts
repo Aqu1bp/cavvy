@@ -3,6 +3,7 @@
 // sent to every GUI window that has the session open. The terminal app does
 // the same work in ui/app.ts; this is its counterpart without a terminal.
 
+import { reviewGist } from "../transcript/review-comments";
 import { retryWords } from "../agent/retry-words";
 import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
 import { CRON_TOOLS, jobLine } from "../agent/schedule-tools";
@@ -164,7 +165,8 @@ import { endLeftRunning, leftNotice, SESSION_VAR } from "../util/session-process
 import { MAX_RESTART_RESUMES } from "./working";
 import { findBefore, type FindCache } from "./find";
 import { nextSlice } from "../util/slices";
-import { cardOf } from "../../gui/src/lib/cards";
+import { cardOf } from "../transcript/cards";
+import { turnIndexAt } from "../transcript/position";
 import { agentHeadOf, headOf, TurnStore, type StoredAgent, type StoredTurn } from "./turn-store";
 
 /** What a session is told when it carries on after Cavvy restarted under it, and what its turn is called. */
@@ -504,13 +506,7 @@ export function conversationGist(messages: readonly Message[], max = 4000): stri
 /** A first message that's only a greeting, a thanks, a yes or a test: nothing to name a session after. */
 const SMALL_TALK = /^(h(i+|ello|ey+|iya|owdy)|yo|sup|hola|greetings|good (morning|afternoon|evening|day)|thanks?( you)?( so much| a lot)?|thx|ty|ok(ay)?|k|cool|nice|great|yes|no|yep|nope|sure|test(ing)?|ping|hm+|\?+)(\s+(there|all|everyone|again|claude|cavvy|buddy|friend|mate))?[\s!.?,:)(]*$/i;
 
-/**
- * A prompt with the GUI's review comments (<review_comment> blocks, see gui/src/lib/review-comments.ts)
- * said in words: each comment's text, without its markup and the lines it quotes. For titles.
- */
-export function reviewGist(prompt: string): string {
-    return prompt.includes("<review_comment ") ? prompt.replace(/<review_comment [^>]*>\n([\s\S]*?)\n\n`{3,}diff\n[\s\S]*?<\/review_comment>/g, "$1") : prompt;
-}
+export { reviewGist };
 
 /** Whether a prompt says enough to name the session after (a later one is tried if not). */
 export function titleWorthy(prompt: string): boolean {
@@ -2159,13 +2155,7 @@ export class Runtime {
         let from = Math.max(0, at - Math.max(1, Math.min(count, 1000)));
         if (o.all) from = 0;
         else if (o.through) {
-            // Back to the turn holding that message: the last one placed at or before it, as the window finds it (turnAt).
-            const { seg, index } = o.through;
-            let holder = -1;
-            for (let i = 0; i < at; i++) {
-                const p = all[i]!.pos;
-                if (p && (p.seg < seg || (p.seg === seg && p.index <= index))) holder = i;
-            }
+            const holder = turnIndexAt(all, o.through, at);
             if (holder >= 0) from = Math.min(from, holder);
         }
         // Back to a turn far before those the window has: a page from it, not every turn down to them (a find at the

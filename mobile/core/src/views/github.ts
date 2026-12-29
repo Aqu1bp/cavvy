@@ -8,7 +8,7 @@ import { plain } from "../../../../gui/src/lib/find-text";
 import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
 import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, ISSUE_VIEWS, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, PULL_VIEWS, pullGroups, readIn, refOf, reviewed, reviewParts, reviewWords, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
-import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../gui/src/lib/review-comments";
+import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
 import { app, connOn, homeAt, homeOn, linkFor, rpc, toast } from "../../../../gui/src/state/app";
 import * as gh from "../../../../gui/src/state/github";
 import type { Entry, Failure, Place, Verdict } from "../../../../gui/src/state/github";

@@ -106,8 +106,6 @@ export type TurnKey = {
 };
 
 const samePlace = (a?: Place, b?: Place) => a === b || (!!a && !!b && a.seg === b.seg && a.index === b.index);
-/** `a` is before `b` in the session. */
-export const placeBefore = (a: Place, b: Place) => a.seg < b.seg || (a.seg === b.seg && a.index < b.index);
 const kindOf = (t: KeyTurn) => (t.prompt ? "prompt" : (t.blocks?.[0]?.t ?? ""));
 
 export function turnKey(turns: readonly KeyTurn[], i: number): TurnKey {

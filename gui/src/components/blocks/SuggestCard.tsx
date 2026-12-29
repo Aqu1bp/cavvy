@@ -4,6 +4,7 @@
 
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
 import { Check, ChevronDown, ChevronRight, CircleAlert, Folder, Laptop, Server, TriangleAlert, X } from "lucide-solid";
+import { turnAt } from "../../../../src/transcript/position";
 import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionFrom, SuggestionStarted, SuggestionState, Turn } from "@shared/protocol";
 import { app, connOn, handleFor, loadEarlier, machineOf, type SessionHandle } from "../../state/app";
@@ -120,12 +121,6 @@ export function SuggestJump(p: { handle: SessionHandle; go: (turn: Turn, card: (
     const turns = () => p.handle.view.turns;
     const waiting = createMemo(() => (p.handle.view.state.suggestions ?? []).filter((s) => s.state === "pending"));
     const turnOf = (s: SuggestionState) => turns().find((t) => t.blocks.some((b) => b.id === s.id));
-    /** The turn it was suggested in, by where that is (as lib/find.ts turnAt): for one whose step the window wasn't sent. */
-    const turnAt = (pos: NonNullable<SuggestionState["pos"]>) => {
-        let best: Turn | undefined;
-        for (const t of turns()) if (t.pos && (t.pos.seg < pos.seg || (t.pos.seg === pos.seg && t.pos.index <= pos.index))) best = t;
-        return best;
-    };
     // One an older server says no place for, in turns the window doesn't have: nothing to go to.
     const outOfSight = createMemo(() => waiting().filter((s) => !cardsInView().has(`${p.handle.id}#${s.id}`) && (s.pos || turnOf(s))));
     /** The one last gone to: the next press goes on from it, not back to a newer one that's out of sight again. */
@@ -143,7 +138,7 @@ export function SuggestJump(p: { handle: SessionHandle; go: (turn: Turn, card: (
         if (!s) return;
         last = s.id;
         const go = () => {
-            const turn = turnOf(s) ?? (s.pos && turnAt(s.pos));
+            const turn = turnOf(s) ?? (s.pos && turnAt(turns(), s.pos));
             if (!turn) return;
             const card = () => document.querySelector<HTMLElement>(`[data-sg="${CSS.escape(s.id)}"]`);
             /** Ringed for a moment, once it's drawn. */

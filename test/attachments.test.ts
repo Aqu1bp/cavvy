@@ -479,7 +479,7 @@ describe("edge cases", () => {
 
 describe("review comments and @mentions", () => {
     test("an @path in quoted diff code isn't attached; one the user typed, in the message or the comment, is", async () => {
-        const { buildComment, withComments } = await import("../gui/src/lib/review-comments");
+        const { buildComment, withComments } = await import("../src/transcript/review-comments");
         const cwd = tempDir();
         writeFileSync(join(cwd, "private.txt"), "PRIVATE CONTENTS");
         writeFileSync(join(cwd, "wanted.txt"), "WANTED CONTENTS");
@@ -501,6 +501,9 @@ describe("review comments and @mentions", () => {
         const fenced = await expand(withComments("Look", [comment(example, "see @private.txt"), comment("And @noted.txt $& $1", "``` @private.txt")]));
         expect(fenced.attached.sort()).toEqual(["noted.txt", "wanted.txt"]);
         expect(JSON.stringify(fenced.parts)).not.toContain("PRIVATE CONTENTS");
+        // A filename in the heading is part of the quoted review, too.
+        const named = withComments("", [{ ...comment("See @noted.txt", "ok")!, path: "notes for @private.txt here.md" }]);
+        expect((await expand(named)).attached).toEqual(["noted.txt"]);
         // A message that only looks like one is read as typed.
         expect((await expand("<review_comment> @wanted.txt")).attached).toEqual(["wanted.txt"]);
     });
