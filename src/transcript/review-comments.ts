@@ -42,6 +42,20 @@ const marker = (t: DiffLine["t"]) => (t === "add" ? "+" : t === "del" ? "-" : " 
 /** How many lines either side of a comment it keeps, to know its own lines again. */
 export const AROUND = 2;
 
+/** Context for a review comment, stopping at a hunk boundary or separator.
+ * Rows are in file order. A split view can interleave hunk headers. */
+export function nearIn(rows: readonly { line?: DiffLine; h?: number }[], from: number, step: 1 | -1): DiffLine[] {
+    const h = rows[from]?.h;
+    const out: DiffLine[] = [];
+    for (let i = from + step; out.length < AROUND; i += step) {
+        const row = rows[i];
+        if (!row?.line || h === undefined || row.h !== h) break;
+        out.push(row.line);
+    }
+    return step === 1 ? out : out.reverse();
+}
+
+
 /** A comment on these consecutive lines of one hunk, or undefined when there's nothing to anchor to. */
 export function buildComment(input: { id: string; path: string; fileKey?: string; lines: readonly DiffLine[]; before?: readonly DiffLine[]; after?: readonly DiffLine[]; text: string; now?: number }): ReviewComment | undefined {
     const lines = input.lines;

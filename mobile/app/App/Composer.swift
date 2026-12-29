@@ -186,7 +186,7 @@ struct Composer: View {
                         .contextMenu { if a.pasted.bool { Button("Put back as text", systemImage: "text.alignleft") { store.act("pastedBack", at.merging(["file": a.id.str]) { x, _ in x }) } } }
                 }
                 let n = box.comments.list.count
-                if n > 0 { HStack(spacing: 8) { Image(systemName: "text.bubble").font(.system(size: 13)); Text(n == 1 ? "1 comment" : "\(n) comments").font(.ui(14, .medium)); Button { for c in box.comments.list { store.act("comment.remove", ["id": id ?? "", "comment": c.id.str]) } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 26, height: 36) }.accessibilityLabel("Remove comments") }.foregroundStyle(p.fg).padding(.leading, 13).padding(.trailing, 5).frame(height: 38).background(p.fill, in: .capsule) }
+                if n > 0 { HStack(spacing: 8) { Image(systemName: "text.bubble").font(.system(size: 13)); Text(n == 1 ? "1 comment" : "\(n) comments").font(.ui(14, .medium)); Button { store.act("comment.remove", ["id": id ?? "", "comment": box.comments.list.map(\.id.str)]) } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(p.fg3).frame(width: 26, height: 36) }.accessibilityLabel("Remove comments") }.foregroundStyle(p.fg).padding(.leading, 13).padding(.trailing, 5).frame(height: 38).background(p.fill, in: .capsule) }
             }.padding(.horizontal, 12) }
             if let b = box.blocked.string { Text(b).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18) }
         }.padding(.top, 12)

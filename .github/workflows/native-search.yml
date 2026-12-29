@@ -90,6 +90,12 @@ on:
       - gui/src/state/git-publish.ts
       - gui/src/components/CommitDialog.tsx
       - gui/src/components/ReviewPane.tsx
+      - src/transcript/review-comments.ts
+      - gui/src/state/review-comments.ts
+      - gui/src/state/changes.ts
+      - gui/src/state/file-diff.ts
+      - gui/src/lib/diff-expand.ts
+      - mobile/app/App/Changes.swift
       - gui/src/lib/commit-form.ts
       - gui/src/state/git-commit.ts
       - mobile/core/src/views/changes.ts
