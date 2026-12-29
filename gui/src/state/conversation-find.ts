@@ -13,6 +13,8 @@ export interface FindSource {
     query: () => string;
     turns: () => readonly Turn[];
     generation?: () => number;
+    /** The server has subscribed this client to the open session. */
+    ready?: () => boolean;
     earlier: () => number;
     gap: () => Gap | undefined;
     elsewhere: (query: string, before: string, folded: string[], gap?: Gap) => Promise<SessionFindMatch[]>;
@@ -75,8 +77,17 @@ export function createConversationFind(p: FindSource & {
         return r && { ...r, query: p.query() };
     });
     const [answer, setAnswer] = createSignal<{ for: ReturnType<typeof request>; list: SessionFindMatch[]; failed?: boolean }>();
-    createEffect(on(request, (r) => {
+    // A resumed session can have the very same turns and folds. Finish a
+    // lookup interrupted by the drop once the session is open again. A
+    // completed count for that range remains valid across the reconnect.
+    const ready = () => !request() || p.ready?.() !== false;
+    createEffect(on([request, ready], ([r, online]) => {
         if (!r) return void setAnswer(undefined);
+        const last = answer();
+        if (last?.for === r && !last.failed) return;
+        if (last?.for === r) setAnswer(undefined);
+        // Leave a jump into missing history waiting for its own match.
+        if (!online) return;
         let active = true;
         const ask = async () => {
             try {
@@ -222,10 +233,10 @@ export function createConversationFind(p: FindSource & {
     const label = () => {
         if (!p.query()) return "";
         const n = matches().length;
-        if (cur() < 0 && pending()) return n ? `${n}+` : "";
+        if (cur() < 0 && pending()) return n ? `${n}+` : ready() ? "" : "Search incomplete";
         if (!n) return result()?.failed ? "Search incomplete" : "No matches";
         const more = n >= MAX_MATCHES || pending() || result()?.failed;
         return `${cur() + 1} of ${n}${more ? "+" : ""}`;
     };
-    return { matches, cur, step, pending, label };
+    return { matches, cur, step, pending: () => pending() && ready(), label };
 }

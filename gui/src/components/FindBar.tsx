@@ -75,7 +75,7 @@ export function FindBar(p: Omit<FindSource, "query"> & {
     };
 
     const { matches, step, label } = createConversationFind({
-        query: findQuery, turns: p.turns, generation: p.generation, earlier: p.earlier, gap: p.gap,
+        query: findQuery, turns: p.turns, generation: p.generation, ready: p.ready, earlier: p.earlier, gap: p.gap,
         elsewhere: p.elsewhere, anchor: p.anchor, clearAnchor: p.clearAnchor,
         fromView, reveal: showMatch, warm: true,
     });
