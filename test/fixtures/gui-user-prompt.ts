@@ -5,6 +5,7 @@ import { all, component, node, renderer, text, type Node } from "../helpers/gui-
 import { plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../gui/src/lib/format";
 import { linesLabel, linesPhrase, splitComments } from "../../src/transcript/review-comments";
 import { commandLead } from "../../gui/src/lib/commands";
+import { formatSize, messageFileSize } from "../../gui/src/lib/attachments";
 import { tip } from "../../gui/src/lib/tip";
 
 // The real UserPrompt (compiled from TurnView.tsx); icons, Copy and the image fetch are stand-ins.
@@ -19,7 +20,7 @@ const viewed: { images: { name: string; full: unknown; preview?: string }[]; ind
 const toasts: string[] = [];
 const UserPrompt = component(source, "UserPrompt", {
     tagsFor: () => undefined, commandLead, splitComments, linesLabel, linesPhrase, plural, promptTime, longPrompt, shellPrompt, shortPrompt,
-    formatSize: (n: number) => `${n} B`,
+    formatSize, messageFileSize,
     findReveal: () => undefined,
     imagesReady: () => imagesReady,
     promptImages: () => thumbsOf(),
@@ -102,6 +103,20 @@ test("a message that's only attachments (a side chat's answer brought back) has 
     expect(text(kids(row)[0]!)).toContain("3 lines");
     expect(all(row).some((n) => n.tag === "copy")).toBe(false);
     expect(all(row).some((n) => n.props["aria-label"] === "Rewind to before this prompt")).toBe(true);
+    dispose();
+});
+
+test("a sent file shows its size, or the line count of an answer from a side chat", () => {
+    const files = [
+        { name: "One", kind: "text", size: 9, lines: 1, from: "side-chat" },
+        { name: "Empty", kind: "text", size: 0, lines: 0, from: "side-chat" },
+        { name: "Older", kind: "text", size: 20, from: "side-chat" },
+        { name: "notes.txt", kind: "text", size: 2048, lines: 5 },
+    ];
+    const { row, dispose } = mount({ prompt: { text: "", files } });
+    const chips = all(row).filter((n) => classOf(n).includes("msg-file"));
+    expect(chips.map((n) => text(find(n, "dim")!))).toEqual(["1 line", "0 lines", "20 B", "2 KB"]);
+    expect(chips[3]!.props.title).toBe("notes.txt · 2 KB · 5 lines");
     dispose();
 });
 
