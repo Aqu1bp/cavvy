@@ -8,6 +8,7 @@ import { join } from "path";
 import { APP_NAME, cavvyHome } from "../config/paths";
 import { loadScope } from "../config/settings";
 import { childEnv } from "../util/env";
+import { openInBrowser } from "../util/open-browser";
 import { thisBuild, UNKNOWN_BUILD } from "./build";
 import { ServerLink, type LinkState } from "./connect";
 import type { HostCheck, HostStatus } from "./host";
@@ -857,15 +858,6 @@ export async function runOnServer(spec: string, forwarded: string[]): Promise<nu
 // ---------------------------------------------------------------------------
 // `cavvy gui --server <name>`: the server's GUI in a browser here, through a tunnel.
 
-function openBrowser(url: string) {
-    const argv = process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
-    try {
-        Bun.spawn(argv, { stdout: "ignore", stderr: "ignore", stdin: "ignore", env: childEnv() });
-    } catch {
-        // the link is printed too
-    }
-}
-
 export async function guiOnServer(name: string, o: { open: boolean }): Promise<number> {
     try {
         let e = requireServer(name);
@@ -881,11 +873,11 @@ export async function guiOnServer(name: string, o: { open: boolean }): Promise<n
                         const link = `${url}/#code=${s.pairing.code}`;
                         if (lastRun === undefined) {
                             err(`\n  ${entry.name} is at ${url}\n  Open (one-time link): ${link}\n  Ctrl+C disconnects. Work there keeps running.\n`);
-                            if (o.open) openBrowser(link);
+                            if (o.open) openInBrowser(link);
                         } else if (lastRun !== s.pairing.run) {
                             // A server that restarted has forgotten every sign-in: the page needs a new one.
                             err(`Cavvy on ${entry.name} restarted. Open: ${link}`);
-                            if (o.open) openBrowser(link);
+                            if (o.open) openInBrowser(link);
                         }
                         // The page may have given up, or its sign-in run out, while this was away: a link for that, not opened.
                         else err(`Reconnected to ${entry.name}. If the page asks you to sign in: ${link}`);

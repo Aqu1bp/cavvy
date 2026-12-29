@@ -2,6 +2,8 @@
 // everything that file says. The window's "own machine" is the phone itself (hub.ts), so the Mac and the servers are
 // each another machine of its, reached over their own connections.
 
+import { canOpenExternal } from "../../../src/util/web-url";
+import { createWindowKey } from "../../../gui/src/lib/platform-state";
 import type { Credentials } from "../../../gui/src/lib/rpc";
 import type { ElectronBridge, Os } from "../../../gui/src/lib/platform";
 import { ask } from "./shims";
@@ -15,7 +17,7 @@ export const isPhone = true;
 export const serversUi = () => import("./servers-ui");
 export const setupUi = () => import("../../../gui/src/state/setup");
 export const themeEvents = () => import("../../../gui/src/state/theme-events");
-export const MACHINE_KEY = "cavvy.machine";
+export { MACHINE_KEY, tagId } from "../../../gui/src/lib/platform-state";
 export const machine: string | undefined = undefined;
 export const os: Os = "other";
 export const mod = "Ctrl";
@@ -28,22 +30,14 @@ export const windowCommand = () => Promise.resolve(undefined);
 export const setNativeTheme = () => Promise.resolve();
 export const revealPath = () => Promise.resolve();
 
-let key: string | undefined;
-/** The phone's own, for as long as the app's installed: its terminals are its again when it's back. */
-export function windowKey(): string {
-    if (key) return key;
-    const kept = localStorage.getItem("cavvy.window");
-    if (kept && /^[0-9a-f]{32}$/.test(kept)) return (key = kept);
-    key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-    localStorage.setItem("cavvy.window", key);
-    return key;
-}
+/** The phone can reclaim its terminals for as long as the app is installed. */
+export const windowKey = createWindowKey(() => localStorage);
 
 /** The phone's own machine (hub.ts). */
 export const credentials = async (): Promise<Credentials | undefined> => ({ url: "phone://hub", token: "" });
 
 export async function openExternal(url: string) {
-    if (/^(https?:|mailto:)/i.test(url)) await ask("open", { url });
+    if (canOpenExternal(url)) await ask("open", { url });
 }
 export async function copyText(text: string): Promise<boolean> {
     return ask("copy", { text }).then(() => true, () => false);
@@ -61,9 +55,4 @@ export async function notify(title: string, body: string, onClick?: () => void, 
     session: opts.id ?? /^machine:.*:([^:]+)$/s.exec(opts.tag ?? "")?.[1] }).catch(() => undefined);
 }
 export const tapped = (id: string) => taps.get(id)?.();
-export function tagId(tag: string): number {
-    let h = 0;
-    for (let i = 0; i < tag.length; i++) h = (Math.imul(h, 31) + tag.charCodeAt(i)) | 0;
-    return h;
-}
 export const focused = () => !document.hidden;

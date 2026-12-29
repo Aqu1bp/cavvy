@@ -1,6 +1,8 @@
 // Where the GUI runs: the desktop app (Electron, or the Tauri one it replaces) or a browser tab opened by
 // `cavvy gui`. Everything that differs between the two lives here.
 
+import { canOpenExternal } from "../../../src/util/web-url";
+import { createWindowKey, MACHINE_KEY, tagId } from "./platform-state";
 import type { Credentials } from "./rpc";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -71,8 +73,7 @@ export const serversUi = () => import("../components/Servers");
 export const setupUi = () => import("../components/Setup");
 export const themeEvents = () => import("../components/ThemeBackdrop");
 
-
-export const MACHINE_KEY = "cavvy.machine";
+export { MACHINE_KEY, tagId };
 /**
  * The server this window works on (lib/machines.ts); undefined: this computer. Only the desktop app's windows can
  * be on a server. It's fixed for the page's life: switching reloads the window.
@@ -102,31 +103,9 @@ export const mod = os === "macos" ? "⌘" : "Ctrl";
 export const isMod = (e: KeyboardEvent | MouseEvent) => (os === "macos" ? e.metaKey : e.ctrlKey);
 
 const TOKEN_KEY = "cavvy.token";
-const WINDOW_KEY = "cavvy.window";
 
-let memoryWindow: string | undefined;
-/**
- * This window's secret key (128 random bits): its terminals belong to it.
- * Kept in sessionStorage, like the token, so a reload keeps it and a new
- * window gets its own (a duplicated tab gets a copy, which the server handles).
- */
-export function windowKey(): string {
-    if (memoryWindow) return memoryWindow;
-    let key: string | null | undefined;
-    try {
-        key = sessionStorage.getItem(WINDOW_KEY);
-    } catch {
-        key = memoryWindow;
-    }
-    if (key && /^[0-9a-f]{32}$/.test(key)) return memoryWindow = key;
-    key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-    try {
-        sessionStorage.setItem(WINDOW_KEY, key);
-    } catch {
-        memoryWindow = key;
-    }
-    return memoryWindow = key;
-}
+/** Keep terminals across reloads. A duplicated tab gets a copy, which the server handles. */
+export const windowKey = createWindowKey(() => sessionStorage);
 
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -213,7 +192,7 @@ export function forgetToken() {
 }
 
 export async function openExternal(url: string) {
-    if (!/^(https?:|mailto:)/i.test(url)) return;
+    if (!canOpenExternal(url)) return;
     if (electron) return electron.openExternal(url);
     if (isTauri) {
         const { openUrl } = await import("@tauri-apps/plugin-opener");
@@ -278,13 +257,6 @@ export async function notify(title: string, body: string, onClick?: () => void, 
         onClick?.();
         note.close();
     };
-}
-
-/** A tag as a notification id (a 32-bit integer). */
-export function tagId(tag: string): number {
-    let h = 0;
-    for (let i = 0; i < tag.length; i++) h = (Math.imul(h, 31) + tag.charCodeAt(i)) | 0;
-    return h;
 }
 
 /** Match the native window chrome (title bar, traffic lights) to the app's light or dark theme. */
