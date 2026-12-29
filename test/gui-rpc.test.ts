@@ -353,3 +353,20 @@ for (const [what, answers, expected] of [["a link that's down", false, "reconnec
         }
     });
 }
+
+test("restore from this machine's trash stays here even when Undo would go elsewhere", async () => {
+    const { client } = setup();
+    await client.connect();
+    const ws = Socket.instances[0]!;
+    ws.open();
+    let routed = 0;
+    client.route = async () => { routed++; return null; };
+    const local = client.call("session.restore", { id: "same" }, "here");
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.sent[0]).toMatchObject({ method: "session.restore", params: { id: "same" } });
+    ws.message({ id: ws.sent[0]!.id, result: null });
+    await local;
+    expect(routed).toBe(0);
+    await client.call("session.restore", { id: "same" });
+    expect(routed).toBe(1);
+});
