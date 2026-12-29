@@ -144,7 +144,7 @@ function makeBox(session: string | undefined) {
 /** Whether what's said to session `id` gets there now. */
 const connected = (id: string) => connFor(id) === "open" && !cutOff(machineOf(id));
 /** A message back in the box, before what's there. */
-function putBack(b: Box, text: string) {
+export function putBack(b: Box, text: string) {
     b.draft.edit(b.base(), (now) => ({ ...now, text: now.text.trim() ? withDraft(now.text, text, false) : text }));
     b.setRev((n) => n + 1);
 }
@@ -206,7 +206,7 @@ async function deliver(b: Box, session: string, u: Unsent): Promise<Sent> {
     unwait(session);
     let ok = false;
     try {
-        ok = Boolean(await marked(session, u, () => send(u.text, [], { to: { id: session }, literal: asides.has(session) || undefined, followUp: busy ? u.mode ?? followUp(b) : undefined, throwErrors: true, accepted: (id) => { if (!wasDeleted(id)) composerStorage.remember(id, u.text); } })));
+        ok = Boolean(await marked(session, u, () => send(u.text, [], { to: { id: session }, followUp: busy ? u.mode ?? followUp(b) : undefined, throwErrors: true, accepted: (id) => { if (!wasDeleted(id)) composerStorage.remember(id, u.text); } })));
     } catch (e) {
         if (e instanceof RpcError && e.code === "disconnected") {
             batch(() => (shown?.(false), wait(session, lost)));
@@ -351,9 +351,6 @@ function answer(b: Box, it: Interaction, text: string, files: Attachment[]): Pro
     return respond(id, it.id, { kind: "question", answers: [...b.picked(), ...(text ? [text] : [])], ...(files.length ? toWire(files) : {}) } as InteractionResponse);
 }
 
-/** Side chats: their boxes take no commands (gui/src/components/SideChatPane.tsx). */
-export const asides = new Set<string>();
-
 /** What was typed on after `at` was sent, into the box of the chat it went to: one already open shows it after what's in it. */
 export function moveOn(b: Box, at: ReturnType<Box["draft"]["capture"]>, to: string) {
     const there = to === at.key ? undefined : boxes.get(to);
@@ -426,7 +423,7 @@ export async function submit(session: string | undefined, o: { text?: string; op
                   followUp: busy ? followUp(b, o.opposite) : undefined,
                   sent: () => clear(),
                   // This one, wherever the window has gone: it's the one on screen.
-                  ...(session ? { to: { id: session }, literal: asides.has(session) || undefined } : {}),
+                  ...(session ? { to: { id: session } } : {}),
                   accepted: (id) => {
                       made = id;
                       if (!wasDeleted(id) && text.trim()) composerStorage.remember(id, text);

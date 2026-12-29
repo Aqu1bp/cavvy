@@ -596,9 +596,10 @@ function capErrors(added: number) {
 }
 
 /** A note that no longer holds (what it offered is done): taken away, shown or still waiting its turn. */
-export function withdrawToast(message: string) {
-    for (let i = toastQueue.length - 1; i >= 0; i--) if (toastQueue[i]!.message === message) toastQueue.splice(i, 1);
-    for (const t of toasts.filter((t) => t.message === message && !isError(t))) dismissToast(t.id);
+export function withdrawToast(message: string, forItem?: (t: Toast) => boolean) {
+    const matches = (t: Toast) => t.message === message && !isError(t) && (!forItem || forItem(t));
+    for (let i = toastQueue.length - 1; i >= 0; i--) if (matches(toastQueue[i]!)) toastQueue.splice(i, 1);
+    for (const t of toasts.filter(matches)) dismissToast(t.id);
 }
 
 export function dismissToast(id: number) {

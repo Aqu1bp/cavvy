@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import { plural, promptTime, shortPrompt } from "../../gui/src/lib/format";
+import { plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../gui/src/lib/format";
 import { linesLabel, linesPhrase, splitComments } from "../../src/transcript/review-comments";
 import { commandLead } from "../../gui/src/lib/commands";
 import { tip } from "../../gui/src/lib/tip";
@@ -18,7 +18,7 @@ let wholeOf: (id: string, pos: unknown, key: string) => Promise<Img[]> = async (
 const viewed: { images: { name: string; full: unknown; preview?: string }[]; index: number }[] = [];
 const toasts: string[] = [];
 const UserPrompt = component(source, "UserPrompt", {
-    tagsFor: () => undefined, commandLead, splitComments, linesLabel, linesPhrase, plural, promptTime, shortPrompt,
+    tagsFor: () => undefined, commandLead, splitComments, linesLabel, linesPhrase, plural, promptTime, longPrompt, shellPrompt, shortPrompt,
     formatSize: (n: number) => `${n} B`,
     findReveal: () => undefined,
     imagesReady: () => imagesReady,
@@ -36,9 +36,9 @@ const classOf = (n: Node) => String(n.props.class ?? "").split(/\s+/).filter(Boo
 const find = (root: Node, cls: string) => all(root).find((n) => classOf(n).includes(cls));
 /** The element children (Show leaves empty text nodes where it renders nothing). */
 const kids = (n: Node) => n.children.filter((c) => c.tag !== "#text");
-const mount = (turn: Record<string, unknown>, onRewind?: (i: number) => void) => {
+const mount = (turn: Record<string, unknown>, onRewind?: (i: number) => void, sideOf?: string) => {
     const root = node("root");
-    const dispose = renderer.render(() => UserPrompt({ turn: { id: "t1", blocks: [], status: "done", ...turn }, sessionId: "s1", onRewind }), root);
+    const dispose = renderer.render(() => UserPrompt({ turn: { id: "t1", blocks: [], status: "done", ...turn }, sessionId: "s1", sideOf, onRewind }), root);
     return { root, dispose, row: kids(root)[0]! };
 };
 const at = new Date(2026, 9, 22, 9, 41).getTime();
@@ -167,6 +167,10 @@ test("each kind keeps its look: a shell line, a command, a long prompt clamped w
     expect(text(kids(shell.row)[0]!)).toContain("ls -la");
     expect(all(shell.row).some((n) => n.tag === "icon:terminal")).toBe(true);
     shell.dispose();
+    const side = mount({ prompt: { text: "!echo example" } }, undefined, "parent");
+    expect(text(kids(side.row)[0]!)).toContain("!echo example");
+    expect(all(side.row).some((n) => n.tag === "icon:terminal")).toBe(false);
+    side.dispose();
 
     // A command's name in the composer's color, what it was given as words; one sent as words is all words.
     const command = mount({ prompt: { text: "/autocompact 300k", command: true, index: 1 } });
