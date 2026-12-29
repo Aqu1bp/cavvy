@@ -100,6 +100,8 @@ When in doubt, try the regression in a disposable copy. Run the affected test fi
 
 ## CI
 
+The shard that measures memory runs `test/perf-size.test.ts` in a fresh Bun process. Otherwise Bun can free code from earlier tests between heap readings. Both processes report to the same job, and its artifact contains both JUnit files.
+
 `.github/workflows/ci.yml` runs on every pull request that isn't a draft, every push to `main`, and each pull request merged into another branch: the typechecks, the GUI build, the performance budgets, and the test suite split across eight machines by `scripts/test-shard.ts` using each file's time from `test/timings.json`. When the computer use helper changed (`src/computer/helper.swift`), it's also compiled for both kinds of Mac, with the compiler a release uses. A new file counts as the median file until the timings are refreshed. To refresh them, download a recent `main` run's reports and rewrite the file:
 
 ```bash
