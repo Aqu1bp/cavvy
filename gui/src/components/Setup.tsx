@@ -11,7 +11,7 @@ import { app, noModel, reportError, rpc, serversUi } from "../state/app";
 import { chooseProject, openProject } from "../state/actions";
 import { activeTheme, prefs } from "../state/prefs";
 import { setSettingsTab, setSetupOpen, setupOpen, setWelcome, terminalActions } from "../state/ui";
-import { accountOf, addKey, checkCli, cliProviders, clis, connectWanted, install, keepFirstFolder, loginEnded, ready, setWanted, signIn, signInAct, tilesUp, wanted } from "../state/setup";
+import { accountOf, setupKey, checkCli, cliProviders, clis, connectWanted, install, keepFirstFolder, loginEnded, ready, setWanted, signIn, signInAct, tilesUp, wanted } from "../state/setup";
 import { ago, tildify } from "../lib/format";
 import { isElectron, openExternal } from "../lib/platform";
 import { now } from "../lib/clock";
@@ -196,28 +196,23 @@ function CliTile(p: { pr: ProviderInfo; busy: boolean }) {
 /** A pasted API key: its provider is told from the key itself. */
 function KeyTile() {
     const [open, setOpen] = createSignal(false);
-    const [key, setKey] = createSignal("");
-    const [busy, setBusy] = createSignal(false);
     const [error, setError] = createSignal<string>();
     /** The key doesn't say whose it is: that's chosen in Settings, where each provider has a field of its own. */
     const [whose, setWhose] = createSignal(false);
-    // Not while one is being saved: it would be saved all the same.
-    const close = () => void (!busy() && (setOpen(false), setKey(""), setError(undefined), setWhose(false)));
-    const save = async () => {
-        if (!key().trim() || busy()) return;
-        setBusy(true);
-        setError(undefined);
-        setWhose(false);
-        try {
-            await addKey(key());
-            setBusy(false);
-            close();
-        } catch (e) {
+    const clear = () => { setError(undefined); setWhose(false); };
+    const { value: key, edit: setKey, busy, save: submit } = setupKey(
+        () => { clear(); setOpen(false); },
+        (e) => {
             setWhose((e as { code?: string }).code === "ambiguous");
             setError(whose() ? "Couldn't tell whose key this is." : e instanceof Error ? e.message : String(e));
-        } finally {
-            setBusy(false);
-        }
+        },
+    );
+    const save = () => { clear(); return submit(); };
+    const close = () => {
+        if (busy()) return;
+        setOpen(false);
+        setKey("");
+        clear();
     };
     const icon = <KeyRound size={22} class="setup-tile-icon setup-tile-key" />;
     return (
@@ -231,7 +226,7 @@ function KeyTile() {
                     }}
                     onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), close())}
                 >
-                    <input class="input mono" type="password" ref={(el) => queueMicrotask(() => el.focus())} aria-label="API key" placeholder="Paste a key" autocomplete="off" readOnly={busy()} value={key()} onInput={(e) => (setKey(e.currentTarget.value), setError(undefined), setWhose(false))} />
+                    <input class="input mono" type="password" ref={(el) => queueMicrotask(() => el.focus())} aria-label="API key" placeholder="Paste a key" autocomplete="off" readOnly={busy()} value={key()} onInput={(e) => (setKey(e.currentTarget.value), clear())} />
                     <button type="submit" class="btn btn-primary setup-go" aria-label="Add the key" disabled={!key().trim() || busy()}>
                         <ArrowRight size={14} />
                     </button>

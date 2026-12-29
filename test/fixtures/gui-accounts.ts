@@ -3,11 +3,14 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
+import { validNewAccountFolder } from "../../src/providers/account-names";
 import * as accountLogic from "../../gui/src/lib/accounts";
 import { providerCredits } from "../../src/server/plan-credits";
 import { planLimitKey, type AccountInfo, type PlanLimits } from "../../src/server/protocol";
 
-const source = readFileSync(new URL("../../gui/src/components/Accounts.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
+const source = ["state/provider-keys.ts", "state/account-form.ts", "components/Accounts.tsx"].map((file) =>
+    readFileSync(new URL(`../../gui/src/${file}`, import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "")
+).join("\n");
 const defaultAccount: AccountInfo = { id: "default", name: "Default", folder: "/fake/default", managed: false };
 const personal: AccountInfo = { id: "personal", name: "Personal", folder: "/fake/personal", managed: true, signedIn: true, email: "person@example.test", plan: "Pro" };
 const settle = () => Bun.sleep(0);
@@ -43,10 +46,10 @@ function fixture(initial = [defaultAccount], provider = "claude-code", extra: { 
         return catalog;
     };
     const Accounts = component(source, "Accounts", {
-        ...accountLogic,
+        ...accountLogic, validNewAccountFolder, reportError: () => {},
         app: { limits: extra.limits ?? {} }, now: () => 1000, providerCredits, planLimitKey,
         // The machine the accounts are on (state/providers-at.ts): here, the window's own.
-        useProvidersAt: () => ({ link: { call }, refresh: refreshProviders, changed: async () => {} }),
+        useProvidersAt: () => ({ link: { call }, refresh: refreshProviders, changed: refreshProviders }),
         terminalActions: { loginAccount: (...args: any[]) => logins.push(args) },
         Menu: (p: any) => { menus.push(p); return solid.createMemo(() => p.open ? p.children : null); },
         // Its title, line, body and buttons: what the user reads and presses in it.
@@ -382,4 +385,76 @@ test("an account that doesn't share all of Default's setup has an info mark sayi
         expect(marks[0]!.props.title).toBe(`Some of your Claude Code setup isn't shared with this account.\n\n${sharing}`);
         expect(marks[0]!.props["aria-label"]).toBe(marks[0]!.props.title);
     } finally { f.dispose(); }
+});
+
+test("leaving while an account is created does not open its sign-in over another machine", async () => {
+    const f = fixture(), reply = Promise.withResolvers<AccountInfo>();
+    f.openAdd();
+    f.enter("Account name", "Personal");
+    f.handle(() => reply.promise);
+    f.submit();
+    expect(f.calls).toHaveLength(1);
+    f.dispose();
+    reply.resolve(personal);
+    await settle();
+    expect(f.logins).toEqual([]);
+});
+
+test("Add account from the picker opens with empty fields after an earlier account was saved", async () => {
+    const f = fixture();
+    try {
+        f.openAdd();
+        f.enter("Account name", "Office");
+        f.enter("Account folder", "/existing/work");
+        f.submit();
+        await settle();
+        expect(f.logins).toHaveLength(1);
+        setAddAccountFor("claude-code");
+        await settle();
+        expect(f.input("Account name").props.value).toBe("");
+        expect(f.input("Account folder").props.value).toBe("");
+        f.enter("Account name", "Other");
+        f.submit();
+        await settle();
+        expect(f.logins).toHaveLength(2);
+        const created = f.calls.filter((c) => c.method === "accounts.add");
+        expect(created[1]!.params.name).toBe("Other");
+        expect(created[1]!.params.folder).toBeUndefined();
+    } finally { f.dispose(); }
+});
+
+test("saving a CLI account only blocks its own machine, even across page replacement", async () => {
+    const gate = Promise.withResolvers<void>();
+    const calls: string[] = [], refresh: string[] = [], logins: string[] = [];
+    const editor = component(source, "accountForm", { ...accountLogic, validNewAccountFolder, reportError: () => {} });
+    const mount = (server: string) => solid.createRoot((dispose: () => void) => {
+        const at = {
+            server,
+            link: { async call(_method: string, p: { name: string }) {
+                calls.push(server);
+                if (server === "one") await gate.promise;
+                return { id: server, name: p.name };
+            } },
+            async changed() { refresh.push(server); },
+        };
+        const fields = editor(at, "codex", (a: AccountInfo) => logins.push(a.id));
+        fields.edit("name", "Work");
+        return { ...fields, dispose };
+    });
+    const first = mount("one");
+    const pending = first.submit();
+    first.dispose();
+    const reopened = mount("one"), second = mount("two");
+    try {
+        expect(reopened.busy()).toBe(true);
+        expect(second.busy()).toBe(false);
+        expect(await reopened.submit()).toBe(false);
+        expect(await second.submit()).toBe(true);
+        gate.resolve();
+        expect(await pending).toBe(false);
+        expect(reopened.busy()).toBe(false);
+        expect(calls).toEqual(["one", "two"]);
+        expect(logins).toEqual(["two"]);
+        expect(refresh).toEqual(["two", "one"]);
+    } finally { gate.resolve(); second.dispose(); reopened.dispose(); }
 });

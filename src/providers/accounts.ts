@@ -12,11 +12,14 @@ import { RpcError } from "../server/rpc-error";
 import { catalogSentence, type NoticeAccount } from "../server/protocol";
 import { ensureSharedLayout, isSharedLink, type SharedLayout } from "./account-layout";
 import { baseCli } from "../backends/cli-id";
-import { validAccountId, validAccountName } from "./account-names";
+import { validAccountId, validAccountName, validNewAccountFolder } from "./account-names";
 
 export const ACCOUNT_PROVIDERS = ["claude-code", "codex"] as const;
+export function isAccountProvider(provider: string | undefined): provider is typeof ACCOUNT_PROVIDERS[number] {
+    return provider !== undefined && (ACCOUNT_PROVIDERS as readonly string[]).includes(provider);
+}
 export function accountProvider(provider: string): asserts provider is typeof ACCOUNT_PROVIDERS[number] {
-    if (!ACCOUNT_PROVIDERS.includes(provider as any)) throw new RpcError("Invalid account provider", "invalid");
+    if (!isAccountProvider(provider)) throw new RpcError("Invalid account provider", "invalid");
 }
 
 export { validAccountId, validAccountName };
@@ -47,7 +50,7 @@ export function listAccounts(provider: string): CliAccount[] {
 /** A CLI's accounts: its own folders, or for one without accounts (an ACP agent), only its default sign-in. */
 export function cliAccounts(provider: string): CliAccount[] {
     provider = baseCli(provider);
-    if ((ACCOUNT_PROVIDERS as readonly string[]).includes(provider)) return listAccounts(provider);
+    if (isAccountProvider(provider)) return listAccounts(provider);
     return [{ id: "default", name: "Default", folder: "", managed: false }];
 }
 function findAccount(provider: string, id: string): CliAccount {
@@ -91,7 +94,7 @@ export function accountPlace(provider: string, id = "default"): AccountPlace {
  */
 export function removedAccount(provider: string | undefined, id: string): string | undefined {
     provider = baseCli(provider);
-    if (!provider || !(ACCOUNT_PROVIDERS as readonly string[]).includes(provider)) return undefined;
+    if (!isAccountProvider(provider)) return undefined;
     return listAccounts(provider).some((a) => a.id === id) ? undefined : id;
 }
 /** What a session whose CLI account was removed says when it holds a message back (removedAccount). */
@@ -279,7 +282,7 @@ function separateFromAccounts(real: string, exclude?: { provider: string; id: st
     }
 }
 function validateFolder(folder: unknown, roots: string[], exclude?: { provider: string; id: string }, managed = false): string {
-    if (typeof folder !== "string" || folder.length > 1024 || !isAbsolute(folder) || !/^[a-zA-Z0-9 /_.-]+$/.test(folder) || folder.split(/[\\/]/).includes("..")) throw new RpcError("Use an absolute account folder with plain characters and no '..'", "invalid");
+    if (!validNewAccountFolder(folder) || !isAbsolute(folder)) throw new RpcError("Use an absolute account folder with plain characters and no '..'", "invalid");
     const real = accountRealPath(resolve(folder));
     if (real === sep || real === accountRealPath(homedir())) throw new RpcError("Choose a dedicated account folder", "invalid");
     separateFromDefault(real, roots);

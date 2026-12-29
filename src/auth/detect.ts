@@ -58,7 +58,7 @@ export async function validateKey(p: ProviderDef, key: string, signal?: AbortSig
         }
         const body = scrub(await res.text()).slice(0, 300);
         if (res.status === 401 || res.status === 403) {
-            return { ok: false, reason: `${res.status} ${res.statusText}: the provider rejected this key`, definitive: true };
+            return { ok: false, reason: `${res.status} ${scrub(res.statusText)}: the provider rejected this key`, definitive: true };
         }
         return { ok: false, reason: scrub(`${res.status} ${res.statusText} ${body}`.trim()), definitive: false };
     } catch (e) {
