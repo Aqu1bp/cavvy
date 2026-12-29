@@ -38,15 +38,19 @@ export async function checkCommit() {
 
     // The middle and last gaps should use the same full read. Check the
     // actual lines and the comment left on one of them, then remove it.
+    const rows = await wait(() => document.querySelector<HTMLElement>('.rv .diff-rows[aria-label*="context.txt"]'), "context diff");
+    const press = (key: string) => rows.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     const line = (text: string) => [...document.querySelectorAll(".rv .dl .txt")].some((x) => x.textContent === text);
     for (const [count, n] of [[4, 1], [15, 24], [6, 39]] as const) {
         if (line("Context row " + n)) throw new Error("Expected a hidden line");
         (await wait(() => button("Show " + count + " hidden lines"), "hidden lines")).click();
+        // A short window only draws nearby lines. Move to the lower gaps as a reader would.
+        if (n !== 1) press("End");
         await wait(() => line("Context row " + n), "context row " + n);
     }
-    const rows = document.querySelector<HTMLElement>('.rv .diff-rows[aria-label*="context.txt"]')!;
     rows.focus();
-    for (const key of ["Home", "Enter"]) rows.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    press("Home");
+    press("Enter");
     const note = await wait(() => document.querySelector<HTMLTextAreaElement>(".rv .dc-box textarea"), "a comment field");
     note.value = "Check this context";
     note.dispatchEvent(new Event("input", { bubbles: true }));
