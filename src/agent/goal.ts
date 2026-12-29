@@ -16,13 +16,13 @@
 // ends with nothing queued.
 
 import type { Session } from "./session";
-import type { TurnEndReason } from "./agent";
+import type { Agent, TurnEndReason } from "./agent";
 import type { Message } from "../providers/types";
 import { redact } from "../util/redact";
 import { askedText } from "./asked";
 import { duration } from "../server/duration";
 import { formatTokens } from "../providers/pricing";
-import { ACCOUNT_PROVIDERS } from "../providers/accounts";
+import type { ToolState } from "../tools/types";
 import { agentCli, baseCli } from "../backends/defs";
 import type { GoalState } from "../server/protocol";
 
@@ -54,6 +54,14 @@ export function parseGoalCommand(args: string): GoalCommand {
     if (word === "resume" || word === "continue") return { kind: "resume" };
     if (t.length > GOAL_MAX_CHARS) return { kind: "invalid", message: `A goal can be up to ${GOAL_MAX_CHARS.toLocaleString("en-US")} characters; this one is ${t.length.toLocaleString("en-US")}.` };
     return { kind: "set", condition: t };
+}
+
+/** Attachments go with a new condition. Showing or controlling the current
+ * goal never consumes a draft, even on a CLI that runs its own /goal. */
+export function goalAction(args: string, attachments: boolean, busy: boolean): "refuse" | "queue" | "now" {
+    const c = parseGoalCommand(args);
+    if (c.kind === "set") return busy ? "queue" : "now";
+    return attachments ? "refuse" : "now";
 }
 
 export type Verdict = "met" | "not_met" | "impossible";
@@ -105,6 +113,25 @@ export interface GoalHost {
     now?(): number;
 }
 
+/** The loop checks the same work and records the same events in headless
+ * app sessions and the terminal. Each host decides when its queue is idle. */
+export function sessionGoal(
+    owner: { session: Session; agent?: Agent; toolState: ToolState; complete: GoalHost["judge"] },
+    options: Pick<GoalHost, "canJudge" | "idle" | "notice" | "changed" | "alert" | "startTurn">,
+) {
+    const session = owner.session;
+    return new GoalController({
+        ...options, session,
+        tokens: () => sessionTokens(session),
+        judge: (system, prompt, signal) => owner.complete(system, prompt, signal),
+        backgroundRunning: () => backgroundWork(owner.agent?.delegatedTasks, owner.toolState.shells),
+        notice: (text, level) => {
+            session.recordNotice(level, text);
+            options.notice(text, level);
+        },
+    });
+}
+
 interface Active {
     condition: string;
     since: number;
@@ -131,6 +158,31 @@ export class GoalController {
     private checking?: AbortController;
 
     constructor(private host: GoalHost) {}
+
+    /** Clear also withdraws pending goals in the same command. Leave literal
+     * messages alone and preserve the order and identity of other drafts. */
+    control<T>(kind: "clear" | "pause" | "resume", queue: T[], text: (draft: T) => string | undefined): { message?: string; remaining?: T[] } {
+        if (kind === "pause") {
+            if (!this.active) return { message: "No goal set" };
+            this.pause("Paused with /goal pause. /goal resume continues it.");
+            return {};
+        }
+        if (kind === "resume") return this.resume() ? {} : { message: "No goal set. /goal <condition> sets one." };
+        const was = this.clear();
+        const removed: string[] = [];
+        const remaining = queue.filter((draft) => {
+            const command = text(draft);
+            const condition = command === undefined ? undefined : queuedGoalSet(command);
+            if (condition === undefined) return true;
+            removed.push(condition);
+            return false;
+        });
+        return { message: goalClearedNotice(was, removed), remaining: removed.length ? remaining : undefined };
+    }
+
+    selfCheckNotice(model: string | undefined, hint: string): string | undefined {
+        if (!this.host.canJudge()) return `No model besides ${model ?? "this one"} can check the goal, so it reports for itself each turn. ${hint}`;
+    }
 
     get active(): boolean {
         return this.goal !== undefined;
@@ -481,12 +533,14 @@ export function canAnswerOneOff(smallModel: string | undefined, sessionProvider:
 
 /** Claude Code and Codex keep goals of their own: there /goal goes to them, not to the loop here. */
 export function nativeGoals(provider: string | undefined): boolean {
-    return Boolean(provider) && (ACCOUNT_PROVIDERS as readonly string[]).includes(provider!);
+    return !!provider && !!agentCli(provider)?.caps.goal;
 }
 
 /** A goal an agent CLI keeps itself (Claude Code's /goal, Codex's thread goal), as it reports it. */
 export interface NativeGoal {
     provider: "claude-code" | "codex";
+    /** The instance name when the session uses a named configuration. */
+    by?: string;
     condition: string;
     /** "limited": a usage or token budget stopped it; "complete": met; "failed": judged impossible (Claude Code). */
     status: "active" | "paused" | "blocked" | "limited" | "complete" | "failed";
@@ -502,7 +556,7 @@ const NATIVE_NAMES: Record<NativeGoal["provider"], string> = { "claude-code": "C
 
 /** What the goal tab and status line show for one. `running`: a turn is going (Claude Code reports no pause of its own). */
 export function nativeGoalView(g: NativeGoal, running: boolean): GoalState {
-    const by = NATIVE_NAMES[g.provider];
+    const by = g.by ?? NATIVE_NAMES[g.provider];
     const waiting = g.status === "active" && !running;
     const note =
         g.status === "paused" ? `Paused in ${by}. /goal resume continues it.`
@@ -518,7 +572,7 @@ export function nativeGoalView(g: NativeGoal, running: boolean): GoalState {
         tokens: g.tokens ?? 0,
         judge: "native",
         by,
-        canPause: baseCli(g.provider) === "codex",
+        canPause: !!agentCli(g.provider)?.caps.goal?.canPause,
         ...(g.lastReason ? { lastReason: g.lastReason } : {}),
         ...(note ? { note } : {}),
     };
@@ -539,21 +593,21 @@ export function goalClearedNotice(was: string | undefined, dropped: string[]): s
 }
 
 /** The loop's goal, cleared on a switch to Claude Code or Codex (or a session reopened on one). */
-export function loopGoalDropped(condition: string, provider: string): string {
-    const by = NATIVE_NAMES[provider as NativeGoal["provider"]] ?? provider;
+export function loopGoalDropped(condition: string, provider: string, name?: string): string {
+    const by = name ?? NATIVE_NAMES[baseCli(provider) as NativeGoal["provider"]] ?? provider;
     return `Goal cleared: ${sentence(clip(condition, 200))} ${by} keeps goals of its own: /goal <condition> sets one there.`;
 }
 
 /** A CLI's goal paused as the session switched to another model (#412), with how many of its background tasks go on. */
 export function nativeGoalLeft(g: NativeGoal, background: number): string {
-    const by = NATIVE_NAMES[g.provider];
+    const by = g.by ?? NATIVE_NAMES[g.provider];
     const tasks = background === 1 ? " Its background task keeps running." : background > 1 ? ` Its ${background} background tasks keep running.` : "";
     return `${by}'s goal is paused while this session is on another model: ${sentence(clip(g.condition, 200))}${tasks} Switch back to ${by} and send /goal resume to go on with it.`;
 }
 
 /** Back on the CLI whose goal paused when the session left it: how to go on. */
 export function nativeGoalBack(g: NativeGoal): string {
-    return `${NATIVE_NAMES[g.provider]}'s goal is paused: ${sentence(clip(g.condition, 200))} /goal resume goes on with it.`;
+    return `${g.by ?? NATIVE_NAMES[g.provider]}'s goal is paused: ${sentence(clip(g.condition, 200))} /goal resume goes on with it.`;
 }
 
 /** What's said when a CLI's goal ends (met, or judged impossible); undefined while it goes on. */
