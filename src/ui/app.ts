@@ -38,12 +38,12 @@ import type { BackendWake } from "../backends/types";
 import { IdleCompactTimer } from "../agent/idle-compact";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { fireHooks, type HookEvent } from "../agent/hooks";
-import { canAnswerOneOff, type GoalController, limitedCodexGoal, sentence, sessionGoal } from "../agent/goal";
+import { canAnswerOneOff, type GoalController, sentence, sessionGoal } from "../agent/goal";
 import { CliGoals } from "../agent/cli-goals";
 import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
 import { Notifier } from "./notify";
 import { Session } from "../agent/session";
-import { SessionSchedules } from "../agent/schedule-host";
+import { scheduleReady, SessionSchedules } from "../agent/schedule-host";
 import { sessionTools } from "../agent/tool-list";
 import { diskPeers } from "../agent/peers";
 import { shortTime } from "../agent/schedule";
@@ -340,6 +340,8 @@ export class App {
             session: () => this.session,
             settings: () => this.settings,
             idle: () => this.schedulable(),
+            yieldIdle: () => this.idleCompacting ? this.yieldIdleCompaction() : undefined,
+            nativeGoal: () => this.nativeGoal,
             identity: () => modelIdentity(this.session, this.model),
             run: (prompt, job, label) => this.runScheduled(prompt, label, job.kind === "resume"),
             notice: (text, level) => this.notice(text, level),
@@ -370,19 +372,15 @@ export class App {
 
     /** A scheduled prompt may start now: nothing running (an idle compaction gives way), waiting, or being set up. */
     private schedulable(): boolean {
-        // A goal between its turns (checking, retrying, waiting on background work) goes first: scheduled prompts wait for it.
-        // Nor while the session's CLI account is gone (#410): they run once the user picks another.
-        return (!this.busy || this.idleCompacting) && !this.dialogs.length && !this.dialogQueue.length && !this.models.setup && !this.pendingSubmit && !this.exiting && this.modelReady && Boolean(this.session) && !this.goal?.pending() && !this.needsAccount();
+        return !this.exiting && !this.dialogs.length && !this.dialogQueue.length && !this.pendingSubmit && this.modelReady && Boolean(this.session)
+            && scheduleReady(this, this.idleCompacting, this.models.setup) && !this.needsAccount();
     }
 
     private async runScheduled(prompt: string, label: string, resume = false): Promise<unknown> {
-        // An idle compaction stops: the prompt runs on the cache that's still warm, not alongside it.
-        if (this.idleCompacting) await this.yieldIdleCompaction();
         // A line of its own, so it doesn't read as part of the answer before it.
         this.print(["", theme.muted(`⏱ ${label}`)]);
         this.scheduledTurn = resume ? "resume" : true;
-        // Codex stopped its goal at the limit: the resume makes it active again, for Codex to go on with.
-        return this.submitText(resume && limitedCodexGoal(this.nativeGoal) ? "/goal resume" : prompt).finally(() => (this.scheduledTurn = false));
+        return this.submitText(prompt).finally(() => (this.scheduledTurn = false));
     }
 
     get cwd(): string {

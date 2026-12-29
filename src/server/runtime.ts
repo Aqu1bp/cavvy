@@ -5,7 +5,7 @@
 
 import { reviewGist } from "../transcript/review-comments";
 import { retryWords } from "../agent/retry-words";
-import { NO_SCHEDULES, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
+import { NO_SCHEDULES, scheduleReady, SessionSchedules, type ScheduleAction } from "../agent/schedule-host";
 import { jobLine } from "../agent/schedule-tools";
 import { pastTool, sessionTools } from "../agent/tool-list";
 import type { ThemeEntry } from "../themes/format";
@@ -34,7 +34,7 @@ import { losesEdits } from "../agent/rewind-options";
 import { beforeFork, forkCut, isForkTarget } from "../agent/fork";
 import { sideChatReminder, type SideChatOrigin } from "../agent/side-chat";
 import { fireHooks, type HookEvent } from "../agent/hooks";
-import { canAnswerOneOff, goalAction, type GoalController, limitedCodexGoal, parseGoalCommand, sessionGoal } from "../agent/goal";
+import { canAnswerOneOff, goalAction, type GoalController, parseGoalCommand, sessionGoal } from "../agent/goal";
 import { CliGoals } from "../agent/cli-goals";
 import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
 import { Session, type TurnNotice } from "../agent/session";
@@ -890,6 +890,8 @@ export class Runtime {
             session: () => this.session,
             settings: () => this.settings(),
             idle: () => this.schedulable(),
+            yieldIdle: () => this.idleCompacting ? this.yieldIdleCompaction() : undefined,
+            nativeGoal: () => this.cliGoals.active,
             identity: () => modelIdentity(this.session, this.model),
             run: (prompt, job, label) => this.runScheduled(prompt, job, label),
             notice: (text, level) => this.notice(text, level),
@@ -1485,22 +1487,16 @@ export class Runtime {
 
     /** A scheduled prompt may start now: nothing running (an idle compaction gives way), waiting on the user, or being set up. */
     private schedulable(): boolean {
-        // A goal between its turns (checking, retrying, waiting on background work) goes first: scheduled prompts wait for it.
-        // Nor while the session's CLI account is gone (#410): they run once the user picks another.
-        // A sign-in's card left up for the user isn't a turn waiting on them: as a wake does, a scheduled prompt runs beside it.
+        // Kept sign-in cards can stay up while the schedule runs.
         const asking = [...this.pending.keys()].some((id) => !this.signIns.kept(id));
-        return !this.closed && (!this.busy || this.idleCompacting) && !asking && !this.modelSetup && !this.committing && !this.queued.length && !this.goal.pending() && Boolean(this.agent) && !this.needsAccount();
+        return !this.closed && !asking && !this.committing && !this.queued.length && Boolean(this.agent)
+            && scheduleReady(this, this.idleCompacting, this.modelSetup) && !this.needsAccount();
     }
 
     private runScheduled(prompt: string, job: ScheduledJob, label: string): Promise<unknown> {
-        const start = () => {
-            this.scheduledLabel = label;
-            this.scheduledResume = job.kind === "resume";
-            // Codex stopped its goal at the limit: the resume makes it active again, for Codex to go on with.
-            return this.dispatch(job.kind === "resume" && limitedCodexGoal(this.cliGoals.active) ? "/goal resume" : prompt);
-        };
-        // An idle compaction stops: the prompt runs on the cache that's still warm, not alongside it.
-        return (this.idleCompacting ? this.yieldIdleCompaction().then(start) : start())
+        this.scheduledLabel = label;
+        this.scheduledResume = job.kind === "resume";
+        return this.dispatch(prompt)
             .catch((e) => this.notice(redact((e as Error).message), "error"))
             .finally(() => {
                 this.scheduledLabel = undefined;
