@@ -62,7 +62,9 @@ import { toSchema } from "../tools/index";
 import { displayPath, expandPath } from "../util/files";
 import { gitRoot } from "../util/git";
 import { childEnv } from "../util/env";
-import { expandCommand, pluginCommandFor, type CustomCommand } from "./custom";
+import { commandSources, expandCommand, pluginCommandFor, type CustomCommand } from "../agent/custom-commands";
+import { INIT_PROMPT, reviewPrompt, sessionCommands, type SessionCommand } from "../agent/commands";
+import { slashCommand, slashDraft } from "../agent/command-text";
 import { pluginCommand } from "./plugins";
 import { runsPluginCommand } from "../plugins/native";
 import { formatSkill, loadSkills, sameSkills, skillRoots, type Skill } from "../agent/skills";
@@ -2066,32 +2068,11 @@ async function addDirCommand(app: App, args: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Prompts
-
-export const INIT_PROMPT = `Please analyze this codebase and create a CAVVY.md file at the repository root. It will be loaded into your context in future sessions in this repository.
-
-What to include:
-1. Commands that are commonly used: how to build, lint, run the tests, and run a single test.
-2. High-level architecture and code structure: the "big picture" that takes reading several files to understand.
-
-Guidelines:
-- If a CAVVY.md, CLAUDE.md or AGENTS.md already exists, suggest improvements to it instead of starting over.
-- Don't repeat yourself, and don't include obvious instructions ("write clean code", "handle errors") or generic advice.
-- Don't list every file or component; those are easy to discover.
-- Include important parts of the README, and of any Cursor rules (.cursor/rules/, .cursorrules) or Copilot rules (.github/copilot-instructions.md).
-- Don't make up information that isn't backed by the files you read.
-- Start the file with a one-line title and a short note that this file guides coding agents working in this repository.`;
-
-export function reviewPrompt(args: string): string {
-    if (/^#?\d+$/.test(args.trim())) {
-        const n = args.trim().replace("#", "");
-        return `Review pull request #${n}. Use \`gh pr view ${n}\` and \`gh pr diff ${n}\` to read it. Look for bugs, security problems, missing error handling, behavior changes the description doesn't mention, and missing tests. For each finding give the file and line, why it's a problem, and a concrete fix. Verify each finding against the code before reporting it; leave out style nits. Do not modify any files.`;
-    }
-    return `Review the changes in this repository${args ? ` (focus: ${args})` : ""}. Start with \`git status\`, \`git diff\` and \`git diff --staged\`; if the working tree is clean, review the current branch against its base (\`git log --oneline main..HEAD\`, \`git diff main...HEAD\`, adapting the base branch name). Look for bugs, regressions, security problems, missing error handling, and missing tests. For each finding give the file and line, why it's a problem, and a concrete fix. Verify each finding against the code before reporting it; leave out style nits. Do not modify any files.`;
-}
-
-// ---------------------------------------------------------------------------
 // Registry
+
+function sessionEntry({ noAttachments, ...command }: SessionCommand) {
+    return { ...command, images: !noAttachments };
+}
 
 const BUILTIN: Command[] = [
     { name: "help", aliases: ["?"], description: "Show commands and shortcuts", whileBusy: true, run: (app) => helpCommand(app) },
@@ -2129,9 +2110,7 @@ const BUILTIN: Command[] = [
         },
     },
     {
-        name: "compact",
-        description: "Summarize the conversation to free up context",
-        args: "[instructions]",
+        ...sessionEntry(sessionCommands.compact),
         run: async (app, args) => {
             if (!app.agent) return app.notice("No model configured.", "error");
             if (app.session.messageCount < 2) return app.notice("Nothing to compact yet.");
@@ -2168,9 +2147,9 @@ const BUILTIN: Command[] = [
         whileBusy: true,
         run: async (app) => (app.lastResponse ? app.notice(`Copied the last response to the ${await copyToClipboard(app.lastResponse)}.`) : app.notice("Nothing to copy yet.")),
     },
-    { name: "goal", description: "Keep working until a condition holds (/goal clear stops)", args: "[condition]", whileBusy: true, noEcho: true, images: true, run: goalCommand },
-    { name: "init", description: "Create a CAVVY.md with notes about this codebase", noEcho: true, images: true, run: (app, _args, draft) => app.startTurn(INIT_PROMPT, { display: "/init", kind: "command", draft }) },
-    { name: "review", description: "Review the current changes (or a PR number) for bugs", args: "[pr-number|focus]", noEcho: true, images: true, run: (app, args, draft) => app.startTurn(reviewPrompt(args), { display: `/review${args ? " " + args : ""}`, kind: "command", draft }) },
+    { ...sessionEntry(sessionCommands.goal), whileBusy: true, noEcho: true, run: goalCommand },
+    { ...sessionEntry(sessionCommands.init), noEcho: true, run: (app, _args, draft) => app.startTurn(INIT_PROMPT, { display: "/init", kind: "command", draft }) },
+    { ...sessionEntry(sessionCommands.review), args: "[pr-number|focus]", noEcho: true, run: (app, args, draft) => app.startTurn(reviewPrompt(args), { display: `/review${args ? " " + args : ""}`, kind: "command", draft }) },
     { name: "memory", description: "Edit memory files (CAVVY.md)", run: memoryCommand },
     { name: "config", aliases: ["settings"], description: "Change settings", run: configCommand },
     { name: "thinking", description: "Toggle showing the model's thinking text", whileBusy: true, run: (app) => {
@@ -2184,15 +2163,15 @@ const BUILTIN: Command[] = [
     { name: "skills", description: "List skills (and pick up new ones)", args: "[filter]", whileBusy: true, run: skillsCommand },
     { name: "keybindings", description: "Customize keyboard shortcuts (keybindings.json)", args: "[edit]", whileBusy: true, run: keybindingsCommand },
     { name: "hooks", description: "List configured hooks", whileBusy: true, run: (app) => hooksCommand(app) },
-    { name: "trust", description: "Trust this folder (MCP approvals, diagnostics after edits)", run: (app) => trustCommand(app) },
+    { ...sessionEntry(sessionCommands.trust), description: "Trust this folder (MCP approvals, diagnostics after edits)", run: (app) => trustCommand(app) },
     { name: "todos", description: "Show the current todo list", whileBusy: true, run: (app) => {
             const todos = app.toolState.todos.map((t) => ({ ...t }));
             if (!todos.length) return app.notice("No todos.");
             app.print((cols) => ["", heading("Todos"), ...renderTodos(todos, cols)]);
         } },
     { name: "bashes", aliases: ["monitors"], description: "List and stop background shells and monitors", run: bashesCommand },
-    { name: "loop", description: "Run a prompt now and then every interval (default 10m); /loop stop stops it", args: "[interval] <prompt>", whileBusy: true, run: (app, args) => loopCommand(app, args) },
-    { name: "schedules", description: "This session's schedules: pause, resume, run now or delete", args: "[pause|resume|delete|run <id>]", run: schedulesCommand },
+    { ...sessionEntry(sessionCommands.loop), whileBusy: true, run: (app, args) => loopCommand(app, args) },
+    { ...sessionEntry(sessionCommands.schedules), description: "This session's schedules: pause, resume, run now or delete", run: schedulesCommand },
     { name: "secrets", description: "List the secrets this session holds (names only), or forget one", args: "[forget NAME]", whileBusy: true, run: secretsCommand },
     { name: "sign-in", description: "Go back to a sign-in you put off", args: "[which]", whileBusy: true, run: (app, args) => { const no = app.resumeSignIn(args.trim() || undefined); if (no) app.notice(no); } },
     { name: "add-dir", description: "Allow working in another directory", args: "<path>", run: addDirCommand },
@@ -2274,12 +2253,7 @@ function promptToCommand(p: ReturnType<App["mcp"]["promptCommands"]>[number]): C
 
 /** Built-ins, then custom commands, then skills, then MCP prompts: a name the one before has is taken. */
 function allCommands(app: App): Command[] {
-    const names = new Set(BUILTIN.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
-    const custom = app.customCommands.filter((c) => !names.has(c.name));
-    for (const c of custom) names.add(c.name);
-    const skills = (app.skills ?? []).filter((s) => s.userInvocable && !names.has(s.name));
-    for (const sk of skills) names.add(sk.name);
-    const prompts = (app.mcp?.promptCommands() ?? []).filter((p) => !names.has(p.command));
+    const { custom, skills, prompts } = commandSources(BUILTIN, app.customCommands, app.skills ?? [], app.mcp?.promptCommands() ?? []);
     return [...BUILTIN, ...custom.map(customToCommand), ...skills.map(skillToCommand), ...prompts.map(promptToCommand)];
 }
 
@@ -2291,18 +2265,15 @@ function findCommand(app: App, name: string): Command | undefined {
     const all = allCommands(app);
     // A bare name finds a plugin's command only when nothing else has it, the agent CLI's own commands included.
     const cli = app.cliCommands?.provider === app.model?.provider ? app.cliCommands?.names : undefined;
-    const plugin = () => (cli?.has(name) ? undefined : pluginCommandFor(app.customCommands, name));
-    return all.find((c) => c.name === name) ?? all.find((c) => c.aliases?.includes(name)) ?? (plugin() && customToCommand(plugin()!));
-}
-
-function parseCommand(text: string): { name: string; args: string } | undefined {
-    const m = text.match(/^\/(\S+)\s*([\s\S]*)$/);
-    return m ? { name: m[1]!.toLowerCase(), args: m[2]!.trim() } : undefined;
+    const own = all.find((c) => c.name === name) ?? all.find((c) => c.aliases?.includes(name));
+    if (own || cli?.has(name)) return own;
+    const plugin = pluginCommandFor(app.customCommands, name);
+    return plugin && customToCommand(plugin);
 }
 
 /** The name of the command `text` runs when that command can't take images; undefined for prompts and commands that can. */
 export function commandRefusesImages(app: App, text: string): string | undefined {
-    const p = text.startsWith("//") ? undefined : parseCommand(text);
+    const p = slashDraft(text) ? slashCommand(text) : undefined;
     const cmd = p && findCommand(app, p.name);
     return cmd && !cmd.images ? cmd.name : undefined;
 }
@@ -2313,18 +2284,16 @@ export function commandRefusesImages(app: App, text: string): string | undefined
  * run, and the draft goes back to the prompt.
  */
 export async function runCommand(app: App, text: string, draft?: Draft): Promise<boolean> {
-    const p = parseCommand(text);
+    const p = slashDraft(text) ? slashCommand(text) : undefined;
     if (!p) return false;
     const { name, args } = p;
     let cmd = findCommand(app, name);
-    if (!cmd && !name.includes("/") && !name.includes(".")) {
+    if (!cmd) {
         // A skill added since startup.
         app.skills = sameSkills(app.skills ?? [], loadSkills(app.cwd, app.init?.trusted ?? false));
         cmd = findCommand(app, name);
     }
     if (!cmd) {
-        // "/usr/bin/foo is broken" is a prompt, not a command.
-        if (name.includes("/") || name.includes(".")) return false;
         // One the session's agent CLI runs itself (Claude Code's /code-review, its skills and plugins).
         // Until it has listed them (before the first turn), let Claude Code resolve the name.
         const cli = app.cliCommands?.provider === app.model?.provider ? app.cliCommands?.names : undefined;

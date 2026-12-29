@@ -2,30 +2,16 @@
 // as in a textarea's selection and the phone's text field.
 import type { CommandInfo, McpResourceInfo, SuggestionMatch } from "@shared/protocol";
 import { tagText } from "../../../src/agent/suggestion-tags";
-import { matchSkills, skillToken } from "./commands";
+import { matchSkills } from "./commands";
+import { matchesName, mentionOf, insertName, withResources, type Token } from "../../../src/agent/completion";
+export { completionToken, mentionOf, type Token } from "../../../src/agent/completion";
 
 export type MenuItem = { kind: "command"; cmd: CommandInfo; mention?: boolean } | { kind: "file"; path: string } | { kind: "resource"; res: McpResourceInfo } | { kind: "task"; task: SuggestionMatch };
 export type MenuStatus = "loading" | "empty" | "error" | "no-skills" | "commands-error";
-export type Token = { kind: "slash" | "skill" | "mention"; query: string; start: number; end: number; words?: string };
-
-export function completionToken(text: string, cursor: number): Token | undefined {
-    if (/^\/\S*$/.test(text)) return { kind: "slash", query: text.slice(1), start: 0, end: text.length };
-    const upto = text.slice(0, cursor);
-    const skill = skillToken(upto);
-    if (skill) return { kind: "skill", ...skill, end: cursor };
-    // A folder with spaces continues inside the quotes. Other words after
-    // a space belong to a suggested task, never to a bare path.
-    const path = upto.match(/(?:^|\s)@("[^"\n]*\/[^"\n]*|"?[^\s"]*)$/)?.[1];
-    const words = path === undefined ? upto.match(/(?:^|\s)@("?[^\s"@./]+ [^"@\n]{0,60})$/)?.[1] : undefined;
-    const name = path ?? words;
-    if (name === undefined) return;
-    const end = cursor + Number(name.startsWith('"') && text[cursor] === '"');
-    return { kind: "mention", query: name.replace(/^"/, ""), start: cursor - name.length - 1, end, words };
-}
 
 export function commandItems(t: Token, commands: CommandInfo[]): MenuItem[] {
     const skill = t.kind === "skill", q = t.query.toLowerCase();
-    const list = skill ? matchSkills(commands, q) : commands.filter((c) => c.name.startsWith(q) || (q.length > 1 && c.name.includes(q))).slice(0, 100);
+    const list = skill ? matchSkills(commands, q) : commands.filter((c) => matchesName(c, q)).slice(0, 100);
     if (list.length === 1 && list[0]!.name === t.query) return [];
     return list.map((cmd) => ({ kind: "command", cmd, mention: skill }));
 }
@@ -36,7 +22,7 @@ export function mentionItems(query: string, paths: string[], tasks: SuggestionMa
     // Reserve space for resources even when the file list was full.
     const lead = paths[0]?.split("/").at(-1)?.toLowerCase().includes(query.toLowerCase()) ? 4 : 0;
     const both = [...files.slice(0, lead), ...tasks.slice(0, 4).map((task) => ({ kind: "task" as const, task })), ...files.slice(lead)];
-    return query.includes(":") ? [...res, ...both].slice(0, 12) : [...both.slice(0, Math.max(6, 12 - res.length)), ...res].slice(0, 12);
+    return withResources(query, both, res, 12);
 }
 
 export function narrowMentions(token: Token, rows: MenuItem[]) {
@@ -56,8 +42,6 @@ export function narrowMentions(token: Token, rows: MenuItem[]) {
     return matches.length < rows.length && matches.some((m) => m.kind === "file") ? matches : rows;
 }
 
-export const mentionOf = (path: string) => `@${/\s/.test(path) ? `"${path}"` : path}`;
-
 /** Just the edit. A long draft doesn't cross the bridge again for each row. */
 export function completionEdit(item: MenuItem, t: Token, text: string) {
     const folder = item.kind === "file" && item.path.endsWith("/");
@@ -65,12 +49,7 @@ export function completionEdit(item: MenuItem, t: Token, text: string) {
         : item.kind === "task" ? tagText(item.task.title)
         : item.kind === "resource" ? "@" + item.res.mention
         : (item.mention ? "$" : "/") + item.cmd.name;
-    // Leave the cursor after a separator. Otherwise the menu would immediately
-    // search again for the complete file, taking Enter away from Send.
-    const space = !folder && /[ \t]/.test(text[t.end] ?? "");
-    const insert = folder || space ? name : name + " ";
-    const at = t.start + insert.length + Number(space) - Number(folder && insert.endsWith('"'));
-    return { insert, at };
+    return insertName(name, t, text, folder);
 }
 
 export interface CompletionSource {

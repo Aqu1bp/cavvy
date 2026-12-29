@@ -17,7 +17,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { basename, join, relative } from "path";
 import { paths } from "../config/paths";
-import { parseFrontmatter } from "../agent/agents";
+import { parseFrontmatter } from "./agents";
 import { loadPlugins } from "../plugins/loader";
 
 export interface CustomCommand {
@@ -93,41 +93,6 @@ export function expandCommand(body: string, args: string): string {
 }
 
 /**
- * The command a message starts with: "/review 12" is review, but "//x" and a
- * path ("/Users/me/app.ts fails to build") are messages, not commands.
- */
-export function slashCommand(text: string): { name: string; args: string } | undefined {
-    const t = text.trim();
-    if (!t.startsWith("/") || t.startsWith("//")) return undefined;
-    const [, name = "", args = ""] = t.match(/^\/(\S+)\s*([\s\S]*)$/) ?? [];
-    if (!name || name.includes("/") || name.includes(".")) return undefined;
-    return { name: name.toLowerCase(), args: args.trim() };
-}
-
-/**
- * `text` as words to an agent CLI, which may read any that starts with "/" as a command of its own (OpenCode and Grok
- * trim it first; one they don't have gets no answer from the model). A zero-width space, which trimming leaves, goes
- * before it, and a space so it isn't part of a path.
- */
-export function asWords(text: string): string {
-    return /^\s*\//.test(text) ? `\u200b ${text}` : text;
-}
-
-/**
- * The command names an agent CLI lists as its own (Claude Code's system/init
- * slash_commands: its built-ins, skills and plugins), bounded and checked like
- * custom commands' names.
- */
-export function cliCommandNames(v: unknown): string[] | undefined {
-    if (!Array.isArray(v)) return undefined;
-    return v
-        .slice(0, 1000)
-        .filter((n): n is string => typeof n === "string" && n.length <= 100)
-        .map((n) => n.replace(/^\//, "").toLowerCase())
-        .filter((n) => /^[a-z0-9_][a-z0-9:_-]*$/.test(n));
-}
-
-/**
  * The command a bare /name means when no command has that name: the one
  * plugin command called <plugin>:name, if exactly one plugin has it.
  */
@@ -135,4 +100,26 @@ export function pluginCommandFor<T extends { name: string; source: string }>(com
     if (name.includes(":")) return undefined;
     const hits = commands.filter((c) => c.source === "plugin" && c.name.endsWith(`:${name}`) && c.name.split(":").length === 2);
     return hits.length === 1 ? hits[0] : undefined;
+}
+
+/** The same precedence when listing commands in the terminal and on the server.
+ * Only a name that will run is offered, and a built-in reserves its aliases too. */
+export function commandSources<S extends { name: string; userInvocable: boolean }, P extends { command: string }>(
+    builtins: readonly { name: string; aliases?: readonly string[] }[],
+    commands: readonly CustomCommand[],
+    skills: readonly S[],
+    prompts: readonly P[],
+) {
+    const taken = new Set(builtins.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
+    const available = (name: string) => {
+        if (taken.has(name)) return false;
+        taken.add(name);
+        return true;
+    };
+    return {
+        custom: commands.filter((c) => available(c.name)),
+        skills: skills.filter((s) => s.userInvocable && available(s.name)),
+        prompts: prompts.filter((p) => available(p.command)),
+        taken,
+    };
 }

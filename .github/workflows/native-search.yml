@@ -6,6 +6,12 @@ on:
     paths:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
+      - src/agent/commands.ts
+      - src/agent/command-text.ts
+      - src/agent/completion.ts
+      - src/util/review-quotes.ts
+      - src/agent/custom-commands.ts
+      - gui/src/lib/commands.ts
       - src/agent/mentions.ts
       - src/agent/mention-*.ts
       - src/agent/path-index.ts

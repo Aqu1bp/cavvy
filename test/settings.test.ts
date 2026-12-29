@@ -6,7 +6,7 @@ import { isolate, tempDir } from "./helpers/isolate";
 const iso = isolate();
 const settings = await import("../src/config/settings");
 const trust = await import("../src/config/trust");
-const { expandCommand, loadCustomCommands } = await import("../src/commands/custom");
+const { expandCommand, loadCustomCommands } = await import("../src/agent/custom-commands");
 const { paths } = await import("../src/config/paths");
 import type { Settings } from "../src/config/settings";
 

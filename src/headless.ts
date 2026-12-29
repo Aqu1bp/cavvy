@@ -7,7 +7,7 @@ import type { Effort } from "./config/settings";
 import type { PermissionMode } from "./permissions/modes";
 import { formatSkill, skillMentions, withSkills } from "./agent/skills";
 import { cliRunsSkills } from "./backends/native-skills";
-import { slashCommand } from "./commands/custom";
+import { slashCommand } from "./agent/command-text";
 import { expandMentions } from "./agent/mentions";
 import { expandMcpMentions } from "./mcp/mentions";
 import { redact, redactedJson } from "./util/redact";

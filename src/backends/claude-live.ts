@@ -40,7 +40,7 @@ import type { ModelInfo, Usage } from "../providers/types";
 import type { PlanLimits } from "../server/protocol";
 import type { ToolDisplay } from "../tools/types";
 import { knownSecrets, redact, redactPrefix } from "../util/redact";
-import { cliCommandNames } from "../commands/custom";
+import { cliCommandNames } from "../agent/command-text";
 import { ClaudeGoalWatch, claudeTranscriptFile } from "./claude-goal";
 import { CLAUDE_CLI, cliMessage, requireCli, type JsonLinesProcess } from "./cli";
 import { agentCli, type AgentCliDef, type CliCapabilities } from "./defs";
