@@ -10,7 +10,7 @@ import { basename, plural, promptTime, shortPrompt } from "../../../../gui/src/l
 import { createLiveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
 import { hasErrorCard, onlyLimit, quietWake } from "../../../../gui/src/lib/notices";
 import { commandLead } from "../../../../gui/src/lib/commands";
-import { sentTags } from "../../../../gui/src/lib/tags";
+import { sentTags } from "../../../../gui/src/lib/message-tags";
 import { linesLabel, splitComments } from "../../../../gui/src/lib/review-comments";
 import { placeName, placesTotal, placeSub } from "../../../../gui/src/lib/turn-places";
 import { forkAnchor } from "../../../../gui/src/lib/fork";
