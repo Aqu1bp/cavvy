@@ -363,6 +363,8 @@ export interface EngineClient {
     machine?: string;
     /** Sessions of servers this machine lends to that this window shows (offers.session), by `name\0id`: it hears how what's lent them changes. */
     lentShown?: Set<string>;
+    /** Only the latest folder request can open this window's browser after a lending lookup. */
+    openingProject?: symbol;
     /** It shows the other machines' sessions (servers.overview): it's told how they change, and what they have to say. */
     watching?: boolean;
     /** Its window is on another machine, across a network (HelloResult.far). */
@@ -1129,7 +1131,11 @@ export class Engine {
 
     private async projectBrowser(client: EngineClient, cwd: string, server?: string) {
         // A server's folder: this machine's browser, set up as the one it lends that server's sessions (Runtime).
+        const opening = Symbol();
+        client.openingProject = opening;
         const root = server !== undefined ? await this.lendingFolder(client, server) : resolve(expandHome(cwd));
+        if (client.openingProject !== opening) throw new RpcError("The folder changed or the window closed.", "not_open");
+        delete client.openingProject;
         if (server === undefined && !isDir(root)) throw new RpcError("Project folder not found", "not_found");
         const key = server !== undefined ? `${server}\0${cwd}` : root;
         const old = this.projectBrowsers.get(client);
@@ -2614,6 +2620,7 @@ export class Engine {
 
     /** A window went away (closed, reloading, or lost its connection). Its terminals wait a while for it to come back. */
     dropClient(client: EngineClient) {
+        delete client.openingProject;
         this.clients.delete(client);
         this.fileSearches.get(client)?.abort();
         this.fileSearches.delete(client);
@@ -6696,8 +6703,9 @@ export class Engine {
             case "projects.browserMove": {
                 const sessionId = str(p.sessionId, "sessionId");
                 const project = this.projectBrowsers.get(client);
-                const from = project?.browser.state();
-                if (!project || !from?.tabs.length) return null;
+                if (!project || (p.projectId !== undefined && p.projectId !== project.id)) return null;
+                const from = project.browser.state();
+                if (!from.tabs.length) return null;
                 const urls = from.tabs.map((t) => t.url);
                 const active = Math.max(0, from.tabs.findIndex((t) => t.id === from.active));
                 let rt: Runtime;

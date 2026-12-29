@@ -7,7 +7,7 @@ import type { BrowserState, SimulatorState } from "@shared/protocol";
 import { latestScreen, workTurns } from "../../../../gui/src/lib/agent-screen";
 import { addressOf, currentTab, paneStatus, tabLabel } from "../../../../gui/src/lib/browser";
 import { AGENT_ACTIVE_MS, deviceDetail, paneNote, takenNote } from "../../../../gui/src/lib/simulator";
-import { handOver } from "../../../../gui/src/state/actions";
+import { openProjectBrowser, projectFor } from "../../../../gui/src/state/project-browser";
 import { app, connFor, connOn, handleFor, homeOn, machineOf, reportError, rpc, rpcFor } from "../../../../gui/src/state/app";
 import { adoptBrowserState, browserState, browserUnseen, loadBrowserState, setBrowserShown } from "../../../../gui/src/state/browser";
 import { adoptSimulatorState, loadSimulatorState, setSimulatorShown, simulatorOffered, simulatorState, simulatorUnseen } from "../../../../gui/src/state/simulator";
@@ -20,27 +20,14 @@ import { ask } from "../shims";
 import { view } from "../view";
 import { awayLine } from "./sessions";
 
-/** The new-session screen's browser: a folder's own, on its machine, before there's a session (BrowserPane's ProjectBrowser). */
-let folder: { id: string; cwd: string; on: string; link: ReturnType<typeof rpcFor> } | undefined;
-let folderHeard: (() => void) | undefined;
 const [lost, setLost] = createSignal<string>();
-const folderOf = (id: string) => (folder?.id === id ? folder : undefined);
-const machineAt = (id: string) => machineOfKey(folderOf(id)?.on ?? machineOf(id));
+const machineAt = (id: string) => machineOfKey(projectFor(id)?.on ?? machineOf(id));
 /** Its machine's connection: a folder's id isn't a session the window knows. */
-const at = (id: string) => folderOf(id)?.link ?? rpc;
-/** Its first message takes the pages along, as the window's do: waited for this long at most. */
-const CARRY_MS = 2000;
-handOver.pages = (session, cwd, on) => {
-    const from = folder;
-    if (!from || from.cwd !== cwd || from.on !== on || !browserState(from.id)?.tabs.length) return Promise.resolve();
-    folder = undefined;
-    return Promise.race([from.link.call("projects.browserMove", { sessionId: session }).then((r) => r && adoptBrowserState(session, r.state), reportError), new Promise((r) => setTimeout(r, CARRY_MS))]);
-};
-
-const ready = (id: string) => (id.startsWith("project-") ? connOn(folderOf(id)?.on) === "open" : false) || connFor(id) === "open" && Boolean(handleFor(id)?.ready());
+const at = (id: string) => projectFor(id)?.link ?? rpc;
+const ready = (id: string) => (id.startsWith("project-") ? connOn(projectFor(id)?.on) === "open" : false) || connFor(id) === "open" && Boolean(handleFor(id)?.ready());
 
 /** Said over what was last seen, as the conversation says it: also while its connection only looks open. */
-const away = (id: string) => (ready(id) && folderOf(id) ? undefined : awayLine(id));
+const away = (id: string) => (ready(id) && projectFor(id) ? undefined : awayLine(id));
 
 /** One picture in chat, of the last screen the agent used (`screen`). `ratio`: its width over its height, so it takes its room before its first picture comes. */
 function chatPreview(screen: ReturnType<typeof latestScreen>, browser?: BrowserState, simulator?: SimulatorState) {
@@ -79,7 +66,7 @@ view<{ id: string }>("browser", ({ id }) => {
     setBrowserShown(id, true);
     onCleanup(() => setBrowserShown(id, false));
     createEffect(on(() => ready(id), (r) => {
-        const f = folderOf(id);
+        const f = projectFor(id);
         if (!r) return;
         // A folder's browser ends with the connection it was opened over.
         if (f) f.link.call("browser.state", { id }).then((s) => adoptBrowserState(id, s), () => setLost(id));
@@ -121,14 +108,8 @@ view<{ id: string }>("simulator", ({ id }) => {
 
 act({
     async "browser.folder"() {
-        const [cwd, on_] = [app.homeCwd!, homeOn()!];
-        const link = rpcFor(undefined);
-        const { id } = await link.call("projects.browser", { cwd });
-        folder = { id, cwd, on: on_, link };
-        // What its pages do comes over that machine's connection: a folder's id isn't a session the window listens for.
-        folderHeard?.();
-        folderHeard = link.onEvent((e) => e.type === "browser.state" && e.sessionId === id && adoptBrowserState(id, e.state));
-        return { id };
+        const project = await openProjectBrowser({ cwd: app.homeCwd!, on: homeOn(), link: rpcFor(undefined) });
+        return project && { id: project.id };
     },
     /** Where the pictures of a session's browser or simulator come from, and what to open that with. */
     async stream(p) {
