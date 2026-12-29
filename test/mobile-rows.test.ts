@@ -59,6 +59,15 @@ test("unfolded, its steps are under it, and one step alone isn't said twice", ()
     expect(of([call("a")], { expand: true }).run.map((r) => r.k)).toEqual(["step"]);
 });
 
+test("a counted step adds every duration and opens to each different result in order", () => {
+    const read = (id: string, output: string, offset = 1) =>
+        call(id, { name: "Read", title: "Read(notes)", input: { file_path: "notes", offset }, output, durationMs: 500 });
+    const { steps, first } = of([read("a", "first"), read("b", "first"), read("c", "changed"), read("d", "first", 2)], { flat: true });
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({ id: "a", times: 4, time: "2s", also: ["b", "c", "d"] });
+    expect(first.parts.map((p: Row) => [p.id, p.text])).toEqual([["a:out0", "first"], ["c:out0", "changed"], ["d:out0", "first"]]);
+});
+
 test("a step in the panel has its command and what it printed", () => {
     const { first, steps } = of([call("a", { status: "error", output: "no such file" }), call("b")], { flat: true });
     expect(JSON.stringify(first)).toContain("echo a");
