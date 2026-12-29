@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { takeStashed } from "../../../src/agent/prompt-stash";
 import { composerStorage, STASH_LIMIT } from "./drafts";
 import type { Attachment } from "./attachments";
 
@@ -162,19 +163,21 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         const k = key();
         if (disposed || wasDeleted(k)) return false;
         const list = stashesOf(k);
-        const back = which ?? list[0];
-        if (!back || !list.includes(back)) return false;
-        const rest = list.filter((d) => d !== back);
-        putStashes(k, filled(draft()) ? [draft(), ...rest] : rest);
-        putDraft(k, back);
+        const back = takeStashed(list, which ? list.indexOf(which) : 0, filled(draft()) ? draft() : undefined);
+        if (!back) return false;
+        putStashes(k, back.rest);
+        putDraft(k, back.item);
         return true;
     };
     /** Throws a stashed prompt away. Returns the way back (Undo): to where it was in the list. */
     const dropStash = (which: Draft) => {
         const k = key();
-        const at = stashesOf(k).indexOf(which);
-        if (disposed || at < 0) return undefined;
-        putStashes(k, stashesOf(k).filter((d) => d !== which));
+        if (disposed || wasDeleted(k)) return;
+        const list = stashesOf(k);
+        const at = list.indexOf(which);
+        const taken = takeStashed(list, at);
+        if (!taken) return;
+        putStashes(k, taken.rest);
         return () => {
             if (wasDeleted(k)) return;
             const list = stashesOf(k);

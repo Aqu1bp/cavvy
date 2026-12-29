@@ -214,7 +214,7 @@ struct Composer: View {
             if !carded {
                 Section {
                     if ready { Button("Stash this message", systemImage: "tray.and.arrow.down") { store.act("stash", at) } }
-                    ForEach(box.stashes.list, id: \.i.int) { s in Button { store.act("unstash", at.merging(["i": s.i.int ?? 0]) { a, _ in a }) } label: { Label(s.text.str.isEmpty ? "\(s.files.int ?? 0) files" : String(s.text.str.prefix(60)), systemImage: "tray.and.arrow.up") } }
+                    ForEach(box.stashes.list, id: \.key.int) { s in Button { store.act("unstash", at.merging(["key": s.key.int ?? 0]) { a, _ in a }) } label: { Label(s.text.str.isEmpty ? "\(s.files.int ?? 0) files" : String(s.text.str.prefix(60)), systemImage: "tray.and.arrow.up") } }
                     Button("Earlier messages", systemImage: "clock.arrow.circlepath") { store.sheet("history", at) }
                 }
             }

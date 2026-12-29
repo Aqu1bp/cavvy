@@ -1348,7 +1348,7 @@ async function queueCommand(app: App) {
 
 async function stashCommand(app: App) {
     if (!app.editor.stashes.length) return app.notice(`Nothing is stashed. ${app.keys.label("chat:stash") ?? "The stash key"} puts the prompt away, for later.`);
-    const items = () => app.editor.stashes.map((text, i): SelectItem<number> => ({ label: truncate(text || "(images)", 70), value: i }));
+    const items = () => app.editor.stashes.map((text, i): SelectItem<number> => ({ label: truncate(text || "(images)", 70), value: app.editor.stashKey(i) }));
     const d = new SelectDialog<number>({
         title: "Stashed prompts",
         items: items(),
@@ -1357,7 +1357,7 @@ async function stashCommand(app: App) {
         onExtraKey: (k, dlg) => {
             const cur = dlg.list.current()?.value;
             if (cur === undefined || !(k.name === "delete" || k.name === "backspace" || (k.name === "text" && k.text === "x"))) return false;
-            app.editor.dropStash(cur);
+            app.editor.dropStash(app.editor.stashIndex(cur));
             const next = items();
             if (!next.length) return dlg.choose(undefined), true;
             dlg.list.items = next;
@@ -1367,7 +1367,7 @@ async function stashCommand(app: App) {
         },
     });
     const picked = await app.showDialog(d);
-    if (typeof picked === "number") app.takeStash(picked);
+    if (typeof picked === "number") app.takeStash(app.editor.stashIndex(picked));
     app.renderLive();
 }
 
