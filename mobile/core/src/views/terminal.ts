@@ -60,9 +60,7 @@ function shell(at: Machine, tab: SavedTab, first?: FirstShell) {
             delete tab.script;
             at.save();
         },
-        loginEnded(login) {
-            void link.call("accounts.list", { provider: login.provider, refresh: true }).then(() => terminalActions.accountsChanged?.()).catch(reportError);
-        },
+        accountsChanged: () => terminalActions.accountsChanged?.(),
     });
 }
 const lost = (e: unknown) => e instanceof RpcError && e.code === "disconnected";

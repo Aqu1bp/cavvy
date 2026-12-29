@@ -273,6 +273,38 @@ test("a CLI whose sign-in Cavvy can't run itself signs in in a terminal", async 
     } finally { f.dispose(); }
 });
 
+test("a second login checks again even while the first result is on its way", async () => {
+    const f = fixture({ providers: CLIS(), accounts: { ...ACCOUNTS(), opencode: account({ signedIn: false }) } });
+    await settle();
+    const first = f.hold("accounts.list opencode");
+    const old = f.terminalActions.loginEnded("opencode", "default");
+    const second = f.hold("accounts.list opencode");
+    try {
+        const current = f.terminalActions.loginEnded("opencode", "default");
+        f.accounts.opencode = account({ signedIn: true, email: "me@example.com" });
+        second();
+        expect(await current).toBe(true);
+        f.accounts.opencode = account({ signedIn: false });
+        first();
+        expect(await old).toBe(false);
+        await settle();
+        expect(text(f.row("OpenCode"))).toContain("me@example.com");
+    } finally { first(); second(); await old; f.dispose(); }
+});
+
+test("a changed default account cannot close another account's terminal", async () => {
+    const f = fixture({ providers: CLIS(), accounts: ACCOUNTS() });
+    await settle();
+    const release = f.hold("accounts.list opencode");
+    try {
+        const completed = f.terminalActions.loginEnded("opencode", "default");
+        f.accounts.opencode = account({ id: "work", name: "Work", signedIn: true, email: "me@example.com" });
+        f.patch("opencode", { agentCli: { installed: true, defaultAccount: "work" } });
+        release();
+        expect(await completed).toBe(false);
+    } finally { release(); f.dispose(); }
+});
+
 test("a terminal sign-in that ends is asked about: its tile turns on, and stays off when it didn't work", async () => {
     const f = fixture({ providers: CLIS(), accounts: { ...ACCOUNTS(), opencode: account({ signedIn: false }) } });
     try {
