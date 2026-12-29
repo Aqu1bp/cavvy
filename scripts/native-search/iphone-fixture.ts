@@ -69,6 +69,8 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
         }, 0);
     };
     const branchKeys: number[] = [];
+    let project: { at: number; rev?: number; busy?: boolean } | undefined;
+    let projectMeasured = false;
     let branchReads = 0;
     // The partial count can mean either a request in flight or a failed
     // one. Record only stages and elapsed time for the tapped search hit.
@@ -138,6 +140,10 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
             queries++;
             if (p.text === "@guide" && p.cursor === 6) final = { id, rev: p.rev, at: Date.now() };
         }
+        if (name === "search.ask" || name.startsWith("search.ask:")) {
+            const p = JSON.parse(json);
+            if (p.query === "team guide" && !projectMeasured && !project) project = { at: Date.now(), rev: p.rev };
+        }
         if (name === "git.q") {
             const at = Date.now();
             const result = call(id, name, json);
@@ -196,6 +202,17 @@ function probe(update: typeof updateTitles, approval: typeof approvalEvent, prev
                 // checks what the screen actually says.
                 if (v.label === "1 of 1") turn(() => mark("main"));
             } else if (view === inside) mark("left");
+        }
+        if (project && (json.includes('"query":"team guide"') || json.includes('"action":"search.ask:'))) {
+            const v = JSON.parse(json);
+            // Older cores may echo the new query with the previous matches just before switching to busy.
+            if (v.busy) project.busy = true;
+            const answered = project.rev === undefined ? project.busy && !v.busy : v.rev === project.rev;
+            if (answered && v.matches === 1 && v.files?.[0]?.path === "team guide.md") {
+                native.store("project", JSON.stringify({ projectMs: Date.now() - project.at }));
+                project = undefined;
+                projectMeasured = true;
+            }
         }
         if (approvalAt !== undefined && json.includes('"approve-1"') && JSON.parse(json).card?.id === "approve-1") {
             native.store("approval", JSON.stringify({ approvalMs: Date.now() - approvalAt }));
@@ -310,6 +327,9 @@ async function status(path: string) {
 async function report(dir: string) {
     let wrong = false;
     for (const side of ["before", "after"]) {
+        const searches = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-project.json`)).json()));
+        if (searches.some((s) => !Number.isFinite(s.projectMs))) throw new Error("Missing project search");
+        console.log("iPhone", side, "project search", searches);
         const branches = await Promise.all([1, 2].map((n) => Bun.file(join(dir, `${side}-${n}-branches.json`)).json()));
         if (branches.some((b) => b.branchReads !== 1 || !b.branchKeys.length)) throw new Error("Expected one branch list per picker");
         console.log("iPhone", side, "branch keys", branches);

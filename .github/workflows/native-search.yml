@@ -23,6 +23,12 @@ on:
       - mobile/core/src/views/dialogs.ts
       - mobile/app/App/Cards.swift
       - src/server/git-pr-ref.ts
+      - gui/src/state/project-search.ts
+      - gui/src/state/file-panel.ts
+      - gui/src/components/FileFinder.tsx
+      - mobile/core/src/views/files.ts
+      - mobile/app/App/Files.swift
+      - src/server/project-search.ts
       - gui/src/lib/branches.ts
       - gui/src/state/git-branches.ts
       - gui/src/components/GitBranches.tsx

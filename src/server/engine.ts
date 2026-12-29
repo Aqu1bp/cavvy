@@ -4999,12 +4999,16 @@ export class Engine {
      * project that's open in Cavvy. Any other folder is refused, so the GUI
      * can't widen the roots by naming one.
      */
-    private openScope(p: Record<string, any>): { cwd: string; roots: string[] } {
+    private openScope(p: Record<string, any>, home?: string): { cwd: string; roots: string[] } {
         if (p.sessionId !== undefined) {
             const rt = this.runtime(p.sessionId);
             return { cwd: rt.ws.cwd, roots: rt.checker.workspaceRoots() };
         }
-        const ws = this.workspaces.get(resolve(str(p.cwd, "cwd")));
+        const cwd = resolve(str(p.cwd, "cwd"));
+        const ws = this.workspaces.get(cwd);
+        // Files on Home can be opened or searched before a session creates a workspace. Only the project
+        // inspected on this connection qualifies, and only for callers that explicitly pass it.
+        if (!ws && cwd === home) return { cwd, roots: [cwd] };
         if (!ws) throw new RpcError("That folder isn't open in Cavvy", "not_open");
         const extra = ws.settings.permissions?.additionalDirectories ?? [];
         return { cwd: ws.cwd, roots: [ws.cwd, ...extra.map((d) => expandPath(d, ws.cwd))] };
@@ -5024,9 +5028,7 @@ export class Engine {
         const line = position(p.line, "line", MAX_LINE);
         const col = position(p.col, "col", MAX_COL);
         const folder = p.folder === true;
-        // Before a session, the Files tab's project (fs.document's scope) is open enough: Home makes no workspace.
-        const home = p.sessionId === undefined && typeof p.cwd === "string" && resolve(p.cwd) === client?.homeProject ? client.homeProject : undefined;
-        let { cwd, roots } = home !== undefined && !this.workspaces.has(home) ? { cwd: home, roots: [home] } : this.openScope(p);
+        let { cwd, roots } = this.openScope(p, client?.homeProject);
         // A file a Git listing showed redacted: the server knows where it is; it's confined as any path is.
         let target: string;
         if (p.gitToken !== undefined) {
@@ -5268,7 +5270,7 @@ export class Engine {
 
     /** Search in project: in the session's folder, the window's last search stopped first. */
     private async searchFiles(client: EngineClient, p: Record<string, any>): Promise<ProjectSearchResult> {
-        const { cwd } = this.openScope(p);
+        const { cwd } = this.openScope(p, client.homeProject);
         const query = typeof p.query === "string" ? p.query : "";
         if (!query || query.length > 1000 || query.includes("\0") || query.includes("\n")) throw new RpcError("Search for 1 to 1,000 characters on one line", "invalid");
         this.fileSearches.get(client)?.abort();

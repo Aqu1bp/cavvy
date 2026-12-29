@@ -32,7 +32,6 @@ test("phone and shared state acquire no new desktop view dependencies", () => {
     expect(edges).toEqual([
         "components/Accounts (from mobile/core/src/views/providers.ts)",
         "components/CliEnv (from mobile/core/src/views/providers.ts)",
-        "components/FileFinder (from mobile/core/src/views/files.ts)",
         "components/Plugins (from mobile/core/src/views/plugins.ts)",
         "components/ReviewPane (from mobile/core/src/views/changes.ts)",
         "components/UsageView (from mobile/core/src/views/usage.ts)",

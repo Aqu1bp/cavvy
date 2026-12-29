@@ -23,12 +23,13 @@ export const projectKey = (cwd: string, id?: string) => keyOf(awayMachine(id), m
  * Before a session, a project's files are read, saved and opened only on a connection that has inspected it for Home
  * (src/server/engine.ts homeProject). One that came back after a drop hasn't: it's told again, and asked once more.
  */
-export async function inProject<T>(link: Pick<Rpc, "call">, cwd: string, id: string | undefined, ask: () => Promise<T>): Promise<T> {
+export async function inProject<T>(link: Pick<Rpc, "call">, cwd: string, id: string | undefined, ask: () => Promise<T>, current = () => true): Promise<T> {
     try {
         return await ask();
     } catch (e) {
-        if (id !== undefined || !(e instanceof RpcError) || e.code !== "not_open") throw e;
+        if (id !== undefined || !(e instanceof RpcError) || e.code !== "not_open" || !current()) throw e;
         await link.call("projects.inspect", { path: cwd, home: true });
+        if (!current()) throw e;
         return ask();
     }
 }
