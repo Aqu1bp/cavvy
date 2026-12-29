@@ -381,3 +381,29 @@ globalThis.start = async () => {
     ctx.patch("status", "done");
     expect(row).toBeUndefined();
 });
+
+test("the saved phone copy trims only finished agents before a gap", async () => {
+    const entry = join(dir, "saved-agents.ts");
+    const from = (p: string) => JSON.stringify(join(root, p));
+    writeFileSync(entry, `import ${from("mobile/core/src/shims.ts")};
+import { snapshotOf } from ${from("mobile/core/src/saved.ts")};
+const agent = (status, turnId = "early") => ({
+    id: status, status, turnId, parentId: "parent", taskId: "task-1", tokens: 9, startedAt: 123,
+    blocks: [{ t: "text", text: "step" }], prompt: "instructions", report: "report"
+});
+const agents = [agent("failed"), agent("running"), agent("waiting"), agent("done", "latest")];
+const view = { turns: [{ id: "early" }, { id: "latest" }, { id: "sending-temp" }], earlier: 2, gap: { after: "early", count: 7 }, agents };
+const saved = snapshotOf({ view, epoch: "start", seq: 1, queue: [] });
+globalThis.result = JSON.stringify({ saved, agents });`);
+    const native = new Proxy({}, { get: () => () => {} });
+    const ctx = createContext({ native, boot: { storage: {}, name: "Phone" }, console });
+    runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "saved-agents.js" })).path, "utf8"), ctx);
+    const { agents, saved } = JSON.parse(ctx.result);
+    expect(saved.turns).toEqual([{ id: "latest" }]);
+    expect(saved.earlier).toBe(10);
+    expect(saved.agents[0]).toEqual({
+        id: "failed", status: "failed", turnId: "early", parentId: "parent", taskId: "task-1", tokens: 9, startedAt: 123, partial: true, blocks: [],
+    });
+    expect(agents[0].report).toBe("report");
+    expect(saved.agents.slice(1)).toEqual(agents.slice(1));
+});

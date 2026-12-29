@@ -6,7 +6,7 @@ import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js
 import { createStore, produce, reconcile, unwrap, type SetStoreFunction } from "solid-js/store";
 import { planLimitKey, RELAYED_SESSION_METHODS, type PlanLimits } from "@shared/protocol";
 import type { AgentRun, AgentsMore, AppUpdateInfo, GuiSettings, HelloResult, PermissionModeId, ProjectInfo, ProviderInfo, ProviderModels, ServerEvent, SessionOp, SessionResumed, SessionSnapshot, SessionSummary, SessionTurnsPage, WireFile } from "@shared/protocol";
-import { applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
+import { agentsAfterDrop, applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
 import { servedKey } from "../lib/limits";
 import { ConnectionLost, Rpc, RpcError, type ConnectionState } from "../lib/rpc";
 import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
@@ -1359,11 +1359,7 @@ export function forgetEarlier(h: SessionHandle, keep: number) {
             v.earlier += v.gap.count;
             v.gap = undefined;
         }
-        v.agents = v.agents.map((a) => {
-            if (!gone.has(a.turnId) || a.partial || a.status === "running" || a.status === "waiting") return a;
-            const { blocks: _b, prompt: _p, report: _r, ...listed } = a;
-            return { ...listed, blocks: [], partial: true };
-        });
+        v.agents = agentsAfterDrop(v.agents, gone);
     })));
 }
 
