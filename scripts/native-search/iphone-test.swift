@@ -18,6 +18,28 @@ final class SearchTest: XCTestCase {
         changes.tap()
     }
 
+    @MainActor func testUsage() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let list = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
+        XCTAssert(list.waitForExistence(timeout: 60))
+        for text in ["Menu", "Settings", "Usage"] {
+            let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+            XCTAssert(item.waitForExistence(timeout: 15))
+            item.tap()
+        }
+        XCTAssert(app.staticTexts["$12.50"].firstMatch.waitForExistence(timeout: 15))
+        let cost = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Cost")).firstMatch
+        XCTAssert(cost.waitForExistence(timeout: 10))
+        cost.tap()
+        let tokens = app.buttons["Tokens"].firstMatch
+        XCTAssert(tokens.waitForExistence(timeout: 10))
+        tokens.tap()
+        XCTAssert(app.staticTexts["700 tokens"].firstMatch.waitForExistence(timeout: 15))
+    }
+
     @MainActor func testReviewFiles() {
         continueAfterFailure = false
         let app = XCUIApplication()

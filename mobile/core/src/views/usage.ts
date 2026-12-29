@@ -1,14 +1,13 @@
 // Usage across the machines, and where each plan stands (gui/src/components/UsageView.tsx).
 
-import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { planLimitKey, type PlanLimits, type UsageDays, type UsageSummary } from "@shared/protocol";
 import { creditLabel } from "@shared/plan-credits";
-import { amount, byProvider, costFigure, figure, SHORT } from "../../../../gui/src/components/UsageView";
 import { now } from "../../../../gui/src/lib/clock";
 import { plural, tokens } from "../../../../gui/src/lib/format";
 import { meterOf, planTitle, resetsBrief, windowTone } from "../../../../gui/src/lib/limits";
 import { scopedSummary, windowRow } from "../../../../gui/src/lib/rail-plans";
-import { axisTicks, byAccount, pct, periodName, processed, share, SOURCES, sourceOf } from "../../../../gui/src/lib/usage";
+import { amount, axisTicks, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, share, SHORT, sourceOf, SOURCES, totalFigure, unpricedModels, unsplitCost, usageByModel, usageSources, usageTypes, type Metric } from "../../../../gui/src/lib/usage";
 import { emptyText, liftsAt, rangeLabel, usd } from "../../../../gui/src/lib/usage-limits";
 import { linkFor, rpc } from "../../../../gui/src/state/app";
 import type { ProviderInfo } from "@shared/protocol";
@@ -27,10 +26,14 @@ function stored<T>(key: string): T | undefined {
 }
 const KEPT = "cavvy.usage";
 const kept = new Map<UsageDays, UsageSummary>(stored<[UsageDays, UsageSummary][]>(KEPT) ?? []);
+// A closed page can still warm the next open. Only the most recent request
+// for each range can save a result, and forgetting a machine revokes them all.
+const latest = new Map<UsageDays, symbol>();
 /** Counts every machine's, one that's removed too: counted again. */
 const [removed, setRemoved] = createSignal(0);
 forgets.add((key) => {
     kept.clear();
+    latest.clear();
     // Once it's off the list.
     queueMicrotask(() => setRemoved((n) => n + 1));
     localStorage.removeItem(KEPT);
@@ -39,11 +42,12 @@ forgets.add((key) => {
 });
 view("usage", () => {
     const [days, setDays] = createSignal<UsageDays>(7);
-    const [metric, setMetric] = createSignal<"cost" | "tokens">("cost");
+    const [metric, setMetric] = createSignal<Metric>("cost");
     const [data, setData] = createSignal(kept.get(7));
     const [error, setError] = createSignal<string>();
     const [busy, setBusy] = createSignal(false);
     let n = 0;
+    onCleanup(() => { n++; });
     /** The machines there to ask, and whether more are still being reached. */
     const there = createMemo(() => machineList().filter((m) => !m.removed && reachable(m.key)).map((m) => m.key).join("\n"));
     /** Those there couldn't say: the ones still being reached may. */
@@ -57,16 +61,18 @@ view("usage", () => {
         hoping = false;
         // Asked as the first one is reached.
         if (!untrack(there) && untrack(early)) return;
+        const request = Symbol();
+        latest.set(d, request);
         try {
             const r = await rpc.call("usage.summary", { days: d, brief: true });
-            if (mine !== n) return;
-            kept.set(d, r);
-            localStorage.setItem(KEPT, JSON.stringify([...kept]));
-            setData(r);
+            if (latest.get(d) === request) {
+                kept.set(d, r);
+                localStorage.setItem(KEPT, JSON.stringify([...kept]));
+            }
+            if (mine === n) batch(() => { setData(r); setBusy(false); });
         } catch (e) {
-            if (mine === n && !(hoping = untrack(early))) setError((e as Error).message);
-        } finally {
-            if (mine === n && !hoping) setBusy(false);
+            if (mine !== n || (hoping = untrack(early))) return;
+            batch(() => { setError((e as Error).message); setBusy(false); });
         }
     };
     createEffect(on(removed, () => (setData(undefined), void load()), { defer: true }));
@@ -75,34 +81,37 @@ view("usage", () => {
         if (!was || d !== was[0] || up.split("\n").some((k) => k && !was[1].split("\n").includes(k)) || ((!up || hoping) && was[2] && !soon)) void load();
     }));
     act({ "usage.days": (p) => void setDays(p.days), "usage.metric": (p) => void setMetric(p.metric), "usage.refresh": load });
-    return () => {
+    // A busy or connection change only needs the last breakdown.
+    const dashboard = createMemo(() => {
         const d = data();
+        if (!d) return;
+        if (!d.rows.length) return { empty: emptyText(d) };
         const m = metric();
-        const base = { days: days(), metric: m, busy: busy() || (!d && early()) || undefined, error: early() ? undefined : error(), stale: (d && d.days !== days()) || undefined };
-        if (!d) return base;
-        if (!d.rows.length) return { ...base, empty: emptyText(d) };
+        if (noKnownCost(d.totals, m)) return { empty: "No cost to show" };
         const total = amount(d.totals, m);
-        const unpriced = [...new Set(d.rows.filter((r) => r.unknown && !r.unlisted).map((r) => r.model))];
-        if (m === "cost" && d.totals.cost === 0 && d.totals.unknown) return { ...base, empty: "No cost to show" };
+        const unpriced = m === "cost" ? unpricedModels(d) : [];
         const hourly = d.interval === "hour";
         const f = (v: number) => (m === "tokens" ? tokens(v) : usd(v));
-        const types: [string, number][] = m === "tokens"
-            ? [["Cache reads", d.totals.cacheReadTokens], ["Cache writes", d.totals.cacheWriteTokens], ["Input", d.totals.inputTokens], ["Output", d.totals.outputTokens]]
-            : [["Cache reads", d.totals.costByType.cacheRead], ["Cache writes", d.totals.costByType.cacheWrite], ["Input", d.totals.costByType.input], ["Output", d.totals.costByType.output]];
+        const types = usageTypes(d.totals, m);
+        const biggest = Math.max(...types.map((t) => t[2]));
         return {
-            ...base,
-            total: m === "tokens" ? `${tokens(processed(d.totals), 3)} tokens` : costFigure(d.totals),
-            line: `${m === "tokens" ? "" : "At API prices. "}In the last ${rangeLabel(d.days)}, across ${plural(d.sessions, "session")}.${m === "cost" && unpriced.length ? ` No price is known for ${unpriced.join(", ")}.` : ""}`,
-            sources: d.sources.filter((s) => processed(s) > 0 || s.cost > 0).map((s) => ({ id: s.source, name: SHORT[s.source], value: figure(s, m), pct: pct(amount(s, m), total), share: share(amount(s, m), total) })),
+            total: totalFigure(d.totals, m),
+            line: `${m === "tokens" ? "" : "At API prices. "}In the last ${rangeLabel(d.days)}, across ${plural(d.sessions, "session")}.${unpriced.length ? ` No price is known for ${unpriced.join(", ")}.` : ""}`,
+            sources: usageSources(d).map((s) => ({ id: s.source, name: SHORT[s.source], value: figure(s, m), pct: pct(amount(s, m), total), share: share(amount(s, m), total) })),
             bars: d.series.map((b) => ({ at: periodName(b.at, hourly), total: amount(b, m) ? f(amount(b, m)) : undefined, parts: SOURCES.filter((s) => b.sources[s] && amount(b.sources[s], m) > 0).map((s) => ({ id: s, v: amount(b.sources[s], m) })), v: amount(b, m) })),
             ticks: axisTicks(d.series, hourly),
-            types: types.map(([name, v]) => ({ name, value: f(v), pct: pct(v, total), share: share(v, Math.max(...types.map((t) => t[1]))) })),
+            types: types.map(([name, , v]) => ({ name, value: f(v), pct: pct(v, total), share: share(v, biggest) })),
             saved: costFigure({ cost: d.totals.cacheSavings, unknown: d.totals.unknown }),
-            models: d.rows.slice().sort((a, b) => amount(b, m) - amount(a, m)).map((r) => ({ name: r.model, source: sourceOf(r.provider, r.plan), value: figure(r, m), pct: pct(amount(r, m), total), sessions: r.sessions })),
+            models: usageByModel(d, m).map((r) => ({ name: r.model, source: sourceOf(r.provider, r.plan), value: figure(r, m), pct: pct(amount(r, m), total), sessions: r.sessions })),
             accounts: byAccount(d.accounts).filter((a) => !byProvider(a.source)).map((a) => ({ name: d.names?.[`${a.source}:${a.accountId}`] ?? (a.accountId === "default" ? "Default" : a.accountId), source: a.source, by: SHORT[a.source], value: figure(a, m), pct: pct(amount(a, m), total), share: share(amount(a, m), total) })),
-            notes: [d.truncated && `Only part of this range is counted: ${d.truncated}`, d.uncounted?.length && `Not counted: ${d.uncounted.join(", ")}.`, d.totals.estimated && "~ marks an estimated price."].filter(Boolean),
+            notes: [m === "cost" && d.totals.costByType.unallocated && unsplitCost, d.truncated && `Only part of this range is counted: ${d.truncated}`, d.uncounted?.length && `Not counted: ${d.uncounted.join(", ")}.`, d.totals.estimated && "~ marks an estimated price."].filter(Boolean),
         };
-    };
+    });
+    return () => ({
+        days: days(), metric: metric(), busy: busy() || (!data() && early()) || undefined,
+        error: early() ? undefined : error(), stale: (data() && data()!.days !== days()) || undefined,
+        ...dashboard(),
+    });
 });
 
 /** What each machine last said of its plans: shown at once the next time, and while it's asked again. */

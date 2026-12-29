@@ -147,6 +147,7 @@ search() {
         grep -Eo '(tapped|sent|closed|reply|error|looking|complete|incomplete|another|main|left)=[0-9]+' "$jump" || true
     fi
     # Engine.swift names each stored key's file in base64: "picker" and "bench".
+    cp "$data/Library/Application Support/core/dXNhZ2U=" "$tmp/$side-$n-usage.json"
     cp "$data/Library/Application Support/core/cmV2aWV3" "$tmp/$side-$n-review.json"
     cp "$data/Library/Application Support/core/cHJvamVjdA==" "$tmp/$side-$n-project.json"
     cp "$data/Library/Application Support/core/YnJhbmNoZXM=" "$tmp/$side-$n-branches.json"
