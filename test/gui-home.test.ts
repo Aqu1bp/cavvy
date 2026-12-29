@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import type { CliSessionInfo, CliSourceInfo, PlanLimits } from "../src/server/protocol";
 import { componentCode, elements, type Element } from "./gui-component-harness";
 import { compareOption } from "../gui/src/lib/comparison";
+import { cliListedBefore, listCli } from "../gui/src/state/home-ahead";
+import { cliKey, terminalList } from "../gui/src/lib/cli-sessions";
 import { ago, agoText } from "../gui/src/lib/format";
 import { branchName, projectFolder } from "../gui/src/lib/home-project";
 import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../gui/src/lib/limits";
@@ -35,6 +37,7 @@ function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], 
     const tabs: string[] = [];
     let refetched = 0;
     const CliSessions = componentCode("CliSessions", {
+        cliKey, terminalList, createMemo: (f: () => unknown) => f, onCleanup() {},
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createEffect: (f: () => void) => f(),
         createResource: () => [() => ({ sessions, sources }), { refetch: () => void refetched++ }],
@@ -57,6 +60,31 @@ function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], 
     const act = (item: Element) => (byClass(item, "button", "cli-btn")[0] ?? byClass(item, "button", "link-btn")[0])!;
     return { tree, continued, tabs, refetched: () => refetched, row, opener, dialog, items, act, text: text(tree) };
 }
+
+test("a delayed Home preload cannot put an imported session back into the picker", async () => {
+    const old = { sessions: [session("stale")], sources: [source()] };
+    const early = Promise.withResolvers<typeof old>();
+    const path = "/work/preload";
+    const before = listCli({ call: () => early.promise } as never, path);
+    const fresh = await listCli({ call: async () => ({ sessions: [], sources: [source()] }) } as never, path);
+    early.resolve(old);
+    await before;
+    expect(cliListedBefore(path)).toBe(fresh);
+});
+
+test("two terminal providers can use the same id and have different settings", () => {
+    const a = session("same");
+    const b = session("same", { source: "codex", updatedAt: a.updatedAt });
+    const list = terminalList({
+        sources: [source({ more: 1 }), source({ source: "codex", name: "Codex", enabled: false, more: 3 })],
+        sessions: [a, session("imported", { cavvyId: "here" }), b],
+    });
+    expect(list.sessions.map(cliKey)).toEqual(["claude-code:same", "codex:same"]);
+    expect(list.foot).toBe("4 older sessions not shown");
+    expect(list.enabled("codex", [])).toBeFalse();
+    expect(list.enabled("codex", [{ id: "codex", configured: true }])).toBeTrue();
+    expect(list.enabled("claude-code", [{ id: "claude-code", configured: false }])).toBeFalse();
+});
 
 test("Home's card has a row saying how many sessions there are to import, with their CLIs' marks; it opens the list", () => {
     const r = cli([

@@ -313,6 +313,14 @@ const SHRINK_CLOSED_MS = 60_000;
 /** How long opening a session waits for its model to be set up, so the snapshot has it (a slow provider's comes after). */
 const OPEN_MODEL_WAIT_MS = 2_000;
 
+/** Both opening and importing subscribe the client and return the first page.
+ * Older clients leave the page sizes out and get the whole conversation. */
+function openingSnapshot(rt: Runtime, client: EngineClient, p: Record<string, unknown>) {
+    const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;
+    const budget = typeof p.budget === "number" && p.budget > 0 ? (client.phone ? { maximum: p.budget } : p.budget) : undefined;
+    return rt.snapshotSoon(last, budget, p.fold === true);
+}
+
 /** Sessions of one server that may each have a session here they're lent tools through (Engine.lend), since this Cavvy started. */
 const MAX_GUESTS = 30;
 /**
@@ -2271,7 +2279,8 @@ export class Engine {
         if (!validCliId(id)) throw new RpcError("That isn't a Claude Code or Codex session id");
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
-        const key = linkKey(source as CliSource, id);
+        // The listing and trust checks in importNow belong to this folder.
+        const key = `${p}\0${linkKey(source as CliSource, id)}`;
         const running = this.importing.get(key);
         if (running) return running;
         const work = (async () => this.importNow(p, source as CliSource, id))();
@@ -5708,10 +5717,8 @@ export class Engine {
                 if (kept !== undefined) client.send({ type: "draft", sessionId: rt.id, text: kept });
                 if (resumed) return resumed;
                 // Its earlier turns waited for only when what's asked for reaches them (a first open builds them after).
-                const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;
-                const budget = typeof p.budget === "number" && p.budget > 0 ? (client.phone ? { maximum: p.budget } : p.budget) : undefined;
                 try {
-                    return await rt.snapshotSoon(last, budget, p.fold === true);
+                    return await openingSnapshot(rt, client, p);
                 } catch (e) {
                     // A turn of its store turned out damaged as it was sent (TurnStore.get): when no other window has it,
                     // it's let go of and opened again, built from its logs (its store isn't read or indexed again).
@@ -5726,7 +5733,7 @@ export class Engine {
                     let timer: ReturnType<typeof setTimeout> | undefined;
                     await Promise.race([again.ready.catch(() => undefined), new Promise((r) => (timer = setTimeout(r, OPEN_MODEL_WAIT_MS)))]);
                     clearTimeout(timer);
-                    return await again.snapshotSoon(last, budget, p.fold === true);
+                    return await openingSnapshot(again, client, p);
                 }
             }
             case "session.turnsAhead":
@@ -5771,7 +5778,7 @@ export class Engine {
             case "cliSessions.import": {
                 const rt = await this.importCliSession(str(p.cwd, "cwd"), p.source, p.id);
                 this.watch(client, rt.id);
-                return rt.snapshot() satisfies SessionSnapshot;
+                return openingSnapshot(rt, client, p);
             }
             case "session.close": {
                 const id = str(p.id, "id");

@@ -86,26 +86,22 @@ export function chooseProject(home?: boolean): Promise<string | undefined> {
 }
 
 /** Carry on with a Claude Code or Codex session in Cavvy: import it, or open the session that already holds it. */
-export async function continueCliSession(cwd: string, s: CliSessionInfo): Promise<boolean> {
+export async function continueCliSession(cwd: string, s: CliSessionInfo, live: () => boolean = () => true) {
+    const { there } = homeAt();
+    const link = there?.link ?? rpc;
+    const here = () => live() && !app.activeId && app.homeCwd === cwd && homeOn() === there?.on && rpcFor(undefined) === link;
+    if (!here()) return;
     try {
-        if (s.cavvyId) {
-            await activate(s.cavvyId);
-            return true;
-        }
-        const h = await importCliSession(cwd, s.source, s.id);
-        setApp("activeId", h.id);
-        if (h.view.state.cwd) setApp("homeCwd", h.view.state.cwd);
-        markSeen(h.id);
-        void refreshSessions();
-        return true;
+        const id = s.cavvyId ?? (await importCliSession(cwd, s.source, s.id, there, here))?.id;
+        if (!id || !here()) return;
+        await activate(id);
+        if (!there) void refreshSessions();
+        if (app.activeId === id) return id;
     } catch (e) {
-        if (e instanceof RpcError && e.code === "needs_trust") {
-            // Imported over the window's own connection (importCliSession): trusted there.
-            requestTrust(cwd, () => void continueCliSession(cwd, s), undefined, undefined, rpc);
-            return false;
-        }
-        reportError(e);
-        return false;
+        if (isPhone) throw e; // The page shows the failure beside its list.
+        if (e instanceof RpcError && e.code === "needs_trust" && here()) {
+            requestTrust(cwd, () => { if (here()) void continueCliSession(cwd, s, live); }, undefined, undefined, link, there?.on);
+        } else reportError(e);
     }
 }
 
