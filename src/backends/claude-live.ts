@@ -1612,7 +1612,8 @@ export class ClaudeConnection implements CliConnection {
             // Claude Code then takes a turn of its own for it: this notice is all the user sees of it (#429).
             if (this.resuming && !known && m.owned_by_subagent !== true && (status === "stopped" || status === "failed")) {
                 this.leftBehind = true;
-                if (summary) this.emit({ type: "notice", level: "info", message: `Claude Code: ${summary}.` });
+                // Not a side chat's copy: the session it copied still runs it.
+                if (summary && !this.cfg.forkAside) this.emit({ type: "notice", level: "info", message: `Claude Code: ${summary}.` });
             }
             return;
         }

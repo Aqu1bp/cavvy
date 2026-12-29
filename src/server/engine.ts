@@ -2131,6 +2131,8 @@ export class Engine {
             const held = !parent.session.historyDigest;
             const all = parent.session.messages;
             const context = all.slice(0, sideChatCut(all));
+            // Its CLI's own session, for the side chat's to be a copy of: before the messages are let go of.
+            const fork = context.length ? parent.agent?.nativeFork(context.length) : undefined;
             // Once what reading them left for this task is gone (Session.readMessages), and not while it works (as Runtime).
             if (!held) queueMicrotask(() => !parent.busy && parent.session.letGoOfMessages());
             const id = newSessionId();
@@ -2144,7 +2146,7 @@ export class Engine {
             session.setTitle("Side chat");
             try {
                 // Never looser than the session: its mode (Bypass only where it's allowed, which the Runtime checks as anywhere).
-                rt = new Runtime(this, parent.ws, session, { mode: parent.mode, resumed: false, side: { of: parent.id, context } });
+                rt = new Runtime(this, parent.ws, session, { mode: parent.mode, resumed: false, side: { of: parent.id, context, ...(fork ? { fork } : {}) } });
             } catch (e) {
                 session.release();
                 rmSync(dir, { recursive: true, force: true });
@@ -3215,11 +3217,15 @@ export class Engine {
 
     /** What `rt`'s agent may read and say of its project's suggested tasks (src/tools/suggestion-note-tools.ts). */
     notesHost(rt: Runtime): NotesHost {
-        const scope = () => (rt.session.meta.sorts ? ("all" as const) : rt.session.tagged.size ? ("tagged" as const) : undefined);
+        // A side chat whose CLI session is a copy of its parent's has what the parent has too: the same tools, for the
+        // prompt cache.
+        const parent = () => (rt.side?.fork ? this.runtimes.get(rt.side.of) : undefined);
+        const scope = () => (rt.session.meta.sorts || parent()?.session.meta.sorts ? ("all" as const) : rt.session.tagged.size || parent()?.session.tagged.size ? ("tagged" as const) : undefined);
+        const tagged = (key: string) => rt.session.tagged.has(key) || Boolean(parent()?.session.tagged.has(key));
         const keyOf = (k: KnownSuggestion) => `${k.session}#${k.id}`;
         const mine = () => {
             const all = this.suggestedIn(rt.ws.cwd);
-            return scope() === "all" ? all.filter((k) => k.state === "pending") : all.filter((k) => rt.session.tagged.has(keyOf(k)));
+            return scope() === "all" ? all.filter((k) => k.state === "pending") : all.filter((k) => tagged(keyOf(k)));
         };
         return {
             scope,

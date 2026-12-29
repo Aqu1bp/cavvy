@@ -13,7 +13,7 @@ import type { ThemeReplaced } from "./protocol";
 import { SESSION_TOOLS } from "../tools/session-tools";
 import { SUGGEST_TOOLS } from "../tools/suggest-tools";
 import { NOTE_TOOLS } from "../tools/suggestion-note-tools";
-import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
+import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestHost, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
 import { appPeers } from "./session-peers";
 import type { LiveTurn, PeerStep } from "../agent/peers";
@@ -35,7 +35,7 @@ import { canUndoRestore, changedBy, lastUndo, planFileRestore, restoreFiles, und
 import { finishRewind, finishUndo, rewindAttachments } from "../agent/rewind";
 import { losesEdits } from "../agent/rewind-options";
 import { beforeFork, forkCut, isForkTarget } from "../agent/fork";
-import { sideChatReminder, type SideChatOrigin } from "../agent/side-chat";
+import { forkReminder, sideChatReminder, sinceReminder, type ParentNow, type SideChatOrigin } from "../agent/side-chat";
 import { fireHooks, type HookEvent } from "../agent/hooks";
 import { canAnswerOneOff, goalAction, type GoalController, limitedCodexGoal, parseGoalCommand, sessionGoal } from "../agent/goal";
 import { CliGoals } from "../agent/cli-goals";
@@ -550,6 +550,23 @@ export function suggestionAfter(r: SuggestionRecord | undefined, a: SuggestionAc
     }
 }
 
+/** What a card asks the user, in a few words, for the agent of a side chat (Runtime.doingNow). */
+function askedFor(i: Interaction): string {
+    switch (i.kind) {
+        case "permission":
+        case "confirm":
+            return `permission: ${i.title}`;
+        case "question":
+            return `question: ${i.question}`;
+        case "plan":
+            return "its plan, to approve";
+        case "secret":
+            return `secret: ${i.name}`;
+        case "signin":
+            return `sign-in${i.name ? `: ${i.name}` : ""}`;
+    }
+}
+
 /** What goes beside a message, from several places. */
 const joined = (...parts: (string | undefined)[]) => parts.filter(Boolean).join("\n\n") || undefined;
 
@@ -913,6 +930,12 @@ export class Runtime {
         // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
         // its session, closed with its tab, and has no row to count them on.
         if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
+        // One whose CLI session is a copy of its parent's has the parent's tools, or none of the copied conversation is
+        // read from the prompt cache: this one is there, and says no.
+        else if (this.side.fork) {
+            const refuse: SuggestHost = { suggest: () => ({ error: "Tasks can't be suggested from a side chat. Mention the problem in your answer instead." }) };
+            Object.defineProperty(this.toolState, "suggest", { get: () => (this.onCopy ? refuse : undefined) });
+        }
         this.toolState.notes = engine.notesHost(this);
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
@@ -1051,6 +1074,50 @@ export class Runtime {
     /** What it waits for the user to answer. */
     get asks(): Interaction[] {
         return this.view.state.interactions;
+    }
+
+    /** How far its parent was as a side chat's copy of it was made (parentNote). */
+    private copiedAt?: string;
+
+    /**
+     * What goes beside a question to a side chat whose CLI session is a copy of its parent's: what the parent is doing,
+     * which the copy can't see. Nothing to a model of another provider: that one has the conversation as it was.
+     */
+    private parentNote(): string | undefined {
+        const fork = this.side?.fork;
+        const parent = fork && this.engine.runtimes.get(this.side!.of);
+        if (!parent) return undefined;
+        const first = !this.session.messageCount;
+        if (!this.onCopy) return first ? sideChatReminder(this.side!.context) : undefined;
+        const last = parent.view.turns.at(-1);
+        const at = `${last?.id}:${last?.blocks.length}:${last?.status}`;
+        if (first) this.copiedAt = at;
+        return first ? forkReminder(parent.doingNow) : sinceReminder(parent.doingNow, this.copiedAt !== at);
+    }
+
+    /** A side chat on the CLI its parent's session is copied for (SideChatOrigin.fork). */
+    private get onCopy(): boolean {
+        return this.side?.fork !== undefined && this.model?.provider === this.side.fork.provider;
+    }
+
+    /** What it's doing, for its side chat: its state, its open calls and its background work, as its window shows them. */
+    get doingNow(): ParentNow {
+        const { interactions, backgroundTasks } = this.view.state;
+        // Messages steered in start turns of their own here: a call that began before one is in the turn before (drainedTurn).
+        const turns = this.view.turns;
+        let from = turns.length - 1;
+        while (from > 0 && turns[from]!.prompt?.steered) from--;
+        const blocks = this.busy ? turns.slice(Math.max(0, from)).flatMap((t) => t.blocks) : [];
+        // Not every card holds up a turn: a sign-in's left up, a question it goes on beside.
+        // (A call that waits on that same card does.)
+        const awaiting = blocks.some((b) => b.t === "tool" && b.status === "awaiting");
+        const holds = (i: Interaction) => !(i.kind === "question" && i.nonblocking) && (awaiting || !this.signIns.kept(i.id));
+        return {
+            state: !this.busy ? "idle" : interactions.some(holds) ? "waiting" : "working",
+            calls: blocks.flatMap((b) => (b.t === "tool" && b.status === "running" ? [b.title] : [])),
+            asks: interactions.map(askedFor),
+            background: (backgroundTasks ?? []).filter((t) => t.status === "running").map((t) => `${t.kind === "agent" ? "sub-agent" : t.kind === "other" ? "task" : t.kind}: ${t.label}`),
+        };
     }
 
     get waitingKind(): Interaction["kind"] | undefined {
@@ -2607,6 +2674,8 @@ export class Runtime {
             // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
             ...(this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
+            // Its CLI's session is a copy of its parent's: with the parent's system prompt too, which the prompt cache needs.
+            ...(this.side?.fork ? { forkFrom: this.side.fork, beside: () => this.parentNote(), appendSystemPrompt: this.side.fork.appendSystemPrompt } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
             model: this.model,
@@ -2653,7 +2722,7 @@ export class Runtime {
         else if (this.opened && this.mode === "bypassPermissions") this.agent.noteModeNow();
         this.opened = false;
         // A side chat's model hears what it is with the first question (an agent made again before then too).
-        if (this.side && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));
+        if (this.side && !this.side.fork && !this.session.messageCount) this.agent.addReminder(sideChatReminder(this.side.context));
         this.leftIn = undefined;
     }
 
@@ -4587,6 +4656,8 @@ export class Runtime {
      * the running turn with or to wait for its end (`mode`, else the followUpBehavior setting).
      */
     async send(text: string, attachments?: AttachedPart[], literal = false, mode?: FollowUp, after?: { id: string; at?: number } | null): Promise<{ queued: boolean }> {
+        // A side chat takes no commands: what's written is asked as it is, from /btw too.
+        if (this.side) literal = true;
         // Another switch can start while it waits for one.
         while (this.switching) await this.switching.catch(() => undefined);
         // (After that wait: another message may have been taken over it.)
