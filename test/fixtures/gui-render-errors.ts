@@ -4,6 +4,8 @@ import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, noSplit, singlePane, noTerminal } from "../helpers/gui-render";
 import { boundary } from "../helpers/render-boundary";
 import { rawRenderText, renderDetails } from "../../gui/src/lib/render-error";
+import { codeTitle } from "../../src/transcript/code";
+import { codeLanguage } from "../../src/util/code-language";
 import * as format from "../../gui/src/lib/format";
 import * as activity from "../../gui/src/lib/activity";
 import * as layout from "../../gui/src/lib/turn-layout";
@@ -89,7 +91,7 @@ for (const kind of ["Markdown", "CodeBlock", "DiffView", "ToolRow", "ToolDetails
         const Widget = component(source(file), kind, {
             RenderBoundary: boundary(undefined, (error) => errors.push(error)),
             MarkdownRenderer: class { segments() { throw Error("bad markdown"); } },
-            ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...cards, ...activity, ...layout, now: () => 0, prefs: {}, findReveal: () => undefined, motionMs: () => 0,
+            codeTitle, ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...cards, ...activity, ...layout, now: () => 0, prefs: {}, findReveal: () => undefined, motionMs: () => 0,
             ...Object.fromEntries(["Wrench", "Bot", "FileText", "ChevronRight", "CopyButton"].map((name) => [name, () => node(name)])),
             onMount() {}, highlight: async () => undefined, highlighted: () => undefined, linesOf, createReveal, DrawnAgain, BuiltFromEnd, onStep, offStep, paint() {}, oneSided,
         });
@@ -117,7 +119,7 @@ for (const kind of ["CodeBlock", "DiffView"]) {
         const highlight = async () => { if (fail) throw Error(secret); return undefined; };
         const Widget = component(source(`blocks/${kind}`), kind, {
             RenderBoundary: boundary(undefined, (error) => errors.push(error)),
-            highlight, highlighted: () => undefined, linesOf, highlightLines: highlight, highlightLineStream: streamOf(highlight), langOf: () => "ts", escapeHtml: (s: string) => s,
+            codeTitle, highlight, highlighted: () => undefined, linesOf, highlightLines: highlight, highlightLineStream: streamOf(highlight), langOf: () => "ts", escapeHtml: (s: string) => s,
             ...diffWindow, oneSided, plural: format.plural,
             CopyButton: () => node("copy"),
             IntersectionObserver: class {
@@ -208,19 +210,25 @@ function streamOf(highlightLines: (code: string, lang?: string) => Promise<strin
     };
 }
 
-function retryingHighlighter(failure: "import" | "initialize" = "import") {
+function retryingHighlighter(failure: "import" | "initialize" | "grammar" = "import") {
     const original = readFileSync(new URL("../../gui/src/lib/highlight-core.ts", import.meta.url), "utf8");
-    const js = new Bun.Transpiler({ loader: "ts" }).transformSync(original)
+    const js = new Bun.Transpiler({ loader: "ts" }).transformSync(original.replace(/^import .* from ".*\/code-language";$/m, ""))
         .replace(/\bimport\(/g, "loadModule(").replace(/^export /gm, "");
     let loads = 0;
     let initializations = 0;
+    let grammars = 0;
     const highlighter = {
-        getLoadedLanguages: () => ["typescript"],
+        getLoadedLanguages: () => failure === "grammar" ? [] : ["typescript"],
+        loadLanguage() {},
         codeToHtml: () => "<pre><code>highlighted</code></pre>",
         codeToTokens: () => ({ tokens: [[{ content: "highlighted" }]] }),
     };
     const loadModule = async (name: string) => {
         if (name === "shiki/engine/javascript") return { createJavaScriptRegexEngine: () => ({}) };
+        if (name === "shiki/langs/typescript.mjs") {
+            if (++grammars === 1) throw Error("Transient grammar failure");
+            return { default: [] };
+        }
         if (name !== "shiki/core") throw Error(`Unexpected module: ${name}`);
         loads++;
         if (failure === "import" && loads === 1) throw Error("Transient chunk-load failure");
@@ -233,11 +241,12 @@ function retryingHighlighter(failure: "import" | "initialize" = "import") {
             },
         };
     };
-    const core = new Function("loadModule", `${js}; return { highlight, highlightLines, warmUp };`)(loadModule);
+    const core = new Function("loadModule", "codeLanguage", `${js}; return { highlight, highlightLines, warmUp };`)(loadModule, codeLanguage);
     return {
         ...core,
         highlightLineStream: streamOf(core.highlightLines),
         loads: () => loads,
+        grammars: () => grammars,
     };
 }
 
@@ -247,7 +256,7 @@ for (const kind of ["CodeBlock", "DiffView"]) {
         const highlighting = retryingHighlighter();
         const Widget = component(source(`blocks/${kind}`), kind, {
             RenderBoundary: boundary(undefined, (error) => errors.push(error)),
-            ...highlighting, highlighted: () => undefined, linesOf, langOf: () => "typescript", escapeHtml: (s: string) => s, growing: (el: any) => (html: string) => { el.props.innerHTML = html; },
+            codeTitle, ...highlighting, highlighted: () => undefined, linesOf, langOf: () => "typescript", escapeHtml: (s: string) => s, growing: (el: any) => (html: string) => { el.props.innerHTML = html; },
             ...diffWindow, oneSided, plural: format.plural,
             CopyButton: () => node("copy"),
             IntersectionObserver: class {
@@ -287,3 +296,14 @@ for (const failure of ["import", "initialize"] as const) {
         expect(highlighting.loads()).toBe(2); // Successful initialization remains cached.
     });
 }
+
+test("unknown code needs no engine and an unavailable grammar can load on the next block", async () => {
+    const h = retryingHighlighter("grammar");
+    expect(await h.highlight("code", "constructor")).toBeUndefined();
+    expect(h.loads()).toBe(0);
+    expect(await Promise.all([h.highlight("code", "ts"), h.highlightLines("code", "cts")])).toEqual([undefined, undefined]);
+    expect(h.grammars()).toBe(1);
+    expect(await h.highlight("next", "typescript")).toBe("highlighted");
+    expect(h.grammars()).toBe(2);
+    expect(h.loads()).toBe(1);
+});

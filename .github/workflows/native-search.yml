@@ -23,6 +23,11 @@ on:
       - src/agent/prompt-images.ts
       - src/util/ansi.ts
       - src/util/duration.ts
+      - src/util/code-language.ts
+      - gui/src/lib/highlight-core.ts
+      - gui/src/components/blocks/CodeBlock.tsx
+      - mobile/app/App/Prose.swift
+      - mobile/core/src/paint.ts
       - src/util/file-content.ts
       - src/util/image-header.ts
       - src/util/image-scale.ts

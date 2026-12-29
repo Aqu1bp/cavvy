@@ -4,11 +4,12 @@
 // variables so every theme applies without highlighting again. Results are
 // cached by language and code.
 
+import { codeLanguage, type CodeLanguage } from "../../../src/util/code-language";
 import type { GrammarState, HighlighterCore, ThemedToken } from "shiki/core";
 
 type Grammar = () => Promise<{ default: unknown[] }>;
 
-const GRAMMARS: Record<string, Grammar> = {
+const GRAMMARS: Partial<Record<CodeLanguage, Grammar>> = {
     "typescript": () => import("shiki/langs/typescript.mjs"),
     "tsx": () => import("shiki/langs/tsx.mjs"),
     "javascript": () => import("shiki/langs/javascript.mjs"),
@@ -98,27 +99,23 @@ async function highlighter(): Promise<HighlighterCore> {
     return core;
 }
 
-const ALIASES: Record<string, string> = {
-    sh: "shellscript", bash: "shellscript", zsh: "shellscript", shell: "shellscript", console: "shellscript", fish: "shellscript",
-    ts: "typescript", mts: "typescript", cts: "typescript", js: "javascript", mjs: "javascript", cjs: "javascript", py: "python", rs: "rust",
-    yml: "yaml", md: "markdown", rb: "ruby", kt: "kotlin", cs: "csharp", "c#": "csharp", "c++": "cpp", hpp: "cpp", h: "c", ps1: "powershell",
-    ex: "elixir", exs: "elixir", tf: "terraform", hs: "haskell", ml: "ocaml", clj: "clojure", erl: "erlang", objc: "objective-c",
-    sol: "solidity", tex: "latex", docker: "dockerfile", makefile: "make", patch: "diff", golang: "go", htm: "html", xhtml: "html", svg: "xml",
-};
-
 /** The grammar for `lang`, loaded; undefined when there's none. */
 async function ensure(lang: string): Promise<string | undefined> {
-    const h = await highlighter();
-    const want = (ALIASES[lang.toLowerCase()] ?? lang.toLowerCase()).trim();
+    const want = codeLanguage(lang);
+    if (!want) return undefined;
     const load = GRAMMARS[want];
     if (!load) return undefined;
+    const h = await highlighter();
     if (h.getLoadedLanguages().includes(want)) return want;
     let p = loading.get(want);
     if (!p) {
         p = load()
             .then((m) => h.loadLanguage(...(m.default as Parameters<HighlighterCore["loadLanguage"]>)))
             .then(() => true)
-            .catch(() => false);
+            .catch(() => {
+                loading.delete(want);
+                return false;
+            });
         loading.set(want, p);
     }
     return (await p) ? want : undefined;
