@@ -1,7 +1,7 @@
 // What the Pull requests and Issues screens work out (gui/src/lib/github.ts): grouping, checks, where comments sit.
 
 import { describe, expect, test } from "bun:test";
-import { checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, readIn, refOf, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
+import { reviewsByPath, checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, readIn, refOf, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
 import { buildComment } from "../gui/src/lib/review-comments";
 import { parsePatch } from "../src/server/github/patch";
 import type { GhCheck, GhEvent, GhFile, GhPull, GhPullRow, GhThread } from "../src/server/github/types";
@@ -171,4 +171,22 @@ describe("what was said and done", () => {
         expect(looseThreads(d.events, d.threads).map((t) => t.id)).toEqual(["T"]);
         expect(threadComment(d.threads[1]!, file("a.ts"))?.end).toMatchObject({ side: "new", line: 2 });
     });
+});
+
+test("a file review counts unresolved threads and drafts, reading each path just once", () => {
+    let reads = 0;
+    const named = (path: string) => Object.defineProperty(thread({}), "path", { get: () => (reads++, path) });
+    const open = Array.from({ length: 200 }, (_, n) => named(`dir/${n}.ts`));
+    let checks = 0;
+    const resolved = Object.defineProperty(thread({ path: "dir/1.ts" }), "resolved", { get: () => (++checks, true) });
+    const draft = buildComment({ id: "pending", path: "dir/1.ts", lines: [{ t: "add", b: 1, text: "one" }], text: "Check me" })!;
+    const by = reviewsByPath([...open, resolved], [draft, { ...draft, id: "moved", path: "1.ts" }]);
+    expect(reads).toBe(200);
+    expect(checks).toBe(0);
+    for (let n = 0; n < 200; n++) expect(by.get(`dir/${n}.ts`)?.count).toBe(n === 1 ? 2 : 1);
+    expect(reads).toBe(200);
+    expect(checks).toBe(1);
+    expect(by.get("dir/1.ts")!.threads).toEqual([open[1]!, resolved]);
+    expect(by.get("dir/1.ts")!.drafts).toEqual([draft]);
+    expect(by.get("1.ts")?.count).toBe(1);
 });

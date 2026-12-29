@@ -18,6 +18,25 @@ final class SearchTest: XCTestCase {
         changes.tap()
     }
 
+    @MainActor func testReviewFiles() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openPanels(app)
+        let github = app.buttons["GitHub"].firstMatch
+        XCTAssert(github.waitForExistence(timeout: 10))
+        github.tap()
+        let item = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Review sample")).firstMatch
+        XCTAssert(item.waitForExistence(timeout: 15))
+        item.tap()
+        let files = app.buttons["Files 100"].firstMatch
+        XCTAssert(files.waitForExistence(timeout: 15))
+        files.tap()
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "file-0.ts")).firstMatch
+        XCTAssert(row.waitForExistence(timeout: 15))
+    }
+
     @MainActor func testProjectSearch() {
         continueAfterFailure = false
         let app = XCUIApplication()

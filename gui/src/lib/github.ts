@@ -1,11 +1,16 @@
 // What the Pull requests and Issues screens work out from what GitHub said (components/github): how a list is grouped,
 // where a comment sits in a diff, when each check ran, and what an agent is asked. Pure, so it's tested without a page.
-import type { DiffLine, FileDiff, GhAction, GhCheck, GhCheckCounts, GhDraftComment, GhEvent, GhFile, GhIssue, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
+import type { DiffLine, FileDiff, GhAction, GhCheck, GhCheckCounts, GhDraftComment, GhEvent, GhFile, GhIssue, GhIssueRow, GhMergeMethod, GhPull, GhPullRow, GhPullState, GhReviewState, GhThread } from "@shared/protocol";
 import { stackOf } from "../../../src/server/github/stack";
 import { plural } from "./format";
 import { AROUND, buildComment, lineRef, locate, type ReviewComment } from "./review-comments";
 
 // ---- Lists ----
+
+export const PULL_WORDS: Record<GhPullState, string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" };
+export const ISSUE_WORDS: Record<GhIssueRow["state"], string> = { open: "Open", done: "Done", dropped: "Not planned" };
+export const REVIEW_WORDS: Record<GhReviewState, string> = { approved: "Approved", changes: "Changes requested", commented: "Commented", dismissed: "Dismissed", pending: "Not submitted" };
+export const canTriage = (of: GhPull | GhIssue) => of.about.canWrite;
 
 export const OPEN = "is:open";
 /** The views every repository has, before the person's own. */
@@ -322,4 +327,26 @@ export function githubWords(md: string, repo: string): string {
 export function refOf(href: string, repo: string): { number: number; pull: boolean } | undefined {
     const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(pull|issues)\/(\d+)(?:[?#].*)?$/i.exec(href);
     return m && m[1]!.toLowerCase() === repo.toLowerCase() ? { number: Number(m[3]), pull: m[2] === "pull" } : undefined;
+}
+
+/** Resolving a thread only changes its file's badge. Reading resolved while indexing would remount
+ * every thread in the diff, including any reply or edit in progress. */
+class FileReview {
+    threads: GhThread[] = [];
+    drafts: ReviewComment[] = [];
+    get count() {
+        return this.threads.reduce((n, t) => t.resolved ? n : n + 1, this.drafts.length);
+    }
+}
+
+export function reviewsByPath(threads: readonly GhThread[], drafts: readonly ReviewComment[]) {
+    const by = new Map<string, FileReview>();
+    function file(path: string) {
+        let row = by.get(path);
+        if (!row) by.set(path, row = new FileReview());
+        return row;
+    }
+    for (const thread of threads) file(thread.path).threads.push(thread);
+    for (const draft of drafts) file(draft.path).drafts.push(draft);
+    return by;
 }

@@ -1,6 +1,7 @@
 // The diff reader's view menu (components/ReviewPane): what it offers and calls each view. Apart from
 // review-stack.ts, which the app loads at once: this comes with the reader.
 
+import type { FileDiff, GitFileDiff } from "@shared/protocol";
 import type { ReviewScope } from "../state/changes";
 import { shownFor } from "./review-stack";
 import type { ReviewPlace } from "./worktree-work";
@@ -79,3 +80,38 @@ export function viewMenu(o: { place: ReviewPlace; turnId?: number; repo: boolean
     return { views, turns };
 }
 
+export type ReviewFile = FileDiff & Partial<Pick<GitFileDiff, "change" | "from" | "kind" | "deferred" | "filter" | "pathToken" | "lines" | "at" | "since" | "pieces" | "between">>;
+
+export const changeOf = (f: ReviewFile): GitFileDiff["change"] => f.change ?? f.status;
+
+/** What the file is, beside its name, when there is more to say: "Symbolic link", "Renamed from …". */
+export function fileTag(f: ReviewFile): string | undefined {
+    // Its turns' changes drawn apart, each under its turn: why.
+    if (f.between) return "Changed between turns";
+    if (f.kind === "link") return "Symbolic link";
+    // Its diff, when there is one, is of what git stores (an LFS pointer, say), not the file on disk.
+    if (f.filter) return `Filter: ${f.filter}`;
+    if (f.kind === "submodule") return "Submodule";
+    if (f.kind === "repo") return "Repository";
+    if (f.kind === "folder") return "Folder";
+    return changeOf(f) === "renamed" && f.from ? `Renamed from ${f.from}` : undefined;
+}
+
+/** A view's second line when Cavvy has nothing more particular to say (its base, why it can't be picked): the views the menu lists. */
+export const BLURB: Partial<Record<ViewItem["scope"], string>> = {
+    session: "What its turns wrote",
+    uncommitted: "The working tree against the last commit",
+    branch: "Everything since the branch left its base",
+    cavvy: "What Cavvy's edit tools changed",
+};
+
+/** What happened to a file, in a word: the files menu's note, and the header's name for a screen reader (no letter tiles: owner). */
+const KIND: Record<GitFileDiff["change"], string> = {
+    modified: "Modified",
+    added: "Added",
+    untracked: "New",
+    deleted: "Deleted",
+    renamed: "Renamed",
+    typechange: "Type changed",
+};
+export const kindOf = (f: ReviewFile) => KIND[changeOf(f)] ?? KIND.modified;
