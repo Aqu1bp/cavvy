@@ -12,20 +12,9 @@ import { localSaved, localTrusted } from "./trust";
 import { localFolderOf } from "./shared-local";
 import { inProjectDir } from "./legacy";
 import type { WebSearch } from "./web-search";
+import type { Effort } from "./effort";
+export { EFFORT_LEVELS, EFFORTS, effortFor, isEffort, type Effort, type EffortDepth } from "./effort";
 
-/** How hard a model thinks, in steps. */
-export type EffortDepth = "low" | "medium" | "high" | "xhigh" | "max";
-/** What an effort setting can be. "persistent" isn't a step: the model keeps at a long task, resting between checks (Codex, on GPT-6.3 Astra). */
-export type Effort = EffortDepth | "persistent";
-/** The steps: what a model takes when it doesn't say. */
-export const EFFORT_LEVELS: EffortDepth[] = ["low", "medium", "high", "xhigh", "max"];
-/** Every effort that can be set. "persistent" only runs on a model that lists it (effortFor). */
-export const EFFORTS: Effort[] = [...EFFORT_LEVELS, "persistent"];
-export const isEffort = (v: unknown): v is Effort => EFFORTS.includes(v as Effort);
-/** The effort `model` is asked for: persistent on one that doesn't list it is that model's default. (A step it doesn't take is its provider's to map.) */
-export function effortFor(model: { effortLevels?: Effort[] } | undefined, effort: Effort | undefined): Effort | undefined {
-    return effort === "persistent" && !model?.effortLevels?.includes(effort) ? undefined : effort;
-}
 export type NotificationMode = "auto" | "terminal" | "bell" | "system" | "off";
 export const NOTIFICATION_MODES: NotificationMode[] = ["auto", "terminal", "bell", "system", "off"];
 

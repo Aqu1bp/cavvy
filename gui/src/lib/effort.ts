@@ -3,6 +3,8 @@
 // popover and Settings → General.
 
 import type { EffortLevel, ModelSummary } from "@shared/protocol";
+import { listedEfforts } from "../../../src/config/effort";
+export { effortFor as effortOn, takesEffort } from "../../../src/config/effort";
 
 export interface Effort {
     id: EffortLevel;
@@ -25,15 +27,10 @@ export const EFFORTS: Effort[] = [
 
 export const effortOf = (id: EffortLevel | undefined): Effort | undefined => EFFORTS.find((e) => e.id === id);
 
-/** Whether the model has a reasoning control at all. */
-export function takesEffort(m: Pick<ModelSummary, "supportsReasoning" | "effortLevels"> | undefined): boolean {
-    return Boolean(m?.supportsReasoning || m?.effortLevels?.length);
-}
-
-/** The levels the model takes (what the server sends as effortLevels); a model that names none takes every step (not persistent). */
+/** Keep the slider in depth order even when the provider lists the levels out of order. */
 export function effortLevels(m: Pick<ModelSummary, "effortLevels"> | undefined): Effort[] {
-    const only = m?.effortLevels;
-    return only?.length ? EFFORTS.filter((e) => only.includes(e.id)) : EFFORTS.filter((e) => e.id !== "persistent");
+    const allowed = listedEfforts(m);
+    return EFFORTS.filter((e) => allowed.includes(e.id));
 }
 
 /** The steps of the slider, without the ∞ past them. */
@@ -44,11 +41,6 @@ export function effortStep(m: Pick<ModelSummary, "effortLevels" | "defaultEffort
     if (id !== "persistent") return id;
     const steps = effortSteps(m);
     return [before, m?.defaultEffort, "medium"].find((e) => steps.some((s) => s.id === e)) as EffortLevel | undefined ?? steps[0]?.id;
-}
-
-/** The effort `m` runs at with `id` set: persistent, kept from another model, is this one's default where it isn't offered. */
-export function effortOn(m: Pick<ModelSummary, "effortLevels"> | undefined, id: EffortLevel | undefined): EffortLevel | undefined {
-    return id === "persistent" && !m?.effortLevels?.includes(id) ? undefined : id;
 }
 
 /**
