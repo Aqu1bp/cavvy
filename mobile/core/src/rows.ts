@@ -7,7 +7,7 @@ import { currentLimitAccount } from "../../../gui/src/lib/account-pick";
 import type { AgentRun, AnsweredQuestion, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { switchMeaning, switchWord } from "@shared/protocol";
 import { agentElapsed, agentGroup, agentLine, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type Item } from "../../../gui/src/lib/activity";
-import { unfinishedAgent } from "@shared/timeline";
+import { toolLive, unfinishedAgent } from "@shared/timeline";
 import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
 import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../src/transcript/cards";
@@ -18,7 +18,7 @@ import { scheduleBusy } from "../../../gui/src/state/schedules";
 import { cliName, COMPACTED_LABEL, errorParts, GOAL_MARK, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, continuationLabel, waitingResume, warnParts } from "../../../src/transcript/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
-import { askedOf, commandDescription, editFailure, isLive, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel } from "../../../src/transcript/tool-words";
+import { askedOf, commandDescription, editFailure, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel } from "../../../src/transcript/tool-words";
 import { now } from "../../../gui/src/lib/clock";
 import { app, handleFor, loadBlock } from "../../../gui/src/state/app";
 import { prefs } from "../../../gui/src/state/prefs";
@@ -150,7 +150,7 @@ export const todos = (list: readonly TodoEntry[], working = true) => list.map((t
 function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
     const card = cardOf(t);
     const label = toolLabel(t);
-    const live = isLive(t);
+    const live = toolLive(t);
     const row: Row = { k: "step", id: t.id, d, icon: iconOf(t), live: live || undefined, tone: t.status === "error" ? "err" : t.status === "denied" ? "warn" : undefined, also: also.length ? also.map((x) => x.id) : undefined };
     const ms = also.length ? [t, ...also].reduce((n, x) => n + (x.durationMs ?? 0), 0) : t.durationMs;
     if (ms !== undefined && ms >= 1000) row.time = duration(ms);
@@ -254,7 +254,7 @@ function agentsOf(w: Where, it: Extract<Item, { kind: "activity" }>): AgentRun[]
 function stepRows(w: Where, it: Extract<Item, { kind: "activity" }>, d = 1): Row[] {
     const runs = agentsOf(w, it);
     const own = new Set(runs.map((a) => a.id));
-    const shown = it.steps.filter((b) => b.t === "thinking" || (!own.has(b.id) && !(w.hideLive && isLive(b))));
+    const shown = it.steps.filter((b) => b.t === "thinking" || (!own.has(b.id) && !(w.hideLive && toolLive(b))));
     const repeats = sameInARow(shown);
     return [
         ...shown.filter((b) => !repeats.joined.has(b.id)).flatMap((b) => (b.t === "tool" ? callRow(w, b, repeats.more.get(b.id), d) : thoughtRow(w, b, d))),
@@ -277,8 +277,8 @@ export function runRows(w: Where, items: Item[], d = 0): Row[] {
     // Sub-agents under way keep their rows, with those started beside them, until the last is done.
     const going = items.map((it) => (it.kind === "activity" ? agentsOf(w, it) : [])).filter((runs) => runs.some(unfinishedAgent));
     const beside = new Set(going.flat().map((a) => a.id));
-    const done = tools.filter((t) => !isLive(t) && !beside.has(t.id));
-    const unshown = w.hideLive ? 0 : tools.filter(isLive).length;
+    const done = tools.filter((t) => !toolLive(t) && !beside.has(t.id));
+    const unshown = w.hideLive ? 0 : tools.filter(toolLive).length;
     const onlyAgents = agentsOnly(items, tools);
     const inner = (depth: number) => workRows(w, items, depth);
     if (!done.length || onlyAgents) return inner(d);
@@ -310,7 +310,7 @@ export function itemRows(w: Where, it: Item, d = 0): Row[] {
             if (s) return [suggestionRow(w.session, s)];
         }
         if (it.card === "answer") return answerRows(w, t.id, answersOf(t) ?? [], d, t);
-        if (it.card && it.card !== "suggest") return w.hideLive && isLive(t) ? [] : callRow(w, t, [], d);
+        if (it.card && it.card !== "suggest") return w.hideLive && toolLive(t) ? [] : callRow(w, t, [], d);
         return stepRows(w, it, d);
     }
     return blockRows(w, it.block, d);

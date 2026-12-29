@@ -36,7 +36,8 @@ import {
     X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
 import type { AgentRun, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, plural, sleepSeconds, stripAnsi, turnDuration } from "../../lib/format";
-import { commandDescription, editFailure, isLive, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel, askedOf } from "../../../../src/transcript/tool-words";
+import { toolLive } from "@shared/timeline";
+import { commandDescription, editFailure, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel, askedOf } from "../../../../src/transcript/tool-words";
 import { commandCut, commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../../src/transcript/command-row";
 import { firstLine, highlightShell, type ShellToken } from "../../lib/shell-highlight";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
@@ -116,12 +117,12 @@ function Inline(p: { text: string }) {
 export function WorkRun(p: { items: Item[]; /** The turn's live line says what's under way: calls still running aren't rows. */ hideLive?: boolean; children: JSX.Element }) {
     const folds = useContext(CardFoldsContext);
     const tools = createMemo(() => toolsInRun(p.items));
-    const done = createMemo(() => tools().filter((t) => !isLive(t)));
+    const done = createMemo(() => tools().filter((t) => !toolLive(t)));
     const key = () => `run:${tools()[0]?.id ?? ""}`;
     // A call under way with no live line to say so (a turn a steered message ended keeps the calls that began in
     // it): its row is the only thing that does, so the run opens while there is one, and its line has a spinner
     // while the reader keeps it closed.
-    const unshown = createMemo(() => (p.hideLive ? 0 : tools().filter(isLive).length));
+    const unshown = createMemo(() => (p.hideLive ? 0 : tools().filter(toolLive).length));
     // Once shown that way it stays open until the reader closes it: its row isn't taken away as the call ends.
     createEffect(() => unshown() && folds.get(key()) === undefined && folds.set(key(), true));
     const open = () => folds.get(key()) ?? (unshown() > 0 || prefs.expandActivity);
@@ -264,7 +265,7 @@ export function ActivityGroup(p: GroupProps) {
                         // A plan's card shows from when it's presented, waiting on you included; while it's still written, the live line says so.
                         fallback={<Show when={t().status !== "streaming" && t().status !== "queued"}><PlanCard tool={t()} sessionId={folds.sessionId} /></Show>}
                     >
-                        <Show when={!(p.hideLive && isLive(t()))}>
+                        <Show when={!(p.hideLive && toolLive(t()))}>
                             {p.card === "edit" ? <EditCard tool={t()} /> : p.card === "answer" ? <Answers answers={answersOf(t()) ?? []} part={t().id}><Thumbs tool={t()} /></Answers> : <CommandCard tool={t()} />}
                         </Show>
                     </Show>
@@ -327,7 +328,7 @@ function groupAgents(p: GroupProps) {
 function StepRows(p: GroupProps) {
     const { runs, runIds } = groupAgents(p);
     // A sub-agent with a run is a row in the sub-agents' card; a call still under way is the live line's.
-    const shown = createMemo(() => p.steps.filter((b) => b.t === "thinking" || (!runIds().has(b.id) && !(p.hideLive && isLive(b)))));
+    const shown = createMemo(() => p.steps.filter((b) => b.t === "thinking" || (!runIds().has(b.id) && !(p.hideLive && toolLive(b)))));
     const repeats = createMemo(() => sameInARow(shown()));
     // The rows are the blocks themselves, so a call that joins the row above it only adds to that row's count.
     const rows = createMemo(() => shown().filter((b) => !repeats().joined.has(b.id)));
@@ -354,11 +355,11 @@ function ActivityGroupContent(p: GroupProps) {
         const last = p.tools.at(-1);
         return p.turnRunning && p.keepTail !== false && last && plainIds().has(last.id) ? last : undefined;
     });
-    const done = createMemo(() => plain().filter((t) => !isLive(t) && t !== tail()));
+    const done = createMemo(() => plain().filter((t) => !toolLive(t) && t !== tail()));
     const stats = createMemo(() => runStats(done()));
     const single = createMemo(() => done().length === 1 && !steps().some((b) => b.t === "thinking"));
     const agentRow = { t: "agents" as const };
-    const current = (b: ToolBlock | ThinkingBlock) => b.t === "tool" && (isLive(b) || b === tail());
+    const current = (b: ToolBlock | ThinkingBlock) => b.t === "tool" && (toolLive(b) || b === tail());
     // Preserve the original finished-work / agents / live-call order. For moves
     // existing nodes within this list when necessary, retaining their owners.
     const rows = createMemo(() => {
@@ -369,7 +370,7 @@ function ActivityGroupContent(p: GroupProps) {
     });
 
     // While a call runs the rows say what's happening; the header only sums up what's done.
-    const live = createMemo(() => plain().some(isLive));
+    const live = createMemo(() => plain().some(toolLive));
     const working = () => live() && (open() || !done().length);
 
     return (
@@ -401,7 +402,7 @@ function ActivityGroupContent(p: GroupProps) {
                     const visible = () => open() || isCurrent();
                     const [mounted, setMounted] = createSignal(visible());
                     createEffect(() => { if (visible()) setMounted(true); });
-                    return <div class={isCurrent() ? `activity-step current${b.t === "tool" && isLive(b) ? " live" : ""}` : "activity-step"} hidden={!visible()}>
+                    return <div class={isCurrent() ? `activity-step current${b.t === "tool" && toolLive(b) ? " live" : ""}` : "activity-step"} hidden={!visible()}>
                         <Show when={mounted()}>
                             {b.t === "tool" ? <ToolRow tool={b} activity={isCurrent()} detailsOnly={open() && single() && !isCurrent() && findReveal()?.part !== b.id} /> : <div class="wthought">{b.text.trim().split("\n")[0]}</div>}
                         </Show>
@@ -553,7 +554,7 @@ function ToolRowContent(p: ToolRowProps) {
     const found = () => findReveal()?.part === p.tool.id;
     const label = createMemo(() => toolLabel(p.tool));
     /** Running in the turn's activity: its verb has the light crossing it. */
-    const shines = () => p.activity && isLive(p.tool) && p.tool.status !== "awaiting" && p.tool.status !== "queued";
+    const shines = () => p.activity && toolLive(p.tool) && p.tool.status !== "awaiting" && p.tool.status !== "queued";
     const all = () => [p.tool, ...(p.also ?? [])];
     // Opened, a counted row shows each different call once: the same file read three times is one output.
     const distinct = createMemo(() => {
@@ -574,7 +575,7 @@ function ToolRowContent(p: ToolRowProps) {
                 {/* Like an edit's or a command's header: the whole row is the toggle, and its Open button comes in on hover
                     after the file, so the row's result and chevron stay where every other row's are. */}
                 <div
-                    class={p.activity ? `tool-row tool-line wrow ${isLive(p.tool) ? "live" : ""} ${p.tool.status === "awaiting" || p.tool.status === "queued" ? p.tool.status : ""}` : "tool-row tool-line"}
+                    class={p.activity ? `tool-row tool-line wrow ${toolLive(p.tool) ? "live" : ""} ${p.tool.status === "awaiting" || p.tool.status === "queued" ? p.tool.status : ""}` : "tool-row tool-line"}
                     role="button"
                     tabindex={0}
                     onClick={toggle}
@@ -588,7 +589,7 @@ function ToolRowContent(p: ToolRowProps) {
                         </Switch>
                     </span>
                     {/* Spaces between the parts, as find counts them ("Read src/a.ts"); a flex row doesn't draw them. */}
-                    <span class={shines() ? "tool-verb wverb shimmer" : p.activity && isLive(p.tool) ? "tool-verb wverb" : "tool-verb"} data-find-skip={isLive(p.tool) || undefined}>{p.activity && isLive(p.tool) ? runningVerb(p.tool) : label().verb}<Show when={shines()}><Shine text={runningVerb(p.tool)} /></Show></span>{!isLive(p.tool) && " "}
+                    <span class={shines() ? "tool-verb wverb shimmer" : p.activity && toolLive(p.tool) ? "tool-verb wverb" : "tool-verb"} data-find-skip={toolLive(p.tool) || undefined}>{p.activity && toolLive(p.tool) ? runningVerb(p.tool) : label().verb}<Show when={shines()}><Shine text={runningVerb(p.tool)} /></Show></span>{!toolLive(p.tool) && " "}
                     <Show when={label().arg}>
                         {(arg) => (
                             <Switch fallback={<span class={`${target()} tool-target-plain`} data-find-skip={skip()}>{arg()}</span>}>
@@ -601,7 +602,7 @@ function ToolRowContent(p: ToolRowProps) {
                             </Switch>
                         )}
                     </Show>
-                    {!isLive(p.tool) && label().arg && " "}
+                    {!toolLive(p.tool) && label().arg && " "}
                     <Show when={p.also?.length}>
                         <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
                     </Show>
@@ -612,11 +613,11 @@ function ToolRowContent(p: ToolRowProps) {
                             </span>
                         )}
                     </Show>
-                    <span class="tool-meta" data-find-skip={isLive(p.tool) || undefined}>
-                        <Show when={p.activity && isLive(p.tool) && p.tool.job}>
+                    <span class="tool-meta" data-find-skip={toolLive(p.tool) || undefined}>
+                        <Show when={p.activity && toolLive(p.tool) && p.tool.job}>
                             {(job) => <span class="wjob num" data-find-skip>started {turnDuration(now() - job().startedAt)} ago</span>}
                         </Show>
-                        <Show when={p.activity && isLive(p.tool) && liveTime(p.tool)}>
+                        <Show when={p.activity && toolLive(p.tool) && liveTime(p.tool)}>
                             {(time) => <span class="wtime num" data-find-skip>{time()}</span>}
                         </Show>
                         <Show when={p.tool.status === "denied" && !p.also?.length}>
@@ -634,7 +635,7 @@ function ToolRowContent(p: ToolRowProps) {
                                 {duration(ms()!)}
                             </span>
                         </Show>
-                        <Show when={!p.activity || !isLive(p.tool)}><StatusIcon tool={p.tool} /></Show>
+                        <Show when={!p.activity || !toolLive(p.tool)}><StatusIcon tool={p.tool} /></Show>
                     </span>
                     <Show when={!pictured()}>
                         <ChevronRight size={13} class="chev" data-open={open() || undefined} />
@@ -775,7 +776,7 @@ function EditCardContent(p: { tool: ToolBlock }) {
     const folds = useCardFolds();
     createEffect(on(findReveal, (r) => r?.part === p.tool.id && folds.set(p.tool.id, true)));
     const label = createMemo(() => toolLabel(t()));
-    const live = () => isLive(t());
+    const live = () => toolLive(t());
     const ok = () => t().status === "ok";
     const meta = () => t().status === "denied" ? undefined : toolResultLabel(t(), undefined, "edit");
     // Refused before it changed anything (not read first, old text not found): the row says Failed, and why under it,
@@ -938,7 +939,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
     const folds = useContext(CardFoldsContext);
     const t = () => p.tool;
     const label = createMemo(() => toolLabel(t()));
-    const live = () => isLive(t());
+    const live = () => toolLive(t());
     const command = () => String(t().input?.command ?? "").trim();
     const description = () => commandDescription(t());
     const rowLabel = createMemo(() => commandLabel(t()));
