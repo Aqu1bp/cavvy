@@ -6,22 +6,7 @@ import type { SessionView } from "@shared/timeline";
 import type { TodoEntry, ToolBlock } from "@shared/protocol";
 export { planBody, planTitle } from "../../../src/transcript/plan";
 
-/** The Steps strip's one line: how far along, and the step under way (or "All steps done"). `working` false (the
- * turn has ended): a step left under way is named as a step still to do, not as something happening now. */
-export interface StepsLine {
-    done: number;
-    total: number;
-    now: string;
-    all: boolean;
-}
-
-export function stepsLine(todos: readonly TodoEntry[], working = true): StepsLine {
-    const done = todos.filter((t) => t.status === "completed").length;
-    const all = todos.length > 0 && done === todos.length;
-    const under = todos.find((t) => t.status === "in_progress");
-    const now = all ? "All steps done" : under ? ((working ? under.activeForm : undefined) ?? under.content) : (todos.find((t) => t.status === "pending")?.content ?? "");
-    return { done, total: todos.length, now, all };
-}
+export { stepsLine, stepText, type StepsLine } from "../../../src/transcript/steps";
 
 /** The list as it stands (each step's words and status): hiding the strip lasts until this changes. */
 export function stepsKey(todos: readonly TodoEntry[]): string {

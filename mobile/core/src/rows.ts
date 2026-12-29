@@ -1,3 +1,4 @@
+import { stepText } from "../../../src/transcript/steps";
 import { currentLimitAccount } from "../../../gui/src/lib/account-pick";
 // A turn (or a sub-agent's work) as rows for Swift to draw, each by its `id`: what the window's transcript shows and
 // says, by its own functions. A row that's closed carries nothing of what it opens to; a step opens in a panel of its
@@ -5,7 +6,7 @@ import { currentLimitAccount } from "../../../gui/src/lib/account-pick";
 
 import type { AgentRun, AnsweredQuestion, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { switchMeaning, switchWord } from "@shared/protocol";
-import { AGENT_STATUS, agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, resultOf, runImages, runStats, targetKind, toolFile, toolsInRun, type Item } from "../../../gui/src/lib/activity";
+import { AGENT_STATUS, agentLine, agentLive, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type Item } from "../../../gui/src/lib/activity";
 import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
 import { answerWords, answersOf, cardOf, SUGGEST_TOOLS } from "../../../src/transcript/cards";
@@ -15,7 +16,7 @@ import { linePath, lineTone, type LiveLineState } from "../../../gui/src/lib/liv
 import { cliName, COMPACTED_LABEL, errorParts, GOAL_MARK, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, untilLabel, waitingResume, warnParts } from "../../../src/transcript/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
-import { askedOf, commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel } from "../../../src/transcript/tool-words";
+import { askedOf, commandDescription, editFailure, isLive, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel } from "../../../src/transcript/tool-words";
 import { now } from "../../../gui/src/lib/clock";
 import { app, handleFor, loadBlock } from "../../../gui/src/state/app";
 import { prefs } from "../../../gui/src/state/prefs";
@@ -141,17 +142,7 @@ function details(w: Where, t: ToolBlock): Row[] {
     return out;
 }
 
-export const todos = (list: readonly TodoEntry[]) => list.map((t) => ({ text: t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content, s: t.status }));
-
-/** What a call's row says at its end: its result in a few words, and whether that's bad news. */
-function result(t: ToolBlock, arg: string | undefined): string | undefined {
-    if (t.status === "denied") return "Declined";
-    if (t.diff && t.status === "ok") return undefined;
-    if (t.status === "error") return t.summary?.trim() || "Failed";
-    if (resultEchoes(t)) return undefined;
-    if (t.name === "GitCommit" && arg && t.summary?.endsWith(` ${arg}`)) return t.summary.slice(0, -arg.length - 1);
-    return resultOf(t.summary);
-}
+export const todos = (list: readonly TodoEntry[], working = true) => list.map((t) => ({ text: stepText(t, working), s: t.status }));
 
 /** One call. `also`: the same made again right after it, counted in its row. */
 function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
@@ -183,12 +174,12 @@ function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
         row.arg = path ? placed(w, path) + label.arg!.slice(path.length) : label.arg;
         row.file = toolFile(t);
         row.kind = targetKind(t);
-        row.meta = also.length ? undefined : result(t, label.arg);
+        row.meta = also.length ? undefined : toolResultLabel(t, label.arg);
         row.times = also.length ? also.length + 1 : undefined;
         if (t.diff && t.status === "ok") (row.add = t.diff.added), (row.del = t.diff.removed), (row.isNew = t.diff.status === "added" || undefined);
         if (card === "edit" && t.status === "error" && !t.diff) {
             row.meta = "Failed";
-            row.tail = (t.output ?? "").trim().split(/(?<=\.)\s/)[0]?.replace(/^old_string( and new_string are)?/, (_, both) => (both ? "The old and new text are" : "The text to replace")) || undefined;
+            row.tail = editFailure(t.output);
         }
         row.opens = !(t.status === "streaming") && (Boolean(t.diff || t.output?.trim() || t.outputTruncated || t.imageKeys?.length || t.diagnostics || t.name === "AskUserQuestion" || t.name === "TodoWrite") || Object.keys(t.input ?? {}).length > 0);
         if (t.status === "running" && t.progress) row.tail = stripAnsi(t.progress).trimEnd().split("\n").pop();
@@ -200,7 +191,6 @@ function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
 
 /** A file as the live line names it: from the session's folder. */
 const placed = (w: Where, path: string) => linePath(path, { cwd: w.state?.cwd, home: homeIn(w.state?.cwd) });
-const thoughtFor = (b: ThinkingBlock) => (b.durationMs && b.durationMs >= 1500 ? `Thought for ${duration(b.durationMs)}` : "Thought briefly");
 function thoughtRow(w: Where, b: ThinkingBlock, d = 1): Row[] {
     if (!prefs.showThinking || w.thought === b.id) return [];
     const live = w.thinking === b.id;

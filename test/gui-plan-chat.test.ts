@@ -49,6 +49,7 @@ describe("the Steps line", () => {
 
     test("without an -ing form, the step's own words", () => {
         expect(stepsLine([todo("Add the SSO strategy", "in_progress")]).now).toBe("Add the SSO strategy");
+        expect(stepsLine([{ ...todo("Check", "in_progress"), activeForm: true } as any]).now).toBe("Check");
     });
 
     test("nothing under way: the next step to do", () => {

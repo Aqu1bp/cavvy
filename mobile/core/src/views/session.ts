@@ -150,7 +150,7 @@ view<{ id: string }>("session", (p) => {
         if (!view || !showSteps(view)) return;
         const s = view.state;
         const { done, total, now, all } = stepsLine(s.todos, s.busy);
-        return { done, total, now, all: all || undefined, list: todos(s.todos) };
+        return { done, total, now, all: all || undefined, list: todos(s.todos, s.busy) };
     });
     const [late, setLate] = createSignal(false);
     createEffect(on(() => h()?.ready() ?? true, (ready) => {

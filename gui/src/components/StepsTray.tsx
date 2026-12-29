@@ -2,7 +2,7 @@ import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { ChevronRight, X } from "lucide-solid";
 import { Popover } from "./ui/Popover";
 import type { SessionView } from "@shared/timeline";
-import { showSteps, stepsKey, stepsLine } from "../lib/plan-chat";
+import { showSteps, stepsKey, stepsLine, stepText } from "../lib/plan-chat";
 
 /** Each session's list as it stood when its strip was hidden (✕): it stays hidden until the list changes. */
 const [hiddenAt, setHiddenAt] = createSignal<Readonly<Record<string, string>>>({});
@@ -67,7 +67,7 @@ export function StepsTray(p: { sessionId: string; view: SessionView }) {
                             {(t) => (
                                 <div class="steps-item" role="listitem" data-state={t.status === "completed" ? "done" : t.status === "in_progress" ? "doing" : "todo"}>
                                     <span class="steps-mark" aria-label={t.status === "completed" ? "Done" : t.status === "in_progress" ? "In progress" : "To do"} />
-                                    <span class="selectable">{t.status === "in_progress" && working() ? (t.activeForm ?? t.content) : t.content}</span>
+                                    <span class="selectable">{stepText(t, working())}</span>
                                 </div>
                             )}
                         </For>

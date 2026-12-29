@@ -7,7 +7,7 @@ export function steering(n: number, calls = 0) {
     const tool: ToolBlock = { id: "reading", t: "tool", name: "Read", title: "Read(src/main.ts)", input: { file_path: "src/main.ts" }, status: "running", startedAt: Date.now() };
     const todos: TodoEntry[] = [
         { content: "Collect notes", status: "completed" },
-        { content: "Review notes", status: "in_progress" },
+        { content: "Review notes", status: "in_progress", activeForm: "Reviewing notes" },
         { content: "Share notes", status: "pending" },
     ];
     const state = (label: string): SessionOp => ({ op: "state", patch: { busy: true, activity: { label, since: Date.now() } } });
@@ -92,7 +92,7 @@ export async function windowStream(ws: WebSocket, id: string, sample: ReturnType
     await wait(sample.label);
     if (!document.querySelector('.turn[data-turn="reply"] .tools-summary')?.textContent?.includes("Read 200 files")) throw new Error("Missing tool summary");
     const step = () => document.querySelector('.tray-main[aria-label="Steps"] .tray-text')?.textContent;
-    if (step() !== "Review notes") throw new Error("Missing step after steering");
+    if (step() !== "Reviewing notes") throw new Error("Missing step after steering");
     document.querySelector<HTMLButtonElement>('[aria-label="Hide the steps"]')!.click();
     if (step()) throw new Error("Step did not hide");
     update(sample.tool);
@@ -140,7 +140,18 @@ export function phoneStream(sample: ReturnType<typeof steering>, run: typeof str
             setTimeout(() => run(sample, update, () => detail, (wrap) => {
                 phone.fire = (timer: number) => wrap(() => fire(timer));
                 return () => { phone.fire = fire; native.emit = emit; };
-            }).then((ms) => native.store("stream", JSON.stringify(ms))), 0);
+            }).then((ms) => {
+                // Opening Steps subscribes to the session again. End the turn
+                // with an unfinished step while that sheet is on screen.
+                const open = phone.open;
+                phone.open = (view: string, kind: string, params: string) => {
+                    open(view, kind, params);
+                    if (kind !== "session" || JSON.parse(params).id !== sessionId) return;
+                    phone.open = open;
+                    update(sample.finish);
+                };
+                native.store("stream", JSON.stringify(ms));
+            }), 0);
         }
         return call(id, name, json);
     };

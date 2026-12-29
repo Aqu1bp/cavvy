@@ -1,3 +1,4 @@
+import { stepText } from "../../src/transcript/steps";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
@@ -53,7 +54,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     const stops: [string, string[]][] = [];
     const icon = () => { icons++; return node("icon"); };
     const scope = {
-        ...format, ...toolWords, ...liveLine, ...runSummary, ...notices, ...commandRow, ...shellHighlight, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
+        ...format, ...toolWords, stepText, ...liveLine, ...runSummary, ...notices, ...commandRow, ...shellHighlight, ...agentMarks, ...turnPlaces, ...cards, ...layout, backgroundOf, app: {}, RenderBoundary: boundary(undefined, (e) => console.error(e)), AgentMark: icon, ProviderStack: icon, Notice: () => node("notice"),
         // The session the rows are in: its background tasks, and Stop on one (recorded).
         handleFor: () => ({ view }), loadTurn: (_h: unknown, id: string) => { turnLoads.push(id); return Promise.resolve(); }, stopBackground: (id: string, ids: string[]) => { stops.push([id, ids]); }, now: clock, motionMs: () => 0, prefs: { expandActivity: expanded, showThinking: true }, findReveal: reveal,
         CodeBlock: (p: any) => { const n = node("code"); solid.createRenderEffect(() => n.text = p.code); return n; },
@@ -62,7 +63,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
         Markdown: () => node("markdown"), Spinner: icon,
         // What a Copy would copy, read when it's pressed.
         CopyButton: (p: any) => { const n = icon(); n.props.label = p.label; n.props.copy = p.text; return n; }, openReview: () => {}, openInEditor: () => {}, editorReaches: () => true, openFileLabel: () => "Open in editor",
-        ...Object.fromEntries(["AlertTriangle", "Bot", "Check", "ChevronDown", "ChevronRight", "ClipboardList", "FileDiff", "FilePen", "FilePlus2", "FileText", "FolderTree", "Globe", "Hand", "ListChecks", "MessageCircleQuestion", "Plug", "Radar", "Search", "ShieldCheck", "SquareArrowOutUpRight", "SquareTerminal", "Wrench", "X", "Brain", "Ban", "ExternalLink"].map((name) => [name, icon])),
+        ...Object.fromEntries(["AlertTriangle", "Bot", "Check", "ChevronDown", "ChevronRight", "ClipboardList", "FileDiff", "FilePen", "FilePlus2", "FileText", "FolderTree", "GitCommitHorizontal", "Globe", "Hand", "ListChecks", "MessageCircleQuestion", "Plug", "Radar", "Search", "ShieldCheck", "SquareArrowOutUpRight", "SquareTerminal", "Wrench", "X", "Brain", "Ban", "ExternalLink"].map((name) => [name, icon])),
     };
     // One copy of the module, as the app has: its components share its state (the command cards' folds).
     // The live line opens a running command into the rows' block and folds (a historical source may have neither).
@@ -872,4 +873,21 @@ test("a turn sent whole isn't asked for again as its work is opened", () => {
     } finally {
         h.dispose();
     }
+});
+
+test("tool results use the words Find counts, including a late edit failure", () => {
+    const h = setup([
+        { ...tool("r", "ok"), name: "Read", title: "Read(log)", summary: "Read 7 lines" },
+        { ...tool("c", "ok"), name: "GitCommit", title: "GitCommit", input: { message: "Keep this" }, summary: "abc123 Keep this" },
+        { ...tool("e", "running"), name: "Edit", title: "Edit(file.ts)" },
+    ]);
+    try {
+        expect(text(row(h.root, "r"))).toContain("7 lines");
+        expect(text(row(h.root, "r"))).not.toContain("Read 7 lines");
+        const commit = text(row(h.root, "c"));
+        expect(commit.split("Keep this")).toHaveLength(2);
+        expect(commit).toContain("abc123");
+        h.op({ op: "block.patch", blockId: "e", patch: { status: "error", output: "old_string was not found. More advice." } });
+        expect(text(row(h.root, "e"))).toContain("The text to replace was not found.");
+    } finally { h.dispose(); }
 });
