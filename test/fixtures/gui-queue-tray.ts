@@ -7,7 +7,7 @@ import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { createRenderer } from "../../gui/node_modules/solid-js/universal/dist/universal.js";
 import { component, text } from "../helpers/gui-render";
 import { clampDrag, dragTarget, joiningRow, moved, movedAnnouncement, queueRow, settleMs, slotOf, stepTarget } from "../../gui/src/lib/queue";
-import { splitComments } from "../../gui/src/lib/review-comments";
+import { splitComments } from "../../src/transcript/review-comments";
 import { plural } from "../../gui/src/lib/format";
 
 type Node = {

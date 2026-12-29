@@ -1,4 +1,4 @@
-// File links in the GUI's markdown (gui/src/lib/markdown.ts): which text
+// File links in the GUI's markdown (src/transcript/markdown.ts): which text
 // becomes a link, that URLs and code are left alone, and that a path is a
 // link only once it's known to be a file.
 

@@ -1,4 +1,4 @@
-// A reply's single line breaks (gui/src/lib/markdown.ts): models put one thing on each line, so they're kept, as the
+// A reply's single line breaks (src/transcript/markdown.ts): models put one thing on each line, so they're kept, as the
 // terminal keeps them. A Markdown file's own lines flow on: the file's view hides the breaks (styles/files.css).
 
 import { expect, test } from "bun:test";

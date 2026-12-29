@@ -1,4 +1,4 @@
-// Tables in the GUI's markdown (gui/src/lib/markdown.ts): a column whose every
+// Tables in the GUI's markdown (src/transcript/markdown.ts): a column whose every
 // cell is a number is marked .num (aligned right, header and all, by
 // markdown.css); a column the reply aligned itself keeps that alignment.
 

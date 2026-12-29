@@ -66,15 +66,6 @@ export function shortPrompt(text: string): boolean {
 
 export { duration, turnDuration } from "../../../src/server/duration";
 
-/** A command that only waits (`sleep 240`, `sleep 4m; echo done`): how long, in seconds. */
-export function sleepSeconds(command: unknown): number | undefined {
-    if (typeof command !== "string") return undefined;
-    const m = /^\s*sleep\s+(\d+(?:\.\d+)?)([smh]?)\s*(?:(?:;|&&)\s*echo(?:\s+[\w .,:!-]*)?)?\s*;?\s*$/.exec(command);
-    if (!m) return undefined;
-    const s = Number(m[1]) * (m[2] === "h" ? 3600 : m[2] === "m" ? 60 : 1);
-    return s > 0 ? s : undefined;
-}
-
 const TOKEN_UNITS = [["k", 1e3], ["M", 1e6], ["B", 1e9], ["T", 1e12]] as const;
 
 /**
@@ -124,13 +115,7 @@ export function plural(n: number, word: string, many = `${word}s`): string {
     return `${n} ${n === 1 ? word : many}`;
 }
 
-/** "Read(src/a.ts)" -> { verb: "Read", arg: "src/a.ts" } */
-export function splitTitle(title: string): { verb: string; arg?: string } {
-    const m = title.match(/^([\w .-]+?)\((.*)\)$/s);
-    if (m) return { verb: m[1]!, arg: m[2] };
-    return { verb: title };
-}
-
+export { sleepSeconds, splitTitle } from "../../../src/transcript/tool-title";
 export { stripAnsi } from "../../../src/util/ansi";
 
 export function dayGroup(ms: number, now = new Date()): string {

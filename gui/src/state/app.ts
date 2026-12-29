@@ -32,7 +32,8 @@ import { pickedPatch, takePicked, type Picked } from "../lib/picked";
 import { composerDrafts, composerStashes } from "../lib/composer-draft";
 import { onStep } from "../lib/stream-clock";
 import { waitedOn } from "../lib/waited-on";
-import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKey } from "../lib/transcript-scroll";
+import { placeBefore } from "../../../src/transcript/position";
+import { keyedTurn, restoredShown, transcriptPositions, type TurnKey } from "../lib/transcript-scroll";
 
 export { serversUi, setupUi, themeEvents };
 /** What's said of a chat from Home that couldn't get a worktree of its own (actions.ts createIn). */

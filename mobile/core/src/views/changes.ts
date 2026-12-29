@@ -7,7 +7,7 @@ import { canCommit } from "../../../../gui/src/lib/commit-form";
 import { askToCommit } from "../../../../gui/src/state/git-commit";
 import { expand, gaps, shapeOf } from "../../../../gui/src/lib/diff-expand";
 import { ago, plural } from "../../../../gui/src/lib/format";
-import { buildComment, linesLabel } from "../../../../gui/src/lib/review-comments";
+import { buildComment, linesLabel } from "../../../../src/transcript/review-comments";
 import { BLURB, fileTag, kindOf, viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
 import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
 import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";

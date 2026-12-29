@@ -1,10 +1,10 @@
 // The words and counts on folded and expanded tool calls in both transcripts.
 import type { AgentRun, Block, ThinkingBlock, ToolBlock } from "@shared/protocol";
 import { agentStep } from "./agent-marks";
-import { cardOf, EDIT_TOOLS, type Card } from "./cards";
+import { cardOf, EDIT_TOOLS, type Card } from "../../../src/transcript/cards";
 import { firstChangedLine, stripAnsi } from "./format";
 import { short, summarize } from "./run-summary";
-import { commandDescription, toolKind, toolLabel } from "./tool-words";
+import { commandDescription, toolKind, toolLabel } from "../../../src/transcript/tool-words";
 
 export type Item =
     | { kind: "block"; block: Block }

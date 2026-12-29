@@ -10,7 +10,7 @@ import { chooseProject } from "./actions";
 import { github, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
 import { draftOf, issuePrompt, jobPrompt, landed, OPEN, reviewParts, reviewsByPath, type Job } from "../lib/github";
-import { buildComment, type ReviewComment } from "../lib/review-comments";
+import { buildComment, type ReviewComment } from "../../../src/transcript/review-comments";
 
 // ---- Whose repository ----
 

@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { reviewsByPath, checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, readIn, refOf, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
-import { buildComment } from "../gui/src/lib/review-comments";
+import { buildComment } from "../src/transcript/review-comments";
 import { parsePatch } from "../src/server/github/patch";
 import type { GhCheck, GhEvent, GhFile, GhPull, GhPullRow, GhThread } from "../src/server/github/types";
 

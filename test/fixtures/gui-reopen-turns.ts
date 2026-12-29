@@ -68,7 +68,8 @@ globalThis.WebSocket = ServerSocket as unknown as typeof WebSocket;
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r)); };
 
 const { start, rpc, openSession, loadEarlier, loadEarlierTo, handleFor, fillGap, forgetEarlier, OPEN_TURNS, OPEN_BYTES } = await import("../../gui/src/state/app");
-const { keyedTurn, placeBefore, turnKey } = await import("../../gui/src/lib/transcript-scroll");
+const { keyedTurn, turnKey } = await import("../../gui/src/lib/transcript-scroll");
+const { placeBefore } = await import("../../src/transcript/position");
 const { sessionFind } = await import("../../gui/src/state/find-session");
 Object.assign(rpc, { credentials: async () => ({ url: "ws://test", token: "test" }) });
 const lastOpen = () => opens.filter((o) => o.id === "long").at(-1)!;

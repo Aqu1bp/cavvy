@@ -25,7 +25,7 @@ const WRITTEN = "md-written";
 export const TRAIL_MS = [25, 75, 125, 175, 225, 275, 325] as const;
 /** md-t1 to md-t7 (markdown.css). */
 const TIERS = TRAIL_MS.map((_, i) => `md-t${i + 1}`);
-/** Attributes set after rendering (lib/markdown.ts leaves images without a src). */
+/** Attributes set after rendering (src/transcript/markdown.ts leaves images without a src). */
 const KEPT = new Set(["src", "tabindex", "data-loading"]);
 
 const painted = new WeakMap<Element, string>();

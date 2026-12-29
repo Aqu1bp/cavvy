@@ -5,7 +5,7 @@ import type { DiffLine, FileDiff } from "@shared/protocol";
 import { highlightLineStream } from "../../lib/highlight";
 import { langOf, plural } from "../../lib/format";
 import { escapeHtml } from "../../lib/markdown";
-import { AROUND, buildComment, linesPhrase, lineRef, locate, type ReviewComment } from "../../lib/review-comments";
+import { AROUND, buildComment, linesPhrase, lineRef, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
 import { holdOf, type DiffHold, type Spot } from "../../lib/diff-hold";
 import { Heights, joinRanges, rowsIn, wrappedLines } from "../../lib/diff-window";
 import type { CommentBox, CommentCard, CommentEdits } from "./DiffComments";

@@ -8,10 +8,10 @@ import { changesOf, FILES_SHOWN, reviewable } from "../../../../gui/src/state/tu
 import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, shortPrompt } from "../../../../gui/src/lib/format";
 import { createLiveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
-import { hasErrorCard, onlyLimit, quietWake } from "../../../../gui/src/lib/notices";
+import { hasErrorCard, onlyLimit, quietWake } from "../../../../src/transcript/notices";
 import { commandLead } from "../../../../gui/src/lib/commands";
 import { sentTags } from "../../../../gui/src/lib/message-tags";
-import { linesLabel, splitComments } from "../../../../gui/src/lib/review-comments";
+import { linesLabel, splitComments } from "../../../../src/transcript/review-comments";
 import { placeName, placesTotal, placeSub } from "../../../../gui/src/lib/turn-places";
 import { forkAnchor } from "../../../../gui/src/lib/fork";
 import { handleFor, loadTurn } from "../../../../gui/src/state/app";

@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 import { X } from "lucide-solid";
-import { linesLabel, linesPhrase, type ReviewComment } from "../lib/review-comments";
+import { linesLabel, linesPhrase, type ReviewComment } from "../../../src/transcript/review-comments";
 import { basename, plural } from "../lib/format";
 
 /**

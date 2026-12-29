@@ -1,6 +1,6 @@
 // Which tool calls get a card of their own in a turn's work. Here, not in the component that draws them, so what
 // doesn't draw (finding text in a conversation, on the server too) can ask.
-import type { AnsweredQuestion, ToolBlock } from "@shared/protocol";
+import type { AnsweredQuestion, ToolBlock } from "../server/protocol";
 
 export type Card = "edit" | "command" | "plan" | "suggest" | "answer";
 

@@ -3,7 +3,7 @@ import { CornerDownRight, GripVertical, Paperclip, Pencil, Send, X } from "lucid
 import type { SessionState } from "@shared/protocol";
 import { reportError, rpc, toast } from "../state/app";
 import { clampDrag, dragTarget, joiningRow, moved, movedAnnouncement, queueRow, settleMs, slotOf, stepTarget } from "../lib/queue";
-import { splitComments } from "../lib/review-comments";
+import { splitComments } from "../../../src/transcript/review-comments";
 import { tagsFor } from "../lib/tags-slot";
 import { plural } from "../lib/format";
 

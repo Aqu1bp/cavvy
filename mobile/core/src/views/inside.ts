@@ -6,23 +6,19 @@ import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untr
 import { foldCase, type Turn } from "@shared/protocol";
 import { toolsInRun } from "../../../../gui/src/lib/activity";
 import { turnItems } from "../../../../gui/src/lib/turn-layout";
-import { answerReads, answersOf, cardOf } from "../../../../gui/src/lib/cards";
-import { findParts, setEntityDecoder } from "../../../../gui/src/lib/find-text";
+import { answerReads, answersOf, cardOf } from "../../../../src/transcript/cards";
+import { findParts } from "../../../../gui/src/lib/find-text";
 import type { FindMatch } from "../../../../gui/src/lib/find";
-import { quietWake } from "../../../../gui/src/lib/notices";
+import { quietWake } from "../../../../src/transcript/notices";
 import { workSegments } from "../../../../gui/src/lib/live-line";
 import { handleFor } from "../../../../gui/src/state/app";
 import { sessionFind } from "../../../../gui/src/state/find-session";
 import { createConversationFind, type FindAnchor } from "../../../../gui/src/state/conversation-find";
 import { jumpTarget, setJumpTarget } from "../../../../gui/src/state/ui";
 import { act } from "../act";
-import { plain } from "../md";
 import { isOpen, setOpen } from "../folds";
 import { view } from "../view";
 import { workKey } from "./turn";
-
-// There's no page to read them with here: as the conversation itself is read (md.ts).
-setEntityDecoder(plain);
 
 /** The conversation being searched and for what; `near`: the message a result of Search was. */
 const [finding, setFinding] = createSignal<{ id: string; text: string; near?: FindAnchor }>();

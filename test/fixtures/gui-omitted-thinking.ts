@@ -12,9 +12,9 @@ import { all, component, node, renderer, text } from "../helpers/gui-render";
 import * as format from "../../gui/src/lib/format";
 import * as live from "../../gui/src/lib/live-line";
 import * as layout from "../../gui/src/lib/turn-layout";
-import * as notices from "../../gui/src/lib/notices";
-import * as cards from "../../gui/src/lib/cards";
-import { splitComments } from "../../gui/src/lib/review-comments";
+import * as notices from "../../src/transcript/notices";
+import * as cards from "../../src/transcript/cards";
+import { splitComments } from "../../src/transcript/review-comments";
 
 Object.assign(globalThis, {
     window: new EventTarget(),
