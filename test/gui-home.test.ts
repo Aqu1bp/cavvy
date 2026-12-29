@@ -73,7 +73,8 @@ test("a delayed Home preload cannot put an imported session back into the picker
 });
 
 test("two terminal providers can use the same id and have different settings", () => {
-    const a = session("same"), b = session("same", { source: "codex" });
+    const a = session("same");
+    const b = session("same", { source: "codex", updatedAt: a.updatedAt });
     const list = terminalList({
         sources: [source({ more: 1 }), source({ source: "codex", name: "Codex", enabled: false, more: 3 })],
         sessions: [a, session("imported", { cavvyId: "here" }), b],
