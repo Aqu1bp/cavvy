@@ -296,7 +296,7 @@ act({
     attachedText: (p) => attachedText(p.id, p.file),
     pastedBack: (p) => pastedBack(p.id, p.file),
     stash: (p) => stash(p.id),
-    unstash: (p) => unstash(p.id, p.i, p.drop),
+    unstash: (p) => unstash(p.id, p.key, p.drop),
     history: (p) => history(p.id),
     /** Text put in the box: an earlier message again. */
     fill: (p) => boxFor(p.id).setText(p.text),

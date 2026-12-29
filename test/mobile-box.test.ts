@@ -14,8 +14,8 @@ beforeAll(async () => {
     const entry = join(dir, "entry.ts");
     const from = (p: string) => JSON.stringify(join(import.meta.dir, "..", p));
     writeFileSync(entry, `import ${from("mobile/core/src/shims.ts")};
-import { boxFor, moveOn, stash, unstash } from ${from("mobile/core/src/composer.ts")};
-Object.assign(globalThis, { boxFor, moveOn, stash, unstash, home: boxFor(undefined) });`);
+import { boxFor, boxView, moveOn, stash, unstash } from ${from("mobile/core/src/composer.ts")};
+Object.assign(globalThis, { boxFor, boxView, moveOn, stash, unstash, home: boxFor(undefined) });`);
     const script = readFileSync((await buildCore({ entry, outdir: dir, name: "box.js" })).path, "utf8");
     const native = new Proxy({} as Record<string, unknown>, { get: () => () => {} });
     const ctx = createContext({ native, boot: { storage: {}, name: "Phone", locale: "en-US" } });
@@ -37,8 +37,8 @@ test("that chat opened already, with something written in it: after that", () =>
 });
 
 test("a stashed message doesn't take the place of one on its way", () => {
-    run(`b = boxFor("busy"); b.setText("good morning"); stash("busy"); b.setText("go"); b.setSending(true); unstash("busy", 0)`);
+    run(`b = boxFor("busy"); b.setText("good morning"); stash("busy"); b.setText("go"); key = boxView("busy").stashes[0].key; b.setSending(true); unstash("busy", key)`);
     expect(run(`[b.draft.text(), b.draft.stashes().length].join("|")`)).toBe("go|1");
-    run(`b.setSending(false); unstash("busy", 0)`);
+    run(`b.setSending(false); unstash("busy", key)`);
     expect(run(`b.draft.text()`)).toBe("good morning");
 });
