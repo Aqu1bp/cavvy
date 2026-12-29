@@ -1,7 +1,6 @@
 import { batch, createEffect, createMemo, createResource, createRoot, createSignal, on, onCleanup } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { ChangesInfo, GitChangesInfo, GitScope, Turn } from "@shared/protocol";
-import { agentLive } from "@shared/timeline";
 import { coalesce, type Slot } from "@shared/coalesce";
 import type { SessionHandle } from "./app";
 import { connFor, overLink, rpc } from "./app";
@@ -16,14 +15,6 @@ export type ReviewScope = GitScope | "cavvy";
 export function sessionReadReady(handle: SessionHandle): boolean {
     // Over the connection it's shown over: another machine's, for one of its sessions opened here.
     return connFor(handle.id) === "open" && handle.ready();
-}
-
-/** Visible work that can still edit the folder; the server also enforces idle. */
-export function commitUnavailable(handle: SessionHandle | undefined): string | undefined {
-    if (!handle) return "This session is no longer open.";
-    const state = handle.view.state;
-    if ((state.busy && !state.activity?.idle) || state.queued.length || state.interactions.length || state.shells.some((s) => s.running && !s.monitor) || handle.view.agents.some(agentLive)) return "Wait for the session's responses, questions, shells, and tasks to finish before committing.";
-    if (!state.trusted) return "Trust this folder before committing: Git runs the repository's hooks.";
 }
 
 /** Cavvy's own edits, including their lines. The count and the reader can open or close in either order. */

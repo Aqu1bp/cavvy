@@ -399,16 +399,16 @@ describe("the agent's cache", () => {
 });
 
 describe("the GUI server, against a cached Anthropic API", () => {
-    async function engineWithSession() {
+    async function engineWithSession(git = false) {
         const engine = new Engine();
         const events: ServerEvent[] = [];
         const c = { subs: new Set<string>(), send: (e: ServerEvent) => void events.push(e) };
         engine.clients.add(c as never);
-        const cwd = createDemoProject(tempDir("idle-proj-"), { git: false });
+        const cwd = createDemoProject(tempDir("idle-proj-"), { git });
         const snap = (await engine.handle(c as never, "session.create", { cwd })) as SessionSnapshot;
         const id = snap.state.id;
         const rt = engine.runtimes.get(id)!;
-        return { engine, c: c as never, events, id, rt };
+        return { engine, c: c as never, events, id, rt, cwd };
     }
 
     async function until(pred: () => boolean, ms = 10_000) {
@@ -632,6 +632,58 @@ describe("the GUI server, against a cached Anthropic API", () => {
             await engine.stop();
         }
     });
+
+    for (const method of ["session.gitPublishInfo", "session.gitCommitMessage", "session.gitPrText"] as const) {
+        test(`${method} takes over from an idle compaction and still checks the repository`, async () => {
+            const { engine, c, id, rt, cwd } = await engineWithSession(true);
+            const gate = Promise.withResolvers<void>();
+            mock.hold = (r) => (r.compaction ? gate.promise : undefined);
+            try {
+                await longTurn(engine, c, id, rt);
+                writeFileSync(join(cwd, "notes.txt"), "Local notes");
+                fire(rt);
+                await until(() => rt.snapshot().state.activity?.idle === true);
+                if (method === "session.gitPublishInfo") {
+                    // No remote. It gets far enough to find that out.
+                    await expect(engine.handle(c, method, { id })).rejects.toMatchObject({ code: "no_remote" });
+                } else if (method === "session.gitCommitMessage") {
+                    const draft = await engine.handle(c, method, { id, paths: ["notes.txt"] });
+                    expect(draft).toMatchObject({ message: expect.any(String) });
+                } else {
+                    const draft = await engine.handle(c, method, { id });
+                    expect(draft).toMatchObject({ title: expect.any(String) });
+                }
+                expect(rt.session.summary).toBeUndefined();
+                expect(rt.snapshot().state.activity).toBeUndefined();
+                expect(rt.idle).toBe(true);
+            } finally {
+                gate.resolve();
+                mock.hold = undefined;
+                await engine.stop();
+            }
+        }, 20_000);
+    }
+
+    test("Git actions still wait for the user's own compaction", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        const gate = Promise.withResolvers<void>();
+        mock.hold = (r) => (r.compaction ? gate.promise : undefined);
+        try {
+            await longTurn(engine, c, id, rt);
+            const compact = engine.handle(c, "session.compact", { id });
+            await until(() => rt.busy);
+            await expect(engine.handle(c, "session.gitPublishInfo", { id })).rejects.toMatchObject({ code: "busy" });
+            await expect(engine.handle(c, "session.gitCommitMessage", { id, paths: ["notes.txt"] })).rejects.toMatchObject({ code: "busy" });
+            await expect(engine.handle(c, "session.gitPrText", { id })).rejects.toMatchObject({ code: "busy" });
+            gate.resolve();
+            await compact;
+            expect(rt.session.summary).toBeDefined();
+        } finally {
+            gate.resolve();
+            mock.hold = undefined;
+            await engine.stop();
+        }
+    }, 20_000);
 
     test("switching models (or deleting the session) takes over from an idle compaction rather than being refused", async () => {
         const { engine, c, id, rt } = await engineWithSession();
