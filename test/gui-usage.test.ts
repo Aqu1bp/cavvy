@@ -234,6 +234,34 @@ test("empty state differs from partial/unknown usage; limits displays windows an
     finally { g.dispose(); }
 });
 
+test("the chart readout follows the selected metric and leaves an empty day empty", async () => {
+    const s = summary();
+    const day = s.series[0]!;
+    day.sources = {
+        api: { ...zero(), inputTokens: 100, outputTokens: 20, cacheWriteTokens: 10, cost: 1.5 },
+        codex: { ...zero(), cacheReadTokens: 300 },
+        plans: zero(),
+        "claude-code": { ...zero(), cost: 0.5 },
+    };
+    s.series.push({
+        ...zero(), at: day.at + 86_400_000, sessions: 0,
+        sources: { api: zero(), plans: zero(), codex: zero(), "claude-code": zero() },
+    });
+    const f = mount(async () => s);
+    const shown = () => f.cls("chart-read-part").map(n => n.props["data-src"]);
+    try {
+        await tick();
+        expect(shown()).toEqual(["claude-code", "api"]);
+        f.segment("Usage view").onChange("tokens");
+        expect(shown()).toEqual(["codex", "api"]);
+        const chart = f.cls("chart-bars")[0]!;
+        chart.props.onKeyDown({ key: "End", preventDefault() {} });
+        expect(shown()).toEqual([]);
+        chart.props.onKeyDown({ key: "Home", preventDefault() {} });
+        expect(shown()).toEqual(["codex", "api"]);
+    } finally { f.dispose(); }
+});
+
 test("chart geometry and shares remain finite for empty and zero data", () => {
     expect(usage.share(5, 0)).toBe(0);
     expect(usage.share(20, 10)).toBe(100);
