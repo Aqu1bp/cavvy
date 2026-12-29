@@ -9,7 +9,7 @@ export function pluginsReply(json: string) {
     const count = 200;
     const result: PluginsInfo = {
         trusted: false,
-        marketplaces: [{ name: "sample", source: "sample", kind: "directory", plugins: count, warnings: [] }],
+        marketplaces: [{ name: "sample", source: "sample", kind: "directory", plugins: count, warnings: [], lastUpdated: new Date(Date.now() - 400 * 86_400_000).toISOString() }],
         plugins: Array.from({ length: count }, (_, i) => ({
             name: `Item ${i}`, id: `item-${i}@sample`, marketplace: "sample", scopes: {}, enabled: false, errors: [],
             description: i === 199 ? "Needle" : "Example",
@@ -19,7 +19,7 @@ export function pluginsReply(json: string) {
     return JSON.stringify({ id, result });
 }
 
-export async function checkPlugins(reply: typeof pluginsReply) {
+export async function checkPlugins(reply: typeof pluginsReply, proposed: boolean) {
     const send = WebSocket.prototype.send;
     let reads = 0;
     WebSocket.prototype.send = function (message) {
@@ -68,6 +68,9 @@ export async function checkPlugins(reply: typeof pluginsReply) {
         await wait('[data-scope="user"][aria-checked="true"]');
         if (document.querySelectorAll(".option-list [data-scope]").length !== 1) throw new Error("The catalog has no project");
         (await wait(".dlg-close")).click();
+        (await wait('.segmented[aria-label="Show"] button', "Marketplaces 1")).click();
+        const update = (await wait(".plugin-row .row-sub")).textContent?.split("updated ")[1];
+        if (!update || (proposed && update.endsWith(" ago"))) throw new Error("Expected a calendar date for an old catalog");
         if (reads !== 1) throw new Error("More than one plugin request");
         (await wait('[aria-label="Close settings"]')).click();
         return +times.slice(2).sort((a, b) => a - b)[5]!.toFixed(3);

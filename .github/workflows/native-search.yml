@@ -23,7 +23,9 @@ on:
       - src/agent/prompt-images.ts
       - src/util/ansi.ts
       - src/util/duration.ts
+      - src/util/age.ts
       - src/util/code-language.ts
+      - gui/src/lib/format.ts
       - gui/src/lib/highlight-core.ts
       - gui/src/components/blocks/CodeBlock.tsx
       - mobile/app/App/Prose.swift
@@ -137,6 +139,8 @@ on:
       - mobile/core/src/views/changes.ts
       - mobile/core/src/views/git.ts
       - mobile/app/App/PageView.swift
+      - mobile/app/Core/Age.swift
+      - test/mobile-age.swift
       - mobile/app/Core/FieldEdits.swift
       - test/mobile-field-edits.swift
       - gui/src/components/FindBar.tsx
@@ -260,6 +264,18 @@ jobs:
         run: |
           xcrun swiftc mobile/app/Core/FieldEdits.swift test/mobile-field-edits.swift -o "$RUNNER_TEMP/field-edits"
           "$RUNNER_TEMP/field-edits"
+      - name: Compare native phone ages with the shared clock
+        if: matrix.client == 'Mac'
+        run: |
+          xcrun swiftc mobile/app/Core/Age.swift test/mobile-age.swift -o "$RUNNER_TEMP/age"
+          bun --no-env-file -e '
+            import { recentAge } from "./src/util/age";
+            for (const seconds of [0, 45, 60, 90, 3600, 5400, 86400, 129600, 604800, 34560000]) {
+              for (const delta of [-501, -500, 0]) {
+                const ms = 1000 * seconds + delta;
+                console.log(ms, recentAge(0, ms) ?? "date");
+              }
+            }' | "$RUNNER_TEMP/age"
       - name: Build both Mac apps
         if: matrix.client == 'Mac'
         run: |
@@ -301,7 +317,7 @@ jobs:
       - name: Compare startup when the session list or platform code changes
         if: matrix.client == 'Mac'
         run: |
-          if git diff --quiet HEAD^1 HEAD -- gui/src/components/{Sidebar,Servers,OtherMachines,ThemeBackdrop}.tsx gui/src/state/{session-row,other-machines,theme-events}.ts gui/src/lib/{platform,session-order,session-status}.ts; then
+          if git diff --quiet HEAD^1 HEAD -- gui/src/components/{Sidebar,Servers,OtherMachines,ThemeBackdrop}.tsx gui/src/state/{session-row,other-machines,theme-events}.ts gui/src/lib/{platform,session-order,session-status}.ts src/util/age.ts; then
             exit 0
           fi
           bun run perf:bench --only startup --runs 2 \

@@ -3,7 +3,7 @@
 // app built from a checkout, to the latest release for a downloaded one.
 
 import type { AppUpdateInfo } from "@shared/protocol";
-import { ago } from "./format";
+import { agoText } from "./format";
 
 export interface UpdateView {
     title: string;
@@ -31,8 +31,7 @@ export interface UpdateView {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function checked(at: number, now: number): string {
-    const when = ago(at, now);
-    return `checked ${when === "now" ? "just now" : `${when} ago`}`;
+    return `checked ${agoText(at, now)}`;
 }
 
 /** `working`: sessions running a turn now. */

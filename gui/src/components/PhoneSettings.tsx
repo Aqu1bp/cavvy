@@ -6,15 +6,13 @@ import { Smartphone } from "lucide-solid";
 import "../styles/phone.css";
 import type { PhoneInfo, PhonesState } from "@shared/protocol";
 import { app, reportError, rpc, toast } from "../state/app";
-import { ago } from "../lib/format";
+import { agoText } from "../lib/format";
 import { qrPath } from "../lib/qr";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 
 export function seen(p: PhoneInfo): string {
     if (p.connected) return "Connected";
-    const at = p.seenAt ?? p.addedAt;
-    const when = ago(at);
-    return `${p.seenAt ? "Last connected" : "Added"} ${when === "now" ? "just now" : /\d[mhd]$/.test(when) ? `${when} ago` : when}`;
+    return `${p.seenAt ? "Last connected" : "Added"} ${agoText(p.seenAt ?? p.addedAt)}`;
 }
 
 export function PhoneSettings() {

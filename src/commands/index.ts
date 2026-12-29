@@ -47,6 +47,7 @@ import { modelRef, parseModelRef, type ModelInfo } from "../providers/types";
 import { formatCost, formatPrice, formatTokens, formatUsd } from "../providers/pricing";
 import { getKey, storageDescription } from "../auth/credentials";
 import { addProviderKey, keyProblem, keyTarget, removeProviderAccess, storeProviderKey } from "../auth/provider-key";
+import { reportedAge } from "../util/age";
 import { maskKey, redact } from "../util/redact";
 import { listSessions, findSession, type Session } from "../agent/session";
 import { forkSession, forkTargets } from "../agent/fork";
@@ -113,14 +114,6 @@ export interface Command {
 
 // ---------------------------------------------------------------------------
 // Helpers
-
-function ago(ms: number): string {
-    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-    if (s < 60) return `${s}s ago`;
-    if (s < 3600) return `${Math.round(s / 60)}m ago`;
-    if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-    return `${Math.round(s / 86400)}d ago`;
-}
 
 /** Names only: the values never reach the screen. */
 function secretsCommand(app: App, args: string) {
@@ -210,7 +203,7 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
     for (const l of listings) {
         const p = l.provider;
         if (l.status === "offline") continue; // local server not running
-        const group = `${p.name}${l.status === "cached" && l.fetchedAt ? theme.subtle(`  · cached ${ago(l.fetchedAt)}`) : ""}`;
+        const group = `${p.name}${l.status === "cached" && l.fetchedAt ? theme.subtle(`  · cached ${reportedAge(l.fetchedAt, Date.now(), "seconds")}`) : ""}`;
         if (l.status === "error") {
             items.push({ label: theme.error(`⚠ ${truncate(l.error ?? "could not list models", 90)}`), value: "", disabled: true, group: p.name });
             continue;
@@ -1041,7 +1034,7 @@ async function resumeCommand(app: App, args: string) {
         file = (await app.showDialog(
             new SelectDialog<string>({
                 title: "Resume a session",
-                items: sessions.map((s) => ({ label: truncate(s.title, 70), value: s.file, detail: `${ago(s.updatedAt)} · ${s.messages} msgs`, keywords: s.id })),
+                items: sessions.map((s) => ({ label: truncate(s.title, 70), value: s.file, detail: `${reportedAge(s.updatedAt, Date.now(), "seconds")} · ${s.messages} msgs`, keywords: s.id })),
                 searchable: true,
                 maxRows: 14,
             }),

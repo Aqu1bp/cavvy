@@ -1,5 +1,6 @@
 // Render the real Recently deleted dialog with Solid reactivity; the server, the dialog frame and navigation are adapters.
 import { expect, test } from "bun:test";
+import { agoText } from "../../gui/src/lib/format";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
@@ -28,7 +29,7 @@ function mount(answer: (method: string, params: any) => Promise<any>, there: () 
         Spinner: () => null,
         deletedOpen: open,
         setDeletedOpen: setOpen,
-        ago: (ms: number) => (ms === 1 ? "now" : "5m"),
+        agoText: (ms: number) => agoText(ms, ms === 1 ? ms : ms + 300_000),
         activate: async (id: string) => void calls.opened.push(id),
         reportError: (e: unknown) => void calls.errors.push(e),
         restoredFrom: (id: string, on: string) => void calls.from.push([id, on]),

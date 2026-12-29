@@ -7,7 +7,7 @@ import { WEB_SEARCH } from "../../../../src/config/web-search";
 import { modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { EFFORTS } from "../../../../gui/src/lib/effort";
 import { savedEffort } from "../../../../gui/src/lib/saved-effort";
-import { ago } from "../../../../gui/src/lib/format";
+import { agoText } from "../../../../gui/src/lib/format";
 import { connOn, linkFor, machineReady, reportError, restoredFrom, rpc } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
 import { setDeletedOpen } from "../../../../gui/src/state/ui";
@@ -259,7 +259,7 @@ page("deleted", () => {
             foot: list.get()?.silent.length ? `Not shown: ${list.get()!.silent.map((s) => nameOn(s) ?? s).join(", ")}.` : undefined,
             rows: (list.get()?.rows ?? []).map((s: TrashedSessionSummary): PageRow => {
                 const there = back().has(s.id);
-                return { k: "row", id: s.id, label: s.title, detail: [nameOn(s.machine), s.projectName, there ? "Restored" : `Deleted ${ago(s.deletedAt) === "now" ? "just now" : `${ago(s.deletedAt)} ago`}`].filter(Boolean).join(" · "), value: there ? "Open" : "Restore", busy: busy() === s.id, off: busy() !== undefined, do: there ? ["deleted.open", { id: s.id, on: s.machine }] : ["deleted.restore", { id: s.id, on: s.machine }] };
+                return { k: "row", id: s.id, label: s.title, detail: [nameOn(s.machine), s.projectName, there ? "Restored" : `Deleted ${agoText(s.deletedAt)}`].filter(Boolean).join(" · "), value: there ? "Open" : "Restore", busy: busy() === s.id, off: busy() !== undefined, do: there ? ["deleted.open", { id: s.id, on: s.machine }] : ["deleted.restore", { id: s.id, on: s.machine }] };
             }),
         }],
     });

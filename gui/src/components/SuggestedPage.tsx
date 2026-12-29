@@ -8,7 +8,7 @@ import { activate, app, reportError, toast } from "../state/app";
 import { prefs } from "../state/prefs";
 import { focusComposer, setSettingsTab } from "../state/ui";
 import { isDesktop, os } from "../lib/platform";
-import { since } from "../lib/format";
+import { ageWords, since } from "../lib/format";
 import { now } from "../lib/clock";
 import { boxName, openStarted } from "../state/suggestions";
 import { createSuggestedList, setSuggestedProject, sortableTasks, taskKinds } from "../state/suggested-list";
@@ -65,7 +65,7 @@ function Reading(p: { row: SuggestionRow; onBack: () => void; onGone: () => void
             <Show when={note()?.when}>{(t) => <><h3>When you'd notice</h3><p>{t()}</p></>}</Show>
             <Show when={note()?.sure}>{(t) => <><h3>How sure we are</h3><p>{t()}</p></>}</Show>
             <h3>Found in</h3>
-            <p class="sgd-came"><button type="button" class="sgd-from" title="Open session" onClick={() => toSession(p.row)}>{sessionTitle(p.row)}</button><span>{age() === "now" ? "just now" : `${age()} ago`}</span></p>
+            <p class="sgd-came"><button type="button" class="sgd-from" title="Open session" onClick={() => toSession(p.row)}>{sessionTitle(p.row)}</button><span>{ageWords(age())}</span></p>
         </div>
     );
     return (
