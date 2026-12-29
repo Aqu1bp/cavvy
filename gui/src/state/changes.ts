@@ -1,6 +1,7 @@
 import { batch, createEffect, createMemo, createResource, createRoot, createSignal, on, onCleanup } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { ChangesInfo, GitChangesInfo, GitScope, Turn } from "@shared/protocol";
+import { agentLive } from "@shared/timeline";
 import { coalesce, type Slot } from "@shared/coalesce";
 import type { SessionHandle } from "./app";
 import { connFor, overLink, rpc } from "./app";
@@ -21,7 +22,7 @@ export function sessionReadReady(handle: SessionHandle): boolean {
 export function commitUnavailable(handle: SessionHandle | undefined): string | undefined {
     if (!handle) return "This session is no longer open.";
     const state = handle.view.state;
-    if ((state.busy && !state.activity?.idle) || state.queued.length || state.interactions.length || state.shells.some((s) => s.running && !s.monitor) || handle.view.agents.some((a) => !a.replayed && (a.status === "running" || a.status === "waiting"))) return "Wait for the session's responses, questions, shells, and tasks to finish before committing.";
+    if ((state.busy && !state.activity?.idle) || state.queued.length || state.interactions.length || state.shells.some((s) => s.running && !s.monitor) || handle.view.agents.some(agentLive)) return "Wait for the session's responses, questions, shells, and tasks to finish before committing.";
     if (!state.trusted) return "Trust this folder before committing: Git runs the repository's hooks.";
 }
 

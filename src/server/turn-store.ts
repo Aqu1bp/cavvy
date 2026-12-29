@@ -18,6 +18,7 @@ import { closeSync, existsSync, fstatSync, fsync, readdirSync, mkdirSync, openSy
 import { basename, dirname, join } from "path";
 import type { UiLight } from "./history";
 import type { AgentRun, Turn } from "./protocol";
+import { unfinishedAgent } from "./timeline";
 import { linesFromEnd } from "../util/lines";
 
 /** The store's format: an index of another is not read. */
@@ -75,7 +76,7 @@ export interface StoreRead {
 }
 
 /** A sub-agent at work, or a background task's: kept with the latest turns, whichever turn it's of. */
-const keptWithLatest = (a: AgentHead) => a.status === "running" || a.status === "waiting" || Boolean(a.taskId);
+const keptWithLatest = (a: AgentHead) => unfinishedAgent(a) || Boolean(a.taskId);
 
 /** Lines of the index read at a time from its end (linesFromEnd): a 100-turn screen's heads are a few KB. */
 const INDEX_CHUNK = 16 * 1024;
