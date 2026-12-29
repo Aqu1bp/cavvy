@@ -5,7 +5,7 @@ import { RpcError, type Rpc } from "./rpc";
 import { EarlyInput, terminalInputChunks, type SavedTab } from "./terminal";
 
 type Size = { cols: number; rows: number };
-export type FirstShell = { ticket?: string; signIn?: { session: string; interaction: string }; line?: string };
+export type FirstShell = { ticket?: string; setupCurrent?: () => boolean; signIn?: { session: string; interaction: string }; line?: string };
 type Phase = "new" | "opening" | "detached" | "attaching" | "ready" | "exited" | "failed" | "moved" | "restarting" | "closed";
 
 interface TerminalHost {
@@ -173,9 +173,13 @@ export class TerminalSession {
             else this.setAway(true);
             return;
         }
-        const { ticket, signIn, line } = this.initial ? host.first() : {};
+        const { ticket, setupCurrent, signIn, line } = this.initial ? host.first() : {};
         this.initial = false;
-        if (script?.setup && !ticket) return this.failed(failure("this setup run is no longer available."));
+        if (script?.setup && (!ticket || setupCurrent?.() === false)) {
+            const why = failure("this setup run is no longer available.");
+            host.warn(why);
+            return this.failed(why);
+        }
         this.phase = "opening";
         this.openingEpoch = epoch;
         this.setAway(false);
@@ -196,7 +200,7 @@ export class TerminalSession {
         // A close can reach the server before scripts.run has looked up its command.
         if (this.closed()) return this.closeOwned(id);
         if (this.phase !== "opening" || id !== this.id) return;
-        if (script?.setup && (epoch !== this.epoch || host.setupVisible?.() === false)) {
+        if (script?.setup && (epoch !== this.epoch || setupCurrent?.() === false || host.setupVisible?.() === false)) {
             const why = failure("the setup terminal is no longer visible");
             this.failed(why);
             host.warn(why);

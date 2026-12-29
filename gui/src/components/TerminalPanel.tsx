@@ -7,7 +7,7 @@ import { machine } from "../lib/platform";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
 import { homeLogin, setHomeLogin, setTerminalLogin, terminalActions, setSettingsTab, type SetupRun } from "../state/ui";
 import { basename, tildify } from "../lib/format";
-import { MAX_TABS, loadTabs, restoreTabs, saveTabs, TerminalClosures } from "../lib/terminal";
+import { MAX_TABS, loadTabs, restoreTabs, saveTabs, tabLabel, tabScript, TerminalClosures } from "../lib/terminal";
 import { terminalAsked, terminalScreenCame } from "../lib/terminal-keys";
 import { setupTickets, signInTabs, type Tab } from "../lib/terminal-tabs";
 
@@ -114,14 +114,20 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
     const runScript = (cwd: string, script: { id: string; name: string }, setup?: SetupRun): void => {
         // A new worktree's setup run that can't start: the worktree is there, and the script can be run by hand.
         // Run tries it again as a plain script run: then a failure says why.
-        const cant = (plain: string): void => (setup ? toast("Setup script didn't run", "warn", { label: "Run", run: () => runScript(cwd, script) }) : toast(plain, "error"));
+        const cant = (plain: string): void => {
+            if (!setup) return toast(plain, "error");
+            toast("Setup script didn't run", "warn", { label: "Run", run: () => {
+                if (!setup.current() || terminalActions.runScript !== runScript) return toast("Open the worktree to run its setup script.", "warn");
+                runScript(cwd, script);
+            } });
+        };
         if (!restored()) return cant("Terminal tabs are reconnecting. Try again in a moment.");
         if (conn() !== "open") return cant(`Not connected to Cavvy server, so “${script.name}” can't start.`);
         if (full()) return cant(`${MAX_TABS} terminals are open, counting other projects. Close one to run “${script.name}”.`);
         const id = crypto.randomUUID();
         // The session's: a sign-in tab of the window's own machine no longer holds the view.
         setTerminalLogin(false);
-        const tab = { id, terminal: id, cwd, number: next++, script: { id: script.id, name: script.name, ...(setup ? { setup: { label: setup.label, command: setup.command } } : {}) } };
+        const tab = { id, terminal: id, cwd, number: next++, script: tabScript(script, setup) };
         if (setup) setupTickets.set(tab.id, setup.ticket);
         terminalAsked();
         setTabs((all) => [...all, tab]);
@@ -215,7 +221,6 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
     };
     // A tab whose shell has ended (or is away): its name is dimmed, as the design has it.
     const [endedTabs, setEndedTabs] = createSignal<Record<string, boolean>>({});
-    const tabLabel = (tab: Tab) => (tab.login ? (tab.login.install ? tab.login.name : `Sign in · ${tab.login.name}`) : tab.script ? (tab.script.setup?.label ?? tab.script.name) : undefined);
     const canAdd = () => !!p.cwd && restored() && conn() === "open" && !full();
     let strip: HTMLDivElement | undefined;
     createEffect(on([visible, active], ([shown]) => {
