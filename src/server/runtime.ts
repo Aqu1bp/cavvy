@@ -67,8 +67,7 @@ import { userShell } from "../tools/user-shell";
 import { stoppedMonitorNote } from "../tools/monitor";
 import type { Tool, ToolResult, ToolState } from "../tools/types";
 import { isShellTool } from "../tools/types";
-import { clientFor } from "../providers/models";
-import { bindModel, initialModel, smallTarget, startupNotice } from "../providers/model-choice";
+import { initialModel, smallTarget, startupNotice } from "../providers/model-choice";
 import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backends/types";
 import { WholeTurnsOnly } from "../backends/one-off";
 import { DECLINED } from "../backends/claude-code";
@@ -79,7 +78,8 @@ import { getProvider, providerLabel } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
 import { sessionCompactAt } from "../backends/compact-at";
-import { accountNeeded, modelIdentity, SessionAccounts } from "../agent/session-account";
+import { SessionModels } from "../agent/session-model";
+import { accountNeeded, heldAfterChoice, modelIdentity, SessionAccounts } from "../agent/session-account";
 import { removedAccount, removedAccountNote } from "../providers/accounts";
 import { readsPdf } from "../providers/files";
 import { modelRef, parseModelRef, toolCallsOf, assistantText, type AttachedPart, type ImagePart, type Message, type ModelInfo, type ProviderClient, type ToolCallPart, type UserContent } from "../providers/types";
@@ -2338,11 +2338,6 @@ export class Runtime {
     // -----------------------------------------------------------------------
     // A removed CLI account (#410): nothing runs on an account the user didn't choose.
 
-    /** The session's model is a CLI, and the account this session selected for it was removed: the CLI and the account's id. */
-    private removedAccount(): { provider: string; id: string } | undefined {
-        return accountNeeded(this.session, this.model?.provider);
-    }
-
     private needsAccount() {
         const provider = this.model?.provider;
         return accountNeeded(this.session, provider, this.queued.some((q) => baseCli(q.account) === baseCli(provider)));
@@ -2370,7 +2365,7 @@ export class Runtime {
 
     /** An account was picked for `provider`'s CLI (setAccount): the messages held for one go now, in order, each once. */
     private releaseForAccount(provider: string) {
-        if (this.closed || baseCli(this.model?.provider) !== baseCli(provider) || this.removedAccount()) return;
+        if (this.closed || baseCli(this.model?.provider) !== baseCli(provider) || accountNeeded(this.session, this.model?.provider)) return;
         const held = this.queued.filter((q) => baseCli(q.account) === baseCli(provider));
         if (!held.length) {
             // What waited for it meanwhile (a watch's events, a schedule) can go now.
@@ -2403,40 +2398,30 @@ export class Runtime {
         return id ? removedAccountNote(name, id) : `Held when this session's ${name} account was removed. Send it now, edit it or remove it.`;
     }
 
+    private readonly models = new SessionModels(this, {
+        closed: () => this.closed,
+        absent: () => this.ws.absent,
+        started: () => this.conversationStarted,
+        makeAgent: () => this.makeAgent(),
+        clearServedModel: () => {
+            this.servedModel = undefined;
+            if (this.view.state.servedModel !== undefined) this.setState({ servedModel: undefined });
+        },
+    });
+
     /** Switch models. Returns false when the provider can't be used. */
     async setModel(ref: string, opts: { quiet?: boolean; persist?: boolean } = {}): Promise<boolean> {
-        const result = await bindModel(ref, this.engine.listings);
+        const result = await this.models.select(ref, this.engine.listings);
+        if (!result) return false;
         if (result.error) {
             if (!opts.quiet) this.notice(result.error === "client" ? redact(result.message) : `Unknown model "${ref}"`, "error");
             return false;
         }
-        const { model: info, client, provider: def } = result;
-        // Its folder is gone: the model is shown, and there's no agent to run anything.
+        const { model: info, provider: def } = result;
         if (this.ws.absent) {
-            this.model = info;
             this.setState({ model: modelSummary(info), effort: this.settings().effort });
             return true;
         }
-        // The model it was on, if the conversation has begun (none to tell of before the first prompt).
-        const prev = this.conversationStarted ? this.model : undefined;
-        this.model = info;
-        this.servedModel = undefined;
-        if (this.view.state.servedModel !== undefined) this.setState({ servedModel: undefined });
-        this.client = client;
-        this.schedules.cancelLimitResume("model");
-        // A CLI's own goal stays with that CLI: another provider doesn't carry it on, and it pauses there (#412). The
-        // pause goes on while the agent takes the new model, never with the agent still on the CLI's (waited on below).
-        const leaving = this.cliGoals.switched();
-        this.classifier.setComplete((system, prompt, signal, o) => this.complete(system, prompt, signal, o));
-        if (!this.agent) this.makeAgent();
-        else {
-            this.agent.setModel(info, client);
-            if (prev) this.agent.noteModelChange(modelRef(prev), info);
-            // Before it, a note still queued (one a rewind to the start kept) would be about another model.
-            else this.agent.dropStateNote("model");
-        }
-        await leaving;
-        if (this.closed) return false;
         if (opts.persist) {
             try {
                 updateSettings("user", this.ws.cwd, (s) => (s.model = ref));
@@ -2446,18 +2431,14 @@ export class Runtime {
             }
         }
         this.setState({ model: modelSummary(info), effort: this.settings().effort, fastMode: this.fastModeEnabled() });
-        // A CLI whose account this session used was removed (#410): asked for now, and what's held waits for it.
-        const gone = this.removedAccount();
         const held = this.queued.filter((q) => q.account);
-        if (gone) {
-            for (const q of held) q.account = gone.provider;
+        const next = heldAfterChoice(this.session, info, def.name, held.length, opts.quiet);
+        if (next?.hold) {
+            for (const q of held) q.account = next.hold;
             if (held.length) this.queueUpdated();
-            if (!opts.quiet) this.notice(removedAccountNote(def.name, gone.id, false), "warn");
-        } else if (held.length && !opts.quiet) {
-            // The user picked a model that runs without that account: where they chose to run, so what was held for
-            // an account goes there now, once each, in order. Not as the session opens (quiet), on whatever model
-            // it could open with: that isn't the user's choice, and they stay held.
-            this.notice(`Sending ${held.length === 1 ? "the message" : `the ${held.length} messages`} held for an account to ${info.name ?? info.id}.`);
+            if (next.note) this.notice(next.note, "warn");
+        } else if (next?.send) {
+            this.notice(next.send);
             this.releaseHeld(held);
         }
         return true;
@@ -2470,29 +2451,15 @@ export class Runtime {
 
     /** The model's details arrived (listings refreshed). */
     refreshModelInfo() {
-        if (!this.model) return;
-        const m = this.engine.listings.find((l) => l.provider.id === this.model!.provider)?.models.find((x) => x.id === this.model!.id);
-        if (!m) return;
-        this.model = m;
-        if (this.agent) this.agent.model = m;
-        this.setState({ model: modelSummary(m), fastMode: this.fastModeEnabled() });
+        const model = this.models.refreshInfo(this.engine.listings);
+        if (model) this.setState({ model: modelSummary(model), fastMode: this.fastModeEnabled() });
     }
 
     /** A provider's key changed: rebuild the client, or deselect the model when the key is gone. */
     async keyChanged(providerId: string) {
-        if (this.model?.provider !== providerId) {
-            if (!this.model) await this.track(this.initModel());
-            return;
-        }
-        try {
-            this.client = await clientFor(providerId);
-            this.agent?.setModel(this.model, this.client);
-        } catch {
-            this.model = undefined;
-            this.client = undefined;
-            // What it delegated stops with it.
-            void this.agent?.dispose();
-            this.agent = undefined;
+        if (this.closed) return;
+        if (!this.model) await this.track(this.initModel());
+        else if (await this.models.keyChanged(providerId) === "removed") {
             this.setState({ model: undefined });
             await this.track(this.initModel());
         }
