@@ -23,7 +23,7 @@ const { McpManager } = await import("../src/mcp/manager");
 const { mcpFingerprint, saveApproval } = await import("../src/mcp/approval");
 const { loadSettings } = await import("../src/config/settings");
 const { redact } = await import("../src/util/redact");
-const { DELEGATE_TOOL, DELEGATION_LIMITS, Delegations, MCP_SERVER_NAME, delegationAvailable, nativeModel, orchestratorTools } = await import("../src/agent/delegation");
+const { DELEGATE_TOOL, DELEGATION_LIMITS, Delegations, MCP_SERVER_NAME, delegationAvailable, nativeModel, orchestratorTools, taskStatusText } = await import("../src/agent/delegation");
 const { App } = await import("../src/ui/app");
 const { runCommand } = await import("../src/commands/index");
 const { stripAnsi } = await import("../src/ui/ansi");
@@ -954,6 +954,43 @@ describe("Claude Code as the main agent", () => {
         expect(agent.state.wakes!.size).toBe(0);
         expect(session.heldReports.size).toBe(0);
         expect(agent.delegatedTasks[0]!.delivered).toBe(true);
+    });
+
+    for (const running of [true, false]) {
+        test(`a report handed back by a ${running ? "running" : "cancelled"} turn stays told if task_status gave it`, async () => {
+            const { agent, g, wakes, session, task } = await leftReview({ persist: true });
+            g.open();
+            await until(() => wakes.size === 1);
+            wakes.push({ source: "monitor", label: "log", text: "one more line" });
+            const batch = running ? wakes.drainRunning() : wakes.takeForTurn();
+            expect(batch).toHaveLength(2);
+            // The backend can hand back a steer even after it was written to the transcript.
+            if (running) session.reportsStored();
+            const tasks = (agent as any).tasks() as InstanceType<typeof Delegations>;
+            const answer = await taskStatusText(tasks, task().id, 0, new AbortController().signal, tasks.mark());
+            expect(answer.text).toContain("Looks fine.");
+            if (running) wakes.putBack(batch);
+            else wakes.requeue(batch);
+            expect(wakes.size).toBe(1);
+            expect(wakes.pending()[0]?.text).toBe("one more line");
+            expect(task().delivered).toBe(true);
+            expect(session.heldReports.size).toBe(0);
+            expect(Session.load(session.path).heldReports.size).toBe(0);
+        });
+    }
+
+    test("a cancelled task_status leaves the unread report for the next turn", async () => {
+        const { agent, g, wakes, session, task } = await leftReview({ persist: true });
+        g.open();
+        await until(() => wakes.size === 1);
+        const batch = wakes.drainRunning();
+        session.reportsStored();
+        const tasks = (agent as any).tasks() as InstanceType<typeof Delegations>;
+        await taskStatusText(tasks, task().id, 0, AbortSignal.abort(), tasks.mark());
+        wakes.putBack(batch);
+        expect(wakes.size).toBe(1);
+        expect(task().delivered).toBe(false);
+        expect([...Session.load(session.path).heldReports.values()][0]).toContain("Looks fine.");
     });
 
     test("a task the user stopped wakes nothing; the agent hears of it with the next prompt", async () => {

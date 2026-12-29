@@ -20,7 +20,8 @@ import type { LiveTurn, PeerStep } from "../agent/peers";
 import type { ScheduledJob } from "../agent/schedule";
 import { BrowserSession } from "../browser/session";
 import { SimulatorSession } from "../simulator/session";
-import { WakeQueue, WatcherMap, formatWakes, stopWatchers, wakeDisplay, wakesFrom, type Wake } from "../agent/wakes";
+import { wakeTurn } from "../agent/wake-turn";
+import { WakeQueue, WatcherMap, stopWatchers, type Wake } from "../agent/wakes";
 import { turnDuration } from "../util/duration";
 import { existsSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join } from "path";
@@ -90,6 +91,7 @@ import { redact, redactPrefix, lineRedactor } from "../util/redact";
 import { redactedReport } from "../lsp/diagnostics";
 import { trustedByUser } from "../config/trust";
 import { answerAttachments, attachedLabel, attachedPrompt, fileSaver, toWire, type AnswerAttach } from "./attachments";
+import { admitSteers, steeringBatch } from "../agent/steering";
 import { followUpDefault, loadQueue, saveQueue, type FollowUp } from "../agent/queue-store";
 import { RpcError } from "./rpc-error";
 import { fileDiff, textOf as bufText, trimInput } from "./diffs";
@@ -4403,31 +4405,26 @@ export class Runtime {
 
     /** `id`: what the agent knows the steer they make by (AgentHost.unsteered). */
     private drainQueued(record?: () => void, admit?: (text: string, attachments?: readonly AttachedPart[]) => Promise<Admitted>, id?: number): (string | Admitted)[] | Promise<Admitted[]> {
-        // Messages to steer with; queued ones, held ones, commands, and those with images or files where the turn can't take them wait for their own turn.
-        const steering = () => this.queued.filter((q) => q.mode === "steer" && !q.held && !q.sending && !this.waits(q));
-        // An API model's request takes them all at once, attachments too.
         const provider = this.agent?.model.provider ?? this.model?.provider ?? "";
-        if (getProvider(provider)?.kind !== "agent") {
-            const take = steering();
-            if (!take.length) return [];
-            return admit ? this.admitQueued(take, admit, steering, record, id) : this.steerWith(take, record, id);
-        }
-        // An agent CLI's, in the queue's order: those with only words as they always have, up to one with attachments,
-        // which goes alone once they've gone. Nothing passes one on its way (Queued.sending).
-        const inOrder = () => {
-            const out: Queued[] = [];
-            for (const q of this.queued) {
-                if (q.sending) break;
-                if (q.mode !== "steer" || q.held || this.waits(q)) continue;
-                if (q.attachments?.length) return out.length ? out : [q];
-                out.push(q);
-            }
-            return out;
-        };
-        const take = inOrder();
-        if (!take.length) return [];
-        if (take[0]!.attachments?.length) return this.steerAttached(take[0]!, record, admit, id);
-        return admit ? this.admitQueued(take, admit, inOrder, record, id) : this.steerWith(take, record, id);
+        const cli = getProvider(provider)?.kind === "agent";
+        const alone = cli ? (q: Queued) => Boolean(q.attachments?.length) : undefined;
+        const ready = () => steeringBatch(this.queued, (q) => !this.waits(q), alone);
+        const batch = ready();
+        if (!batch.length) return [];
+        if (alone?.(batch[0]!)) return this.steerAttached(batch[0]!, record, admit, id);
+        if (!admit) return this.steerWith(batch, record, id);
+        return admitSteers(batch, {
+            // A long paste is part of the prompt the hook reads.
+            check: (q) => admit(q.text, q.attachments),
+            queued: () => this.queued,
+            restore: (back) => {
+                this.queued = this.queued.filter((q) => !back.includes(q));
+                this.queueUpdated();
+                this.engine.draft(this, back.map((q) => q.text).join("\n\n"), back.flatMap((q) => q.attachments ?? []));
+            },
+            ready,
+            take: (go) => this.steerWith(go, record, id),
+        });
     }
 
     /**
@@ -4472,37 +4469,6 @@ export class Runtime {
             },
         };
         return [{ ...a, context: joined(a.context, ...tasks), attachments: q.attachments, transaction }];
-    }
-
-    /**
-     * Their UserPromptSubmit hooks run while they stay in the queue (on disk too): an interrupt meanwhile hands
-     * them back to the composer. One a hook blocks goes back to the composer now, to change or drop (the hook's
-     * warning says why); the rest go.
-     */
-    private async admitQueued(take: Queued[], admit: (text: string, attachments?: readonly AttachedPart[]) => Promise<Admitted>, steering: () => Queued[], record?: () => void, id?: number): Promise<Admitted[]> {
-        const blocked: Queued[] = [];
-        const admitted = new Map<Queued, Admitted>();
-        for (const q of take) {
-            // With what's attached: its hooks read a long paste as what the user wrote, as a prompt's do.
-            const a = await admit(q.text, q.attachments);
-            if (a.admission === "stopped") return [];
-            if (a.admission === "blocked") blocked.push(q);
-            else admitted.set(q, a);
-        }
-        const back = blocked.filter((q) => this.queued.includes(q));
-        if (back.length) {
-            this.queued = this.queued.filter((q) => !back.includes(q));
-            this.queueUpdated();
-            this.engine.draft(this, back.map((q) => q.text).join("\n\n"), back.flatMap((q) => q.attachments ?? []));
-        }
-        // One the user took out or held meanwhile doesn't go.
-        const still = steering();
-        const go = take.filter((q) => admitted.has(q) && still.includes(q));
-        // Each with what its own hooks added (two alike are still two), and what's attached to it.
-        return this.steerWith(go, record, id).map((d, i) => {
-            const a = admitted.get(go[i]!)!;
-            return typeof d === "string" ? a : { ...a, ...d, context: joined(a.context, d.context) };
-        });
     }
 
     /** Taken out of the queue to steer with: each one's text, or with what's attached, the text and that (its hooks ran already, or there are none). */
@@ -5236,42 +5202,17 @@ export class Runtime {
         return q;
     }
 
-    /** Events a tool asked to be woken for (a watched PR): a turn of their own when nothing else is going on. */
     private wake() {
-        // Looked at again later: the turns a CLI started itself (adopts) are looked for here, not in the
-        // WakeQueue, whose poke does nothing without events of its own.
-        const again = () => (this.accounts.waiting ? this.wake() : this.toolState.wakes?.poke());
-        // An idle compaction stops: the wake runs on the cache that's still warm, not after a summary nobody asked for.
-        if (this.idleCompacting) return void this.yieldIdleCompaction().then(again);
-        // Busy or with messages queued, the turn's end looks again (runQueued). Messages held back (after a stop or
-        // a restart) don't hold up a CLI's own turn: it's running already, whatever the user sends next.
-        if (this.closed || this.busy || (this.accounts.waiting ? this.nextQueued() : this.queued.length)) return;
-        // The session's CLI account was removed (#410): nothing runs until the user picks another (releaseForAccount looks again).
-        if (this.needsAccount()) return;
-        // A model switch, a commit, the agent still starting, a goal between its turns (it goes first, as with
-        // scheduled prompts; wakes join its turns): look again in a moment.
-        if (this.switching || this.commitDone || !this.agent || this.goal.pending()) {
-            const t = setTimeout(again, 1000);
-            t.unref?.();
-            return;
-        }
-        // A turn an agent CLI started by itself goes first: it's running already, its events held until it's taken.
-        const adopt = this.accounts.take();
-        if (adopt) {
-            const label = adopt.label?.trim() || `${getProvider(adopt.provider)?.name ?? adopt.provider} reported back`;
-            void this.startTurn(label, { display: label, kind: "wake", adopt }).catch((e) => this.notice(redact((e as Error).message), "error"));
-            return;
-        }
-        // Stopped at the usage limit until it resets: they go with the resume, or with the user's message if that's first.
-        if (this.schedules.resuming) return;
-        const wakes = this.toolState.wakes!.takeForTurn();
-        if (!wakes.length) return;
-        // Messages from one other session: shown as it wrote them, as from it.
-        const sender = wakesFrom(wakes);
-        // Shown as said, keys redacted, as a message that joins a turn is.
-        const from = sender && { id: sender.id, title: redact(sender.title) };
-        const display = from ? redact(wakes.map((w) => w.message ?? w.label).join("\n\n")) : wakeDisplay(wakes);
-        void this.startTurn(formatWakes(wakes), { display, kind: "wake", wakes, ...(from ? { from } : {}) }).catch((e) => this.notice(redact((e as Error).message), "error"));
+        wakeTurn(this, {
+            accounts: () => this.accounts,
+            check: () => this.wake(),
+            missingAccount: () => !!this.needsAccount(),
+            compacting: this.idleCompacting,
+            queued: this.queued.length,
+            closed: this.closed,
+            blocked: !!(this.switching || this.commitDone),
+            showSender: true,
+        });
     }
 
     /** Turns agent CLIs started by themselves, waiting for the session to be free to adopt them (wake). */

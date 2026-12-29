@@ -186,8 +186,10 @@ export interface DelegatedTask {
     /** The backend's delegate call that started it; its sub-agent events carry this id. */
     callId?: string;
     result?: ChildResult;
-    /** The main agent has been given the result. */
+    /** The main agent has the result, possibly in a message the CLI can still hand back. */
     delivered: boolean;
+    /** A tool call or prompt gave the result independently of the queued report. */
+    deliveredDirectly?: true;
     /** What it's doing while it runs. */
     doing?: TaskDoing;
     /** The user stopped it, not the agent. */
@@ -242,7 +244,8 @@ export class Delegations {
 
     /** The main agent has a finished task's result now. */
     deliver(t: DelegatedTask) {
-        if (t.status === "running" || t.delivered) return;
+        if (t.status === "running" || t.deliveredDirectly) return;
+        t.deliveredDirectly = true;
         t.delivered = true;
         this.onDelivered?.(t);
     }

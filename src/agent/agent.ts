@@ -2117,6 +2117,8 @@ export class Agent {
             text,
             unlimited: true,
             saved: true,
+            // task_status can answer while the CLI still has the report queued as a message.
+            superseded: () => Boolean(t.deliveredDirectly),
             taken: (yes) => {
                 t.delivered = yes;
                 if (yes) return void this.session.takenReports.add(key);

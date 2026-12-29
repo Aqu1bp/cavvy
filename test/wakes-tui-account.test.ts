@@ -238,3 +238,53 @@ test("a sign-in that finishes opening after a session switch can't show its old 
     expect(text()).not.toContain("Old turn advice");
     app.session.release();
 });
+
+test("after idle compaction yields, a CLI turn still waits for a terminal dialog, even without any tool events", async () => {
+    const { app, a } = testApp();
+    const seen: string[] = [];
+    app.startTurn = async (text, opts) => {
+        seen.push(`${opts?.adopt?.ref} ${opts?.kind} ${text}`);
+    };
+    let done!: () => void;
+    a.idleDone = new Promise<void>((resolve) => (done = resolve));
+    a.idleCompacting = true;
+    a.abort = new AbortController();
+    app.adoptWake({ provider: "test", ref: "first", label: "  Report  " });
+    expect(a.abort.signal.aborted).toBe(true);
+    expect(seen).toEqual([]);
+    a.dialogs.push({});
+    a.idleCompacting = false;
+    done();
+    await Bun.sleep(0);
+    expect(seen).toEqual([]);
+    a.dialogs.pop();
+    await until(() => seen.length > 0);
+    expect(seen).toEqual(["first wake Report"]);
+    expect(app.toolState.wakes!.size).toBe(0);
+});
+
+test("a CLI turn and a tool report both wait for a queued prompt, then the CLI goes first", async () => {
+    const { app, a } = testApp();
+    const seen: string[] = [];
+    app.startTurn = async (_, opts) => {
+        seen.push(opts?.display ?? "");
+    };
+    const queue = app.toolState.wakes!;
+    try {
+        a.queued.push({ mode: "queue", text: "First", attachments: new Map() });
+        queue.push({ source: "monitor", label: "Build", text: "Build finished" });
+        app.adoptWake({ provider: "test", ref: "first", label: "Result" });
+        expect(seen).toEqual([]);
+        expect(queue.size).toBe(1);
+        a.queued.shift();
+        a.wake();
+        expect(seen).toEqual(["Result"]);
+        expect(queue.size).toBe(1);
+        a.wake();
+        a.wake();
+        expect(seen).toEqual(["Result", "Build"]);
+        expect(queue.size).toBe(0);
+    } finally {
+        queue.dispose();
+    }
+});
