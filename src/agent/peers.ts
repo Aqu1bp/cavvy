@@ -126,8 +126,7 @@ export interface FarPeers {
     start(o: FarStart, from: { id: string; title: string; mode: PermissionMode }): Promise<PeerSummary & { effort?: Effort }>;
 }
 
-/** Whether an id names a session on another machine (`<machine>/<id>`). */
-export const farId = (id: string) => id.includes("/");
+export { farId } from "./peer-address";
 
 /** The model (provider:model) and effort a session is started on; this session's when left out. */
 export interface StartChoice {

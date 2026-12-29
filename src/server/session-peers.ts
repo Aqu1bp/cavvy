@@ -4,6 +4,7 @@
 // the session first when it isn't open (and letting it go again once it's
 // done, as one no window shows is).
 
+import { farId, remotePeer } from "../agent/peer-address";
 import { deliveryText, diskPeers, freerMode, modelChoices, modelEfforts, narrowerMode, PEER_LIMITS, PeerError, PeerUnsure, peerWake, readFromDisk, readText, type Delivery, type FarPeers, type FarStart, type PeerRead, type PeerStatus, type PeerSummary, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
 import { findSessionAnywhere, sessionHolder } from "../agent/session";
 import type { Effort } from "../config/settings";
@@ -150,7 +151,7 @@ export function peerOps(host: PeerHost, server: boolean) {
                 if (!starter)
                     throw new PeerError(
                         // From another machine (`<machine>/<id>`): it counts as Auto at most here, whatever it runs in there.
-                        from.id.includes("/")
+                        farId(from.id)
                             ? `Session ${id} runs in ${modeName(rt.mode)} mode, which asks the user less than a session on another machine counts for here (${modeName(from.mode)} mode at most), so it can't be sent work from there. Ask the user to send it themselves.`
                             : `Session ${id} runs in ${modeName(rt.mode)} mode, which asks the user less than the sending session's ${modeName(from.mode)} mode, so it can't be sent work from there. Ask the user to send it themselves.`,
                     );
@@ -171,9 +172,12 @@ export function peerOps(host: PeerHost, server: boolean) {
             if (cwd === undefined) throw new PeerError(`${redact(o.cwd).slice(0, 300)} isn't a folder the user has opened in Cavvy on this machine, so a session can't be started there from another machine. Ask the user to open it there once.`);
             const now = Date.now();
             // By session; and on the user's own computer by the server it's on too: which session it is is that server's word.
-            const machine = `${from.id.slice(0, from.id.indexOf("/"))}/`;
             const keys: [string, number, string][] = [[from.id, MAX_STARTS_PER_HOUR, `Session ${from.id} has started ${MAX_STARTS_PER_HOUR} sessions here in the last hour, as many as it may. Ask the user before starting more.`]];
-            if (!server) keys.push([machine, MAX_STARTS_PER_MACHINE_HOUR, `Sessions on ${machine.slice(0, -1)} have started ${MAX_STARTS_PER_MACHINE_HOUR} sessions here in the last hour, as many as they may together. Ask the user before starting more.`]);
+            if (!server) {
+                const machine = remotePeer(from.id)?.on;
+                if (!machine) throw new PeerError("Missing the sender's machine.");
+                keys.push([`${machine}/`, MAX_STARTS_PER_MACHINE_HOUR, `Sessions on ${machine} have started ${MAX_STARTS_PER_MACHINE_HOUR} sessions here in the last hour, as many as they may together. Ask the user before starting more.`]);
+            }
             for (const [key, most, why] of keys) if ((host.starts.times.get(key) ?? []).filter((t) => now - t < 3_600_000).length >= most) throw new PeerError(why);
             for (const [key] of keys) host.starts.times.set(key, [...(host.starts.times.get(key) ?? []).filter((t) => now - t < 3_600_000), now]);
             const uncount = () => {

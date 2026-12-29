@@ -5,6 +5,7 @@
 //
 // Machines are named as session rows name them (SessionSummary.machine): undefined, this computer; a server's name.
 
+import { peerHome } from "../../../src/agent/peer-address";
 import type { EffortLevel, GuiSettings, ModelSummary, ProviderModels, SuggestionStarted, SuggestionState, StartTaskParams, StartTaskResult } from "@shared/protocol";
 import { activate, app, knownMachineOf, linkFor, machineOf, machinesInside, refreshModels, reportError, requestTrust, restoredFrom, rpc } from "./app";
 import { createStore } from "solid-js/store";
@@ -25,7 +26,7 @@ const SERVER_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** Machine `on` as a suggestion's record names it: this computer by its name for the user, which no server can have (an empty one isn't kept). */
 const recordName = (on: string | undefined) => on ?? HERE;
 /** Machine `on` as the machine a task starts on calls it (src/server/far-peers.ts HOME_NAME: the user's computer is "mac" on its servers). */
-const peerName = (on: string | undefined) => on ?? (os === "macos" ? "mac" : "desktop");
+const peerName = (on: string | undefined) => on ?? peerHome(os === "macos");
 /** Back from a record's name: a server's, or this computer. */
 const fromRecord = (name: string) => (SERVER_NAME.test(name) ? name : undefined);
 

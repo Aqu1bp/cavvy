@@ -4,6 +4,7 @@
 
 import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap, type SetStoreFunction } from "solid-js/store";
+import { farId, remotePeer } from "../../../src/agent/peer-address";
 import { planLimitKey, RELAYED_SESSION_METHODS, type PlanLimits } from "@shared/protocol";
 import type { AgentRun, AgentsMore, AppUpdateInfo, GuiSettings, HelloResult, PermissionModeId, ProjectInfo, ProviderInfo, ProviderModels, ServerEvent, SessionOp, SessionResumed, SessionSnapshot, SessionSummary, SessionTurnsPage, WireFile } from "@shared/protocol";
 import { agentsAfterDrop, applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
@@ -705,6 +706,20 @@ const restoredOn = new Map<string, string>();
 export function restoredFrom(id: string, on: string) {
     restoredOn.set(id, on);
 }
+
+/** Resolve a quoted sender on tap. A listed or already open copy on another machine must not take its place. */
+export function senderSession(from: string, here: string, resolve: (name: string) => string | undefined): string | undefined {
+    const at = remotePeer(from);
+    const id = at?.id ?? from;
+    if (!id || farId(id)) return;
+    const on = at ? resolve(at.on) : here;
+    if (on === undefined) return;
+    const known = knownMachineOf(id);
+    if (known !== null && (known ?? "") !== on) return;
+    if (known === null) restoredFrom(id, on);
+    return id;
+}
+
 /** Per webview/tab, separate from device-wide preferences and auth links. */
 function loadNavigation(): Pick<AppState, "activeId" | "homeCwd"> {
     try {
