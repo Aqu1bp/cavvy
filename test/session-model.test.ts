@@ -3,6 +3,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isolate, tempDir } from "./helpers/isolate";
+import { modelSetup } from "./helpers/model-setup";
 import type { ModelInfo } from "../src/providers/types";
 
 const iso = isolate();
@@ -116,5 +117,112 @@ test("an older CLI goal pause cannot undo the user's next model choice", async (
     } finally {
         pause.resolve();
         await engine.stop();
+    }
+});
+
+for (const side of ["terminal", "server"] as const) {
+    test(`${side}: a prompt waits for a second model setup that began during the first`, async () => {
+        const engine = new Engine({ listModels: async () => [] });
+        const app = side === "terminal" ? terminal() : await engine.createSession(realpathSync(tempDir("model-wait-")), {});
+        const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+        try {
+            if ("ready" in app) await app.ready;
+            const sent: string[] = [];
+            const record = async (text: string) => { sent.push(text); };
+            if (app instanceof App) app.startTurn = record;
+            else app["dispatch"] = record;
+            const models = modelSetup(app);
+            const old = models.track(first.promise);
+            const send = app instanceof App ? app.submitText("Question") : app.send("Question");
+            const current = models.track(second.promise);
+            first.reject(new Error("Model unavailable"));
+            await expect(old).rejects.toThrow("Model unavailable");
+            await Bun.sleep(0);
+            expect(sent).toEqual([]);
+            second.resolve();
+            await current;
+            await send;
+            expect(sent).toEqual(["Question"]);
+        } finally {
+            first.resolve();
+            second.resolve();
+            if (app instanceof App) app.session.release();
+            await engine.stop();
+        }
+    });
+}
+
+test("a finished selection never waits for an obsolete setup or leaves a failed one pending", async () => {
+    const app = terminal();
+    const models = modelSetup(app);
+    const old = Promise.withResolvers<void>();
+    try {
+        const earlier = models.track(old.promise);
+        expect(await models.track(Promise.resolve("selected"))).toBe("selected");
+        expect(models.setup).toBeUndefined();
+        const failed = models.track(Promise.reject(new Error("Could not select model")));
+        const next = models.afterSetup(() => "previous selection");
+        await expect(failed).rejects.toThrow("Could not select model");
+        expect(await next).toBe("previous selection");
+        expect(models.setup).toBeUndefined();
+        old.resolve();
+        await earlier;
+    } finally {
+        old.resolve();
+        app.session.release();
+    }
+});
+
+test("terminal: a prompt during /model waits for the typed model's listing", async () => {
+    const { getProvider } = await import("../src/providers/registry");
+    const app = terminal();
+    const client = await clientFor("south");
+    const list = client.listModels;
+    const asked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    try {
+        app.listings = [{ provider: getProvider("north")!, status: "ok", models: [{ provider: "north", id: "first", contextWindow: 4096 } as ModelInfo] }];
+        app.print = () => {};
+        app.screen.print = () => ({});
+        expect(await app.setModel("north:first", { quiet: true })).toBe(true);
+        client.listModels = async () => {
+            asked.resolve();
+            await release.promise;
+            return [{ provider: "south", id: "next", contextWindow: 4096 } as ModelInfo];
+        };
+        const sent: string[] = [];
+        app.startTurn = async (text) => { sent.push(`${app.model?.provider}:${app.model?.id} ${text}`); };
+        const choosing = app.submitText("/model south:next");
+        await asked.promise;
+        const sending = app.submitText("Question");
+        await Bun.sleep(0);
+        const early = sent.slice();
+        release.resolve();
+        await Promise.all([choosing, sending]);
+        expect(early).toEqual([]);
+        expect(sent).toEqual(["south:next Question"]);
+    } finally {
+        release.resolve();
+        client.listModels = list;
+        app.session.release();
+    }
+});
+
+test("a prompt already waiting can use a newer choice while the old request is still pending", async () => {
+    const app = terminal();
+    const models = modelSetup(app);
+    const old = Promise.withResolvers<void>();
+    const earlier = models.track(old.promise);
+    try {
+        const sent: string[] = [];
+        const send = models.afterSetup(() => sent.push("sent"));
+        await models.track(Promise.resolve("selected"));
+        await Bun.sleep(0);
+        expect(sent).toEqual(["sent"]);
+        old.resolve();
+        await Promise.all([earlier, send]);
+        expect(sent).toEqual(["sent"]);
+    } finally {
+        old.resolve();
+        app.session.release();
     }
 });
