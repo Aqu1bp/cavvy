@@ -11,14 +11,14 @@ import { chmod, mkdir, open, rename, unlink } from "fs/promises";
 import { dirname, join } from "path";
 import { isEffort } from "../config/settings";
 import type { Message, ToolCallPart, ToolResultPart, UserMessage } from "../providers/types";
-import { textOf, toolCallsOf } from "../providers/types";
+import { toolCallsOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
 import { attachedPrompt } from "./attachments";
 import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
-import { STEERING } from "../agent/history-digest";
+import { promptText, STEERING } from "../agent/history-digest";
 import { addNotice, noticesUpTo, savingRetry, turnNotice, type Session, type TurnNotice } from "../agent/session";
 import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
@@ -28,18 +28,11 @@ import { agentCli } from "../backends/defs";
 /** Tool output sent inline; longer output is fetched when the row is opened. */
 export const INLINE_OUTPUT = 4000;
 
-export { STEERING };
-
-const REMINDERS = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+export { promptText, STEERING };
 
 /** Tells one prompt from another, the same words sent again too (each has its own checkpoint), without keeping its text again. */
 export function promptKey(m: UserMessage): string {
     return createHash("sha256").update(JSON.stringify([m.content, m.meta?.checkpoint ?? null])).digest("hex").slice(0, 16);
-}
-
-export function promptText(m: UserMessage): string {
-    const first = m.content.find((p) => p.type === "text" && !/^<system-reminder>/.test(p.text));
-    return (m.meta?.display ?? (first?.type === "text" ? first.text : textOf(m))).replace(REMINDERS, "").trim();
 }
 
 // ---------------------------------------------------------------------------

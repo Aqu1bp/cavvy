@@ -89,7 +89,7 @@ import { MONITOR_INSTRUCTIONS, monitorServerTools, nativeMonitorCall, stoppedMon
 import { BROWSER_INSTRUCTIONS, BrowserNavigateTool, browserServerTools, nativeBrowserCall, servedBrowserName } from "../tools/browser-tools";
 import { lentAs, lentMode } from "../tools/lent";
 import { narrowerMode } from "./peers";
-import { STEERING } from "./history-digest";
+import { STEERING, steeredTexts } from "./history-digest";
 import { COMPUTER_INSTRUCTIONS, ComputerActTool, computerServerTools, nativeComputerCall, servedComputerName } from "../tools/computer-tools";
 import { SIMULATOR_INSTRUCTIONS, SimulatorControlTool, nativeSimulatorCall, servedSimulatorName, simulatorServerTools } from "../tools/simulator-tools";
 import { githubServerTools, nativeGithubCall, servedGithubName } from "../tools/github-tools";
@@ -4350,7 +4350,7 @@ export class Agent {
             // Messages the developer sent while tools ran ride along with the results, with what they pasted
             // (in tool results, a pasted text only ever comes with one of them).
             if (requests.length < 3 && kind === "tool_results") {
-                const sent = m.content.flatMap((p) => (p.type === "text" && p.text.startsWith(STEERING) ? [p.text.slice(STEERING.length).trim()] : [])).filter(Boolean);
+                const sent = steeredTexts(m).filter(Boolean);
                 const pasted = pastedTexts(m.content);
                 if (sent.length || pasted.length) requests.unshift([sent.join("\n\n"), ...pasted].filter(Boolean).join("\n"));
             }

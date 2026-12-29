@@ -2,7 +2,7 @@ import { constants } from "node:os";
 import type { BackgroundShell, Tool, ToolContext, ToolState } from "./types";
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import type { WakeQueue } from "../agent/wakes";
-import { stripAnsi } from "../ui/ansi";
+import { stripAnsi } from "../util/ansi";
 import type { CommandProxy } from "../permissions/proxy";
 import { appendOutput, BashOutputTool, commandEnv, KILL_GRACE_MS, MAX_PARTIAL_LINE, overflowLine, readShellStream, sandboxOutputHint, shellArgv, spawnPaced, stopGroup, validateHosts, withPwd, KillShellTool, type PacedChild } from "./bash";
 
