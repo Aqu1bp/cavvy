@@ -5,6 +5,7 @@
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Infinity as InfinityIcon, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
 import { type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
+import { WEB_SEARCH } from "../../../src/config/web-search";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
@@ -389,14 +390,7 @@ function General() {
                         width={SEL_W}
                         value={s().webSearch ?? "auto"}
                         onChange={(v) => void update({ webSearch: v })}
-                        options={[
-                            { value: "auto", label: "Automatic" },
-                            { value: "anthropic", label: "Anthropic (built in)" },
-                            { value: "brave", label: "Brave" },
-                            { value: "tavily", label: "Tavily" },
-                            { value: "duckduckgo", label: "DuckDuckGo" },
-                            { value: "off", label: "Off" },
-                        ]}
+                        options={[...WEB_SEARCH]}
                     />
                 </Row>
                 <Row title="Browser" desc="Agents can open and use web pages">

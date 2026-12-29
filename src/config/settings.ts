@@ -11,6 +11,7 @@ import { applyPlugins, mergeEnabled, pluginsFor } from "../plugins/loader";
 import { localSaved, localTrusted } from "./trust";
 import { localFolderOf } from "./shared-local";
 import { inProjectDir } from "./legacy";
+import type { WebSearch } from "./web-search";
 
 /** How hard a model thinks, in steps. */
 export type EffortDepth = "low" | "medium" | "high" | "xhigh" | "max";
@@ -143,7 +144,7 @@ export interface Settings {
     /** Upper bound for max output tokens per response. */
     maxOutputTokens?: number;
     /** Web search backend: auto picks the first available. */
-    webSearch?: "auto" | "anthropic" | "brave" | "tavily" | "duckduckgo" | "off";
+    webSearch?: WebSearch;
     /** Bash tool default timeout in ms. */
     bashTimeout?: number;
     /**

@@ -43,6 +43,7 @@ import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
 import { computerUseEnabled, JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, isEffort, type Effort, type Settings } from "../config/settings";
+import { isWebSearch } from "../config/web-search";
 import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trustFolder, trustForSession, trustIsOwn, trustUntilExit } from "../config/trust";
 import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
@@ -4947,7 +4948,7 @@ export class Engine {
             if ("autoCompact" in patch) s.autoCompact = patch.autoCompact !== false;
             if ("suggestTasks" in patch) s.suggestTasks = patch.suggestTasks === false ? false : undefined;
             if ("idleCompaction" in patch) s.idleCompaction = patch.idleCompaction === "always" ? "always" : patch.idleCompaction === false ? false : undefined;
-            if ("webSearch" in patch && ["auto", "anthropic", "brave", "tavily", "duckduckgo", "off"].includes(String(patch.webSearch))) s.webSearch = patch.webSearch as Settings["webSearch"];
+            if (isWebSearch(patch.webSearch)) s.webSearch = patch.webSearch;
             if ("browser" in patch) {
                 const { enabled: _, ...rest } = s.browser ?? {};
                 s.browser = patch.browser === false ? { ...rest, enabled: false } : Object.keys(rest).length ? rest : undefined;

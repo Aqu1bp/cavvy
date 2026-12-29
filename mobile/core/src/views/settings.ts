@@ -3,6 +3,7 @@
 
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ComputerAccessState, type EditorInfo, type GuiSettings, type HelloResult, type ProviderModels, type TrashedSessionSummary } from "@shared/protocol";
+import { WEB_SEARCH } from "../../../../src/config/web-search";
 import { modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { EFFORTS } from "../../../../gui/src/lib/effort";
 import { savedEffort } from "../../../../gui/src/lib/saved-effort";
@@ -204,7 +205,7 @@ page<{ key: string }>("conversation", ({ key }) => {
                 {
                     title: "Tools",
                     rows: [
-                        { k: "pick", id: "web", label: "Web search", value: v.webSearch ?? "auto", options: [["auto", "Automatic"], ["anthropic", "Anthropic (built in)"], ["brave", "Brave"], ["tavily", "Tavily"], ["duckduckgo", "DuckDuckGo"], ["off", "Off"]].map(([id, label]) => ({ id: id!, label: label! })), do: ["talk.set", { name: "webSearch" }] },
+                        { k: "pick", id: "web", label: "Web search", value: v.webSearch ?? "auto", options: WEB_SEARCH.map(({ value, label }) => ({ id: value, label })), do: ["talk.set", { name: "webSearch" }] },
                         on("browser", "Browser", "browser", v.browser !== false, { detail: "Agents can open and use web pages" }),
                         hello.get()?.platform === "darwin" && on("simulator", "Simulator", "simulator", v.simulator !== false, { detail: "Agents can use iOS simulators" }),
                         access.get()?.available && on("computer", "Computer use", "computerUse", v.computerUse === true, { detail: "Agents can use apps on the Mac" }),
