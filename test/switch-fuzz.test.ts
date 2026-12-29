@@ -283,7 +283,7 @@ async function settle(w: World, what: string) {
                 const rt = rtOf(w, s) as any;
                 if (!rt || (rt.idle && !rt.busy)) return "";
                 const tasks = (rt.agent?.backgroundTasks() ?? []).filter((t: any) => t.status === "running").map((t: any) => `${t.provider}:${t.kind}:${t.label}`);
-                return `s${i} busy=${rt.busy} status=${rt.status} queued=${Boolean(rt.nextQueued())} pending=${rt.pending?.size} switching=${Boolean(rt.switching)} goal=${rt.goal?.pending?.()} tasks=[${tasks.join(", ")}] delegated=${(rt.agent?.delegatedTasks ?? []).length}`;
+                return `s${i} busy=${rt.busy} status=${rt.status} queued=${Boolean(rt.nextQueued())} pending=${rt.pending?.size} switching=${Boolean(rt.modelSetup)} goal=${rt.goal?.pending?.()} tasks=[${tasks.join(", ")}] delegated=${(rt.agent?.delegatedTasks ?? []).length}`;
             }).filter(Boolean);
             throw new Violation("5 wedged", `not idle ${IDLE_BOUND_MS} ms after ${what}: ${busy.join("; ")}`);
         }

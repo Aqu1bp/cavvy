@@ -720,7 +720,6 @@ export class Runtime {
     /** The first prompt a title was asked about: the one to name the session after when no model will. */
     private titleFrom?: string;
     private shellTimer?: ReturnType<typeof setInterval>;
-    private switching?: Promise<unknown>;
     /** Reserve this session while committing or publishing. */
     private committing = false;
     /** Reserve it while a rewind puts files back (or an Undo does): no turn starts meanwhile. */
@@ -1006,7 +1005,7 @@ export class Runtime {
         }
         this.goal = sessionGoal(this, {
             canJudge: () => canAnswerOneOff(this.settings().smallModel, this.model?.provider),
-            idle: () => !this.busy && !this.nextQueued() && !this.switching && !this.committing && !this.closed,
+            idle: () => !this.busy && !this.nextQueued() && !this.modelSetup && !this.committing && !this.closed,
             notice: (text, level) => this.notice(text, level),
             changed: () => this.goalChanged(),
             alert: (kind, text) => this.engine.notify(this, kind, text.replace(/^[◎✓✗] /, "").split("\n")[0]!),
@@ -1017,7 +1016,7 @@ export class Runtime {
         this.view.state.goal = this.goal.view();
         this.goalLive = true;
         // The model's found on PATH, and what waits for this (a first turn, saved schedules) works with what's on it.
-        this.ready = this.track(pathSettling ? pathSettling.then(() => (this.closed ? undefined : this.initModel())) : this.initModel());
+        this.ready = this.models.track(pathSettling ? pathSettling.then(() => (this.closed ? undefined : this.initModel())) : this.initModel());
         // Its folder is gone: it's only read.
         if (ws.absent) return;
         // Saved schedules come back once there's a model to run them with.
@@ -1490,7 +1489,7 @@ export class Runtime {
         // Nor while the session's CLI account is gone (#410): they run once the user picks another.
         // A sign-in's card left up for the user isn't a turn waiting on them: as a wake does, a scheduled prompt runs beside it.
         const asking = [...this.pending.keys()].some((id) => !this.signIns.kept(id));
-        return !this.closed && (!this.busy || this.idleCompacting) && !asking && !this.switching && !this.committing && !this.queued.length && !this.goal.pending() && Boolean(this.agent) && !this.needsAccount();
+        return !this.closed && (!this.busy || this.idleCompacting) && !asking && !this.modelSetup && !this.committing && !this.queued.length && !this.goal.pending() && Boolean(this.agent) && !this.needsAccount();
     }
 
     private runScheduled(prompt: string, job: ScheduledJob, label: string): Promise<unknown> {
@@ -1526,7 +1525,7 @@ export class Runtime {
         if (this.closed || this.busy || this.nextQueued()) return;
         // Messages held back since the restart don't hold it up: they wait for the user, as they would have.
         const model = Boolean(this.agent) && !this.needsAccount();
-        const ready = model && !this.pending.size && !this.switching && !this.committing && !this.goal.pending();
+        const ready = model && !this.pending.size && !this.modelSetup && !this.committing && !this.goal.pending();
         if (!ready) {
             if (tries < 60) {
                 this.carryingOn = true;
@@ -2280,15 +2279,7 @@ export class Runtime {
 
     /** The model being set up (as it opens, or switched), if it is. */
     get modelSetup(): Promise<unknown> | undefined {
-        return this.switching;
-    }
-
-    private track<T>(p: Promise<T>): Promise<T> {
-        const t = p.finally(() => {
-            if (this.switching === t) this.switching = undefined;
-        });
-        this.switching = t;
-        return t;
+        return this.models.setup;
     }
 
     private async initModel() {
@@ -2307,8 +2298,8 @@ export class Runtime {
     /** The user picked a model: a prompt sent while it's being set up waits, and starts with it. */
     switchModel(ref: string, opts: { persist?: boolean } = {}): Promise<boolean> {
         // After the one under way (the session's own, as it opens), so this one has the last word.
-        const before = this.switching;
-        return this.track((async () => {
+        const before = this.modelSetup;
+        return this.models.track((async () => {
             if (before) await before.catch(() => undefined);
             return this.setModel(ref, opts);
         })());
@@ -2450,10 +2441,10 @@ export class Runtime {
     /** A provider's key changed: rebuild the client, or deselect the model when the key is gone. */
     async keyChanged(providerId: string) {
         if (this.closed) return;
-        if (!this.model) await this.track(this.initModel());
+        if (!this.model) await this.models.track(this.initModel());
         else if (await this.models.keyChanged(providerId) === "removed") {
             this.setState({ model: undefined });
-            await this.track(this.initModel());
+            await this.models.track(this.initModel());
         }
     }
 
@@ -4574,8 +4565,7 @@ export class Runtime {
      * the running turn with or to wait for its end (`mode`, else the followUpBehavior setting).
      */
     async send(text: string, attachments?: AttachedPart[], literal = false, mode?: FollowUp, after?: { id: string; at?: number } | null): Promise<{ queued: boolean }> {
-        // Another switch can start while it waits for one.
-        while (this.switching) await this.switching.catch(() => undefined);
+        if (this.modelSetup) return this.models.afterSetup(() => this.send(text, attachments, literal, mode, after));
         // (After that wait: another message may have been taken over it.)
         if (after !== undefined && this.movedOn(after)) throw new RpcError("The conversation went on since.", "moved");
         this.checkCommitting();
@@ -5078,7 +5068,7 @@ export class Runtime {
      */
     sendQueuedNow(queueId: number): { sent: boolean; started?: boolean } | Promise<{ sent: boolean; started?: boolean }> {
         // After a model switch, as send() waits for one.
-        if (this.switching) return this.switching.catch(() => undefined).then(() => this.sendQueuedNow(queueId));
+        if (this.modelSetup) return this.models.afterSetup(() => this.sendQueuedNow(queueId));
         const q = this.queued.find((x) => x.id === queueId);
         if (!q) return { sent: false };
         if (!this.busy) {
@@ -5140,7 +5130,7 @@ export class Runtime {
             compacting: this.idleCompacting,
             queued: this.queued.length,
             closed: this.closed,
-            blocked: !!(this.switching || this.commitDone),
+            blocked: !!(this.modelSetup || this.commitDone),
             showSender: true,
         });
     }
@@ -5298,10 +5288,10 @@ export class Runtime {
         if (!this.busy && !this.closed) this.idleCompact.arm();
     }
 
-    async compact(instructions?: string, opts: { idle?: boolean } = {}) {
+    async compact(instructions?: string, opts: { idle?: boolean } = {}): Promise<void> {
         const idle = Boolean(opts.idle);
         // On the model being switched to, as a prompt would be.
-        while (this.switching) await this.switching.catch(() => undefined);
+        if (this.modelSetup) return this.models.afterSetup(() => this.compact(instructions, opts));
         this.checkCommitting();
         if (this.closed) throw new Error("This session was closed.");
         // A /compact of the user's own takes over from an idle one.
@@ -6187,7 +6177,7 @@ export class Runtime {
 
     /** Idle, except that running monitors may be left out: they watch, and a commit needn't wait out their half hour. */
     private settled(monitors: boolean): boolean {
-        if (this.busy || this.committing || this.nextQueued() || this.pending.size || this.switching || this.goal.pending()) return false;
+        if (this.busy || this.committing || this.nextQueued() || this.pending.size || this.modelSetup || this.goal.pending()) return false;
         if (hasRunningShell(this.toolState.shells.values(), monitors)) return false;
         // What an agent CLI runs in the background (Claude Code's sub-agents, shells, monitors): closing the session would stop it.
         if (hasRunningTask(this.agent?.backgroundTasks(), monitors)) return false;
