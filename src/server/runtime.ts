@@ -71,14 +71,15 @@ import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backen
 import { WholeTurnsOnly } from "../backends/one-off";
 import { DECLINED } from "../backends/claude-code";
 import { SessionBackground } from "../agent/background";
-import { answersPlan, askedHeading, askedText } from "../agent/asked";
+import { answersPlan } from "../agent/asked";
+import { sessionMarkdown } from "../agent/export";
 import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
 import { sessionCompactAt } from "../backends/compact-at";
 import { account, accountSwitch, removedAccount, removedAccountNote, switchHow } from "../providers/accounts";
-import { attachmentsNote, readsPdf } from "../providers/files";
-import { continuationGroups, modelRef, parseModelRef, textOf, toolCallsOf, assistantText, type AttachedPart, type ImagePart, type Message, type ModelInfo, type ProviderClient, type ToolCallPart, type UserContent } from "../providers/types";
+import { readsPdf } from "../providers/files";
+import { modelRef, parseModelRef, textOf, toolCallsOf, assistantText, type AttachedPart, type ImagePart, type Message, type ModelInfo, type ProviderClient, type ToolCallPart, type UserContent } from "../providers/types";
 import { expandMentions } from "../agent/mentions";
 import { expandMcpMentions } from "../mcp/mentions";
 import type { McpAsker } from "../mcp/elicitation";
@@ -102,7 +103,7 @@ import { excludeManagedWorktrees, mainCheckoutOf, readMarker } from "./worktrees
 import { gitPublishInfo, gitPublish, gitPrState } from "./git-publish";
 import { COMMIT_MESSAGE_SYSTEM, gitCommit, gitCommitPrompt } from "./git-commit";
 import { BRANCH_NAME_SYSTEM, branchName, branchPrompt, DRAFT_FAILED, gitPrPrompt, parsePrText, PR_TEXT_SYSTEM, type DraftWhat } from "./git-generate";
-import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, leftAsLogged, runsAgent, promptKey, promptPlace, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, STEERING, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
+import { AGENT_KEPT, agentFromCall, agentHead, agentStep, agentsFromTurns, cutOffPrompt, INTERRUPTED, isPrompt, leftAsLogged, runsAgent, promptKey, promptPlace, promptText, liveNotice, noticeBlock, readSegments, replay, resultPatch, shownStep, toolBlockFromCall, UiLog, uiLogFile, withoutActionsNote, type AgentHead, type Segment, type ToolMeta } from "./history";
 import { TurnSnapshots } from "../agent/turn-snapshots";
 import { callText, claim, detachedOfItsOwn, lastMoved, MADE_SLACK_MS, madeByHow, madeBySession, madeWorktrees, onBranchOfItsOwn, ownedPath, sameMade, startCommit, worktreeNow, type CallWindow, type MadeRank, type MadeWorktree } from "../agent/worktree-owners";
 import { IdleCompactTimer } from "../agent/idle-compact";
@@ -6622,30 +6623,7 @@ export class Runtime {
     }
 
     exportMarkdown(): string {
-        const out: string[] = [`# ${this.session.title ?? "Session"} (${this.id})`, "", `- Directory: ${this.ws.cwd}`, `- Model: ${this.session.model ?? "?"}`, `- Exported: ${new Date().toISOString()}`, ""];
-        for (const group of continuationGroups(this.session.messages)) {
-            const msg = group[0]!;
-            if (msg.role === "user") {
-                const kind = msg.meta?.kind ?? "prompt";
-                if (kind === "tool_results") {
-                    for (const p of msg.content) if (p.type === "tool_result") out.push(`<details><summary>Result: ${p.toolName}${p.isError ? " (error)" : ""}</summary>`, "", "```", p.content.slice(0, 4000), "```", "</details>", "");
-                    // A message the user steered with rides along with the results, with what was attached to it.
-                    const steered = msg.content.flatMap((p) => (p.type === "text" && p.text.startsWith(STEERING) ? [p.text.slice(STEERING.length).trim()] : []));
-                    const note = steered.length ? attachmentsNote(msg.content) : "";
-                    if (steered.length) out.push("## User", "", ...steered, ...(note ? ["", `*${note}*`] : []), "");
-                    continue;
-                }
-                const asked = askedText(msg);
-                const t = asked ?? promptText(msg);
-                const note = attachmentsNote(msg.content);
-                if (t || note) out.push(asked !== undefined ? `## ${askedHeading(msg)}` : kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
-            } else {
-                const t = group.map(textOf).join("").trim();
-                if (t) out.push("## Assistant", "", t, "");
-                for (const part of group) for (const p of part.content) if (p.type === "tool_call") out.push(`**${p.name}** \`${JSON.stringify(p.input).slice(0, 300)}\``, "");
-            }
-        }
-        return redact(out.join("\n"));
+        return sessionMarkdown(this.session, this.ws.cwd, `${this.session.title ?? "Session"} (${this.id})`);
     }
 
     // -----------------------------------------------------------------------

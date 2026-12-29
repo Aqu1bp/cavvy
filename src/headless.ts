@@ -11,7 +11,7 @@ import { slashCommand } from "./commands/custom";
 import { expandMentions } from "./agent/mentions";
 import { expandMcpMentions } from "./mcp/mentions";
 import { redact, redactedJson } from "./util/redact";
-import { sanitizeLine } from "./ui/ansi";
+import { sanitizeLine } from "./util/ansi";
 import { isAgentBackend } from "./backends/types";
 import { createRunAgent, endRun, setupRun, startRun, SetupError, type RunSetup } from "./run-setup";
 import { messageOf, TurnTally, type SDKSystemInitMessage } from "./sdk/messages";

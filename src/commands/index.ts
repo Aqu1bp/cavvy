@@ -6,7 +6,7 @@ import { spawnSync } from "bun";
 import type { App, QueuedDraft } from "../ui/app";
 import type { Draft } from "../ui/editor";
 import { describeTask } from "../agent/background";
-import { askedHeading, askedText } from "../agent/asked";
+import { sessionMarkdown } from "../agent/export";
 import { renderTodos } from "../ui/app";
 import { InputDialog, MessageDialog, SelectDialog } from "../ui/dialogs";
 import { bold, padEnd, termCols, theme, truncate, width } from "../ui/ansi";
@@ -44,9 +44,8 @@ import { GcloudError } from "../providers/vertex";
 import { checkVertex, enableVertexApi, gcloudAccounts, gcloudProjects, type VertexCheck } from "../auth/gcloud";
 import { forgetClient, defaultModelFrom, type ProviderListing } from "../providers/models";
 import { forgetRemovedProvider, resetNote } from "../providers/model-refs";
-import { continuationGroups, modelRef, parseModelRef, textOf, type ModelInfo } from "../providers/types";
+import { modelRef, parseModelRef, type ModelInfo } from "../providers/types";
 import { formatCost, formatPrice, formatTokens, formatUsd } from "../providers/pricing";
-import { attachmentsNote } from "../providers/files";
 import { getKey, removeKey, setKey, storageDescription } from "../auth/credentials";
 import { detectKeyProvider, validateKey } from "../auth/detect";
 import { maskKey, redact } from "../util/redact";
@@ -1260,26 +1259,7 @@ function contextCommand(app: App) {
 }
 
 async function exportCommand(app: App, args: string) {
-    const out: string[] = [`# ${APP_TITLE} session ${app.session.meta.id}`, "", `- Directory: ${app.cwd}`, `- Model: ${app.session.model ?? "?"}`, `- Exported: ${new Date().toISOString()}`, ""];
-    for (const group of continuationGroups(app.session.messages)) {
-        const msg = group[0]!;
-        if (msg.role === "user") {
-            const kind = msg.meta?.kind ?? "prompt";
-            if (kind === "tool_results") {
-                for (const p of msg.content) if (p.type === "tool_result") out.push(`<details><summary>Result: ${p.toolName}${p.isError ? " (error)" : ""}</summary>`, "", "```", truncate(typeof p.content === "string" ? p.content : "", 4000), "```", "</details>", "");
-                continue;
-            }
-            const asked = askedText(msg);
-            const t = asked ?? (msg.meta?.display ?? textOf(msg)).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
-            const note = attachmentsNote(msg.content);
-            if (t || note) out.push(asked !== undefined ? `## ${askedHeading(msg)}` : kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
-        } else {
-            const t = group.map(textOf).join("").trim();
-            if (t) out.push("## Assistant", "", t, "");
-            for (const part of group) for (const p of part.content) if (p.type === "tool_call") out.push(`**${p.name}** \`${truncate(JSON.stringify(p.input), 300)}\``, "");
-        }
-    }
-    const text = redact(out.join("\n"));
+    const text = sessionMarkdown(app.session, app.cwd, `${APP_TITLE} session ${app.session.meta.id}`);
     if (args.trim() === "--copy" || args.trim() === "clipboard") {
         app.notice(`Copied the conversation to the ${await copyToClipboard(text)}.`);
         return;
