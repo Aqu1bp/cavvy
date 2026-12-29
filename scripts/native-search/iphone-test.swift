@@ -39,6 +39,9 @@ final class SearchTest: XCTestCase {
         XCTAssertTrue(first.wait(for: \.exists, toEqual: false, timeout: 10))
         let last = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Item 199")).firstMatch
         XCTAssert(last.waitForExistence(timeout: 10))
+        last.tap()
+        XCTAssert(app.buttons["Install for me"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "This project")).firstMatch.exists)
         XCUIDevice.shared.press(.home)
     }
 

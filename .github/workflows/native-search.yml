@@ -58,6 +58,8 @@ on:
       - mobile/core/src/views/plugins.ts
       - gui/src/components/Plugins.tsx
       - gui/src/lib/plugins.ts
+      - gui/src/state/plugin-catalog.ts
+      - src/plugins/choices.ts
       - gui/src/lib/tags.tsx
       - gui/src/lib/message-tags.ts
       - mobile/core/src/views/providers.ts

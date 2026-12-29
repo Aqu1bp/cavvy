@@ -7,7 +7,8 @@ import type { SettingsScope } from "../config/settings";
 import { canonical, expandPath, isInside } from "../util/files";
 import { manifestFile, marketplaceFile, parseMarketplace, parsePluginManifest } from "./manifest";
 import { addMarketplace, updateMarketplace } from "./marketplaces";
-import { countComponents, total, enablePlugin, installPlugin, listPlugins, PluginError, removeMarketplace, SCOPES, uninstallPlugin, updateAll, updatePlugin, type Counts, type PluginInfo } from "./install";
+import { countComponents, total, enablePlugin, installPlugin, listPlugins, PluginError, removeMarketplace, uninstallPlugin, updateAll, updatePlugin, type Counts, type PluginInfo } from "./install";
+import { countsText as components, installScopes, isInstalled, isPluginScope, setScopes } from "./choices";
 import { cachedJson, readKnownMarketplaces, splitId } from "./store";
 
 export interface Style {
@@ -42,20 +43,12 @@ export const PLUGIN_USAGE = [
 ];
 
 export function countsText(c: Counts): string {
-    const parts: string[] = [];
-    const add = (n: number, one: string, many = `${one}s`) => n && parts.push(`${n} ${n === 1 ? one : many}`);
-    add(c.commands, "command");
-    add(c.agents, "agent");
-    add(c.skills, "skill");
-    add(c.hooks, "hook");
-    add(c.mcpServers, "MCP server");
-    add(c.lspServers, "language server");
-    return parts.join(", ") || "nothing";
+    return components(c) || "nothing";
 }
 
 /** "on (user), off (local)" for the scopes that set it. */
 export function scopesText(p: Pick<PluginInfo, "scopes">): string {
-    return SCOPES.filter((s) => p.scopes[s] !== undefined)
+    return setScopes(p.scopes)
         .map((s) => `${p.scopes[s] ? "on" : "off"} (${s})`)
         .join(", ");
 }
@@ -63,9 +56,10 @@ export function scopesText(p: Pick<PluginInfo, "scopes">): string {
 function takeScope(args: string[]): SettingsScope | undefined {
     const i = args.findIndex((a) => a === "--scope" || a === "-s" || a.startsWith("--scope="));
     if (i < 0) return undefined;
-    const v = args[i]!.includes("=") ? args[i]!.split("=")[1] : args[i + 1];
-    args.splice(i, args[i]!.includes("=") ? 1 : 2);
-    if (v !== "user" && v !== "project" && v !== "local") throw new PluginError(`--scope must be user, project or local${v ? `, not "${v}"` : ""}.`);
+    const equal = args[i]!.indexOf("=");
+    const v = equal < 0 ? args[i + 1] : args[i]!.slice(equal + 1);
+    args.splice(i, equal < 0 ? 2 : 1);
+    if (!isPluginScope(v)) throw new PluginError(`--scope must be user, project or local${v ? `, not "${v}"` : ""}.`);
     return v;
 }
 
@@ -80,7 +74,7 @@ export async function runPluginCli(argv: string[], cwd: string, trusted: boolean
             case "list":
             case "ls": {
                 const l = listPlugins(cwd, trusted);
-                const mine = l.plugins.filter((p) => p.installed || p.missing);
+                const mine = l.plugins.filter(isInstalled);
                 if (!mine.length) {
                     out(st.muted(l.marketplaces.length ? `No plugins installed. ${l.plugins.length} available: browse with /plugin, or cavvy plugin install <name>.` : "No plugins installed, and no marketplaces added. Add one with: cavvy plugin marketplace add <owner/repo | git URL | folder>"));
                     return done(false);
@@ -101,7 +95,7 @@ export async function runPluginCli(argv: string[], cwd: string, trusted: boolean
                 const scope = takeScope(args) ?? "user";
                 const spec = args[0];
                 if (!spec) throw new PluginError("Usage: plugin install <name>[@marketplace] [--scope user|project|local]");
-                if (scope !== "user" && !trusted) throw new PluginError(`This folder isn't trusted, so its ${scope} settings don't load. Trust it first, or install with --scope user.`);
+                if (!installScopes(trusted).includes(scope)) throw new PluginError(`This folder isn't trusted, so its ${scope} settings don't load. Trust it first, or install with --scope user.`);
                 progress?.(`Installing ${spec}…`);
                 const r = await installPlugin(spec, scope, cwd);
                 out(st.success(`✔ ${r.reused ? "Turned on" : "Installed"} ${st.bold(r.id)} v${r.version} (${scope} scope)`));

@@ -15,14 +15,13 @@ import { describeSource, manifestFile, parsePluginManifest, type MarketplaceEntr
 import { cachedJson, pluginPaths, readInstalled, readKnownMarketplaces, sameScope, splitId, writeInstalled, type InstalledPlugin, type ScopeRecord } from "./store";
 import { copyDir, fetchNpm, gitClone, githubUrl, pruneSymlinks, SourceError, swapIn, treeHash } from "./sources";
 import { describeMarketplaceSource, forgetMarketplace, listMarketplaces, PluginError, unknownMarketplace, updateMarketplace, type LoadedMarketplace } from "./marketplaces";
+import { installScopes, setScopes, toggleScope } from "./choices";
 import type { Counts, PluginInfo, PluginListing } from "./info";
 import { clearPluginCache, mergeEnabled, readPlugin, scopeFiles } from "./loader";
 import { claudeHooks, prepareForClaudeCode, writeClaudeManifest } from "./native";
 
 export { PluginError };
 export type { Counts, MarketplaceInfo, PluginInfo, PluginListing } from "./info";
-
-export const SCOPES: SettingsScope[] = ["user", "project", "local"];
 
 /** The marketplace entry `spec` (name or name@marketplace) names. */
 export function findEntry(spec: string): { entry: MarketplaceEntry; marketplace: LoadedMarketplace } {
@@ -257,8 +256,8 @@ export function enablePlugin(spec: string, on: boolean, cwd: string, trusted: bo
     const id = resolveInstalled(spec, cwd, trusted);
     if (on && !Object.hasOwn(readInstalled(), id)) throw new PluginError(`${id} is turned on in settings but isn't installed. Install it with /plugin install ${id}.`);
     const states = scopeStates(id, cwd, trusted);
-    const target = scope ?? (["local", "project", "user"] as const).find((s) => states[s] !== undefined) ?? "user";
-    if ((target === "project" || target === "local") && !trusted) throw new PluginError(`This folder isn't trusted, so its ${target} settings don't load. Trust it first, or use --scope user.`);
+    const target = scope ?? toggleScope(states);
+    if (!installScopes(trusted).includes(target)) throw new PluginError(`This folder isn't trusted, so its ${target} settings don't load. Trust it first, or use --scope user.`);
     setEnabled(target, cwd, id, on);
     if (on) {
         const installed = readInstalled();
@@ -277,10 +276,10 @@ export function enablePlugin(spec: string, on: boolean, cwd: string, trusted: bo
  * is given. Its files go once no scope this Cavvy knows of uses it.
  */
 export function uninstallPlugin(spec: string, cwd: string, trusted: boolean, scope?: SettingsScope): { id: string; scopes: SettingsScope[]; removed: boolean } {
-    if ((scope === "project" || scope === "local") && !trusted) throw new PluginError(`This folder isn't trusted, so its ${scope} settings don't load. Trust it first, or use --scope user.`);
+    if (scope && !installScopes(trusted).includes(scope)) throw new PluginError(`This folder isn't trusted, so its ${scope} settings don't load. Trust it first, or use --scope user.`);
     const id = resolveInstalled(spec, cwd, trusted);
     const states = scopeStates(id, cwd, trusted);
-    const targets = scope ? [scope] : SCOPES.filter((s) => states[s] !== undefined);
+    const targets = scope ? [scope] : setScopes(states);
     if (!scope && !targets.length) targets.push("user");
     for (const t of targets) if (t === "user" || states[t] !== undefined) setEnabled(t, cwd, id, undefined);
     const installed = readInstalled();

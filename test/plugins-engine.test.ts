@@ -35,6 +35,7 @@ test("list, install at a scope, toggle, run a bare plugin command, uninstall, re
         // Project scopes need a trusted project.
         await expect(engine.handle(client, "plugins.action", { action: "install", id: "fmt", scope: "project", cwd })).rejects.toMatchObject({ code: "plugin", message: expect.stringMatching(/isn't trusted/) });
         await expect(engine.handle(client, "plugins.action", { action: "install", id: "fmt", scope: "local" })).rejects.toMatchObject({ code: "invalid" });
+        await expect(engine.handle(client, "plugins.action", { action: "install", id: "fmt", scope: "user=project", cwd })).rejects.toMatchObject({ code: "invalid" });
         trustFolder(cwd);
         engine.workspaceFor(cwd);
         engine.cliCommandsReported("claude-code", cwd, ["code-review"]);

@@ -8,6 +8,7 @@ import { MessageDialog, SelectDialog, InputDialog } from "../ui/dialogs";
 import type { SelectItem } from "../ui/components";
 import { loadCustomCommands } from "../agent/custom-commands";
 import { loadSkills, sameSkills } from "../agent/skills";
+import { installScopes, isInstalled, toggleScope } from "../plugins/choices";
 import { countsText, runPluginCli, scopesText, type Style } from "../plugins/cli";
 import { listPlugins, type PluginInfo, type PluginListing } from "../plugins/install";
 import { pluginServerMatch } from "../plugins/loader";
@@ -86,8 +87,8 @@ async function browse(app: App) {
     for (;;) {
         const l = listPlugins(app.cwd, app.init.trusted);
         const items: SelectItem<Pick>[] = [];
-        const installed = l.plugins.filter((p) => p.installed || p.missing);
-        const available = l.plugins.filter((p) => !p.installed && !p.missing);
+        const installed = l.plugins.filter(isInstalled);
+        const available = l.plugins.filter((p) => !isInstalled(p));
         for (const p of installed) items.push({ group: "Installed", label: bold(p.name), value: { kind: "plugin", id: p.id }, description: `${stateText(p)}${p.installed ? theme.muted(` · ${countsText(p.installed.counts)}`) : ""}`, detail: p.marketplace, keywords: `${p.description ?? ""} ${p.category ?? ""}` });
         for (const p of available) items.push({ group: `Available (${available.length})`, label: p.name, value: { kind: "plugin", id: p.id }, description: theme.muted(truncate(p.description ?? "", 60)), detail: p.marketplace, keywords: `${p.description ?? ""} ${p.category ?? ""}` });
         if (!l.marketplaces.length) items.push({ group: "Get started", label: `Add ${SUGGESTED_MARKETPLACE}`, value: { kind: "suggest" }, description: theme.muted("Anthropic's plugin catalog") });
@@ -172,14 +173,14 @@ async function pluginCard(app: App, id: string) {
         if (p.orphaned) header.push(theme.warning("Its marketplace no longer lists it, so it can't be updated."));
         for (const e of p.errors) header.push(theme.warning(e));
         const items: SelectItem<Action>[] = [];
-        const scopes: SettingsScope[] = trusted ? ["user", "project", "local"] : ["user"];
+        const scopes = installScopes(trusted);
         if (!p.installed) {
             for (const s of scopes) items.push({ label: `Install ${s === "user" ? "for you" : s === "project" ? "for this project" : "locally"}`, value: { do: "install", scope: s }, description: theme.muted(SCOPE_TEXT[s]) });
             if (!trusted) header.push(theme.subtle("This folder isn't trusted, so project and local installs aren't offered."));
             header.push(theme.subtle("Hooks and MCP servers in a plugin run commands on this computer: install plugins you trust."));
         } else {
             if (p.enabled) items.push({ label: "Disable", value: { do: "disable" }, description: theme.muted("keeps it installed") });
-            else items.push({ label: "Enable", value: { do: "enable" }, description: theme.muted(p.scopes.user === false || !Object.keys(p.scopes).length ? "for you, in every folder" : "where it was turned off") });
+            else items.push({ label: "Enable", value: { do: "enable" }, description: theme.muted(toggleScope(p.scopes) === "user" ? "for you, in every folder" : "where it was turned off") });
             if (p.enabled) for (const s of scopes) if (p.scopes[s] === undefined) items.push({ label: `Also enable ${s === "user" ? "everywhere" : s === "project" ? "for this project" : "locally"}`, value: { do: "enable", scope: s }, description: theme.muted(SCOPE_TEXT[s]) });
             if (!p.orphaned) items.push({ label: "Update", value: { do: "update" }, description: theme.muted("fetch the newest version") });
             items.push({ label: "Uninstall", value: { do: "uninstall" }, description: theme.muted("from every scope in this folder") });
