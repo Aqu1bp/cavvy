@@ -45,6 +45,22 @@ async function settings() {
     };
 }
 
+test("a mid-turn message can steer or queue, and a stale choice never writes an invalid mode", async () => {
+    const s = await settings();
+    try {
+        await s.ready();
+        await s.open("conversation");
+        const pick = () => s.row("follow");
+        expect(pick().options).toEqual([{ id: "steer", label: "Steer the current turn" }, { id: "queue", label: "Queue for after it" }]);
+        for (const value of ["queue", "steer"]) {
+            await s.tap(pick(), { value });
+            expect(pick().value).toBe(value);
+        }
+        await s.tap(pick(), { value: "held" });
+        expect(s.writes).toEqual([{ followUpBehavior: "queue" }, { followUpBehavior: "steer" }]);
+    } finally { await s.stop(); }
+}, 30_000);
+
 test("General keeps the missing editor and leaves unavailable options untouched", async () => {
     const s = await settings();
     try {

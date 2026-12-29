@@ -12,7 +12,8 @@ import { tmpdir } from "os";
 import { Screen, type Entry, type Printable } from "./screen";
 import { Editor, imagesIn, plainText, withoutImage, type Draft } from "./editor";
 import { admitSteers, steeringBatch } from "../agent/steering";
-import { followUpDefault, loadQueue, saveQueue, type FollowUp, type StoredQueued } from "../agent/queue-store";
+import { followUpFor, moveInQueue, type FollowUp } from "../agent/queue";
+import { loadQueue, saveQueue, type StoredQueued } from "../agent/queue-store";
 import type { Key } from "./keys";
 import { CHORD_TIMEOUT_MS, strokeId, type Keymap } from "../keybindings/core";
 import { TuiKeybindings, tuiStroke } from "../keybindings/tui";
@@ -2301,12 +2302,12 @@ export class App {
             if (!plainText(draft!.text).trim() && !imagesIn(draft!.text, draft!.attachments).length) return;
         }
         // The other way (tab): steer instead of queue, or the reverse; on a model that takes nothing mid-turn, queued either way.
-        await this.submitText(draft ?? text, opposite ? (this.backendSteers() ? otherFollowUp(this.followUp()) : "queue") : undefined);
+        await this.submitText(draft ?? text, opposite ? this.followUp(true) : undefined);
     }
 
     /** What a message sent while a turn runs does, unless the key says otherwise: queued on a model that can't be steered. */
-    followUp(): FollowUp {
-        return this.backendSteers() ? followUpDefault(this.settings.followUpBehavior) : "queue";
+    followUp(opposite = false): FollowUp {
+        return followUpFor(this.settings.followUpBehavior, opposite, this.backendSteers());
     }
 
     /** Whether the session's model takes a message while its turn runs (an agent CLI may not: then each waits for the turn's end). */
@@ -2556,10 +2557,7 @@ export class App {
 
     /** Move it to position `to` (0 runs next). False when it's gone. */
     moveQueued(d: QueuedDraft, to: number): boolean {
-        const i = this.queued.indexOf(d);
-        if (i < 0) return false;
-        this.queued.splice(i, 1);
-        this.queued.splice(Math.max(0, Math.min(this.queued.length, to)), 0, d);
+        if (!moveInQueue(this.queued, this.queued.indexOf(d), to)) return false;
         this.queueUpdated();
         return true;
     }
@@ -3136,7 +3134,6 @@ export interface QueuedDraft extends Draft {
 
 /** How long a startup hook waits for MCP servers to connect, as headless mode does. */
 const MCP_START_WAIT_MS = 15_000;
-const otherFollowUp = (m: FollowUp): FollowUp => (m === "steer" ? "queue" : "steer");
 
 /** One the running turn can take: not a command (it runs after), and without images (they get a turn of their own). */
 function steers(d: Draft): boolean {

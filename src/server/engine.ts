@@ -49,7 +49,7 @@ import { forgetTrustInside, isTrusted, projectConfigSummary, trustedByUser, trus
 import { fireHooks, hooksFor } from "../agent/hooks";
 import { findSessionAnywhere, heldSessionFolders, listAllSessions, Session, SessionInUseError, sessionFolder, sessionHolder, sessionLabel, newSessionId, type Line } from "../agent/session";
 import { forkSessionSoon, forkTitle, readForkSource } from "../agent/fork";
-import { isFollowUp } from "../agent/queue-store";
+import { isFollowUp } from "../agent/queue";
 import { commandSources, loadCustomCommands, pluginCommandFor, type CustomCommand } from "../agent/custom-commands";
 import { sessionCommands } from "../agent/commands";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";

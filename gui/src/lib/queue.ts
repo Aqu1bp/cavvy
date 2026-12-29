@@ -3,18 +3,8 @@
 // are tested without a browser.
 
 import type { FollowUpMode, QueuedMode } from "@shared/protocol";
-
-/**
- * What Enter does mid-turn: the setting, or (mod+shift+enter, mod-click) the other one. `steers` false: the running
- * model takes nothing mid-turn (ModelSummary.steers), so a message is queued whichever way it's sent.
- */
-export function followUpFor(setting: FollowUpMode | null | undefined, opposite: boolean, steers = true): FollowUpMode {
-    if (!steers) return "queue";
-    const base: FollowUpMode = setting === "queue" ? "queue" : "steer";
-    return opposite ? (base === "steer" ? "queue" : "steer") : base;
-}
-
-export const otherFollowUp = (m: FollowUpMode): FollowUpMode => (m === "steer" ? "queue" : "steer");
+import { moveInQueue, otherFollowUp } from "../../../src/agent/queue";
+export { followUpFor, otherFollowUp, stepTarget } from "../../../src/agent/queue";
 
 /** Each way, in a few words: what the send button's hint says of it. */
 export const FOLLOW_UP_WORDS: Record<FollowUpMode, string> = { steer: "Steer: joins this turn at its next step", queue: "Queue: runs after this turn" };
@@ -100,12 +90,6 @@ export function queueRow(mode: QueuedMode | undefined, busy: boolean, why?: stri
     }
 }
 
-/** Where ↑/↓ moves the message at `from` (undefined: it's already at that end). */
-export function stepTarget(from: number, key: "up" | "down", length: number): number | undefined {
-    const to = key === "up" ? from - 1 : from + 1;
-    return to < 0 || to >= length ? undefined : to;
-}
-
 /** How far a held row follows the pointer (`dy` from where it was picked up): within the list, and `give` past its ends. */
 export function clampDrag(from: number, dy: number, pitch: number, length: number, give = 6): number {
     return Math.max(-from * pitch - give, Math.min((length - 1 - from) * pitch + give, dy));
@@ -130,10 +114,8 @@ export function slotOf(i: number, from: number, to: number): number {
 
 /** The list with the item at `from` moved to `to`: the order the server makes of that move (runtime moveQueued). */
 export function moved<T>(list: readonly T[], from: number, to: number): T[] {
-    if (from < 0 || from >= list.length) return list.slice();
     const next = list.slice();
-    const [item] = next.splice(from, 1);
-    next.splice(Math.max(0, Math.min(next.length, Math.trunc(to))), 0, item as T);
+    moveInQueue(next, from, to);
     return next;
 }
 

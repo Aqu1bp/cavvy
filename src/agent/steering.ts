@@ -1,6 +1,6 @@
 // A steer joins a running turn. Both hosts keep ownership of the original drafts until they're taken.
 import type { Admitted } from "./agent";
-import type { FollowUp } from "./queue-store";
+import type { FollowUp } from "./queue";
 
 /** A CLI takes attachments one message at a time. Nothing passes a message on its way to that CLI. */
 export function steeringBatch<T extends { mode: FollowUp; held?: boolean; sending?: boolean }>(
