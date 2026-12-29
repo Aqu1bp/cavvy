@@ -9,7 +9,7 @@ import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/eff
 import { createSuggestedList, setSuggestedProject, sortableTasks, sortChoice, taskKinds } from "../../../../gui/src/state/suggested-list";
 import { app, reportError } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
-import { asks, dismiss, failed, FOLDED, isNew, keyOf, loadSuggested, plainTitle, projectKey, projectName, sawSuggested, sessionTitle, silent, sortTasks, waiting, waitingSignature, type Section } from "../../../../gui/src/state/suggested";
+import { asks, dismiss, failed, FOLDED, isNew, keyOf, loadSuggested, pickedTasks, plainTitle, projectKey, projectName, sawSuggested, sessionTitle, silent, sortTasks, waiting, waitingSignature, type Section } from "../../../../gui/src/state/suggested";
 import { awayKey, listsOn, loadMachine, modelsKnownOn } from "../../../../gui/src/state/suggestions";
 import { act } from "../act";
 import { machineList } from "../hub";
@@ -100,7 +100,7 @@ view<{ key: string }>("suggested-task", (p) => {
         if (!r || left()) return waiting() ? { gone: true } : null;
         const n = r.note;
         return {
-            session: r.session, task: r.id, off: off() || !there() || undefined, title: plainTitle(r), kind: n && n.level !== "done" ? KINDS[n.kind] : undefined, done: n?.done && `${n.done}.`,
+            session: r.session, task: r.id, project: projectKey(r), off: off() || !there() || undefined, title: plainTitle(r), kind: n && n.level !== "done" ? KINDS[n.kind] : undefined, done: n?.done && `${n.done}.`,
             // Not sorted yet: what its own agent said it saw.
             text: n ? n.text : why(), when: n?.when, sure: n?.sure, from: sessionTitle(r) || "Session", at: r.at, problem: problem(),
         };
@@ -127,7 +127,7 @@ act({
     "suggested.project": (p) => void setSuggestedProject(p.key),
     "suggested.again": () => loadSuggested(),
     "suggested.dismiss": (p) => dismiss(rowsOf(p.keys)),
-    "suggested.together": (p) => readTogether(rowsOf(p.keys)),
+    "suggested.together": (p) => readTogether(pickedTasks(p.keys, p.project)),
     "suggested.sortOn": (p) => void (p.model && setPrefs("sortModel", p.model), p.effort && setPrefs("sortEffort", p.effort)),
     /** Its sheet goes first: a folder it asks about is asked over the list. */
     "suggested.sort"(p) {

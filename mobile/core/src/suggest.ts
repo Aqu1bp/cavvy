@@ -6,7 +6,7 @@ import { createStore } from "solid-js/store";
 import type { EffortLevel, SuggestionCard, SuggestionRow, SuggestionStarted, SuggestionState } from "@shared/protocol";
 import { app, connOn, handleFor, machineOf, toast } from "../../../gui/src/state/app";
 import { awayKey, chooseEffort, chooseModel, defaultsOf, linkOn, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, START_LIMITS, startedOn, startSuggestion, visible, whyLine, windowCalls } from "../../../gui/src/state/suggestions";
-import { cardOf, keyOf as rowKey, startedFrom, together, togetherCalls } from "../../../gui/src/state/suggested";
+import { cardOf, combinedTask, keyOf as rowKey, startedFrom, togetherCalls } from "../../../gui/src/state/suggested";
 import { setFolderPickerOpen } from "../../../gui/src/state/ui";
 import { plural } from "../../../gui/src/lib/format";
 import { modelName } from "../../../gui/src/lib/model-catalog";
@@ -145,10 +145,10 @@ export async function readCard(r: SuggestionRow): Promise<SuggestionCard> {
 }
 /** Several as one: a card of their own, its id not any task's. */
 export async function readTogether(rows: SuggestionRow[]): Promise<{ session: string; task: string }> {
-    const all = await Promise.all(rows.map(cardOf));
+    const card = await combinedTask(rows);
     const session = rows[0]!.session, task = `several:${rows.map(rowKey).join(" ")}`;
     setCards(keyOf(session, task), { draft: {} });
-    setRead(keyOf(session, task), { card: together(all), rows });
+    setRead(keyOf(session, task), { card, rows });
     return { session, task };
 }
 

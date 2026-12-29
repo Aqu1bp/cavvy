@@ -84,25 +84,25 @@ struct SuggestedScreen: View {
             .swipeActions(edge: .trailing) { Button("Dismiss", systemImage: "xmark") { store.act("suggested.dismiss", ["keys": [key]]) }.tint(p.lineStrong) }
             .contextMenu {
                 Button("Select", systemImage: "checkmark.circle.badge.plus") { withAnimation(.smooth) { picked = [key] } }
-                Button("Ask", systemImage: "bubble") { ask([key]) }
+                Button("Ask", systemImage: "bubble") { ask([key], r.project.str) }
                 Button("Dismiss", systemImage: "xmark") { store.act("suggested.dismiss", ["keys": [key]]) }
             }
     }
-    private func ask(_ keys: [String]) { store.perform(J(["suggested.ask", ["keys": keys]]), in: nav) }
+    private func ask(_ keys: [String], _ project: String) { store.perform(J(["suggested.ask", ["keys": keys, "project": project]]), in: nav) }
 
     /// What can be done with those picked.
     private func several(_ l: [J]) -> some View {
-        let keys = l.map(\.key.str), apart = Set(l.map(\.project.str)).count > 1
+        let keys = l.map(\.key.str), project = l.first?.project.str ?? "", apart = Set(l.map(\.project.str)).count > 1
         func done() { withAnimation(.smooth) { picked = nil } }
         func one(_ t: String, _ i: String, _ off: Bool, _ f: @escaping () -> Void) -> some View { Button(action: f) { VStack(spacing: 4) { Image(systemName: i).font(.system(size: 17)); Text(t).font(.ui(12.5, .medium)) }.foregroundStyle(off ? p.fg4 : p.fg).frame(maxWidth: .infinity).frame(height: 54).contentShape(.rect) }.buttonStyle(.plain).disabled(off) }
         return VStack(spacing: 0) {
             if apart { Text("Pick tasks from one project").font(.ui(13.5)).foregroundStyle(p.fg3).padding(.top, 10) }
             HStack(spacing: 0) {
                 one("Dismiss", "xmark", l.isEmpty) { store.act("suggested.dismiss", ["keys": keys]); done() }
-                one("Ask", "bubble", l.isEmpty || apart) { done(); ask(keys) }
+                one("Ask", "bubble", l.isEmpty || apart) { done(); ask(keys, project) }
                 one(l.count > 1 ? "Start as one" : "Start", "play", l.isEmpty || apart) {
                     if l.count == 1 { done(); nav.go(.task(keys[0])); return }
-                    Task { let r = await store.run("suggested.together", ["keys": keys]); if let s = r.session.string { done(); store.sheet("suggestion", ["session": s, "task": r.task.str, "page": true]) } }
+                    Task { let r = await store.run("suggested.together", ["keys": keys, "project": project]); if let s = r.session.string { done(); store.sheet("suggestion", ["session": s, "task": r.task.str, "page": true]) } }
                 }
             }
         }.padding(.horizontal, 10).pane()
@@ -151,7 +151,7 @@ struct SuggestedTask: View {
         Watch(name: "suggested-task", params: ["key": key]) { v in
             Group { if v.gone.bool { Text("It isn't waiting any more.").font(.ui(16)).foregroundStyle(p.fg3).frame(maxWidth: .infinity, maxHeight: .infinity) } else if v.task.exists { SuggestionForm(session: v.session.str, task: v.task.str, page: true, folded: true, off: v.off.bool) { said(v) } more: { going in
                 Button("Dismiss") { store.act("suggested.dismiss", ["keys": [key]]); nav.back() }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(going || v.off.bool)
-                Button("Ask") { store.perform(J(["suggested.ask", ["keys": [key]]]), in: nav) }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(going || v.off.bool)
+                Button("Ask") { store.perform(J(["suggested.ask", ["keys": [key], "project": v.project.str]]), in: nav) }.buttonStyle(Press(kind: .quiet, height: 50)).disabled(going || v.off.bool)
             } } else { Late { Waiting() }.frame(maxWidth: .infinity, maxHeight: .infinity) } }
         }.background { Floor() }.navigationBarTitleDisplayMode(.inline)
     }
