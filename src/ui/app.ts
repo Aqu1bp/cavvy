@@ -1,6 +1,7 @@
 // The interactive terminal app: prompt, transcript rendering, dialogs,
 // permission prompts, and wiring between the agent and the screen.
 
+import { lastReply } from "../transcript/response";
 import { stepText } from "../transcript/steps";
 import { wakeTurn } from "../agent/wake-turn";
 import { WakeQueue, WatcherMap } from "../agent/wakes";
@@ -872,6 +873,7 @@ export class App {
         this.leaveHeld();
         this.leaveBackground();
         this.session = Session.create(this.cwd);
+        this.lastResponse = "";
         prev.release();
         this.bindBackground();
         this.dropSignIns();
@@ -897,6 +899,7 @@ export class App {
         }
         if (prev) this.leaveHeld();
         this.session = next;
+        this.lastResponse = lastReply(next.messages);
         if (prev) this.leaveBackground(prev);
         prev?.release();
         this.bindBackground();

@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import type { Block, Turn } from "@shared/protocol";
 import { groupBlocks } from "../../../../gui/src/lib/activity";
 import { turnItems, workLog } from "../../../../gui/src/lib/turn-layout";
-import { workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
+import { unfinishedThought, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
 import { handleFor, loadTurn } from "../../../../gui/src/state/app";
 import { itemRows, opened, runRows, workRows, type Where } from "../rows";
 import { view } from "../view";
@@ -13,8 +13,8 @@ import { view } from "../view";
 function where(session: string, blocks: readonly Block[]): Where | undefined {
     const v = handleFor(session)?.view;
     if (!v) return undefined;
-    const end = v.turns.at(-1)?.blocks.at(-1);
-    const thinking = v.state.busy && end?.t === "thinking" && end.durationMs === undefined && blocks.some((b) => b.id === end.id) ? end.id : undefined;
+    const end = v.state.busy && unfinishedThought(v.turns.at(-1)?.blocks.at(-1));
+    const thinking = end && blocks.some((b) => b.id === end.id) ? end.id : undefined;
     return { session, state: v.state, agents: v.agents, thinking, flat: true };
 }
 

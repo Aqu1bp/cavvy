@@ -5,7 +5,7 @@ import { tip } from "../lib/tip";
 import type { AgentRun, Block, CompactBlock, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
 import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt, stripAnsi, tildify } from "../lib/format";
 import { placeName, PLACES_SHOWN, placeSub, placesTotal, WHO_NAMED } from "../lib/turn-places";
-import { createLiveLine, workedLabel, workSegments } from "../lib/live-line";
+import { createLiveLine, liveThoughtId, workedLabel, workSegments, writingId } from "../lib/live-line";
 import { formatSize } from "../lib/attachments";
 import { linesLabel, linesPhrase, splitComments } from "../../../src/transcript/review-comments";
 import { prefs } from "../state/prefs";
@@ -22,9 +22,10 @@ import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
 import { commandLead } from "../lib/commands";
-import { hasCompactSummary, hasErrorCard, isWorkRow, onlyLimit } from "../../../src/transcript/notices";
+import { replyText } from "../../../src/transcript/response";
+import { hasCompactSummary, isWorkRow } from "../../../src/transcript/notices";
 import type { Item } from "../lib/activity";
-import { END_TEXT, sameLog, stoppedText, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
+import { END_TEXT, sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
 import { LiveLine, motionMs } from "./LiveLine";
 
 /** A work log opened by a click: segments drawn at once, then in each frame after. */
@@ -599,15 +600,12 @@ function TurnViewContent(p: TurnViewProps) {
     // Only what woke it and a line or a card (a limit's): close under the reply before it, as one in that reply's own turn is.
     const attached = () => quiet && !running() && !empty() && !items().some((it) => isWorkRow(it) || (it.kind === "block" && it.block.t === "text"));
     const live = () => running() && p.last && p.state.busy;
-    const writing = () => live() && p.state.activity?.label === "Writing";
+    const writing = createMemo(() => live() ? writingId(p.turn.blocks, p.state.activity) : undefined);
     // The turn's one indicator, at its end: what's under way now (nothing while the answer streams).
     const line = createLiveLine(() => live() ? p.turn.blocks : undefined, () => ({
         activity: p.state.activity, interactions: p.state.interactions, showThinking: prefs.showThinking,
         cwd: p.state.cwd, home: app.hello?.homeDir, rowsLive: p.rowsLive?.(),
     }));
-    const lastBlockId = () => p.turn.blocks[p.turn.blocks.length - 1]?.id;
-    /** The thought being written: the live line shows it, not a row. */
-    const liveThought = (b: ThinkingBlock) => line()?.kind === "think" && b.durationMs === undefined && b.id === lastBlockId();
     const logged = createMemo(() => workLog(segs()), undefined, { equals: sameLog });
     const hasWork = () => logged().inside.length > 0;
     // Over, and not carried on by a steer (the turn it started, or one after, still runs): its work folds away.
@@ -694,19 +692,6 @@ function TurnViewContent(p: TurnViewProps) {
     );
     // A prompt stopped before anything came still says how it ended (its line is in the reply's place).
     const hasOutput = () => p.turn.blocks.length > 0 || running() || Boolean(p.turn.prompt && END_TEXT[p.turn.status]);
-    const lastText = () => {
-        for (let i = p.turn.blocks.length - 1; i >= 0; i--) {
-            const b = p.turn.blocks[i]!;
-            if (b.t === "text") return b.id;
-            if (b.t === "tool") return undefined;
-        }
-        return undefined;
-    };
-    const reply = () =>
-        p.turn.blocks
-            .filter((b): b is TextBlock => b.t === "text")
-            .map((b) => b.text)
-            .join("\n\n");
     const worked = () => workedLabel(p.turn.startedAt, p.turn.endedAt);
 
     // By position, not by object: the items are rebuilt on every streamed token, the rows mustn't be.
@@ -720,9 +705,9 @@ function TurnViewContent(p: TurnViewProps) {
                 {(b) => (
                     <Switch>
                         <Match when={b().t === "text" && (b() as TextBlock)}>
-                            {(t) => <Markdown text={t().text} streaming={writing() && t().id === lastText()} sessionId={p.state.id} find={t().id} class={leaving?.() ? "msg-agent leaving" : "msg-agent"} />}
+                            {(t) => <Markdown text={t().text} streaming={t().id === writing()} sessionId={p.state.id} find={t().id} class={leaving?.() ? "msg-agent leaving" : "msg-agent"} />}
                         </Match>
-                        <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Show when={!liveThought(t())}><Thinking block={t()} live={false} /></Show>}</Match>
+                        <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Show when={t().id !== liveThoughtId(line(), p.turn.blocks)}><Thinking block={t()} live={false} /></Show>}</Match>
                         <Match when={b().t === "notice" && (b() as NoticeBlock)}>{(n) => <Notice block={n()} state={p.state} leaving={leaving?.()} row={folds?.() || n() === wokenBy} />}</Match>
                         <Match when={b().t === "compact" && (b() as CompactBlock)}>{(c) => <Compacted block={c()} leaving={leaving?.()} />}</Match>
                         <Match when={b().t === "imported" && (b() as ImportedBlock)}>{(c) => <Imported block={c()} />}</Match>
@@ -798,36 +783,38 @@ function TurnViewContent(p: TurnViewProps) {
                         <ChangesCard turn={p.turn} cwd={p.state.cwd} branch={p.state.branch} sessionId={p.state.id} busy={p.state.busy} agents={p.agents} provider={p.state.model?.provider} />
                     </Show>
                     <Show when={foldable() && p.turn.prompt}>
-                        {/* An error's card says how the turn ended: no second line under it. */}
-                        <Show when={END_TEXT[p.turn.status] && !(p.turn.status === "error" && hasErrorCard(p.turn.blocks))}>
-                            <div class={`stopped end-note end-${p.turn.status}`} role="status" data-find-skip>
-                                <span class="stopped-line" />
-                                <span class="stopped-label">
-                                    <Square size={9} fill="currentColor" stroke-width={0} />
-                                    {p.turn.status === "aborted" ? stoppedText(p.turn, p.state) : END_TEXT[p.turn.status]}
-                                </span>
-                                <span class="stopped-line" />
-                            </div>
+                        <Show when={turnEnd(p.turn, p.state)}>
+                            {(label) => (
+                                <div class={`stopped end-note end-${p.turn.status}`} role="status" data-find-skip>
+                                    <span class="stopped-line" />
+                                    <span class="stopped-label">
+                                        <Square size={9} fill="currentColor" stroke-width={0} />
+                                        {label()}
+                                    </span>
+                                    <span class="stopped-line" />
+                                </div>
+                            )}
                         </Show>
-                        <Show when={reply().trim() || (!onlyLimit(p.turn.blocks) && ((p.onFork && !p.turn.archived) || p.turn.endedAt))}>
-                        <div class="turn-foot" data-find-skip>
-                            <Show when={reply().trim()}>
-                                <CopyButton text={reply} label="Copy response" />
-                            </Show>
-                            <Show when={p.onFork && !p.turn.archived}>
-                                <button class="icon-btn" {...tip("Fork from here")} aria-label="Fork from here" onClick={() => p.onFork?.()}>
-                                    <GitFork size={14} />
-                                </button>
-                            </Show>
-                            {/* When the response came in. */}
-                            <Show when={p.turn.endedAt}>
-                                {(at) => (
-                                    <time class="turn-time" dateTime={new Date(at()).toISOString()} {...tip(new Date(at()).toLocaleString())}>
-                                        {promptTime(at())}
-                                    </time>
-                                )}
-                            </Show>
-                        </div>
+                        <Show when={turnFooter(p.turn, !!p.onFork)}>
+                            {(foot) => (
+                                <div class="turn-foot" data-find-skip>
+                                    <Show when={foot().copy}>
+                                        <CopyButton text={() => replyText(p.turn.blocks)} label="Copy response" />
+                                    </Show>
+                                    <Show when={foot().fork}>
+                                        <button class="icon-btn" {...tip("Fork from here")} aria-label="Fork from here" onClick={() => p.onFork?.()}>
+                                            <GitFork size={14} />
+                                        </button>
+                                    </Show>
+                                    <Show when={foot().at}>
+                                        {(at) => (
+                                            <time class="turn-time" dateTime={new Date(at()).toISOString()} {...tip(new Date(at()).toLocaleString())}>
+                                                {promptTime(at())}
+                                            </time>
+                                        )}
+                                    </Show>
+                                </div>
+                            )}
                         </Show>
                     </Show>
                     <Show when={live()}>

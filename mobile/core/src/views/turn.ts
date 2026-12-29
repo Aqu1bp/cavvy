@@ -3,12 +3,13 @@
 import { createComputed, createMemo, on } from "solid-js";
 import type { Block, TextBlock, ToolBlock, Turn, TurnPlace } from "@shared/protocol";
 import type { Item } from "../../../../gui/src/lib/activity";
-import { END_TEXT, sameLog, stoppedText, turnItems, wakeNotice, workLog } from "../../../../gui/src/lib/turn-layout";
+import { sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../../../../gui/src/lib/turn-layout";
 import { changesOf, FILES_SHOWN, reviewable } from "../../../../gui/src/state/turn-changes";
 import { formatSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../../../gui/src/lib/format";
-import { createLiveLine, stepOf, workedLabel, workSegments } from "../../../../gui/src/lib/live-line";
-import { hasErrorCard, onlyLimit, quietWake } from "../../../../src/transcript/notices";
+import { createLiveLine, liveThoughtId, stepOf, workedLabel, workSegments, writingId } from "../../../../gui/src/lib/live-line";
+import { replyText } from "../../../../src/transcript/response";
+import { quietWake } from "../../../../src/transcript/notices";
 import { commandLead } from "../../../../gui/src/lib/commands";
 import { sentTags } from "../../../../gui/src/lib/message-tags";
 import { linesLabel, splitComments } from "../../../../src/transcript/review-comments";
@@ -112,7 +113,7 @@ function changesCard(c: ReturnType<typeof changesOf>, t: Turn, cwd: string, bran
 
 /** What the turn said, for Copy. */
 export const replyOf = (session: string, turn: string) =>
-    (handleFor(session)?.view.turns.find((t) => t.id === turn)?.blocks ?? []).filter((b): b is TextBlock => b.t === "text").map((b) => b.text).join("\n\n");
+    replyText(handleFor(session)?.view.turns.find((t) => t.id === turn)?.blocks ?? []);
 
 view<{ session: string; turn: string }>("turn", (p) => {
     const session = p.session;
@@ -145,21 +146,10 @@ view<{ session: string; turn: string }>("turn", (p) => {
     // Held apart from the rows: it asks the server, and lives as long as the turn is over.
     const changes = createMemo(() => (foldable() && !turn()!.archived && !turn()!.imported ? changesOf({ get turn() { return turn()!; }, get cwd() { return state().cwd; }, get branch() { return state().branch; }, sessionId: session, get busy() { return state().busy; }, get agents() { return h()!.view.agents; }, get provider() { return state().model?.provider; } }) : undefined));
 
-    const lastText = () => {
-        const blocks = turn()?.blocks ?? [];
-        for (let i = blocks.length - 1; i >= 0; i--) {
-            const b = blocks[i]!;
-            if (b.t === "text") return b.id;
-            if (b.t === "tool") return undefined;
-        }
-    };
-    const writing = createMemo(() => (live() && state().activity?.label === "Writing" ? lastText() : undefined));
+    const writing = createMemo(() => live() ? writingId(turn()!.blocks, state().activity) : undefined);
     const paced = pace((id) => turn()?.blocks.find((b): b is TextBlock => b.id === id && b.t === "text")?.text ?? "", (id) => writing() === id);
 
-    const thought = createMemo(() => {
-        const end = turn()?.blocks.at(-1);
-        return line()?.kind === "think" && end?.t === "thinking" && end.durationMs === undefined ? end.id : undefined;
-    });
+    const thought = createMemo(() => liveThoughtId(line(), turn()?.blocks));
     const where = (): Where => ({
         session, state: state(), agents: h()!.view.agents, hideLive: live(), lastTurn: h()!.view.turns.at(-1)?.blocks,
         writing: writing(), paced: (id) => paced(id, live()), thought: thought(),
@@ -202,15 +192,15 @@ view<{ session: string; turn: string }>("turn", (p) => {
         const card = c && changesCard(c, t, state().cwd, state().branch);
         if (card) rows.push(card);
         if (over && t.prompt) {
-            if (END_TEXT[t.status] && !(t.status === "error" && hasErrorCard(t.blocks))) rows.push({ k: "end", id: `${t.id}:end`, text: t.status === "aborted" ? stoppedText(t, state()) : END_TEXT[t.status], how: t.status });
-            const said = t.blocks.some((b) => b.t === "text" && b.text.trim());
-            const forks = !t.archived && !state().sideOf && forkAnchor(h()!.view.turns, at()) !== undefined;
-            if (said || (!onlyLimit(t.blocks) && (forks || t.endedAt))) rows.push({ k: "foot", id: `${t.id}:foot`, copy: said || undefined, fork: forks || undefined, time: t.endedAt && promptTime(t.endedAt) });
+            const end = turnEnd(t, state());
+            if (end) rows.push({ k: "end", id: `${t.id}:end`, text: end, how: t.status });
+            const foot = turnFooter(t, !t.archived && !state().sideOf && forkAnchor(h()!.view.turns, at()) !== undefined);
+            if (foot) rows.push({ k: "foot", id: `${t.id}:foot`, copy: foot.copy || undefined, fork: foot.fork || undefined, time: foot.at && promptTime(foot.at) });
         }
         const l = line();
         if (live() && l && !(l.kind === "tool" && saidLive(rows, l.toolId))) {
             const step = stepOf(l.steps);
-            rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since, step: liveStep(l, t.blocks, w.thought) });
+            rows.push({ k: "live", id: `${t.id}:live`, key: l.key, kind: l.kind, label: step ?? l.label, detail: step ? undefined : l.detail, mono: l.mono || undefined, meta: l.meta, since: l.since, step: liveStep(l, t.blocks) });
         }
         return { id: t.id, prompt: promptOf(session, t, state().sideOf), rows, live: live() || undefined, archived: t.archived || undefined, imported: t.imported || undefined };
     };
