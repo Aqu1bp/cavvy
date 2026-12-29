@@ -8,6 +8,7 @@
 
 import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { SIGN_IN_RECIPES, signInRecipes } from "../agent/sign-in-recipes";
+import { SERVER_NAME } from "../servers/name";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 /** A rented machine's details: as src/servers/store.ts keeps them. */
@@ -53,7 +54,6 @@ export function lazyServerSetup(load: () => Promise<ServerSetup>, changed?: (rem
     };
 }
 
-const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LINE = /^[^\0-\x1f\x7f]{1,80}$/;
 const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_.@:%+[\]-]{0,252}$/;
 /** A key file's path: whole (or from home), on one line. */
@@ -195,7 +195,7 @@ export const ServerKeyTool: Tool<KeyInput> = {
     },
     title: (i) => `ServerKey(${String(i.name ?? "").slice(0, 40)})`,
     validate(i) {
-        if (typeof i.name !== "string" || !NAME.test(i.name)) return "name is lowercase letters, digits and dashes, up to 40 (like aws-mumbai).";
+        if (typeof i.name !== "string" || !SERVER_NAME.test(i.name)) return "name is lowercase letters, digits and dashes, up to 40 (like aws-mumbai).";
         if (!line(i.provider)) return "provider must say who the server is rented from, in one short line.";
         if (!line(i.price) || !/\d/.test(i.price)) return 'price must be the recurring cost with its period, like "$12/month".';
         for (const k of ["where", "size", "system"] as const) if (i[k] !== undefined && !line(i[k])) return `${k} must be one short line.`;
@@ -265,7 +265,7 @@ export const ServerAddTool: Tool<AddInput> = {
     },
     title: (i) => `ServerAdd(${String(i.name ?? "").slice(0, 40)})`,
     validate(i, ctx) {
-        if (typeof i.name !== "string" || !NAME.test(i.name)) return "name is lowercase letters, digits and dashes, up to 40 (like build-box).";
+        if (typeof i.name !== "string" || !SERVER_NAME.test(i.name)) return "name is lowercase letters, digits and dashes, up to 40 (like build-box).";
         if (typeof i.address !== "string" || !ADDRESS.test(i.address)) return 'address must be "user@host", or a Host from the user\'s SSH config.';
         if (i.port !== undefined && (!Number.isInteger(i.port) || i.port < 1 || i.port > 65535)) return "port must be a number from 1 to 65535.";
         if (i.identity_file !== undefined) {
@@ -362,7 +362,7 @@ export const ServerRemoveTool: Tool<{ name: string }> = {
         required: ["name"],
     },
     title: (i) => `ServerRemove(${String(i.name ?? "").slice(0, 40)})`,
-    validate: (i) => (typeof i.name !== "string" || !NAME.test(i.name) ? "name is the server's name as Cavvy lists it." : undefined),
+    validate: (i) => (typeof i.name !== "string" || !SERVER_NAME.test(i.name) ? "name is the server's name as Cavvy lists it." : undefined),
     async run(i, ctx) {
         const no = unavailable(ctx);
         if (no) return fail(no);

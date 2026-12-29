@@ -5,6 +5,7 @@
 //
 // Machines are named as session rows name them (SessionSummary.machine): undefined, this computer; a server's name.
 
+import { SERVER_NAME } from "../../../src/servers/name";
 import { peerHome } from "../../../src/agent/peer-address";
 import type { EffortLevel, GuiSettings, ModelSummary, ProviderModels, SuggestionStarted, SuggestionState, StartTaskParams, StartTaskResult } from "@shared/protocol";
 import { activate, app, knownMachineOf, linkFor, machineOf, machinesInside, refreshModels, reportError, requestTrust, restoredFrom, rpc } from "./app";
@@ -21,8 +22,6 @@ export const HERE = os === "macos" ? "This Mac" : "This computer";
 /** A machine's name for the user. */
 export const boxName = (on: string | undefined) => on ?? HERE;
 
-/** What a server can be called (src/servers/store.ts): anything else names this computer. */
-const SERVER_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** Machine `on` as a suggestion's record names it: this computer by its name for the user, which no server can have (an empty one isn't kept). */
 const recordName = (on: string | undefined) => on ?? HERE;
 /** Machine `on` as the machine a task starts on calls it (src/server/far-peers.ts HOME_NAME: the user's computer is "mac" on its servers). */

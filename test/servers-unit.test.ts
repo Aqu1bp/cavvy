@@ -240,7 +240,8 @@ describe("the command line ssh gets", () => {
 
 describe("the saved servers", () => {
     test("names and destinations that could be read as something else are refused", () => {
-        for (const name of ["", "Box", "-box", "a b", "x".repeat(41), "box;rm"]) expect(() => draftServer({ name, destination: "dev@box.example" })).toThrow(/name is lowercase/);
+        for (const name of ["1", "box-2", "x".repeat(40)]) expect(draftServer({ name, destination: "dev@box.example" }).name).toBe(name);
+        for (const name of ["", "Box", "-box", "a b", "a.b", "a/b", "x".repeat(41), "box;rm"]) expect(() => draftServer({ name, destination: "dev@box.example" })).toThrow(/name is lowercase/);
         for (const destination of ["", "-oProxyCommand=evil", "dev@box example", "dev@box;id", "$(id)@box", "dev@box\nx", "ssh://dev@box/path"]) expect(() => draftServer({ name: "box", destination })).toThrow(/isn't an SSH destination/);
         for (const destination of ["box", "dev@box.example", "dev@192.0.2.7", "dev@[2001:db8::1]", "my_alias-2"]) expect(draftServer({ name: "box", destination }).destination).toBe(destination);
         expect(() => draftServer({ name: "box", destination: "dev@box", port: 70000 })).toThrow(/port/);
