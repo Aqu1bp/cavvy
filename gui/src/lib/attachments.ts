@@ -6,17 +6,17 @@
 // it can where that's possible. Past the message's caps it's refused here
 // with its reason, before it's sent. The server checks it all again.
 
-import { ATTACH_LIMITS, LONG_PASTE, MEDIA_BUDGET, base64Size, type AttachedFrom, type WireFile } from "@shared/protocol";
-import { fileText, isPdf, lineCount } from "../../../src/util/file-content";
+import { ATTACH_LIMITS, LONG_PASTE, MEDIA_BUDGET, base64Size, type WireFile } from "@shared/protocol";
+import { attachmentContent, textSource, wireFile, type TextSource } from "../../../src/util/attachment";
+import { lineCount } from "../../../src/util/file-content";
 import { thumbnail } from "./thumbnail";
 
 export type Attachment =
     | { kind: "image"; name: string; size: number; mediaType: string; data: string }
-    /** `from`: brought back from the session's side chat, not a file. */
-    | { kind: "text"; name: string; size: number; data: string; text: string; lines: number; pasted?: boolean; from?: AttachedFrom }
+    | ({ kind: "text"; name: string; size: number; data: string; text: string; lines: number } & TextSource)
     | { kind: "pdf"; name: string; size: number; data: string }
     /** Anything else: saved in the project, for the model to open with its tools. */
-    | { kind: "file"; name: string; size: number; data: string }
+    | ({ kind: "file"; name: string; size: number; data: string } & TextSource)
     | { kind: "refused"; name: string; size: number; reason: string };
 
 const IMAGE_TYPE = /^image\/(png|jpeg|gif|webp)$/;
@@ -88,14 +88,13 @@ export function previewNow(a: ImageAttachment): string | undefined {
 }
 
 /** Bytes as a text file or a PDF, or past their caps or neither, a file to save. */
-function fromBytes(name: string, bytes: Uint8Array, pasted = false, from?: AttachedFrom): Attachment {
-    const size = bytes.length;
-    const saved = (): Attachment => ({ kind: "file", name: pasted ? "Pasted text.txt" : name, size, data: toBase64(bytes) });
-    if (isPdf(bytes, pasted)) return size > ATTACH_LIMITS.pdfBytes ? saved() : { kind: "pdf", name, size, data: toBase64(bytes) };
-    if (size > ATTACH_LIMITS.textBytes) return saved();
-    const text = fileText(bytes);
-    if (text === undefined) return saved();
-    return { kind: "text", name, size, data: toBase64(bytes), text, lines: lineCount(text), ...(pasted ? { pasted: true } : {}), ...(from ? { from } : {}) };
+function fromBytes(name: string, bytes: Uint8Array, origin: TextSource = {}): Attachment {
+    const source = textSource(origin);
+    const content = attachmentContent(bytes, source, false);
+    const size = bytes.length, data = toBase64(bytes);
+    if (content.kind === "file" || !content.inline) return { kind: "file", name: source.pasted ? "Pasted text.txt" : name, size, data, ...source };
+    if (content.kind === "pdf") return { kind: "pdf", name, size, data };
+    return { kind: "text", name, size, data, text: content.text, lines: lineCount(content.text), ...source };
 }
 
 /** An image drawn again as PNG, where this page can draw it; undefined where it can't. */
@@ -206,27 +205,27 @@ export function isLongPaste(text: string): boolean {
 
 /** `name`: text from elsewhere in the app (a terminal's output), attached as a file of that name rather than as the user's own words. */
 export function pastedText(text: string, list: readonly Attachment[], name?: string): Attachment {
-    const a = fromBytes(name ?? "Pasted text", new TextEncoder().encode(text), !name);
+    const a = fromBytes(name ?? "Pasted text", new TextEncoder().encode(text), name ? { textOnly: true } : { pasted: true });
     const over = overLimits(a, list);
     return over ? { kind: "refused", name: a.name, size: a.size, reason: over } : a;
 }
 
 /** What a side chat's Bring back attaches: its answer, or what was selected in it, as text from there (not the user's own words). */
 export function sideChatText(text: string, list: readonly Attachment[]): Attachment {
-    return withinLimits(fromBytes("Side chat answer", new TextEncoder().encode(text.trim()), false, "side-chat"), list);
+    return withinLimits(fromBytes("Side chat answer", new TextEncoder().encode(text.trim()), { from: "side-chat" }), list);
 }
 
 /** What the server hands back to the box (an edited or interrupted queued message). */
 export function fromWire(images: { mediaType: string; data: string }[] | undefined, files: WireFile[] | undefined): Attachment[] {
     const out: Attachment[] = (images ?? []).map((i) => ({ kind: "image", name: "image", size: base64Size(i.data), mediaType: i.mediaType, data: i.data }));
-    for (const f of files ?? []) out.push(fromBytes(f.name, fromBase64(f.data), f.pasted, f.from));
+    for (const f of files ?? []) out.push(fromBytes(f.name, fromBase64(f.data), f));
     return out;
 }
 
 /** The attachments of a `session.send`. Refused ones never go (and block sending until removed). */
 export function toWire(list: readonly Attachment[]): { images?: { mediaType: string; data: string }[]; files?: WireFile[] } {
     const images = list.flatMap((a) => (a.kind === "image" ? [{ mediaType: a.mediaType, data: a.data }] : []));
-    const files = list.flatMap((a): WireFile[] => (a.kind === "text" || a.kind === "pdf" || a.kind === "file" ? [{ name: a.name, data: a.data, ...(a.kind === "text" && a.pasted ? { pasted: true } : {}), ...(a.kind === "text" && a.from ? { from: a.from } : {}) }] : []));
+    const files = list.flatMap((a) => (a.kind === "image" || a.kind === "refused" ? [] : [wireFile(a, a.data)]));
     return { ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) };
 }
 

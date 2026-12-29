@@ -17,7 +17,7 @@ export function lineCount(text: string): number {
     return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
-export const isPdf = (b: Uint8Array, pasted: boolean) => !pasted && b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 && b[4] === 0x2d; // %PDF-
+export const isPdf = (b: Uint8Array, knownText: boolean) => !knownText && b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 && b[4] === 0x2d; // %PDF-
 
 /** Undefined for invalid UTF-8 or binary data. An empty string is a valid file. */
 export function fileText(bytes: Uint8Array): string | undefined {
