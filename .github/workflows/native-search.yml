@@ -80,6 +80,9 @@ on:
       - gui/src/components/Accounts.tsx
       - gui/src/components/CliEnv.tsx
       - gui/src/lib/accounts.ts
+      - gui/src/components/CliSessions.tsx
+      - gui/src/state/home-ahead.ts
+      - gui/src/lib/cli-sessions.ts
       - gui/src/lib/cli-env.ts
       - mobile/core/src/views/plugins.ts
       - gui/src/components/Plugins.tsx

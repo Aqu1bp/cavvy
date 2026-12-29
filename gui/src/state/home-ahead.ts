@@ -10,6 +10,7 @@ import type { Rpc } from "../lib/rpc";
 const key = (on: string | undefined, path: string) => `${on === undefined ? "" : `@${on}`}\0${path}`;
 const inspects = new Map<string, ProjectInfo>();
 const clis = new Map<string, CliSessionsList>();
+const listing = new Map<string, Promise<CliSessionsList>>();
 
 /** What `projects.inspect` said of that folder last, if it's been asked. */
 export const inspectedBefore = (on: string | undefined, path: string) => inspects.get(key(on, path));
@@ -21,7 +22,15 @@ export function inspect(link: Rpc, on: string | undefined, path: string): Promis
 }
 
 export function listCli(link: Rpc, path: string): Promise<CliSessionsList> {
-    return link.call("cliSessions.list", { cwd: path }).then((r) => (clis.set(path, r), r));
+    // The dialog can refresh before Home's earlier request has returned.
+    const request = link.call("cliSessions.list", { cwd: path });
+    listing.set(path, request);
+    return request.then((r) => {
+        if (listing.get(path) === request) clis.set(path, r);
+        return r;
+    }).finally(() => {
+        if (listing.get(path) === request) listing.delete(path);
+    });
 }
 
 /** Trusting or not changes what inspect says: not shown from before. */
