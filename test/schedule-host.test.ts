@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { MAX_RESUMES, noteScheduleIndex, readScheduleIndex, RESUME_DELAY_MS, RESUME_PROMPT, SessionSchedules } from "../src/agent/schedule-host";
+import { MAX_RESUMES, noteScheduleIndex, readScheduleIndex, RESUME_DELAY_MS, RESUME_PROMPT, SessionSchedules, type ScheduleHostOptions } from "../src/agent/schedule-host";
 import { createSchedule, deleteSchedule, listSchedules, scheduleServerTools, CronCreateTool, CronListTool } from "../src/agent/schedule-tools";
 import { Session } from "../src/agent/session";
 import type { Clock, ScheduledJob } from "../src/agent/schedule";
@@ -52,7 +52,7 @@ class FakeClock implements Clock {
     }
 }
 
-function host(opts: { settings?: Settings; session?: Session; busy?: boolean; resumeShown?: boolean } = {}) {
+function host(opts: Pick<ScheduleHostOptions, "yieldIdle" | "nativeGoal"> & { settings?: Settings; session?: Session; busy?: boolean; resumeShown?: boolean } = {}) {
     const clock = new FakeClock(new Date(2026, 9, 20, 9, 0).getTime());
     let session = opts.session ?? Session.create(mkdtempSync(join(home, "proj-")), { persist: false });
     const runs: { prompt: string; label: string }[] = [];
@@ -65,6 +65,8 @@ function host(opts: { settings?: Settings; session?: Session; busy?: boolean; re
         session: () => session,
         settings: () => opts.settings ?? {},
         idle: () => !busy,
+        yieldIdle: opts.yieldIdle,
+        nativeGoal: opts.nativeGoal,
         run: (prompt, _job, label) => void runs.push({ prompt, label }),
         notice: (t) => notices.push(t),
         resumeShown: opts.resumeShown,
@@ -399,6 +401,88 @@ describe("saved with the session", () => {
 });
 
 describe("scheduled runs never overlap", () => {
+    test("a pending run waits for compaction once and checks the session again before starting", async () => {
+        const gate = Promise.withResolvers<void>();
+        let stops = 0;
+        let compacting = true;
+        const { h, clock, runs, setBusy } = host({ yieldIdle: () => {
+            if (!compacting) return;
+            stops++;
+            return gate.promise;
+        } });
+        h.loop("5m first");
+        h.loop("5m second");
+        clock.advance(0);
+        h.poke();
+        expect(stops).toBe(1);
+        expect(h.scheduler.list().map((j) => j.runs)).toEqual([0, 0]);
+        setBusy(true);
+        compacting = false;
+        gate.resolve();
+        await Bun.sleep(0);
+        expect(runs).toEqual([]);
+        setBusy(false);
+        clock.advance(0);
+        expect(runs.map((r) => r.prompt)).toEqual(["first", "second"]);
+        expect(h.scheduler.list().map((j) => j.runs)).toEqual([1, 1]);
+    });
+
+    test("a due prompt can't follow the terminal to a different session while compaction stops", async () => {
+        const gate = Promise.withResolvers<void>();
+        const { h, clock, runs, setSession } = host({ yieldIdle: () => gate.promise });
+        h.loop("5m old");
+        clock.advance(0);
+        expect(h.scheduler.due).toBe(true);
+        setSession(Session.create(home, { persist: false }));
+        h.switchSession();
+        gate.resolve();
+        await Bun.sleep(0);
+        expect(runs).toEqual([]);
+        expect(h.scheduler.size).toBe(0);
+    });
+
+    test("a limit resume still belongs to the original account after compaction stops", async () => {
+        const gate = Promise.withResolvers<void>();
+        let compacting = true;
+        const { h, clock, runs, setIdentity, notices } = host({ yieldIdle: () => compacting ? gate.promise : undefined });
+        h.turnEnded("error", { resetsAt: clock.t + MIN });
+        clock.advance(MIN + RESUME_DELAY_MS);
+        expect(h.resuming).toBe(true);
+        setIdentity("claude-code:a|acct-2");
+        compacting = false;
+        gate.resolve();
+        await Bun.sleep(0);
+        expect(runs).toEqual([]);
+        expect(h.resuming).toBe(false);
+        expect(notices.at(-1)).toContain("skipped");
+    });
+
+    test("a failed stop leaves the job due without starting it or trying again immediately", async () => {
+        let attempts = 0;
+        const { h, clock, runs } = host({ yieldIdle: () => ++attempts === 1 ? Promise.reject(new Error("stopped late")) : undefined });
+        h.loop("5m review");
+        clock.advance(0);
+        await Bun.sleep(0);
+        expect(attempts).toBe(1);
+        expect(h.scheduler.due).toBe(true);
+        expect(runs).toEqual([]);
+        h.poke();
+        expect(runs.map((r) => r.prompt)).toEqual(["review"]);
+    });
+
+    test("only automatic resumes of a limited Codex goal use the CLI's resume command", () => {
+        for (const provider of ["codex", "claude-code"] as const) {
+            for (const status of ["active", "limited"] as const) {
+                const { h, clock, runs } = host({ nativeGoal: () => ({ provider, status, condition: "publish", since: 1 }) });
+                h.loop("5m ordinary");
+                clock.advance(0);
+                h.turnEnded("error", { resetsAt: clock.t + MIN });
+                clock.advance(MIN + RESUME_DELAY_MS);
+                expect(runs.map((r) => r.prompt)).toEqual(["ordinary", provider === "codex" && status === "limited" ? "/goal resume" : RESUME_PROMPT]);
+            }
+        }
+    });
+
     test("the next due job waits for the first one's run to settle, even before the host is busy", async () => {
         const clock = new FakeClock(Date.now());
         const started: string[] = [];

@@ -47,6 +47,8 @@ export class SessionModels {
             this.loading = undefined;
             this.waiting?.resolve();
             this.waiting = undefined;
+            // A turn may have come due while the model was changing. Let any waiting sender go first.
+            if (this.host.schedules.scheduler.due) queueMicrotask(() => this.host.schedules.poke());
         });
         this.loading = current;
         return current;
