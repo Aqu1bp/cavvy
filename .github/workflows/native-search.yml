@@ -62,6 +62,9 @@ on:
       - mobile/core/src/views/home.ts
       - gui/src/components/WorktreeDialogs.tsx
       - gui/src/components/WorktreePicker.tsx
+      - gui/src/components/Home.tsx
+      - gui/src/lib/home-project.ts
+      - gui/src/lib/start-rows.ts
       - gui/src/components/ArchiveDialog.tsx
       - gui/src/state/archive.ts
       - src/util/worktree-path.ts

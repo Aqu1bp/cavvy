@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initProject } from "../scripts/native-search/project";
 import { startMachine, startPhone, until } from "./helpers/phone-core";
@@ -249,3 +249,64 @@ for (const during of ["restoring tabs", "waiting for the screen", "opening the s
         }
     }, 30_000);
 }
+
+test("Starts from keeps the search through a late list and drops the chooser's actions on close", async () => {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m);
+    const handle = m.engine.handle;
+    let requests = 0;
+    const gate = Promise.withResolvers<void>();
+    m.engine.handle = async (client, method, params) => {
+        if (method === "git.branches") {
+            requests++;
+            await gate.promise;
+            return { current: "main", local: [{ name: "main" }, { name: "release/2" }], remote: [{ name: "origin/release/2" }] } as never;
+        }
+        const result = await handle.call(m.engine, client, method, params);
+        if (method === "projects.inspect") return { ...(result as object), worktreeFrom: "origin/trunk" } as never;
+        return result;
+    };
+    try {
+        const { home, run } = await worktrees(p);
+        expect(home().start).toBe("origin/trunk");
+        const start = () => p.views.get("from");
+        const rows = () => start()?.sections.flatMap((s: any) => s.rows);
+        const row = (ref: string) => rows().find((r: any) => r.id === ref);
+        p.tell("open", "from", "page:start-from", "{}");
+        await until(() => start()?.loading && requests === 1);
+        const search = start().search.do[0];
+        await p.run(search, { text: "release" });
+        gate.resolve();
+        await until(() => !start().loading && rows().length === 2);
+        expect(rows().map((r: any) => r.id)).toEqual(["refs/heads/release/2", "refs/remotes/origin/release/2"]);
+        const option = row("refs/remotes/origin/release/2");
+        await run(option);
+        await until(() => home().start === "origin/release/2");
+        expect(row(option.id).on).toBe(true);
+        await p.run(search, { text: "" });
+        await until(() => row("usual"));
+        expect(row("usual")).toMatchObject({ label: "origin/trunk", value: "Default" });
+        await run(row("usual"));
+        await until(() => home().start === "origin/trunk");
+        expect(requests).toBe(1);
+        // The page can still deliver a tap for the original folder after Home moved.
+        const next = join(m.cwd, "next");
+        mkdirSync(next);
+        initProject(next);
+        await p.run("project", { path: next });
+        await until(() => home().cwd === next && start().error);
+        expect(rows()).toEqual([]);
+        await run(option);
+        await p.run("project", { path: m.cwd });
+        await until(() => home().cwd === m.cwd && !home().asking);
+        expect(home().start).toBe("origin/trunk");
+        p.tell("close", "from");
+        await expect(run(option)).rejects.toThrow("no action");
+        await expect(p.run(search, { text: "main" })).rejects.toThrow("no action");
+        expect(home().start).toBe("origin/trunk");
+    } finally {
+        gate.resolve();
+        p.end();
+        await m.stop();
+    }
+}, 30_000);

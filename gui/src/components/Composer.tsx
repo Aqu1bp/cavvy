@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, lazy, on, 
 import { isMod, machine, mod } from "../lib/platform";
 import { ArrowUp, CornerDownRight, KeyRound, ListEnd, Maximize2, Minimize2, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, pickStart, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import { app, awayMachine, clearHomeChoice, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, reportError, rpc, rpcFor, serversUi, showSending, startPicked, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
 import { composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
@@ -404,6 +404,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const quick = !card && !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
         if (quick) sent();
         const opening = p.aside && !sessionId ? p.aside.open : undefined;
+        // Compare is offered on the window's own Home. Keep a later choice when its sheet closes.
+        const start = picks ? startPicked(home, undefined) : undefined;
         const ran = picks && { path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode(), from: homeStartsFrom() };
         // A first comparison can still be loading its view. Don't send the old prompt or selection after leaving Home.
         const currentRun = () => Boolean(ran && draft.holds(submitted) && picks === runPicks() && !runProblem() && canSend()
@@ -424,7 +426,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (ok) {
             if (ran) {
                 comparison.sent(submitted.key, picks!, t);
-                pickStart(ran.path, undefined);
+                clearHomeChoice(ran.path, undefined, { start });
             }
             collapseSent();
             if (ran) draft.clearHome(submitted);
