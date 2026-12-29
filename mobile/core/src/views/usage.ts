@@ -2,13 +2,12 @@
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { planLimitKey, type PlanLimits, type UsageDays, type UsageSummary } from "@shared/protocol";
-import { creditLabel } from "@shared/plan-credits";
+import { fromWireLimits } from "@shared/timeline";
 import { now } from "../../../../gui/src/lib/clock";
 import { plural, tokens } from "../../../../gui/src/lib/format";
-import { meterOf, planTitle, resetsBrief, windowTone } from "../../../../gui/src/lib/limits";
-import { scopedSummary, windowRow } from "../../../../gui/src/lib/rail-plans";
+import { meterOf, readPlanLimits } from "../../../../gui/src/lib/limits";
 import { amount, axisTicks, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, share, SHORT, sourceOf, SOURCES, totalFigure, unpricedModels, unsplitCost, usageByModel, usageSources, usageTypes, type Metric } from "../../../../gui/src/lib/usage";
-import { emptyText, liftsAt, rangeLabel, usd } from "../../../../gui/src/lib/usage-limits";
+import { emptyText, planDetails, rangeLabel, usd } from "../../../../gui/src/lib/usage-limits";
 import { linkFor, rpc } from "../../../../gui/src/state/app";
 import type { ProviderInfo } from "@shared/protocol";
 import { act } from "../act";
@@ -37,6 +36,7 @@ forgets.add((key) => {
     // Once it's off the list.
     queueMicrotask(() => setRemoved((n) => n + 1));
     localStorage.removeItem(KEPT);
+    latestPlan.delete(key);
     setSaid(({ [key]: _, ...v }) => v);
     localStorage.setItem(SAID, JSON.stringify(said()));
 });
@@ -117,7 +117,14 @@ view("usage", () => {
 /** What each machine last said of its plans: shown at once the next time, and while it's asked again. */
 interface Said { limits: PlanLimits[]; providers: ProviderInfo[] }
 const SAID = "cavvy.limits";
-const [said, setSaid] = createSignal<Record<string, Said>>(stored(SAID) ?? {});
+function savedLimits() {
+    // Older builds kept the wire representation, including null reset times.
+    const saved = stored<Record<string, Said>>(SAID) ?? {};
+    for (const s of Object.values(saved)) if (Array.isArray(s?.limits)) s.limits = s.limits.map(fromWireLimits);
+    return saved;
+}
+const [said, setSaid] = createSignal(savedLimits());
+const latestPlan = new Map<string, symbol>();
 
 /** Each plan on each machine: how much of each window is used, and when it resets. One a machine shares with another is said once. */
 view("limits", () => {
@@ -126,32 +133,38 @@ view("limits", () => {
     const [heard, setHeard] = createSignal<Record<string, true>>({});
     /** Its figures as it has them, then again once its CLIs were asked: that starts each, and takes seconds. */
     const read = async (key: string, force = false) => {
+        const request = Symbol();
+        latestPlan.set(key, request);
+        const current = () => latestPlan.get(key) === request;
         setBusy((n) => n + 1);
         try {
             const link = await linkFor(key);
             const get = async () => {
-                const [limits, providers] = await Promise.all([link.call("limits.get", {}), link.call("providers.list", {})]);
+                const [limits, providers] = await Promise.all([readPlanLimits(link), link.call("providers.list", {})]);
+                if (!current()) return;
                 setSaid((v) => ({ ...v, [key]: { limits, providers } }));
                 localStorage.setItem(SAID, JSON.stringify(said()));
             };
             await get();
+            if (!current()) return;
             setHeard((v) => ({ ...v, [key]: true }));
             await link.call("limits.refresh", force ? { force } : {}).catch(() => undefined);
-            await get();
+            if (current()) await get();
         } catch {
             // Away: what it said last stays.
         } finally {
-            setHeard((v) => ({ ...v, [key]: true }));
+            if (current()) setHeard((v) => ({ ...v, [key]: true }));
             setBusy((n) => n - 1);
         }
     };
     const all = (force?: boolean) => Promise.all(machineList().filter((m) => !m.removed).map((m) => read(m.key, force)));
-    // Each as it's there: a server one brings is known only once that one has answered.
-    const asked = new Set<string>();
+    // The machine can be listed before it can answer. Read once per connection.
+    let asked = new Set<string>();
     createEffect(() => {
         early();
-        for (const k of asked) if (!machineList().some((m) => m.key === k && !m.removed)) asked.delete(k);
-        for (const m of machineList()) if (!m.removed && !asked.has(m.key)) asked.add(m.key), void read(m.key);
+        const connected = new Set(machineList().filter((m) => !m.removed && reachable(m.key)).map((m) => m.key));
+        for (const k of connected) if (!asked.has(k)) void read(k);
+        asked = connected;
     });
     act({ "limits.refresh": () => all(true) });
     const who = (l: PlanLimits, ps: ProviderInfo[]) => ps.find((p) => p.id === l.provider)?.agentCli?.accounts?.find((a) => a.id === l.accountId)?.email;
@@ -161,27 +174,19 @@ view("limits", () => {
         for (const { l, providers, on } of has.flatMap((m) => (said()[m.key]?.limits ?? []).map((l) => ({ l, providers: said()[m.key]!.providers, on: m.name })))) {
             const m = meterOf(l, now());
             if (!m) continue;
-            const key = who(l, providers) ? `${l.provider}:${who(l, providers)}` : `${on}:${planLimitKey(l.provider, l.accountId)}`;
+            const account = who(l, providers);
+            const key = account ? `${l.provider}:${account}` : `${on}:${planLimitKey(l.provider, l.accountId)}`;
             // The latest word on it, whoever has it: one that's away knows only what it was.
             const had = seen.get(key);
             if (had && had.at >= l.at) {
                 had.on.push(on);
                 continue;
             }
-            let group: string | undefined;
             seen.set(key, {
                 on: [...(had?.on ?? []), on], at: l.at,
-                row: {
-                    provider: l.provider, title: planTitle(providers.find((p) => p.id === l.provider), l.accountId, l.provider).title, who: who(l, providers), reached: m.reached ? `Limit reached${liftsAt(m) ? ` · resets ${liftsAt(m)}` : ""}` : undefined, credits: m.usingCredits || undefined, partly: m.partly.length ? scopedSummary(m.partly, () => undefined) : undefined, asOf: m.asOf, balance: creditLabel(l),
-                    windows: m.windows.map((w) => {
-                        const r = windowRow(w);
-                        const head = r.group && r.group !== group ? r.group : undefined;
-                        group = r.group;
-                        return { group: head, label: r.label, share: w.reset ? 0 : w.reached ? 100 : Math.max(0, Math.min(100, w.pct ?? 0)), pct: w.reset ? "" : w.pct !== undefined ? `${w.pct}%` : w.reached ? "Full" : "—", tone: windowTone(w), resets: w.reset ? `Reset ${w.reset}` : w.resets ? `Resets ${resetsBrief(w.resets)}` : "" };
-                    }),
-                },
+                row: { ...planDetails(l, m, providers.find((p) => p.id === l.provider)), who: account },
             });
         }
-        return { busy: busy() > 0 || undefined, loaded: seen.size > 0 || has.every((m) => heard()[m.key]), plans: [...seen].map(([id, p]) => ({ id, on: machineList().length > 1 ? p.on.join(", ") : undefined, ...p.row })) };
+        return { busy: busy() > 0 || undefined, loaded: seen.size > 0 || (!early() && has.every((m) => !reachable(m.key) || heard()[m.key])), plans: [...seen].map(([id, p]) => ({ id, on: machineList().length > 1 ? p.on.join(", ") : undefined, ...p.row })) };
     };
 });

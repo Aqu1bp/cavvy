@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import * as store from "../../gui/node_modules/solid-js/store/dist/store.js";
+import { readPlanLimits } from "../../gui/src/lib/limits";
 import { providerCredits } from "../../src/server/plan-credits";
 import { planLimitKey } from "../../src/server/protocol";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
@@ -33,7 +34,7 @@ async function fixture(there: ReturnType<typeof provider>[]) {
     const root = node("root");
     const Grid = component(source, "SubscriptionGrid", {
         createStore: store.createStore, reconcile: store.reconcile,
-        app: { providers: home, limits: { [planLimitKey("codex")]: balance("12") } }, now: () => 1000, providerCredits, planLimitKey,
+        app: { providers: home, limits: { [planLimitKey("codex")]: balance("12") } }, now: () => 1000, providerCredits, planLimitKey, readPlanLimits,
         linkFor: async () => ({ call: async (method: string) => (method === "providers.list" ? there : method === "limits.get" ? [balance("45")] : []) }),
         refreshProviders: async () => {}, reportError: (e: unknown) => { throw e; },
         rpc: { call: async () => undefined },
