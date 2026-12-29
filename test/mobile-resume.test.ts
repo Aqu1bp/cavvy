@@ -149,9 +149,11 @@ for (const known of [true, false]) test(`a new chat with ${known ? "a saved" : "
         // The first inspection can't stand in for a later change made in Settings.
         phone.tell("open", "defaults", "page:defaults", JSON.stringify({ key: "Mac" }));
         await until(() => phone.views.get("defaults")?.sections?.length);
-        await phone.run("defaults.set", { name: "defaultMode", value: "plan" });
+        const mode = phone.views.get("defaults").sections.flatMap((s: any) => s.rows).find((r: any) => r.id === "mode");
+        const change = (value: string) => phone.run(mode.do[0], { ...mode.do[1], value });
+        await change("plan");
         await until(() => times(w.answers, "projects.inspect") === 2);
-        await phone.run("defaults.set", { name: "defaultMode", value: "default" });
+        await change("default");
         await until(() => times(w.answers, "projects.inspect") === 3);
     }
 }, 15_000);

@@ -5,6 +5,7 @@ import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
+import * as generalSettings from "../gui/src/lib/general-settings";
 
 function component(source: string, name: string, dependencies: Record<string, any> = {}) {
     const nodes: any[] = [];
@@ -172,6 +173,7 @@ for (const fail of [false, true]) {
         let confirmProps: any;
         const noop = () => ({});
         const c = component(generalSource, "General", {
+            ...generalSettings,
             app: { settings: {}, models: [], conn: "closed" }, editors: () => [], mod: "Ctrl",
             Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, EFFORTS: [], savedEffort: () => ({}),
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
@@ -257,6 +259,7 @@ for (const fail of [false, true]) {
         let confirmProps: any;
         const noop = () => ({});
         const c = component(generalSource, "General", {
+            ...generalSettings,
             app: { settings: {}, models: [], conn: "closed" }, editors: () => [], mod: "Ctrl",
             Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, EFFORTS: [], savedEffort: () => ({}),
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
