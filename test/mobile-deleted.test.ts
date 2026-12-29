@@ -57,6 +57,7 @@ test("opening before connecting still lists, restores and opens a deleted chat",
     try {
         const id = m.session;
         await m.handle("session.rename", { id, title: "Bring this one back" });
+        await until(() => m.engine.runtimes.get(id)?.idle);
         await m.handle("session.delete", { id });
         const p = startPhone(m);
         try {
