@@ -29,6 +29,7 @@ function mount(card: { resetsAt?: number; provider?: string } = { resetsAt: NOW 
     // The app's own list of the CLI's accounts (state/app.ts app.providers), as Settings changes it.
     const [listed, setListed] = solid.createSignal<unknown[] | null>(listedAtFirst);
     const LimitActions = component(source, "LimitActions", {
+        scheduleBusy: () => false,
         now, baseCli, currentLimitAccount, limitAlternatives, app: { get providers() { const accounts = listed(); return accounts ? [{ id: "codex", agentCli: { accounts } }] : []; } }, reportError(e: unknown) { throw e; }, toast() {},
         rpc: { call: async (method: string, params: unknown) => (method === "accounts.list" ? (asks.push(params), replies[Math.min(asks.length, replies.length) - 1]) : null) },
     });

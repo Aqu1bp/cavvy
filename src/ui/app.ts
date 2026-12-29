@@ -3029,7 +3029,7 @@ export class App {
         const sched = this.schedules.scheduler;
         if (sched.size) {
             const next = sched.nextAt;
-            const due = sched.list().some((j) => j.due);
+            const due = sched.due;
             parts.push(theme.accent(`⏱ ${sched.size}`) + (due ? " due" : next ? ` next ${shortTime(next)}` : " paused"));
         }
         const waiting = [...(this.toolState.watchers?.values() ?? [])];

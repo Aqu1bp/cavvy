@@ -1,7 +1,8 @@
 // The progress a session shows in the composer or on the phone's goal and schedule sheets.
 import type { GoalState, ScheduleInfo } from "@shared/protocol";
 import { plural, tokens, turnDuration } from "./format";
-import { until } from "./limits";
+import { clockTime, untilText as until } from "../../../src/util/time";
+import { schedulePhase } from "../../../src/agent/schedule-info";
 
 /** "Working · 4m 10s · 3 checks · 120k tokens" and the like. */
 export function goalStatus(g: GoalState, at: number): string {
@@ -18,18 +19,12 @@ export function goalStatus(g: GoalState, at: number): string {
     return parts.join(" · ");
 }
 
-/** "10:08 AM" today, "Thu 10:08 AM" on another day. */
-function timeText(ms: number, at: number): string {
-    const d = new Date(ms);
-    const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    return d.toDateString() === new Date(at).toDateString() ? time : `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
-}
-
 export function nextText(s: ScheduleInfo, at: number): string {
-    if (s.paused) return "Paused";
-    if (s.due) return "Runs when this turn ends";
+    const phase = schedulePhase(s);
+    if (phase === "due") return "Runs when this turn ends";
+    if (phase === "paused") return "Paused";
     if (s.nextAt === undefined) return "";
-    return s.nextAt - at < 60_000 ? `Next ${timeText(s.nextAt, at)}` : `Next ${timeText(s.nextAt, at)} · in ${until(s.nextAt, at)}`;
+    return s.nextAt - at < 60_000 ? `Next ${clockTime(s.nextAt, at, true)}` : `Next ${clockTime(s.nextAt, at, true)} · in ${until(s.nextAt, at)}`;
 }
 
 /**
@@ -37,6 +32,6 @@ export function nextText(s: ScheduleInfo, at: number): string {
  * Listed only where no limit card shows it (src/transcript/notices.ts listedSchedules).
  */
 export function resumeText(s: ScheduleInfo, at: number): string {
-    if (s.due || s.nextAt === undefined) return "Continues when this turn ends";
-    return `Continues after the limit resets · ${timeText(s.nextAt, at)}${s.nextAt - at >= 60_000 ? `, in ${until(s.nextAt, at)}` : ""}`;
+    if (schedulePhase(s) === "due" || s.nextAt === undefined) return "Continues when this turn ends";
+    return `Continues after the limit resets · ${clockTime(s.nextAt, at, true)}${s.nextAt - at >= 60_000 ? `, in ${until(s.nextAt, at)}` : ""}`;
 }

@@ -10,6 +10,8 @@ import type { Settings } from "../config/settings";
 import { resetPhrase } from "../backends/limits";
 import { clipPrompt, describeJob, intervalText, parseLoopArgs, realClock, Scheduler, shortTime, type Clock, type ScheduledJob } from "./schedule";
 import type { Session } from "./session";
+import type { ScheduleAction } from "./schedule-info";
+export type { ScheduleAction } from "./schedule-info";
 
 export const RESUME_PROMPT = "Your usage limit has reset. Continue where you left off.";
 /** After the reset, so a clock a little off (or a limit counted a little late) doesn't hit it again. */
@@ -89,8 +91,6 @@ export interface ScheduleHostOptions {
 }
 
 export const NO_SCHEDULES = 'No schedules. /loop 5m <prompt> runs one every 5 minutes, or ask for one ("every weekday at 9, run the tests").';
-
-export type ScheduleAction = "pause" | "resume" | "run" | "delete";
 
 export class SessionSchedules {
     readonly scheduler: Scheduler;
