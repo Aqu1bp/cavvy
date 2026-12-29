@@ -20,6 +20,17 @@ export interface SessionView {
     gap?: { after: string; count: number };
 }
 
+/** What the Agents list keeps until the full turn or agent is opened. */
+export function agentListing(a: AgentRun): AgentRun {
+    const { blocks: _b, prompt: _p, report: _r, ...listed } = a;
+    return { ...listed, blocks: [], partial: true };
+}
+
+/** Active agents can still receive steps even after the turn that started them is off screen. */
+export function agentsAfterDrop(agents: readonly AgentRun[], gone: ReadonlySet<string>): AgentRun[] {
+    return agents.map((a) => !gone.has(a.turnId) || a.partial || a.status === "running" || a.status === "waiting" ? a : agentListing(a));
+}
+
 /** A sub-agent's activity keeps this many blocks (the rest are counted in `dropped`). */
 export const AGENT_BLOCKS = 300;
 

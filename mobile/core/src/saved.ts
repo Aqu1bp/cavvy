@@ -3,6 +3,7 @@
 
 import { createEffect, createRoot, createSignal, on, untrack } from "solid-js";
 import { unwrap } from "solid-js/store";
+import { agentsAfterDrop } from "@shared/timeline";
 import type { SessionSnapshot } from "@shared/protocol";
 import { activate, app, handleFor, machineOf, markSeen, markSeenAll, openedKeeps, rpc, showKept, wasDeleted, type SessionHandle } from "../../../gui/src/state/app";
 import { forgets, machineList, machineOfKey, onMachines } from "./hub";
@@ -32,11 +33,7 @@ export function snapshotOf(h: SessionHandle): SessionSnapshot | undefined {
     const from = Math.max(all.length - openedKeeps(all), afterGap);
     const turns = all.slice(from);
     const gone = new Set(all.slice(0, from).map((t) => t.id));
-    const agents = v.agents.map((a) => {
-        if (!gone.has(a.turnId) || a.partial || a.status === "running" || a.status === "waiting") return a;
-        const { blocks: _b, prompt: _p, report: _r, ...listed } = a;
-        return { ...listed, blocks: [], partial: true as const };
-    });
+    const agents = agentsAfterDrop(v.agents, gone);
     return { state: v.state, turns, agents, seq: h.seq, epoch: h.epoch, earlier: (v.earlier ?? 0) + from + (v.gap && from >= afterGap ? v.gap.count : 0), agentsMore: v.agentsMore };
 }
 

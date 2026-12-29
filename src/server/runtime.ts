@@ -152,7 +152,7 @@ import type {
     NoticeData,
 } from "./protocol";
 import type { PeerBlock, SessionFindMatch } from "./protocol";
-import { applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
+import { agentListing, applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
 import { planName } from "./plans";
 import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
@@ -287,8 +287,7 @@ export function slimEdits(blocks: Block[]): Block[] {
 
 /** A sub-agent as its row in the Agents list shows it, without its steps, instructions and report (AgentRun.partial). */
 export function listedAgent(a: AgentRun): AgentRun {
-    const { blocks: _b, prompt: _p, report: _r, ...listed } = a;
-    return { ...structuredClone(listed), blocks: [], partial: true as const };
+    return structuredClone(agentListing(a));
 }
 
 /**
