@@ -9,6 +9,7 @@
 // when the session is opened again stopped when Cavvy quit: it's shown as
 // such, and the agent is told with the next prompt.
 
+import { taskDuration } from "../util/duration";
 import type { BackgroundStop } from "../backends/types";
 import type { BackgroundTaskInfo } from "../backends/live/info";
 import { APP_TITLE } from "../config/paths";
@@ -377,13 +378,7 @@ export function endedText(t: BackgroundTaskInfo): string {
     const [kind, ...rest] = what.split(": ");
     const how = t.status === "done" ? "finished" : t.status === "failed" ? "failed" : t.withProcess ? "stopped with its process" : t.lost ? `stopped when ${APP_TITLE} quit` : "was stopped";
     const ms = (t.endedAt ?? t.startedAt) - t.startedAt;
-    return `${kind![0]!.toUpperCase()}${kind!.slice(1)} ${how}: ${rest.join(": ")}${ms > 0 ? ` (${span(ms)})` : ""}`;
-}
-
-/** "45s", "2m 5s", "1h 3m". */
-function span(ms: number): string {
-    const s = Math.round(ms / 1000);
-    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+    return `${kind![0]!.toUpperCase()}${kind!.slice(1)} ${how}: ${rest.join(": ")}${ms > 0 ? ` (${taskDuration(ms)})` : ""}`;
 }
 
 /** For the agent, with the next prompt: what stopped when Cavvy quit (as a backend's stopped work is said, agent.ts recordBackendTurn). */

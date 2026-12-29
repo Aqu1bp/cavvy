@@ -390,6 +390,8 @@ describe("resultLines / formatDuration", () => {
 
     test("formatDuration", () => {
         expect(formatDuration(5_400)).toBe("5s");
+        expect(formatDuration(59_999)).toBe("59s");
+        expect(formatDuration(3_599_999)).toBe("59m 59s");
         expect(formatDuration(65_000)).toBe("1m 5s");
         expect(formatDuration(3_700_000)).toBe("1h 1m");
     });

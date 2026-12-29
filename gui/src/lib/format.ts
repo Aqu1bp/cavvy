@@ -64,7 +64,7 @@ export function shortPrompt(text: string): boolean {
     return text.length < 60 && !text.includes("\n");
 }
 
-export { duration, turnDuration } from "../../../src/server/duration";
+export { duration, turnDuration } from "../../../src/util/duration";
 
 const TOKEN_UNITS = [["k", 1e3], ["M", 1e6], ["B", 1e9], ["T", 1e12]] as const;
 
