@@ -6,6 +6,8 @@ import { cardOf, staysInTurn } from "../src/transcript/cards";
 import { workSegments } from "../gui/src/lib/live-line";
 import { RpcError } from "../gui/src/lib/rpc";
 import { chooseEffort, chooseModel, START_LIMITS, startProblem, startSuggestion, visible, whyLine, type StartCalls, type StartPick } from "../gui/src/state/suggestions";
+import { suggestionChoices } from "../src/agent/suggest-start";
+import { LOADING_MODELS, startBlocked, startOffline } from "../gui/src/lib/suggestion-form";
 import { SUGGEST_LIMITS } from "../src/agent/suggestions";
 
 const tool = (name: string, extra: Partial<ToolBlock> = {}) => ({ t: "tool", id: "t1", name, title: name, status: "ok", input: {}, ...extra }) as ToolBlock;
@@ -243,4 +245,20 @@ test("only a session new to this window is taken as the one the target made", as
     const self = calls({ start: () => ({ sessionId: "s1", title: "t", cwd: "/repo" }) });
     expect((await startSuggestion(pick({ on: "box" }), { ...self.c, fresh: () => true })).kind).toBe("failed");
     expect(self.made).toEqual([]);
+});
+
+test("the card asks for a connection before a model list, then a folder on the target", () => {
+    const from = { title: "First", cwd: "/first", git: false, model: "api:first", effort: "high" as const };
+    const target = m("api:second", { effortLevels: ["medium", "high"] });
+    const pick = suggestionChoices({ home: "one", on: "two", from, picked: {}, defaults: { model: target.ref, effort: "medium" }, models: [target] });
+    expect(pick).toMatchObject({ ref: "api:second", effort: "medium", cwd: "" });
+    const reason = (offline: string[], known = false, failed = false) =>
+        startBlocked(pick, "Task", "Do it", { known, failed }, (on) => offline.includes(on!), (on) => on!);
+    expect(reason(["one", "two"])).toBe("one isn't connected.");
+    expect(reason(["two"])).toBe("two isn't connected.");
+    expect(reason([])).toBe(LOADING_MODELS);
+    expect(reason([], false, true)).toBe("two didn't answer.");
+    expect(reason([], true)).toBe("Choose a folder.");
+    expect(startOffline("open", true)).toBe(false);
+    for (const status of ["reconnecting", "unavailable", "unauthorized"]) expect(startOffline(status)).toBe(true);
 });
