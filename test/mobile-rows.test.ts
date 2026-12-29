@@ -99,6 +99,9 @@ test("sub-agents under way keep their rows until the last is done", () => {
     const calls = [call("a"), call("x", { name: "Agent", agent: true }), call("y", { name: "Agent", agent: true, status: "running" })];
     const one = of(calls, { hideLive: true, agents: [agent("x", "done"), agent("y", "running")] }).run;
     expect(one.map((r) => [r.k, r.title ?? r.verb ?? r.name])).toEqual([["run", "Say a"], ["step", "Running 2 sub-agents"], ["agent", "x"], ["agent", "y"]]);
+    // A non-agent call with a matching ID and a run from elsewhere don't join this group.
+    const agents = [agent("a", "running"), agent("x", "done"), agent("other", "running"), agent("y", "running")];
+    expect(of(calls, { hideLive: true, agents }).run).toEqual(one);
     // Folded, the line over them still says whose it is.
     expect(one[1]).toMatchObject({ live: true, of: ["x", "y"] });
     expect(of([calls[0]!, calls[1]!, { ...calls[2], status: "ok" }], { agents: [agent("x", "done"), agent("y", "done")] }).run.map((r) => r.k)).toEqual(["run"]);

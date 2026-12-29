@@ -72,7 +72,7 @@ function setup(blocks: any[], expanded = true, agents: any[] = [], session?: str
     const { ActivityGroup, CardFoldsProvider, groupBlocks, Thinking, LiveCommandBody, useCardFolds, WorkRun } = component(`${activity}\nconst moduleExports = { ActivityGroup, CardFoldsProvider, groupBlocks, Thinking, LiveCommandBody: typeof LiveCommandBody === "undefined" ? undefined : LiveCommandBody, useCardFolds: typeof useCardFolds === "undefined" ? undefined : useCardFolds, WorkRun: typeof WorkRun === "undefined" ? (p) => p.children : WorkRun };`, "moduleExports", process.env.ACTIVITY_BEFORE ? scope : { ...scope, ...calls });
     const { LiveLine, motionMs } = component(`${source("LiveLine")}\nconst both = { LiveLine, motionMs };`, "both", { ...scope, LiveCommandBody, useCardFolds });
     const turnItems = component(turnLayout, "turnItems", { ...notices, groupBlocks: (b: any) => { groups++; return groupBlocks(b); } });
-    const TurnView = component(turnSource, "TurnView", { ...scope, ActivityGroup, Thinking, WorkRun, LiveLine, motionMs, turnItems });
+    const TurnView = component(turnSource, "TurnView", { ...scope, itemHasPart: calls.itemHasPart, ActivityGroup, Thinking, WorkRun, LiveLine, motionMs, turnItems });
     /** Draws the turn again, as a session's transcript does when it's opened (in `session`'s folds, when given). */
     const mount = (session?: string) => {
         const root = node("root");

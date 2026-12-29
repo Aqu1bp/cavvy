@@ -9,7 +9,7 @@ import { now } from "../lib/clock";
 import { plural, tokens } from "../lib/format";
 import { meterOf, planTitle } from "../lib/limits";
 import { costText, emptyText, planDetails, rangeLabel, usd } from "../lib/usage-limits";
-import { amount, axisTicks, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, processed, share, SHORT, sourceOf, SOURCES, totalFigure, unpricedModels, usageByModel, usageSources, usageTypes, type Metric, type AccountTotal } from "../lib/usage";
+import { amount, axisTicks, bucketSources, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, processed, share, SHORT, sourceOf, SOURCES, totalFigure, unpricedModels, usageByModel, usageSources, usageTypes, type Metric, type AccountTotal } from "../lib/usage";
 import { Segmented } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
 const RANGES = [1, 7, 30, 90].map(v => ({ value: String(v), label: v === 1 ? "24h" : `${v}d` }));
@@ -257,7 +257,7 @@ function UsageChart(p: { data: UsageSummary; metric: Metric; lit?: UsageSource }
                     <span class="chart-read-when">{periodName(b().at, hourly())}</span>
                     <Show when={tot(b())} fallback={<span class="chart-read-total none">{processed(b()) > 0 ? (b().unknown ? "No known cost" : f(0)) : "No usage"}</span>}>
                         <span class="chart-read-total num">{f(tot(b()))}</span>
-                        <For each={SOURCES.filter((s) => b().sources[s] && amount(b().sources[s], p.metric) > 0)}>{(s) => <span class="chart-read-part" data-src={s} data-on={p.lit === s || undefined}>{SHORT[s]} <span class="num">{f(amount(b().sources[s], p.metric))}</span></span>}</For>
+                        <For each={bucketSources(b(), p.metric)}>{(s) => <span class="chart-read-part" data-src={s} data-on={p.lit === s || undefined}>{SHORT[s]} <span class="num">{f(amount(b().sources[s], p.metric))}</span></span>}</For>
                     </Show>
                     <Show when={note(shown())}><span class="chart-read-note">{note(shown())}</span></Show>
                 </p>}</Show>
@@ -265,7 +265,7 @@ function UsageChart(p: { data: UsageSummary; metric: Metric; lit?: UsageSource }
                     onPointerMove={pick} onPointerLeave={() => document.activeElement !== cols && setAt(undefined)} onKeyDown={key} onBlur={() => setAt(undefined)}>
                     <For each={series()}>{(b, i) => <span class="chart-col" data-on={at() === i() ? "" : undefined} aria-hidden="true">
                         <span class="chart-stack" style={{ height: tot(b) ? `${Math.max(1.5, (tot(b) / top()) * 100)}%` : "0" }}>
-                            <For each={SOURCES.filter((s) => b.sources[s] && amount(b.sources[s], p.metric) > 0)}>{(s) => <i data-source={s} data-src={s} data-on={p.lit === s || undefined} style={{ "flex-grow": share(amount(b.sources[s], p.metric), tot(b)) }} />}</For>
+                            <For each={bucketSources(b, p.metric)}>{(s) => <i data-source={s} data-src={s} data-on={p.lit === s || undefined} style={{ "flex-grow": share(amount(b.sources[s], p.metric), tot(b)) }} />}</For>
                         </span>
                     </span>}</For>
                 </div>

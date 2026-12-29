@@ -4,7 +4,7 @@
 
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import { foldCase, type Turn } from "@shared/protocol";
-import { toolsInRun } from "../../../../gui/src/lib/activity";
+import { itemHasPart, toolsInRun } from "../../../../gui/src/lib/activity";
 import { turnItems } from "../../../../gui/src/lib/turn-layout";
 import { answerReads, answersOf, cardOf } from "../../../../src/transcript/cards";
 import { findParts } from "../../../../gui/src/lib/find-text";
@@ -29,8 +29,7 @@ function open(session: string, t: Turn, part: string) {
     const segs = workSegments(turnItems(t, true));
     for (const s of segs) {
         const items = s.kind === "work" ? s.items : [s.item];
-        const has = items.some((it) => (it.kind === "activity" ? it.steps.some((b) => b.id === part) || it.tools.some((x) => x.id === part) : it.block.id === part));
-        if (!has) continue;
+        if (!items.some((it) => itemHasPart(it, part))) continue;
         if (s.kind === "work" || s.interim) setOpen(session, workKey(t.id), true);
         const first = s.kind === "work" ? toolsInRun(items)[0] : undefined;
         if (first) setOpen(session, `run:${first.id}`, true);

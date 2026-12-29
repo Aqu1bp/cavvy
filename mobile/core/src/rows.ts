@@ -7,7 +7,7 @@ import { currentLimitAccount } from "../../../gui/src/lib/account-pick";
 
 import type { AgentRun, AnsweredQuestion, Block, CompactBlock, FileDiff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { switchMeaning, switchWord } from "@shared/protocol";
-import { agentElapsed, agentGroup, agentLine, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type Item } from "../../../gui/src/lib/activity";
+import { agentElapsed, agentGroup, agentIds, agentLine, agentsIn, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type Item } from "../../../gui/src/lib/activity";
 import { toolLive, unfinishedAgent } from "@shared/timeline";
 import { agentProvider } from "../../../gui/src/lib/agent-marks";
 import { backgroundOf } from "../../../gui/src/lib/background";
@@ -245,8 +245,7 @@ export const saidLive = (rows: Row[], id: string | undefined) => id !== undefine
 
 /** The sub-agents a run of calls started. */
 function agentsOf(w: Where, it: Extract<Item, { kind: "activity" }>): AgentRun[] {
-    const ids = new Set(it.tools.filter((t) => t.agent).map((t) => t.id));
-    return (w.agents ?? []).filter((a) => ids.has(a.id));
+    return agentsIn(agentIds(it.tools), w.agents);
 }
 
 /** A run of calls and the thoughts between them, each its row. */

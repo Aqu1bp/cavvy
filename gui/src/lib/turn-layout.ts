@@ -1,9 +1,12 @@
 // How a turn is split into notices, work and the answer, before either app draws it.
-import type { NoticeBlock, SessionState, Turn } from "@shared/protocol";
+import type { Block, NoticeBlock, SessionState, Turn } from "@shared/protocol";
 import { groupBlocks, type Item } from "./activity";
 import type { Seg } from "./live-line";
 import { hasReply } from "../../../src/transcript/response";
 import { hasErrorCard, hasLimitCard, leadingNotices, quietBlocks, quietWake, shownBlocks } from "../../../src/transcript/notices";
+
+/** Only notices can confirm which files mentioned in the prompt were attached. */
+export const promptNotices = (blocks: readonly Block[]) => blocks.flatMap((b) => (b.t === "notice" ? [b.text] : []));
 
 /** A wake has no prompt row. What woke the turn is the first line of its work, or a line above the reply. */
 export function wakeNotice(prompt: Turn["prompt"], id = "prompt"): NoticeBlock | null {

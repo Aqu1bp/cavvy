@@ -25,8 +25,8 @@ import { tagsFor } from "../lib/tags-slot";
 import { commandLead } from "../lib/commands";
 import { replyText } from "../../../src/transcript/response";
 import { hasCompactSummary, isWorkRow } from "../../../src/transcript/notices";
-import type { Item } from "../lib/activity";
-import { END_TEXT, sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
+import { itemHasPart, type Item } from "../lib/activity";
+import { END_TEXT, promptNotices, sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
 import { LiveLine, motionMs } from "./LiveLine";
 
 /** A work log opened by a click: segments drawn at once, then in each frame after. */
@@ -195,7 +195,7 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; sideOf?: string;
             {/* Not for a message that's only attachments (a side chat's answer brought back, say). */}
             <Show when={text().trim()}>
                 <div class={`bubble user-bubble ${shell() ? "shell" : ""} ${clamped()} ${shortPrompt(text()) && !parts().comments.length ? "short" : ""}`} data-find="prompt">
-                    <Show when={shell()} fallback={<span class="user-text"><Show when={lead()}><span class="hl-cmd">{lead()}</span></Show>{tagsFor(words())?.sentText(words(), p.turn.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : []))) ?? words()}</span>}>
+                    <Show when={shell()} fallback={<span class="user-text"><Show when={lead()}><span class="hl-cmd">{lead()}</span></Show>{tagsFor(words())?.sentText(words(), promptNotices(p.turn.blocks)) ?? words()}</span>}>
                         <span class="user-text mono">
                             <SquareTerminal size={13} /> {text().slice(1)}
                         </span>
@@ -681,7 +681,7 @@ function TurnViewContent(p: TurnViewProps) {
     createEffect(
         on(findReveal, (r) => {
             if (r?.turnId !== p.turn.id || (r.part === "prompt" && !quiet)) return;
-            const has = (it: Item) => (it.kind === "block" ? it.block.id === r.part : it.steps.some((b) => b.id === r.part));
+            const has = (it: Item) => itemHasPart(it, r.part);
             if (segs().some((s) => (s.kind === "work" ? s.items.some(has) : s.interim && has(s.item)))) (setDrawnSegs(Infinity), unfold(true));
         }),
     );
