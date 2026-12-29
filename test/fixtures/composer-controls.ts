@@ -65,10 +65,18 @@ function setComparePicks(refs?: string[]) {
     for (const ref of refs?.slice(1) ?? []) comparison.toggle(ref);
 }
 const runs: { request: RunRequest; response: ReturnType<typeof Promise.withResolvers<{ results: RunResult[] }>> }[] = [];
-const runSheet = createRunSheet({
+const runSheet = createRunSheet(() => ({
     start: (request) => { const response = Promise.withResolvers<{ results: RunResult[] }>(); runs.push({ request, response }); return response.promise; },
     trust: async () => {}, refresh: () => {},
-});
+}));
+let waitingForSheet: Promise<void> | undefined;
+const startRun = async (request: RunRequest, current: () => boolean) => {
+    if (waitingForSheet) {
+        await waitingForSheet;
+        if (!current()) return false;
+    }
+    return runSheet.startRun(request);
+};
 const replies: ReturnType<typeof Promise.withResolvers<string[]>>[] = [];
 /** The branch picked in Home's "Starts from". */
 let startsFrom: string | undefined;
@@ -110,7 +118,7 @@ const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: 
 let dockGlides = 0;
 const [composerAdd, setComposerAdd] = solid.createSignal<any>();
 const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, completionEdit, completionToken, createCompletions, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
-    ...catalog, comparison, enoughModels, comparisonAttachmentProblem, startRun: runSheet.startRun,
+    ...catalog, comparison, enoughModels, comparisonAttachmentProblem, startRun,
     splitComments, takesComments, withComments, plural, setReview: noop,
     aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
     createLifetimeGuard: () => (fn: any) => fn, wasDeleted: () => false, showSending: () => () => undefined,
@@ -493,6 +501,25 @@ for (const picks of [[], models.slice(0, 1)]) {
     assert.equal(ta.props.value, "Wait for another model");
     assert.equal(runs.length, 0);
     assert.equal(sends, sessionSends);
+}
+// The view loads on first use. A request delayed by a slow connection is valid only for the Home that made it.
+for (const change of ["draft", "models", "branch", "folder"]) {
+    const ready = Promise.withResolvers<void>();
+    waitingForSheet = ready.promise;
+    setComparePicks(models);
+    startsFrom = "release/2";
+    input("Wait for the comparison view");
+    key("Enter");
+    if (change === "draft") input("This is a new draft");
+    if (change === "models") comparison.toggle("mock:b");
+    if (change === "branch") startsFrom = "main";
+    if (change === "folder") setHomeCwd("/elsewhere");
+    ready.resolve();
+    await Bun.sleep(0);
+    assert.equal(runs.length, 0, change);
+    assert.equal(ta.props.value, change === "draft" ? "This is a new draft" : "Wait for the comparison view");
+    setHomeCwd("/workspace");
+    waitingForSheet = undefined;
 }
 const success: RunResult = { ok: true, model: models[0]!, modelName: "A", sessionId: "run-a", branch: "run-a", path: "/workspace/run-a" };
 const failure: RunResult = { ok: false, model: models[1]!, modelName: "B", error: "Unavailable" };
