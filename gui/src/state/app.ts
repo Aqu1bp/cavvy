@@ -948,10 +948,15 @@ function adopt(snap: SessionSnapshot): SessionHandle {
 }
 
 /**
- * What came back to the input box of a session this window hasn't opened (a suggested task started from here whose
- * first message a hook stopped): it's there when the session is opened. The latest few sessions'.
+ * Return text and attachments to the session they came from, even after a switch. Keep the
+ * latest few sessions' drafts until first opened or reopened after eviction.
  */
 const draftsFor = new Map<string, Draft[]>();
+export function receiveDraft(id: string, d: Draft) {
+    const h = handles.get(id);
+    if (h) h.addDraft(d);
+    else keepDraft(id, d);
+}
 function keepDraft(id: string, d: Draft) {
     draftsFor.set(id, [...(draftsFor.get(id) ?? []), d]);
     if (draftsFor.size > 20) draftsFor.delete(draftsFor.keys().next().value!);
@@ -2203,10 +2208,7 @@ function onEvent(ev: ServerEvent) {
             if (handles.has(ev.sessionId)) void openFresh(ev.sessionId).then(adopt, (e) => reopenFailed(ev.sessionId, e));
             return;
         case "draft": {
-            const d = { text: ev.text, images: ev.images, files: ev.files, after: ev.after };
-            const h = handles.get(ev.sessionId);
-            if (h) h.addDraft(d);
-            else keepDraft(ev.sessionId, d);
+            receiveDraft(ev.sessionId, { text: ev.text, images: ev.images, files: ev.files, after: ev.after });
             return;
         }
         case "toast":

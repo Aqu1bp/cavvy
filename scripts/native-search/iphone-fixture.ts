@@ -128,9 +128,25 @@ function probe(cwd: string, update: typeof updateTitles, approval: typeof approv
         }
         return receive(socket, event, data);
     };
+    // testReturnedDraft removes one message. Keep this fixture on its own socket.
+    let queued: { socket: number; id: string } | undefined;
+    const queue = (target: { socket: number; id: string }, show: boolean) => {
+        const patch = { queued: show ? ["Keep the notes"] : [], queueIds: show ? [73] : [], queuedModes: show ? ["held"] : [] };
+        const event = { type: "session.ops", sessionId: target.id, seq: show ? 20001 : 20002, ops: [{ op: "state", patch }] };
+        phone.socket(target.socket, "message", JSON.stringify({ event }));
+    };
     const shell = terminal();
     const send = native.wsSend;
     native.wsSend = (socket: number, json: string) => {
+        if (queued && json.includes('"session.dequeue"')) {
+            const target = queued;
+            const { id, params } = JSON.parse(json);
+            const removed = target.id === params.id && params.queueId === 73 && !params.edit;
+            return void setTimeout(() => {
+                if (removed) queue(target, false);
+                phone.socket(socket, "message", JSON.stringify({ id, result: { removed } }));
+            }, 0);
+        }
         if (shell(json, (data) => phone.socket(socket, "message", data))) return;
         const list = branches(json, gitPicker);
         if (list && json.includes('"git.branches"')) branchReads++;
@@ -167,9 +183,13 @@ function probe(cwd: string, update: typeof updateTitles, approval: typeof approv
     };
     let draftReturned = false;
     phone.call = (id: number, name: string, json: string) => {
-        if (!draftReturned && name === "typed" && shown) {
+        if (name === "typed" && shown && !queued) {
             const p = JSON.parse(json);
-            if (p.id === shown.id && p.text === "31415") {
+            if (draftReturned && p.id === shown.id && p.text === "27182") {
+                const target = queued = shown;
+                setTimeout(() => queue(target, true), 0);
+            }
+            if (!draftReturned && p.id === shown.id && p.text === "31415") {
                 draftReturned = true;
                 const target = shown;
                 const result = call(id, name, json);

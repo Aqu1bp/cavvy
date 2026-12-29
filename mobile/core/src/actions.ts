@@ -11,6 +11,7 @@ import { dropLink, linkOf } from "../../../gui/src/lib/machine-links";
 import { forkAnchor } from "../../../gui/src/lib/fork";
 import { pickOption } from "../../../gui/src/lib/question-pick";
 import { restoreWaits } from "../../../gui/src/lib/queue";
+import { moveQueued, sendQueuedNow, takeQueued } from "../../../gui/src/state/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
 import { undoRestore } from "../../../gui/src/state/rewind-undo";
 import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
@@ -302,17 +303,9 @@ act({
     fill: (p) => boxFor(p.id).setText(p.text),
     /** Over what's been written since. */
     giveBack: (p) => boxFor(p.id).setText([p.text, boxFor(p.id).draft.text()].filter(Boolean).join("\n")),
-    async queueEdit(p) {
-        const r = await rpc.call("session.dequeue", { id: p.id, queueId: p.queue, edit: p.edit });
-        if (!r.removed) return void toast("Already sent", "info");
-        if (p.edit && r.text !== undefined) handleFor(p.id)?.setDraft({ text: r.text, images: r.images, files: r.files });
-    },
-    async queueNow(p) {
-        if (!(await rpc.call("session.sendQueuedNow", { id: p.id, queueId: p.queue })).sent) toast("Already sent", "info");
-    },
-    async queueMove(p) {
-        if (!(await rpc.call("session.moveQueued", { id: p.id, queueId: p.queue, to: p.to })).moved) toast("Already sent", "info");
-    },
+    queueEdit: (p) => takeQueued(p.id, p.queue, p.edit === true),
+    queueNow: (p) => sendQueuedNow(p.id, p.queue),
+    queueMove: (p) => moveQueued(p.id, p.queue, p.direction),
 
     // ---- how it works
     model: (p) => setModel(p.ref, p.id),

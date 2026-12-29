@@ -1,7 +1,8 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { CornerDownRight, GripVertical, Paperclip, Pencil, Send, X } from "lucide-solid";
 import type { SessionState } from "@shared/protocol";
-import { reportError, rpc, toast } from "../state/app";
+import { reportError } from "../state/app";
+import { moveQueued, sendQueuedNow, takeQueued } from "../state/queue";
 import { clampDrag, dragTarget, joiningRow, moved, movedAnnouncement, queueRow, settleMs, slotOf, stepTarget } from "../lib/queue";
 import { splitComments } from "../../../src/transcript/review-comments";
 import { tagsFor } from "../lib/tags-slot";
@@ -44,7 +45,7 @@ const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(pre
  * moves: drag it (from anywhere but its buttons), or focus it and press ↑/↓. The others slide out of its
  * way and the numbers follow the order being made.
  */
-export function QueueTab(p: { sessionId: string; state: SessionState; dequeue: (i: number, edit: boolean) => void }) {
+export function QueueTab(p: { sessionId: string; state: SessionState }) {
     const [sort, setSort] = createSignal<Sort>();
     const [said, setSaid] = createSignal("");
     const busy = () => p.state.busy;
@@ -65,18 +66,6 @@ export function QueueTab(p: { sessionId: string; state: SessionState; dequeue: (
     const rowOf = (id: number) => list?.querySelector<HTMLElement>(`.queue-row[data-qid="${id}"]`) ?? undefined;
     /** Rows are a fixed height apart: measured when a move starts, so density and font size are taken in. */
     const pitchOf = (row: HTMLElement) => row.offsetHeight + (parseFloat(getComputedStyle(list!).rowGap) || 0);
-
-    // By the message's id, so a queue that moved on meanwhile never acts on a different one.
-    const sendNow = async (i: number) => {
-        const queueId = p.state.queueIds[i];
-        if (queueId === undefined) return;
-        try {
-            const r = await rpc.call("session.sendQueuedNow", { id: p.sessionId, queueId });
-            if (!r.sent) toast("Already sent", "info");
-        } catch (e) {
-            reportError(e);
-        }
-    };
 
     const finish = (s: Sort, landed: boolean) => {
         if (sort()?.token !== s.token) return;
@@ -117,9 +106,7 @@ export function QueueTab(p: { sessionId: string; state: SessionState; dequeue: (
         setSort({ ...s, phase: "wait" });
         // Already there (the queue's update came first)? The effect below sees it on its own.
         try {
-            const r = await rpc.call("session.moveQueued", { id: p.sessionId, queueId: s.id, to: s.to });
-            if (!r.moved) {
-                toast("Already sent", "info");
+            if (!(await moveQueued(p.sessionId, s.id, s.to))) {
                 finish(s, false);
             } else if (sort()?.token === s.token) {
                 // Moved, but the queue hasn't shown it yet: give it a moment, then stop drawing it there.
@@ -303,15 +290,15 @@ export function QueueTab(p: { sessionId: string; state: SessionState; dequeue: (
                                 <span class="queue-actions">
                                     <Show when={info().action}>
                                         {(action) => (
-                                            <button class="icon-btn icon-btn-sm" title={action().title} aria-label={action().label} onClick={() => void sendNow(i())}>
+                                            <button class="icon-btn icon-btn-sm" title={action().title} aria-label={action().label} onClick={() => void sendQueuedNow(p.sessionId, id).catch(reportError)}>
                                                 {action().label === "Steer" ? <CornerDownRight size={13} /> : <Send size={13} />}
                                             </button>
                                         )}
                                     </Show>
-                                    <button class="icon-btn icon-btn-sm" title="Edit" aria-label="Edit queued message" onClick={() => p.dequeue(i(), true)}>
+                                    <button class="icon-btn icon-btn-sm" title="Edit" aria-label="Edit queued message" onClick={() => void takeQueued(p.sessionId, id, true).catch(reportError)}>
                                         <Pencil size={13} />
                                     </button>
-                                    <button class="icon-btn icon-btn-sm" title="Remove from the queue" aria-label="Remove from the queue" onClick={() => p.dequeue(i(), false)}>
+                                    <button class="icon-btn icon-btn-sm" title="Remove from the queue" aria-label="Remove from the queue" onClick={() => void takeQueued(p.sessionId, id, false).catch(reportError)}>
                                         <X size={13} />
                                     </button>
                                 </span>

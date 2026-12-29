@@ -25,7 +25,7 @@ import { duration, plural } from "../../../../gui/src/lib/format";
 import { createAgentLine, liveLine, liveThoughtId, specialActivity, workSegments } from "../../../../gui/src/lib/live-line";
 import { listedSchedules } from "../../../../src/transcript/notices";
 import { showSteps, stepsLine } from "../../../../gui/src/lib/plan-chat";
-import { queueRow } from "../../../../gui/src/lib/queue";
+import { queueRow, stepTarget } from "../../../../gui/src/lib/queue";
 import { splitComments } from "../../../../src/transcript/review-comments";
 import { canStop } from "../../../../gui/src/lib/session-status";
 import { shortModelRef } from "../../../../src/transcript/tool-words";
@@ -196,7 +196,12 @@ view<{ id: string }>("session", (p) => {
             card: card(),
             queue: s.queued.map((text, i) => {
                 const q = queueRow(s.queuedModes?.[i], s.busy, s.queuedWhy?.[i] || undefined), said = splitComments(text).text;
-                return { id: s.queueIds[i], text: (said.startsWith("!") ? said : tagged(said).text) || (s.queuedAttached?.[i] ?? ""), with: s.queuedAttached?.[i] || undefined, hint: q.hint, detail: q.detail, action: q.action?.label, joining: q.joining || undefined };
+                return {
+                    id: s.queueIds[i],
+                    up: stepTarget(i, "up", s.queueIds.length) !== undefined || undefined,
+                    down: stepTarget(i, "down", s.queueIds.length) !== undefined || undefined,
+                    text: (said.startsWith("!") ? said : tagged(said).text) || (s.queuedAttached?.[i] ?? ""), with: s.queuedAttached?.[i] || undefined, hint: q.hint, detail: q.detail, action: q.action?.label, joining: q.joining || undefined,
+                };
             }),
             steps: steps(),
             work: liveWork(s, handle.view.agents), hasWork: Boolean(handle.view.agents.length || backgroundOf(s).length) || undefined,

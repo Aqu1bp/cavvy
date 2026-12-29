@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, basename, resolve } from "path";
 import { ensureDir, paths } from "./paths";
 import type { PermissionMode } from "../permissions/modes";
 import { normalizeHooks, type HookEvent, type HookType } from "./hook-config";
-import type { FollowUp } from "../agent/queue-store";
+import type { FollowUp } from "../agent/queue";
 import type { LspServerConfig } from "../lsp/config";
 import { stripJsonComments } from "../util/jsonc";
 import { applyPlugins, mergeEnabled, pluginsFor } from "../plugins/loader";

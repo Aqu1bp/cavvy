@@ -6,16 +6,9 @@
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import type { AttachedPart } from "../providers/types";
-import type { FollowUpMode } from "../server/protocol";
+import { followUpFor, type FollowUp } from "./queue";
 import { ensureDir } from "../config/paths";
 import { redactedJson } from "../util/redact";
-
-/** What a message sent mid-turn does: join the running turn at its next step, or wait for it to end. */
-export type FollowUp = FollowUpMode;
-
-export const FOLLOW_UPS: readonly FollowUp[] = ["steer", "queue"];
-
-export const isFollowUp = (v: unknown): v is FollowUp => FOLLOW_UPS.includes(v as FollowUp);
 
 export interface StoredQueued {
     text: string;
@@ -25,11 +18,6 @@ export interface StoredQueued {
     literal?: boolean;
     /** Held because the account the session used for this CLI (its provider id) was removed: sent once one is picked (#410). */
     account?: string;
-}
-
-/** The setting, or the default: steer (what mid-turn messages always did). */
-export function followUpDefault(setting: unknown): FollowUp {
-    return setting === "queue" ? "queue" : "steer";
 }
 
 export function queueFile(sessionFile: string, id: string): string {
@@ -50,7 +38,7 @@ export function loadQueue(sessionFile: string, id: string): StoredQueued[] {
         if (!x || typeof x !== "object" || typeof (x as StoredQueued).text !== "string") return [];
         const q = x as StoredQueued;
         const attachments = Array.isArray(q.attachments) ? q.attachments.filter((a) => a && typeof a === "object" && (a.type === "image" || a.type === "file")) : undefined;
-        return [{ text: q.text, mode: q.mode === "queue" ? "queue" : "steer", ...(attachments?.length ? { attachments } : {}), ...(q.literal ? { literal: true } : {}), ...(q.account === "claude-code" || q.account === "codex" ? { account: q.account } : {}) }];
+        return [{ text: q.text, mode: followUpFor(q.mode), ...(attachments?.length ? { attachments } : {}), ...(q.literal ? { literal: true } : {}), ...(q.account === "claude-code" || q.account === "codex" ? { account: q.account } : {}) }];
     });
 }
 
