@@ -15,7 +15,7 @@ import { providerBusy, providerKey, removeProvider, type KeyStore } from "../../
 import { removedToast, resetToast, shortName } from "../../../../gui/src/lib/reset-toast";
 import { linkFor, machineReady, reportError, toast } from "../../../../gui/src/state/app";
 import { serverTouched } from "../../../../gui/src/state/servers";
-import { act } from "../act";
+import { act, formActions } from "../act";
 import { asked, page, type PageRow } from "../page";
 import { openExternal } from "../platform";
 import { nameOn } from "./sessions";
@@ -31,14 +31,6 @@ async function changed(key: string) {
 }
 function keyStore(key: string): KeyStore {
     return { server: key, link: { call: (method, params) => call(key, method, params) }, changed: () => changed(key) };
-}
-
-// Each form owns its actions until the page closes. A late save cannot reach
-// a different provider or another machine's copy of the same setup.
-let form = 0;
-function formActions() {
-    const seq = ++form;
-    return (name: string) => `${name}:${seq}`;
 }
 
 page<{ key: string }>("providers", ({ key }) => {

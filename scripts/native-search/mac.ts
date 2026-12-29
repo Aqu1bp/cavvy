@@ -13,7 +13,7 @@ import { checkProjectSearch } from "./project-search";
 import { branchReply, checkBranches } from "./branches";
 import { checkPublish, publishReply } from "./publish";
 import { checkRewind } from "./rewind";
-import { checkTerminal, terminalProbe } from "./terminal";
+import { checkScripts, checkTerminal, terminalProbe } from "./terminal";
 import { checkCommit } from "./commit";
 import { checkMachines } from "./machines";
 import { inSidebar, medianUpdate } from "./rows";
@@ -90,6 +90,8 @@ try {
     if (!Number.isFinite(approvalMs)) throw new Error("Missing permission check");
     console.log("Mac", { approvalMs, ...median(rows), firstBurstMs, openShown, distinct, calls, conversationMs, rowMs: medianUpdate(updates), thoughtMs: thoughtMs(times) });
     if (rows.length !== 25 || rows.some((r: any) => r.exactFirst !== 1 || r.hits !== 40)) throw new Error("Unexpected Mac search results");
+    const scripts = await client.send("Runtime.evaluate", { expression: `(${checkScripts})(${process.argv[3] === "proposed"})`, awaitPromise: true, returnByValue: true });
+    if (scripts.exceptionDetails || scripts.result?.value !== true) throw new Error(scripts.exceptionDetails?.exception?.description ?? "Script editor stayed open");
     const git = await client.send("Runtime.evaluate", { expression: `(${checkCommit})()`, awaitPromise: true, returnByValue: true });
     if (git.exceptionDetails || !Number.isFinite(git.result?.value?.commitOpenMs)) throw new Error(git.exceptionDetails?.exception?.description ?? "No Commit measurement");
     console.log("Mac", git.result.value);

@@ -3,11 +3,12 @@
 // A script runs only on a click here, in a terminal tab of this session's folder,
 // except the one marked to run in each worktree created from the GUI (WorktreeDialogs).
 
-import { createEffect, createSignal, For, lazy, on, onCleanup, Show, Suspense } from "solid-js";
+import { createMemo, createSignal, For, lazy, onCleanup, Show, Suspense } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ArrowUp, Bug, ChevronDown, Download, FlaskConical, Hammer, ListChecks, Pencil, Play, Plus, Trash2 } from "lucide-solid";
-import { SCRIPT_LIMITS, type ProjectScript, type ProjectScripts as ScriptList, type ScriptIcon } from "@shared/protocol";
-import { app, connFor, reportError, rpcFor } from "../state/app";
+import { SCRIPT_LIMITS, type ProjectScript, type ScriptIcon } from "@shared/protocol";
+import { app, reportError } from "../state/app";
+import { projectScripts } from "../state/project-scripts";
 import { terminalActions } from "../state/ui";
 import { Popover } from "./ui/Popover";
 import { tildify } from "../lib/format";
@@ -16,83 +17,36 @@ import { tildify } from "../lib/format";
 const dialog = () => import("./ScriptDialog");
 const ScriptDialog = lazy(dialog);
 
-export const ICONS: Record<ScriptIcon, { icon: typeof Play; label: string }> = {
-    play: { icon: Play, label: "Run" },
-    test: { icon: FlaskConical, label: "Test" },
-    lint: { icon: ListChecks, label: "Lint" },
-    build: { icon: Hammer, label: "Build" },
-    setup: { icon: Download, label: "Setup" },
-    debug: { icon: Bug, label: "Debug" },
+const ICONS: Record<ScriptIcon, typeof Play> = {
+    play: Play, test: FlaskConical, lint: ListChecks, build: Hammer, setup: Download, debug: Bug,
 };
 
-export const ScriptGlyph = (p: { icon?: ScriptIcon; size: number }) => <Dynamic component={ICONS[p.icon ?? "play"].icon} size={p.size} />;
+export const ScriptGlyph = (p: { icon?: ScriptIcon; size: number }) => <Dynamic component={ICONS[p.icon ?? "play"]} size={p.size} />;
 
-export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/** `sessionId`: the session in view, whose machine the scripts are kept and run on (another machine's, opened here: rpcFor). */
 export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
-    const link = () => rpcFor(p.sessionId);
-    const online = () => connFor(p.sessionId) === "open";
-    const [list, setList] = createSignal<ScriptList>();
-    const [failed, setFailed] = createSignal<string>();
+    const project = createMemo(() => projectScripts(p.sessionId, p.cwd));
+    return <Show when={project()} keyed>{(at) => <ScriptsMenu at={at} />}</Show>;
+}
+
+function ScriptsMenu(p: { at: ReturnType<typeof projectScripts> }) {
+    const { online, list, error: failed, main, scripts, refresh, change, writing, full, cwd } = p.at;
     const [open, setOpen] = createSignal(false);
     const [editing, setEditing] = createSignal<{ script?: ProjectScript }>();
     const [confirming, setConfirming] = createSignal<string>();
     let anchor: HTMLDivElement | undefined;
-    let loads = 0;
-
-    const load = async () => {
-        if (!online()) return;
-        const n = ++loads;
-        try {
-            const result = await link().call("scripts.list", { cwd: p.cwd });
-            if (n === loads) (setList(result), setFailed(undefined));
-        } catch (e) {
-            if (n === loads) (setList(undefined), setFailed(message(e)));
-        }
-    };
-    createEffect(on([() => p.cwd, link], () => (setList(undefined), void load())));
-    // Other windows' edits: told by the server, and caught up on after a reconnect or on coming back to the window.
-    createEffect(on(link, (l) => {
-        const offEvent = l.onEvent((e) => { if (e.type === "scripts.changed" && (!list() || list()!.project === e.project)) void load(); });
-        const offState = l.onState((s) => { if (s === "open") void load(); });
-        onCleanup(() => (offEvent(), offState()));
-    }));
-    const onFocus = () => void load();
+    const onFocus = () => void refresh();
     window.addEventListener("focus", onFocus);
     onCleanup(() => window.removeEventListener("focus", onFocus));
 
-    const scripts = () => list()?.scripts ?? [];
-    const main = () => scripts().find((s) => s.id === list()?.lastUsed) ?? scripts()[0];
     const close = () => (setOpen(false), setConfirming(undefined));
     // Fresh each time: another Cavvy server's windows don't hear of changes here, and a focus refetch can race a save.
-    const openMenu = () => (setOpen(true), void load(), void dialog());
+    const openMenu = () => (setOpen(true), void refresh(), void dialog());
     const run = (script: ProjectScript) => {
         close();
         if (!terminalActions.runScript) return reportError(new Error("The terminal isn't available here."));
-        terminalActions.runScript(p.cwd, script);
+        terminalActions.runScript(cwd, script);
     };
     const edit = (script?: ProjectScript) => (close(), setEditing({ script }));
-    const remove = async (script: ProjectScript) => {
-        setConfirming(undefined);
-        try {
-            await link().call("scripts.delete", { cwd: p.cwd, id: script.id });
-        } catch (e) {
-            reportError(e);
-        }
-        await load();
-    };
-    const moveUp = async (index: number) => {
-        const ids = scripts().map((s) => s.id);
-        if (index < 1) return;
-        [ids[index - 1], ids[index]] = [ids[index]!, ids[index - 1]!];
-        try {
-            setList(await link().call("scripts.reorder", { cwd: p.cwd, ids }));
-        } catch (e) {
-            reportError(e);
-            await load();
-        }
-    };
     const offline = () => !online();
 
     return (
@@ -158,13 +112,13 @@ export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
                                             <span class="tag" title="Runs in each new worktree">Setup</span>
                                         </Show>
                                     </button>
-                                    <button class="icon-btn icon-btn-sm" title="Move up" aria-label={`Move ${s.name} up`} disabled={offline() || i() === 0} onClick={() => void moveUp(i())}>
+                                    <button class="icon-btn icon-btn-sm" title="Move up" aria-label={`Move ${s.name} up`} disabled={offline() || writing() || i() === 0} onClick={() => void change("up", s.id)}>
                                         <ArrowUp size={13} />
                                     </button>
                                     <button class="icon-btn icon-btn-sm" title="Edit" aria-label={`Edit ${s.name}`} disabled={offline()} onClick={() => edit(s)}>
                                         <Pencil size={13} />
                                     </button>
-                                    <button class="icon-btn icon-btn-sm" title="Delete" aria-label={`Delete ${s.name}`} disabled={offline()} onClick={() => setConfirming(s.id)}>
+                                    <button class="icon-btn icon-btn-sm" title="Delete" aria-label={`Delete ${s.name}`} disabled={offline() || writing()} onClick={() => setConfirming(s.id)}>
                                         <Trash2 size={13} />
                                     </button>
                                 </div>
@@ -172,7 +126,7 @@ export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
                         >
                             <div class="scripts-row scripts-row-confirm">
                                 <span class="scripts-confirm truncate">Delete “{s.name}”?</span>
-                                <button class="btn btn-sm btn-danger" ref={(el) => requestAnimationFrame(() => el.focus())} onClick={() => void remove(s)}>Delete</button>
+                                <button class="btn btn-sm btn-danger" ref={(el) => requestAnimationFrame(() => el.focus())} disabled={offline() || writing()} onClick={() => { setConfirming(undefined); void change("delete", s.id); }}>Delete</button>
                                 <button class="btn btn-sm" onClick={() => setConfirming(undefined)}>Keep</button>
                             </div>
                         </Show>
@@ -182,7 +136,7 @@ export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
                     <Show when={scripts().length}>
                         <div class="menu-sep" />
                     </Show>
-                    <button class="menu-item" disabled={offline() || scripts().length >= SCRIPT_LIMITS.perProject} title={scripts().length >= SCRIPT_LIMITS.perProject ? `At most ${SCRIPT_LIMITS.perProject} scripts` : undefined} onClick={() => edit()}>
+                    <button class="menu-item" disabled={offline() || full()} title={full() ? `At most ${SCRIPT_LIMITS.perProject} scripts` : undefined} onClick={() => edit()}>
                         <Plus size={14} />
                         <span class="menu-item-name">{scripts().length ? "Add script…" : "Add your first script…"}</span>
                     </button>
@@ -191,7 +145,7 @@ export function ProjectScripts(p: { cwd: string; sessionId?: string }) {
             {/* Its own boundary: the title bar stays as it is while the dialog loads. */}
             <Suspense>
                 <Show when={editing()}>
-                    {(e) => <ScriptDialog cwd={p.cwd} link={link()} online={online()} scripts={scripts()} script={e().script} onClose={() => setEditing(undefined)} onSaved={() => void load()} />}
+                    {(e) => <ScriptDialog at={p.at} script={e().script} onClose={() => setEditing(undefined)} />}
                 </Show>
             </Suspense>
         </>

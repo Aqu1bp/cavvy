@@ -2,7 +2,7 @@
 // draws the same way everywhere. What a row does is an action by name (act.ts); what it opens is another page.
 
 import { createSignal } from "solid-js";
-import { reportError } from "../../../gui/src/state/app";
+import { app, reportError, wasDeleted } from "../../../gui/src/state/app";
 import { view } from "./view";
 
 /** An action and what it's given; a control adds its value (`on`, `value` or `text`). */
@@ -68,6 +68,12 @@ export interface Page {
     empty?: string;
     loading?: boolean;
     error?: string;
+}
+
+export function openingError(id?: string) {
+    if (!id) return;
+    if (wasDeleted(id)) return "That session was deleted.";
+    return app.opening?.id === id ? app.opening.error : undefined;
 }
 
 /** Says what page `name` shows. */
