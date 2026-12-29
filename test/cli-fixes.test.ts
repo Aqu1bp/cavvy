@@ -10,6 +10,7 @@ import { isolate, tempDir } from "./helpers/isolate";
 
 const { home: CAVVY_HOME, cleanup } = isolate();
 const { App } = await import("../src/ui/app");
+const { getProvider } = await import("../src/providers/registry");
 const { Session, listSessions } = await import("../src/agent/session");
 const { runCommand } = await import("../src/commands/index");
 const { noteCompactAt, clearCompactCache } = await import("../src/backends/compact-at");
@@ -402,6 +403,55 @@ describe("--append-system-prompt with -p", () => {
         expect(systems[2]).toBe(base);
         expect(listSessions(proj, 5).length).toBe(1);
     }, 60_000);
+
+    function startupApp(cwd = tempDir()) {
+        const fixture = testApp({ cwd });
+        const { app } = fixture;
+        app.settings.model = "mock:m1";
+        app.listings = [{ provider: getProvider("mock")!, models: [{ provider: "mock", id: "m1", contextWindow: 1000 }], status: "ok" }];
+        app.refreshListings = async () => app.listings;
+        return fixture;
+    }
+
+    test("an invalid explicit model is explained in the terminal but never runs the default in print mode", async () => {
+        const cwd = realpathSync(tempDir());
+        const before = systems.length;
+        for (const bad of ["misspelled", "mock:"]) {
+            const { app, text } = startupApp(cwd);
+            app.init.modelRef = bad;
+            await (app as any).initModel();
+            expect(text()).toContain('Model must be "provider:model"');
+            expect(app.model?.id).toBe("m1");
+            expect(text()).toContain("mock:m1");
+            expect(await app.setModel("mock:")).toBe(false);
+            expect(app.model?.id).toBe("m1");
+
+            const result = await cavvy(["must not send"], cwd, bad);
+            expect(result.code).not.toBe(0);
+            expect(result.stderr).toContain(`Invalid model "${bad}"`);
+            expect(systems).toHaveLength(before);
+        }
+    }, 30_000);
+
+    test("a removed session provider is reported once when the terminal uses the saved model", async () => {
+        const { app, text } = startupApp();
+        app.session.setModel("gone:removed");
+        await (app as any).initModel();
+        expect(app.model?.id).toBe("m1");
+        expect(text()).toContain("so this session uses m1 on mock");
+        expect(text()).not.toContain("Unknown provider");
+    });
+
+    test("if the explicit choice fails, the terminal tries the session before the user default", async () => {
+        const { app, text } = startupApp();
+        app.init.modelRef = "gone:removed";
+        app.session.setModel("mock:mine");
+        app.listings[0]!.models.push({ provider: "mock", id: "mine", contextWindow: 1000 });
+        await (app as any).initModel();
+        expect(text()).toContain('Unknown provider "gone"');
+        expect(app.model?.id).toBe("mine");
+        expect(app.settings.model).toBe("mock:m1");
+    });
 
     test("a resumed session whose model is gone goes on with another, though it's the default too; hooks are told the model that runs", async () => {
         const proj = realpathSync(tempDir());

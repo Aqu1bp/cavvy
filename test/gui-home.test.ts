@@ -1,3 +1,4 @@
+import { baseCli } from "../src/backends/cli-id";
 // Home (gui/src/components/Home.tsx, CliSessions.tsx, ComposerMeter.tsx, ServerConnect.tsx), rendered by Cavvy (no browser):
 // the card of where it runs, the composer's prefixes under it, the cards before the first message, the sessions
 // from this project's terminal to carry on here, and the limit Home shows in place of the context.
@@ -511,7 +512,7 @@ function meter(home: boolean, used?: number, sessionId?: string, o: { windows?: 
     const ComposerMeter = componentCode("ComposerMeter", {
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createEffect: stub, createMemo: (f: () => unknown) => f, createUniqueId: () => "u", on: stub, onCleanup: stub,
-        planLimitKey,
+        baseCli, planLimitKey,
         app: { providers: [{ id: provider, name: "Claude Code", agentCli: { plan: "Claude subscription" } }], limits: {}, settings: {} },
         handleFor: () => (sessionId ? { view: { state: { model: { provider }, cost: 0, tokensIn: 0, tokensOut: 0 } } } : undefined),
         awayMachine: () => undefined, reportError: stub, rpc: {}, rpcFor: () => ({}), toast: stub,

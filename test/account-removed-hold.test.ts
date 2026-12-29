@@ -74,6 +74,48 @@ const held = (provider: string, id: string) => `The ${name(provider)} account th
 
 const notices = (rt: { snapshot(): SessionSnapshot }) => rt.snapshot().turns.flatMap((t) => t.blocks.flatMap((b) => (b.t === "notice" ? [(b as unknown as { text: string }).text] : [])));
 
+for (const base of ["claude-code", "codex"] as const) test(`a named ${base} instance releases its held message on a pick for the CLI`, async () => {
+    const { addInstance, removeInstance } = await import("../src/providers/instances");
+    const provider = await addInstance(base, { name: "Studio", path: fakes[base], models: ["default"] });
+    const cwd = realpathSync(tempDir("account-instance-"));
+    const engine = new Engine({ startCwd: cwd, listModels: async () => [] });
+    const client = { subs: new Set<string>(), send() {} };
+    const work = addAccount(base, { id: "studio-work", name: "Work" });
+    try {
+        const rt = await engine.createSession(cwd, { model: `${provider}:default`, mode: "bypassPermissions" });
+        await rt.ready;
+        expect(rt.model?.provider).toBe(provider);
+        const choose = (accountId: string) => engine.handle(client, "session.setAccount", { id: rt.id, provider: base, accountId });
+        await choose(work.id);
+        expect(rt.session.accountId(provider)).toBe(work.id);
+        await engine.handle(client, "accounts.remove", { provider: base, id: work.id, confirmedFolder: work.folder });
+        expect(await engine.handle(client, "session.send", { id: rt.id, text: "HELD-INSTANCE" })).toEqual({ queued: true });
+        expect(sent("HELD-INSTANCE")).toBe(0);
+        expect(rt.snapshot().state.accountNeeded).toBe(provider);
+        await choose("default");
+        expect(rt.snapshot().state.accountNeeded).toBeUndefined();
+        await until(() => !rt.busy && stored(rt.session, "HELD-INSTANCE") === 1, "held message sent on selected CLI account");
+        expect(sent("HELD-INSTANCE")).toBe(1);
+        expect(rt.model?.provider).toBe(provider);
+        const homes = () => fakeLog(log).filter((l) => l.argv && l.argv[0] !== "auth").map((l) => l[base === "codex" ? "codexHome" : "claudeConfigDir"]);
+        expect(rt.session.backendPlace(provider)?.folder).toBe(defaultFolder(base));
+        expect(homes()).toContain(defaultFolder(base));
+
+        const other = addAccount(base, { id: "studio-other", name: "Other" });
+        await choose(other.id);
+        const before = homes().length;
+        await engine.handle(client, "session.send", { id: rt.id, text: "NEXT-INSTANCE" });
+        await until(() => !rt.busy && stored(rt.session, "NEXT-INSTANCE") === 1, "next message on other account");
+        expect(homes().slice(before)).toContain(other.folder);
+        expect(rt.session.backendPlace(provider)?.folder).toBe(realpathSync(other.folder));
+        expect(sent("NEXT-INSTANCE")).toBe(1);
+    } finally {
+        await engine.stop();
+        forgetClient(provider);
+        await removeInstance(provider);
+    }
+}, 20_000);
+
 for (const provider of ["claude-code", "codex"] as const) for (const live of [true, false]) describe(`${provider}, ${live ? "live CLI sessions" : "a process per run"}`, () => {
     const tag = `${provider === "codex" ? "cx" : "cc"}-${live ? "live" : "run"}`;
 

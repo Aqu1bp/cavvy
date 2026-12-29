@@ -11,7 +11,7 @@ import { covers } from "../../src/server/plan-meter";
 import { tokens } from "../../gui/src/lib/format";
 import { planLimitKey } from "../../src/server/protocol";
 
-import { offeredAccounts, sendsAccountPick } from "../../gui/src/lib/account-pick";
+import { pickerAccounts, sendsAccountPick } from "../../gui/src/lib/account-pick";
 
 
 const cleanups: (() => void)[] = [];
@@ -20,7 +20,7 @@ function test(_name: string, run: () => void) {
 }
 const source = (name: string) => readFileSync(new URL(`../../gui/src/components/${name}.tsx`, import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 
-function picker(available = true, more: { groups?: any[]; providers?: any[]; machineProviders?: any[]; machineLimits?: Record<string, any>; limits?: Record<string, any> | (() => Record<string, any>); away?: string; /** A session on `current`, whose CLI served it as `served`. */ session?: { current: string; served?: string } } = {}) {
+function picker(available = true, more: { groups?: any[]; providers?: any[]; machineProviders?: any[]; machineLimits?: Record<string, any>; limits?: Record<string, any> | (() => Record<string, any>); away?: string; /** A session on `current`, whose CLI served it as `served`. */ session?: { current: string; served?: string; accounts?: Record<string, string> } } = {}) {
     const root = node("root");
     const body = node("body");
     let active: any = body;
@@ -105,8 +105,8 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
         providersFor: () => (more.away === undefined ? more.providers : more.machineProviders) ?? [],
         // And that machine's accounts' limits.
         limitsFor: () => (more.away === undefined ? (typeof more.limits === "function" ? more.limits() : more.limits) : more.machineLimits) ?? {},
-        sendsAccountPick, offeredAccounts, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
-        prefs: { favoriteModels: [], effortBefore: {} }, setPrefs() {}, handleFor: () => (more.session ? { view: { state: { servedModel: more.session.served, accounts: {} } } } : undefined), noModel: () => false, refreshModels() {},
+        sendsAccountPick, pickerAccounts, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
+        prefs: { favoriteModels: [], effortBefore: {} }, setPrefs() {}, handleFor: () => (more.session ? { view: { state: { servedModel: more.session.served, accounts: more.session.accounts ?? {} } } } : undefined), noModel: () => false, refreshModels() {},
         setModel: (ref: string) => chosen.push(ref), setAddAccountFor() {}, setSettingsTab() {}, toast: (msg: string) => warnings.push(msg),
         isMod: (e: any) => e.ctrlKey, mod: "Ctrl", withShortcut: (label: string, action: string) => (action === "chat:modelPicker" ? `${label} (Ctrl+/)` : label), ProviderIcon: () => node("icon"),
         ...Object.fromEntries(["Brain", "Check", "ChevronDown", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "UserRound", "Zap", "Spinner"].map((name) => [name, () => node("icon")])),
@@ -349,6 +349,23 @@ test("the plan at its limit: rows say so where the account's badge isn't shown (
     // Searched: no badge in view, so the row does.
     f.search().props.onInput({ currentTarget: { value: "opus" } });
     expect(mark()).toEqual([expect.stringMatching(/^Weekly limit reached, resets /)]);
+});
+
+test("a named instance shows the session's account on its CLI and keeps its own model", () => {
+    const provider = "codex@studio";
+    const cli = { ref: provider + ":fast", id: "fast", name: "Fast", provider };
+    const accounts = [{ id: "default", name: "Default" }, { id: "p", name: "Personal" }];
+    const f = picker(true, {
+        session: { current: cli.ref, accounts: { codex: "p" } },
+        groups: [{ provider, providerName: "Studio", models: [cli] }],
+        providers: [{ id: "codex", name: "Codex", agentCli: { accounts, defaultAccount: "default" } }],
+    });
+    f.tabs()[2].click();
+    expect(f.accountButtons()).toBe(1);
+    expect(text(f.accountButton())).toBe("Personal");
+    f.accountButton().focus(); f.key("Enter");
+    f.accountItems()[0].click();
+    expect(f.accountPicks).toEqual(["codex@studio:default"]);
 });
 
 test("another machine's session opened here is offered that machine's accounts, not this computer's, limits or Add account", () => {

@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
-import type { Message } from "../src/providers/types";
+import { fakeLog } from "./helpers/fake-env";
+import type { ChatRequest, Message, ProviderClient } from "../src/providers/types";
 
 const iso = isolate();
 const { startMockLlm } = await import("../scripts/mock-llm");
@@ -198,3 +199,85 @@ describe("drafts on a Codex session", () => {
         }
     }, 60_000);
 });
+
+for (const provider of ["claude-code", "codex"] as const) {
+    test(`a ${provider} helper uses the session account in the terminal, print, SDK and server`, async () => {
+        const { App } = await import("../src/ui/app");
+        const { setupRun, endRun } = await import("../src/run-setup");
+        const { accountEnv, addAccount, removeAccount } = await import("../src/providers/accounts");
+        const work = addAccount(provider, { id: "summary", name: "Summary", folder: tempDir() });
+        const smallModel = provider === "codex" ? "codex:gpt-test" : "claude-code:haiku";
+        const { engine, cwd, rt } = await codexSession(smallModel);
+        try {
+            const run = await setupRun({ cwd, modelRef: "mock:mock-opus", trusted: false, allowedTools: [], disallowedTools: [], addDirs: [], persist: false, settings: { smallModel }, warn() {} });
+            try {
+                const tui = new App({ cwd, trusted: false, mode: "default", allowBypass: false, startupNotes: [] });
+                tui.model = run.model;
+                tui.client = run.client;
+                tui.session = run.session;
+                tui.settings = run.settings;
+                run.session.setAccount(provider, work.id);
+                rt.session.setAccount(provider, work.id);
+                const home = accountEnv(provider, work.id)[provider === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"];
+                expect(home).toBeTruthy();
+                const start = fakeLog(log).length;
+                for (const helper of [tui, run, rt]) expect(await helper.complete("Draft", "Summarize this.")).toBe(ANSWER);
+                const homes = fakeLog(log).slice(start).flatMap((l) =>
+                    l.oneOffThread ? [l.oneOffThread.codexHome] : "oneOffConfigDir" in l ? [l.oneOffConfigDir] : []);
+                expect(homes).toEqual([home, home, home]);
+            } finally {
+                await endRun(run, undefined, undefined, () => {});
+                run.session.release();
+            }
+        } finally {
+            await engine.stop();
+            removeAccount(provider, work.id, work.folder, [cwd]);
+        }
+    }, 30_000);
+}
+
+test("a pending terminal sample retains its model and usage through a session change", async () => {
+    const { App } = await import("../src/ui/app");
+    const { Session } = await import("../src/agent/session");
+    const cwd = repo();
+    const tui = new App({ cwd, trusted: false, mode: "default", allowBypass: false, startupNotes: [] });
+    const first = Session.create(cwd, { persist: false });
+    const next = Session.create(cwd, { persist: false });
+    const requests: ChatRequest[] = [];
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    tui.session = first;
+    tui.model = { id: "one", provider: "mock" };
+    tui.client = {
+        listModels: async () => [],
+        stream: async (req) => {
+            requests.push(req);
+            started.resolve();
+            await finish.promise;
+            return {
+                role: "assistant", model: "one", provider: "mock", content: [{ type: "text", text: "result" }], stopReason: "max_tokens",
+                usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            };
+        },
+    } satisfies ProviderClient;
+    tui.makeAgent();
+    try {
+        const signal = new AbortController().signal;
+        const answered = tui.agent!.options.helpers!.sample!("Translate", "brief", signal, 87);
+        await started.promise;
+        tui.model = { id: "two", provider: "mock" };
+        tui.session = next;
+        finish.resolve();
+        expect(await answered).toEqual({ text: "result", model: "mock:one", stopReason: "max_tokens" });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({ maxTokens: 87, tools: [], lightweight: true });
+        expect(first.usageByModel.get("mock:one")?.usage.inputTokens).toBe(10);
+        expect(next.usageByModel.size).toBe(0);
+        await expect(tui.complete("Title", "brief", AbortSignal.abort(new Error("closed")), { main: true })).rejects.toThrow("closed");
+        expect(requests).toHaveLength(1);
+    } finally {
+        await tui.agent?.dispose();
+        first.release();
+        next.release();
+    }
+}, 10_000);

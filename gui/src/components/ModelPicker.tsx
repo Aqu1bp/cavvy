@@ -14,7 +14,7 @@ import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { withShortcut } from "../state/keybindings";
 import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort, type Effort } from "../lib/effort";
-import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
+import { pickerAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
 import { now } from "../lib/clock";
@@ -111,18 +111,15 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
 
     // The accounts of the machine the session is on: another machine's session opened here has that machine's.
     const away = () => machineOn() !== undefined;
-    const accountInfo = (provider = currentProvider()) => providers().find((p) => p.id === provider)?.agentCli;
     /** The session whose model, effort, speed and account it sets: the one it's for, else the one shown (none on Home). */
     // A pick target has no session: nothing here is sent to one, and its accounts are the machine's defaults.
     const target = () => (p.pickTarget ? undefined : (p.sessionId ?? app.activeId));
-    const selectedAccount = (provider = currentProvider()) => target() ? handleFor(target()!)?.view.state.accounts?.[provider ?? ""] ?? "default" : accountInfo(provider)?.defaultAccount ?? "default";
-    /** Every account the machine has for it. */
-    const allAccounts = (provider = currentProvider()) => accountInfo(provider)?.accounts ?? [{ id: "default", name: "Default" }];
-    /** The ones to offer (lib/account-pick.ts): not one that isn't signed in on this machine. */
-    const accountChoices = (provider = currentProvider()) => offeredAccounts<Partial<AccountInfo> & { id: string; name: string }>(allAccounts(provider), selectedAccount(provider));
-    const missingAccount = (provider = currentProvider()) => !allAccounts(provider).some((a) => a.id === selectedAccount(provider));
-    const showAccounts = (provider = currentProvider()) => !p.pickTarget && !!accountInfo(provider) && (accountChoices(provider).length > 1 || missingAccount(provider));
-    const accountName = (provider = currentProvider()) => accountChoices(provider).find((a) => a.id === selectedAccount(provider))?.name ?? "Removed account";
+    const byCli = createMemo(() => {
+        const session = target();
+        return pickerAccounts(providers(), session ? handleFor(session)?.view.state ?? {} : undefined);
+    });
+    const accountInfo = (provider: string) => byCli()(provider);
+    const chipAccount = () => p.pickTarget ? undefined : byCli()(currentProvider());
 
     // ---- Effort and speed, of the model in use ----
     const reasoning = () => takesEffort(currentModel());
@@ -218,7 +215,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const toggleCompare = () => comparison.enable(!multi(), currentRef());
 
     // The provider whose heading has its accounts: a CLI provider, in its own list.
-    const acctProvider = () => (!p.pickTarget && !q() && filter() !== FAVORITES && accountInfo(filter()) && accountInfo(filter())!.multiAccount !== false ? filter() : undefined);
+    const acctProvider = () => (!p.pickTarget && !q() && filter() !== FAVORITES && accountInfo(filter())?.several ? filter() : undefined);
     /** A plan nearing or at its limit: its fullest window's percentage, from 80%; 100 once reached. */
     // The limits of the session's machine's accounts: another machine's "Default" isn't this computer's.
     const limitOf = (provider: string, id: string) => (p.pickTarget ? p.pickTarget.limits() : limitsFor(p.sessionId))[planLimitKey(provider, id)];
@@ -229,16 +226,16 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
         const m = meterOf(limitOf(provider, a.id), now());
         const limits = m?.reached ? `Limit reached${m.resets ? `, resets ${m.resets}` : ""}` : m?.windows.map(windowShort).filter(Boolean).join(", ");
         // Named as every surface names a plan (planTitle), then its email and whether it can be used.
-        const title = planTitle(providers().find((x) => x.id === provider), a.id).title;
+        const title = planTitle(accountInfo(provider)?.info, a.id).title;
         return [[title, accountDetail({ ...a, plan: undefined })].filter(Boolean).join(" · "), limits].filter(Boolean).join(". ") || undefined;
     };
     const pickAccount = (provider: string, a: { id: string }) => {
-        const needed = Boolean(target() && handleFor(target()!)?.view.state.accountNeeded === provider);
-        if (sendsAccountPick(a.id, selectedAccount(provider), { missing: missingAccount(provider), needed })) void setAccount(provider, a.id, target());
+        const menu = accountInfo(provider);
+        if (menu && sendsAccountPick(a.id, menu.selected, menu)) void setAccount(target() ? provider : menu.info.id, a.id, target());
     };
     const addAccount = (provider: string) => {
         p.setOpen(false);
-        setAddAccountFor(provider);
+        setAddAccountFor(accountInfo(provider)?.info.id ?? provider);
         setSettingsTab("providers");
     };
 
@@ -400,9 +397,9 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
      * or the plan's own where the account's badge isn't in view (search, Favorites).
      */
     const modelLimit = (m: ModelSummary) => {
-        if (!accountInfo(m.provider)) return undefined;
-        const meter = meterOf(limitOf(m.provider, selectedAccount(m.provider)), now());
-        const account = selectedAccount(m.provider);
+        const account = accountInfo(m.provider)?.selected;
+        if (!account) return undefined;
+        const meter = meterOf(limitOf(m.provider, account), now());
         const served = (p.sessionId && isCurrent(m.ref) ? handleFor(p.sessionId)?.view.state.servedModel : undefined) ?? resolvedOn(m, account, p.pickTarget ? p.pickTarget.served() : servedFor(p.sessionId));
         const model = { id: m.id, resolved: served };
         const stop = limitFor(meter, model);
@@ -475,7 +472,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
      */
     const accounts = (provider: string) => {
         const label = `${providerName(provider)} account`;
-        const current = () => accountChoices(provider).find((a) => a.id === selectedAccount(provider));
+        const current = () => accountInfo(provider)?.current;
         // Read through the accessor in the JSX, so an open picker follows the account's limit as it changes.
         const level = (n: () => NearLimit, long: boolean) => <span class="tag" data-tone={n().reached ? "red" : "amber"}>{limitBadge(n(), long)}</span>;
         return (
@@ -495,9 +492,9 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                 </button>
                 <Show when={acctOpen()}>
                     <div class="menu mp-acct-menu" role="menu" aria-label={label}>
-                        <For each={accountChoices(provider)}>
+                        <For each={accountInfo(provider)?.offered}>
                             {(a) => {
-                                const on = () => a.id === selectedAccount(provider);
+                                const on = () => a.id === current()?.id;
                                 return (
                                     <button
                                         class="menu-item mp-acct-it"
@@ -540,7 +537,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     return (
         <>
             {/* Keep the trigger mounted when Compare changes so Menu can restore focus. */}
-            <button ref={anchor} class={`bar-btn model ${multi() ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.setOpen(!p.open)} title={multi() ? picks().map((r) => refLabel(r, models()).name).join(", ") || PICK_MODELS : keyed([chipName(), showAccounts() ? accountName() : undefined, reasoning() && effortOf(effort()) ? `${effortOf(effort())!.label} effort` : undefined, fastOn() ? "fast mode" : undefined].filter(Boolean).join(" · "))}>
+            <button ref={anchor} class={`bar-btn model ${multi() ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.setOpen(!p.open)} title={multi() ? picks().map((r) => refLabel(r, models()).name).join(", ") || PICK_MODELS : keyed([chipName(), chipAccount()?.show ? chipAccount()?.current?.name ?? "Removed account" : undefined, reasoning() && effortOf(effort()) ? `${effortOf(effort())!.label} effort` : undefined, fastOn() ? "fast mode" : undefined].filter(Boolean).join(" · "))}>
                 <Show when={multi()} fallback={
                     <>
                         {/* Fast mode: its bolt first, ahead of the provider's mark and the name. */}
@@ -557,7 +554,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                         {/* The icon is hidden from assistive tech, so the provider is named for it here. */}
                         <Show when={!unavailable() && currentProvider()}>{(id) => <span class="sr-only">, {providerName(id())}</span>}</Show>
                         {/* The account isn't named here (the tooltip does), except when it's gone: nothing runs until another is picked. */}
-                        <Show when={showAccounts() && missingAccount()}><span class="bar-warn pick-acct">· Removed account</span></Show>
+                        <Show when={chipAccount()?.missing}><span class="bar-warn pick-acct">· Removed account</span></Show>
                     </>
                 }>
                     <Layers size={14} />
@@ -572,7 +569,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                     if (view() === "effort") return sliderEl?.isConnected ? sliderEl : modelRow;
                     // The session's account was removed (#410): it opens on that CLI's accounts, to pick another.
                     const provider = currentProvider();
-                    if (!provider || acctProvider() !== provider || !missingAccount(provider) || !acctEl) return input;
+                    if (!provider || acctProvider() !== provider || !accountInfo(provider)?.missing || !acctEl) return input;
                     openAccounts(true, false);
                     return acctEl.querySelector<HTMLElement>(".mp-acct-it") ?? input;
                 }}
@@ -697,7 +694,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                             </Show>
                         </div>
                     </Show>
-                    <Show when={acctProvider() && missingAccount(acctProvider())}>
+                    <Show when={acctProvider() && accountInfo(acctProvider()!)?.missing}>
                         <p class="mp-note mp-note-warn">This session's account was removed. Choose another.</p>
                     </Show>
                     <div class="mp-list" ref={list} id={listId} role="listbox" aria-label={label()} aria-multiselectable={multi()}>

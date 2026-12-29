@@ -379,6 +379,7 @@ run("new sessions freeze each configured default and reopening does not replace 
 });
 
 run("terminal /account switches with the same handoff and refuses changes during a turn", async () => {
+    const { SessionAccounts } = await import("../src/agent/session-account");
     const { App } = await import("../src/ui/app");
     const { runCommand } = await import("../src/commands/index");
     const session = Session.create(root, { persist: false });
@@ -386,7 +387,7 @@ run("terminal /account switches with the same handoff and refuses changes during
     session.setBackendSession("codex", "default-thread", 1);
     const notices: string[] = [];
     const app: any = {
-        session, busy: false, model: { provider: "codex" }, customCommands: [], adopts: [], releasing: new Map(), schedules: { cancelLimitResume() {} },
+        session, busy: false, model: { provider: "codex" }, customCommands: [], accounts: new SessionAccounts(), releaseForAccount() {}, schedules: { cancelLimitResume() {} },
         print() {}, renderLive() {}, notice: (text: string) => notices.push(text),
     };
     app.setAccount = App.prototype.setAccount.bind(app);

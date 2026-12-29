@@ -1,3 +1,4 @@
+import { baseCli } from "../../../src/backends/cli-id";
 import { createEffect, createMemo, createUniqueId, on, Show } from "solid-js";
 import { planLimitKey } from "@shared/protocol";
 import { app, handleFor, limitsFor, providersFor, reportError, rpc, servedFor } from "../state/app";
@@ -20,8 +21,8 @@ export function ComposerMeter(p: { provider?: string; sessionId?: string; home?:
     let panel: HTMLDivElement | undefined;
     const state = () => p.sessionId ? handleFor(p.sessionId)?.view.state : undefined;
     const provider = () => state()?.model?.provider ?? p.provider;
-    const providerInfo = () => providersFor(p.sessionId).find((x) => x.id === provider());
-    const accountId = () => state()?.accounts?.[provider() ?? ""] ?? providerInfo()?.agentCli?.defaultAccount ?? "default";
+    const providerInfo = () => providersFor(p.sessionId).find((x) => x.id === baseCli(provider()));
+    const accountId = () => state()?.accounts?.[baseCli(provider()) ?? ""] ?? providerInfo()?.agentCli?.defaultAccount ?? "default";
     // The plan limits of the session's machine's accounts: another machine's session opened here has that machine's.
     const limits = () => limitsFor(p.sessionId)[planLimitKey(provider() ?? "", accountId())];
     const meter = createMemo(() => meterOf(limits(), now()));

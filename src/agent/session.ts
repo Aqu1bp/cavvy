@@ -742,8 +742,14 @@ export class Session {
         if (this.accountId(provider) === id) return false;
         let place: AccountPlace | undefined;
         try { place = accountPlace(provider, id); } catch { /* not resolvable now: a new thread */ }
-        if (this.backends.has(provider) && !this.continuesIn(provider, place, id)) this.parkBackend(provider);
-        this.unpark(provider, place);
+        // Every named instance signs in with the same CLI account. Each
+        // keeps its own native thread, including ones parked on a prior switch.
+        const threads = new Set([...this.backends.keys(), ...this.parked.map((p) => p.provider)]);
+        for (const key of threads) {
+            if (baseCli(key) !== provider) continue;
+            if (this.backends.has(key) && !this.continuesIn(key, place, id)) this.parkBackend(key);
+            this.unpark(key, place);
+        }
         this.accounts[provider] = id;
         this.write({ t: "account", provider, id });
         return true;

@@ -1,4 +1,5 @@
 // EffortSlider rendered with real Solid reactivity in an in-memory DOM (run by gui-effort.test.ts).
+import { pickerAccounts, sendsAccountPick } from "../../gui/src/lib/account-pick";
 import * as catalog from "../../gui/src/lib/model-catalog";
 import { createComparison, compareLabel, PICK_MODELS } from "../../gui/src/lib/comparison";
 import { expect, mock, test } from "bun:test";
@@ -176,7 +177,7 @@ test("the model picker's effort: a change the server refuses goes back to the le
         app, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: stub, connFor: () => "open", awayMachine: () => undefined, effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort, setEffort, setFastMode: stub, setSettingsTab: stub,
         Menu: (p: { open: boolean; children: unknown; onKeyDown: (e: any) => void }) => (keys = p.onKeyDown, solid.createMemo(() => (p.open ? p.children : null))),
         menuIndex: () => 0, menuTypeahead: () => () => -1, ...catalog, comparison: createComparison(() => "home", () => app.models, stub), compareLabel, PICK_MODELS, planLimitKey: () => "", meterOf: () => undefined, nearLimit: () => undefined, limitBadge: () => "", planTitle: () => ({ title: "", plan: "" }), limitFor: () => undefined, limitName: () => "", covers: () => false, resolvedOn: () => undefined, servedFor: () => ({}),
-        now: () => 0, sendsAccountPick: () => false, setAccount: stub, prefs: { favoriteModels: [], effortBefore: {} }, setPrefs: (...set: unknown[]) => kept.push(set), handleFor: () => undefined, noModel: () => false, refreshModels: stub, setModel: stub,
+        now: () => 0, pickerAccounts, sendsAccountPick, setAccount: stub, prefs: { favoriteModels: [], effortBefore: {} }, setPrefs: (...set: unknown[]) => kept.push(set), handleFor: () => undefined, noModel: () => false, refreshModels: stub, setModel: stub,
         setAddAccountFor: stub, toast: stub, isMod: () => false, mod: "Ctrl", withShortcut: (label: string) => label, requestAnimationFrame: () => 0,
         ...names(["InfinityIcon", "ProviderIcon", "Spinner", "ArrowLeft", "Check", "ChevronDown", "ChevronLeft", "ChevronRight", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "Zap"]),
     });
