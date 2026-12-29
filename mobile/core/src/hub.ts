@@ -424,7 +424,7 @@ async function handle(method: string, p: Record<string, unknown>): Promise<unkno
             if (!w) throw new Error("That machine was removed.");
             const params = (p.params ?? {}) as Record<string, unknown>;
             // Asked about its worktree here: no window there would (state/actions.ts archive).
-            if (p.method === "session.archive" || p.method === "session.archiveOffer") return w.ask(p.method as never, params);
+            if (p.method === "session.archive" || p.method === "session.archiveOffer") return w.ask(p.method, params);
             return relayedCall(String(p.method), params.id, params)((m, q) => w.call(m, q));
         }
         case "sessions.search": {
@@ -502,7 +502,7 @@ own.open = (out) => {
             const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
             void handle(method, params ?? {}).then(
                 (result) => out(JSON.stringify({ id, result: result ?? null })),
-                (e) => out(JSON.stringify({ id, error: { message: (e as Error).message, code: (e as { code?: string }).code } })),
+                (e: Error & { code?: string; folder?: string }) => out(JSON.stringify({ id, error: { message: e.message, code: e.code, folder: e.folder } })),
             );
         },
         closed: () => windows.delete(send),

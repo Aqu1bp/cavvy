@@ -234,7 +234,11 @@ struct Asked: Identifiable, Equatable {
     func sheet(_ page: String, _ p: [String: Any] = [:]) { let a = Asked(page: page, params: J(p), core: false); if !sheets.contains(a) { sheets.append(a) } }
     func away(_ a: Asked) {
         guard let i = sheets.firstIndex(of: a) else { return }
-        for s in sheets[i...] where s.core { act("sheet.away", ["page": s.page]) }
+        for s in sheets[i...] where s.core {
+            var p: [String: Any] = ["page": s.page]
+            if let seq = s.params.seq.int { p["seq"] = seq }
+            act("sheet.away", p)
+        }
         sheets.removeSubrange(i...)
     }
     private func asked() {
