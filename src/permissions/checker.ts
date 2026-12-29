@@ -170,6 +170,15 @@ export class PermissionChecker {
         private server: () => boolean = onServer,
     ) {}
 
+    /** The provider runs its own search without returning control for a permission prompt.
+     * Don't offer it when we'd need to stop or ask. Never silently move the query to another service. */
+    allowsNativeSearch(mode: PermissionMode): boolean {
+        const rules = this.settings().permissions;
+        const target = { toolName: "WebSearch" };
+        if (rules?.deny && findMatch(rules.deny, target, this.root, "deny")) return false;
+        return mode === "bypassPermissions" || !rules?.ask || !findMatch(rules.ask, target, this.root, "deny");
+    }
+
     sandboxAvailable(): boolean {
         return this.sandbox() !== undefined;
     }

@@ -15,15 +15,15 @@ import type { PermissionMode } from "./permissions/modes";
 import { PermissionChecker } from "./permissions/checker";
 import { AutoClassifier, type ReviewStage } from "./permissions/classifier";
 import { McpManager } from "./mcp/manager";
-import { BUILTIN_TOOLS, offered } from "./tools/index";
+import { builtinsFor } from "./tools/index";
 import { skillTool } from "./tools/skill-tool";
 import { loadSkills, type Skill } from "./agent/skills";
 import type { Tool, ToolState } from "./tools/types";
 import { killAllShells } from "./tools/bash";
-import { availableSearchBackend, formatHits, searchWeb } from "./tools/web-tools";
+import { runWebSearch } from "./tools/web-tools";
 import { cachedListings, listAllModels } from "./providers/models";
 import { bindModel, initialModel, resolveTarget, startupNotice } from "./providers/model-choice";
-import { resolveBaseUrl, type ProviderDef } from "./providers/registry";
+import type { ProviderDef } from "./providers/registry";
 import type { ProviderListing } from "./providers/models";
 import { modelRef, type ModelInfo, type ProviderClient, type Usage } from "./providers/types";
 
@@ -70,7 +70,6 @@ export interface RunSetup {
     toolState: ToolState;
     checker: PermissionChecker;
     mcp: McpManager;
-    nativeWebSearch: boolean;
     skills: Skill[];
     /** The model catalog as this run last listed it. */
     listings: ProviderListing[];
@@ -180,13 +179,10 @@ async function setupWith(o: RunSetupOptions, settings: Settings, resumed: Sessio
         if (s.status === "needs-approval") o.warn(`MCP server ${s.name} from .mcp.json is not approved${s.approval?.reason === "changed" ? " (what it runs changed since it was approved)" : ""}; run cavvy interactively and use /mcp to approve it.`);
     }
 
-    const pref = settings.webSearch ?? "auto";
-    const nativeWebSearch = provider.kind === "anthropic" && /^https:\/\/api\.anthropic\.com$/.test(resolveBaseUrl(provider)) && (pref === "auto" || pref === "anthropic");
     const skills = loadSkills(o.cwd, o.trusted);
     const skill = skillTool(skills);
     const tools = (): Tool<any>[] => [
-        // Nobody can answer a question here.
-        ...BUILTIN_TOOLS.filter((t) => t.name !== "AskUserQuestion" && !(t.name === "WebSearch" && (nativeWebSearch || pref === "off")) && offered(t, settings)),
+        ...builtinsFor(settings, client, false),
         ...(skill ? [skill] : []),
         ...mcp.tools(),
     ];
@@ -201,7 +197,7 @@ async function setupWith(o: RunSetupOptions, settings: Settings, resumed: Sessio
     // that doesn't trust the folder sends one without them, and leaves the saved one as it was.
     const system = resumed && !o.trusted ? await prompt() : undefined;
 
-    return { cwd: o.cwd, trusted: o.trusted, system, settings, session, original, resumed: Boolean(resumed), ref, model, client, provider, toolState, checker, mcp, nativeWebSearch, skills, listings, tools, complete };
+    return { cwd: o.cwd, trusted: o.trusted, system, settings, session, original, resumed: Boolean(resumed), ref, model, client, provider, toolState, checker, mcp, skills, listings, tools, complete };
 }
 
 export interface RunAgentOptions {
@@ -229,7 +225,6 @@ export function createRunAgent(s: RunSetup, o: RunAgentOptions): Agent {
         tools: o.tools ?? s.tools,
         mode: o.mode,
         toolState: s.toolState,
-        nativeWebSearch: s.nativeWebSearch,
         listings: () => s.listings,
         maxTurns: o.maxTurns,
         appendSystemPrompt: o.appendSystemPrompt,
@@ -237,11 +232,7 @@ export function createRunAgent(s: RunSetup, o: RunAgentOptions): Agent {
         host: o.host,
         helpers: {
             complete: s.complete,
-            webSearch: async (query, signal) => {
-                const backend = await availableSearchBackend(settings.webSearch);
-                if (!backend) throw new Error("Web search is turned off (settings.webSearch = off)");
-                return formatHits(query, await searchWeb(query, backend, signal));
-            },
+            webSearch: (query, signal) => runWebSearch(settings, query, signal),
             resolveModel: resolveTarget,
         },
     });

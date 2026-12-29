@@ -275,6 +275,8 @@ export class ProviderError extends Error {
 }
 
 export interface ProviderClient {
+    /** This connection can run searches on the provider's servers. */
+    readonly supportsWebSearch?: boolean;
     stream(req: ChatRequest, onEvent: (e: StreamEvent) => void): Promise<AssistantMessage>;
     listModels(signal?: AbortSignal): Promise<ModelInfo[]>;
 }

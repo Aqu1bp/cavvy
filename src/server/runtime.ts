@@ -56,7 +56,7 @@ import type { ConfirmRequest } from "../tools/types";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
 import { toolPath } from "../permissions/rules";
-import { BUILTIN_TOOLS, offered } from "../tools/index";
+import { BUILTIN_TOOLS, builtinsFor, offered } from "../tools/index";
 import { skillTool } from "../tools/skill-tool";
 import { partialInput, PARTIAL_SCAN } from "../tools/partial-input";
 import { formatSkill, skillMentions, withSkills } from "../agent/skills";
@@ -66,7 +66,7 @@ import { childEnv, killAllShells, runShell } from "../tools/bash";
 import { stoppedMonitorNote } from "../tools/monitor";
 import type { Tool, ToolResult, ToolState } from "../tools/types";
 import { isShellTool } from "../tools/types";
-import { availableSearchBackend, formatHits, searchWeb } from "../tools/web-tools";
+import { runWebSearch } from "../tools/web-tools";
 import { clientFor } from "../providers/models";
 import { bindModel, initialModel, resolveTarget, smallTarget, startupNotice } from "../providers/model-choice";
 import { isAgentBackend, type BackendWake, type BackgroundStop } from "../backends/types";
@@ -75,7 +75,7 @@ import { DECLINED } from "../backends/claude-code";
 import { SessionBackground } from "../agent/background";
 import { answersPlan } from "../agent/asked";
 import { sessionMarkdown } from "../agent/export";
-import { getProvider, providerLabel, resolveBaseUrl } from "../providers/registry";
+import { getProvider, providerLabel } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
 import { sessionCompactAt } from "../backends/compact-at";
@@ -2442,7 +2442,6 @@ export class Runtime {
         if (!this.agent) this.makeAgent();
         else {
             this.agent.setModel(info, client);
-            this.agent.options.nativeWebSearch = this.nativeSearch();
             if (prev) this.agent.noteModelChange(modelRef(prev), info);
             // Before it, a note still queued (one a rewind to the start kept) would be about another model.
             else this.agent.dropStateNote("model");
@@ -2507,13 +2506,6 @@ export class Runtime {
             this.setState({ model: undefined });
             await this.track(this.initModel());
         }
-    }
-
-    private nativeSearch(): boolean {
-        if (!this.model) return false;
-        const def = getProvider(this.model.provider);
-        const pref = this.settings().webSearch ?? "auto";
-        return def?.kind === "anthropic" && /^https:\/\/api\.anthropic\.com$/.test(resolveBaseUrl(def)) && (pref === "auto" || pref === "anthropic");
     }
 
     complete(system: string, prompt: string, signal?: AbortSignal, opts?: CompletionOptions) {
@@ -2715,10 +2707,9 @@ export class Runtime {
     }
 
     tools(): Tool<any>[] {
-        const native = this.nativeSearch();
-        const off = this.settings().webSearch === "off";
+        const settings = this.settings();
         const skill = skillTool(this.ws.skills);
-        return [...BUILTIN_TOOLS.filter((t) => !(t.name === "WebSearch" && (native || off)) && offered(t, this.settings())), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, this.settings())) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
+        return [...builtinsFor(settings, this.client), ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_TOOLS, ...(this.toolState.suggest && this.guestOf === undefined ? SUGGEST_TOOLS.filter((t) => offered(t, settings)) : []), ...(this.toolState.notes?.scope() ? NOTE_TOOLS : []), ...(this.toolState.servers ? SERVER_TOOLS : []), ...(onServer() ? [] : THEME_TOOLS), ...this.ws.mcp.tools()];
     }
 
     private toolMeta(call: ToolCallPart): ToolMeta {
@@ -2762,7 +2753,6 @@ export class Runtime {
             tools: () => this.tools(),
             mode: { get: () => this.mode, set: (m) => this.setMode(m, { fromAgent: true }) },
             toolState: this.toolState,
-            nativeWebSearch: this.nativeSearch(),
             // Which models Claude Code and Codex can delegate to.
             listings: () => this.engine.listings,
             host: {
@@ -2809,11 +2799,7 @@ export class Runtime {
             helpers: {
                 complete: (s, p, sig) => this.complete(s, p, sig),
                 sample: sessionSampler(this),
-                webSearch: async (query, signal) => {
-                    const backend = await availableSearchBackend(this.settings().webSearch);
-                    if (!backend) throw new Error("Web search is turned off (settings.webSearch = off)");
-                    return formatHits(query, await searchWeb(query, backend, signal));
-                },
+                webSearch: (query, signal) => runWebSearch(this.settings(), query, signal),
                 resolveModel: resolveTarget,
             },
         });
