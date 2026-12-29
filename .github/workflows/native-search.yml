@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/native-search.yml
       - scripts/native-search/**
+      - src/backends/limit-time.ts
       - src/agent/commands.ts
       - src/agent/command-text.ts
       - src/agent/completion.ts

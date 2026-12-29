@@ -2,7 +2,7 @@
 // that only words can say. Plain functions of the block and the time (no DOM, so they're tested from test/).
 
 import { stoppedText, switchWord, type Block, type NoticeBlock, type NoticeLimit, type ScheduleInfo } from "@shared/protocol";
-import { resetLabel } from "./limits";
+import { resetLabel, resetsBrief } from "../../../src/backends/limit-time";
 import { answerReads, staysInTurn } from "./cards";
 
 const CLI_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
@@ -55,7 +55,7 @@ export function listedSchedules(schedules: ScheduleInfo[], lastTurn: Block[] | u
 
 /** "3:40 PM" today, "Thu 3:40 PM" on another day. */
 export function untilLabel(ms: number, now: number): string {
-    return resetLabel(ms, now, true).replace(/, in .*$/, "");
+    return resetsBrief(resetLabel(ms, now, true));
 }
 
 /** A window's name in a sentence: "5-hour", "weekly". */

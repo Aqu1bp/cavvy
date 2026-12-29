@@ -148,7 +148,7 @@ export function railFoot(o: {
         const pct = meter.reached ? 100 : top?.pct;
         // When it was reported, and when a reached limit lifts, as briefly as can be: "2:02 PM", "Mon".
         const reported = resetLabel(meter.reportedAt, o.now);
-        const short = (t?: string) => t?.replace(/, in .*$/, "").replace(/^(.+?) \d{1,2}[:.]\d{2}.*$/, "$1");
+        const short = (t?: string) => t && resetsBrief(t).replace(/^(.+?) \d{1,2}[:.]\d{2}.*$/, "$1");
         const lifts = short(meter.resets);
         // Only some models' limit reached (Fable's): the plan's others go on, so it's said, amber, not as the plan's.
         // Models' limits reached (Fable's): said whether or not the plan's own is reached too.
