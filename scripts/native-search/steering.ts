@@ -1,6 +1,6 @@
 // Only used in an isolated test session. A thought streams, a steer carries
 // work forward, and a tool on the previous turn starts and finishes.
-import type { SessionOp, TodoEntry, ToolBlock, Turn } from "../../src/server/protocol";
+import type { SessionOp, TextBlock, TodoEntry, ToolBlock, Turn } from "../../src/server/protocol";
 
 export function steering(n: number, calls = 0) {
     const last = "reply", previous = "prev";
@@ -29,6 +29,7 @@ export function steering(n: number, calls = 0) {
         tool: [{ op: "block", turnId: previous, block: tool }] satisfies SessionOp[],
         done: [{ op: "block.patch", turnId: previous, blockId: tool.id, patch: { status: "ok" } }] satisfies SessionOp[],
         finish: [{ op: "turn.patch", turnId: last, patch: { status: "done" } }, { op: "state", patch: { busy: false } }] satisfies SessionOp[],
+        code: { t: "text", id: "syntax", text: "```cts sample\nconst tide = 7;\n```" } satisfies TextBlock,
         todos, label, last, previous,
     };
 }
@@ -131,6 +132,12 @@ export async function windowStream(ws: WebSocket, id: string, sample: ReturnType
     for (let i = 0; i < 500 && !field.value.includes("Recovered"); i++) await new Promise((r) => setTimeout(r, 10));
     if (String(field.value) !== "My message\n\nRecovered note") throw new Error("Missing returned draft");
     type("");
+    // The real worker should colour a TypeScript module without changing the code.
+    update([{ op: "block", turnId: sample.last, block: sample.code }]);
+    const code = () => document.querySelector('.turn[data-turn="reply"] .codeblock-body');
+    for (let i = 0; i < 500 && !code()?.querySelector(".sk-keyword"); i++) await new Promise((r) => setTimeout(r, 10));
+    if (code()?.querySelector(".sk-keyword")?.textContent !== "const" || code()?.textContent !== "const tide = 7;") throw new Error("Missing TypeScript sample");
+    update([{ op: "block.remove", turnId: sample.last, blockId: sample.code.id }]);
     return samples;
 }
 
@@ -147,7 +154,14 @@ export function phoneStream(sample: ReturnType<typeof steering>, run: typeof str
         wsSend(id, json);
     };
     const update = (ops: SessionOp[]) => phone.socket(socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId, seq: ++seq, ops } }));
+    let printed = false;
     phone.call = (id: number, name: string, json: string) => {
+        if (!printed && sessionId && name === "typed" && JSON.parse(json).text === "31415") {
+            // In the draft test only, show a reply without sending the message.
+            printed = true;
+            const turn: Turn = { id: "sample", status: "done", prompt: { text: "Example" }, blocks: [sample.code] };
+            setTimeout(() => update([{ op: "reset", turns: [turn] }]), 0);
+        }
         if (name === "inside" && !JSON.parse(json || "{}").id && sessionId) {
             phone.call = call;
             native.emit = (key: string, text: string) => {

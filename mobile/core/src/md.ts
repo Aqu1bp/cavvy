@@ -1,6 +1,7 @@
 // Markdown as blocks and runs for Swift to draw: the window's lexer (marked) and its rules for text still arriving
 // (settle), safe links, and paths that are files (src/transcript/markdown.ts). A finished block is worked out once.
 
+import { codeInfo, codeTitle } from "../../../src/transcript/code";
 import { readReferences } from "../../../src/transcript/characters";
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
 import { numericColumn, openFence, settle } from "../../../src/transcript/markdown";
@@ -10,7 +11,7 @@ import { hrefPath, imagePath, knownFile, parsePathRef, proseFiles, safeHref, typ
 export type Run = { t: string; b?: 1; i?: 1; s?: 1; c?: 1; a?: string; f?: string; l?: number; p?: string };
 export type Md =
     | { k: "p" | "h"; n?: number; r: Run[] }
-    | { k: "code"; lang: string; text: string; open?: 1 }
+    | { k: "code"; lang: string; title?: string; text: string; open?: 1 }
     | { k: "list"; n?: number; items: { check?: 0 | 1; md: Md[] }[] }
     | { k: "quote"; md: Md[] }
     | { k: "table"; head: Run[][]; rows: Run[][][]; right: boolean[] }
@@ -115,8 +116,9 @@ class Reader {
                 case "hr": return void out.push({ k: "hr" });
                 case "code": {
                     const c = t as Tokens.Code;
-                    const open = streaming && i === tokens.length - 1 && !/(`{3,}|~{3,})\s*$/.test(c.raw.trimEnd());
-                    return void out.push({ k: "code", lang: (c.lang ?? "").split(/\s/)[0]!, text: c.text, ...(open ? { open: 1 as const } : {}) });
+                    const { lang, open } = codeInfo(c, streaming && i === tokens.length - 1);
+                    const title = codeTitle(lang);
+                    return void out.push({ k: "code", lang, ...(title !== lang ? { title } : {}), text: c.text, ...(open ? { open: 1 as const } : {}) });
                 }
                 case "blockquote": return void out.push({ k: "quote", md: this.blocks((t as Tokens.Blockquote).tokens) });
                 case "list": {

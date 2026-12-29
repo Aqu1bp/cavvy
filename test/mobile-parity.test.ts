@@ -2,6 +2,7 @@
 // says why not.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { runInNewContext } from "node:vm";
 import { tmpdir } from "os";
 import { join } from "path";
 import { buildCore } from "../mobile/core/build";
@@ -29,6 +30,19 @@ test("the phone highlighter builds under the same import rules", async () => {
     const entry = join(root, "mobile/core/src/paint.ts");
     const paint = await buildCore({ entry, outdir: dir, name: "paint.js" });
     expect(paint.bytes).toBeGreaterThan(0);
+    const paintCode = runInNewContext(readFileSync(paint.path, "utf8") + "\n;paint", {});
+    const runs = (code: string, lang: string) => new Promise<number[][] | null>((resolve) => paintCode(code, lang, (s: string) => resolve(JSON.parse(s))));
+    for (const [code, tag, file] of [
+        ["const answer = '🌅 & <';", "ts", "src\\answer.CTS"],
+        ["FROM alpine", "docker", "server\\Dockerfile"],
+        ["echo 'hello'", "bash", ".env.development"],
+    ] as const) {
+        const byTag = await runs(code, tag);
+        expect(byTag?.[0]?.some((n, i) => i % 2 === 1 && n > 0)).toBe(true);
+        expect(byTag![0]!.reduce((sum, n, i) => i % 2 === 0 ? sum + n : sum, 0)).toBe(code.length);
+        expect(await runs(code, file)).toEqual(byTag);
+    }
+    expect(await runs("plain", "a.constructor")).toBeNull();
 }, 30_000);
 
 test("phone builds reject desktop views, including helpers in the components directory", async () => {

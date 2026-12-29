@@ -26,6 +26,7 @@
 //   again. URLs never reach the path matcher (marked makes them links first,
 //   and anything with a scheme is skipped), and fenced code is left alone.
 
+import { closedFence, closesFence, codeInfo } from "./code";
 import { Marked, Renderer, type Token, type Tokens } from "marked";
 import { hrefPath, imagePath, knownFile, parsePathRef, proseFiles, safeHref, type FileLinks, type PathLookup, type PathRef } from "./paths";
 
@@ -326,7 +327,8 @@ export class MarkdownRenderer {
                 while (last > 0 && tokens[last]?.type === "space") last--;
                 // A fence closed in what's written (not by settle()), then a blank line: nothing after it can change it,
                 // so it's frozen now rather than lexed again with the block after it.
-                const upto = closedFence(tokens[last]) && text.startsWith(source, from) ? tokens.length : last;
+                const end = tokens[last];
+                const upto = end?.type === "code" && closedFence(end as Tokens.Code) && text.startsWith(source, from) ? tokens.length : last;
                 for (let i = tailIndex; exact && i < upto; i++) {
                     const t = tokens[i]!;
                     offset += t.raw.length;
@@ -374,10 +376,10 @@ export class MarkdownRenderer {
             }
             if (t.type === "code" && (t as Tokens.Code).codeBlockStyle !== "indented") {
                 const c = t as Tokens.Code;
-                const open = streaming && last && !/(`{3,}|~{3,})\s*$/.test(c.raw.trimEnd());
+                const { lang, open } = codeInfo(c, streaming && last);
                 const key = `c${i}`;
                 const prev = this.html.get(cacheKey);
-                const seg: Segment = prev?.kind === "code" && prev.open === open ? prev : { kind: "code", key, lang: (c.lang ?? "").split(/\s/)[0] ?? "", code: c.text, open };
+                const seg: Segment = prev?.kind === "code" && prev.open === open ? prev : { kind: "code", key, lang, code: c.text, open };
                 next.set(cacheKey, seg);
                 out.push(seg);
                 return;
@@ -695,7 +697,7 @@ function scanLine(line: string, scan: Scan): Scan {
     const m = FENCE.exec(line);
     if (m) {
         const marker = m[2] ?? m[3]!;
-        if (fence) return marker[0] === fence.char && marker.length >= fence.len && line.trim() === marker ? { items } : { fence, items };
+        if (fence) return closesFence(line.trimStart(), fence) ? { items } : { fence, items };
         // Opened after an item's marker, or indented into the item it's in: it ends with the item.
         const within = m[1] ? line.indexOf(marker) : items.at(-1);
         return { fence: { char: marker[0]!, len: marker.length, ...(within !== undefined ? { within } : {}) }, items: m[1] ? [...items, within!] : items };
@@ -948,14 +950,6 @@ export function openFence(source: string): (Token[] & { links: Record<string, ne
 /** A fence line, after any quote and list markers ("- ```ts" opens one in a list item). */
 const FENCE = /^\s*(?:>\s?\s*)*(?:((?:[-*+]|\d{1,9}[.)])\s+)\s*(?:>\s?\s*)*)?(?:(`{3,})[^`]*|(~{3,}).*)$/;
 /** A line that's only a marker so far: a list item, heading, quote or rule that hasn't said what it is yet. */
-/** A fenced code block closed by its own fence (as long as its opening one, of the same character). */
-function closedFence(t: Token | undefined): boolean {
-    if (t?.type !== "code" || (t as Tokens.Code).codeBlockStyle === "indented") return false;
-    const lines = t.raw.replace(/\n+$/, "").split("\n");
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0]!)?.[1];
-    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines.at(-1)!)?.[1];
-    return lines.length > 1 && open !== undefined && close !== undefined && close[0] === open[0] && close.length >= open.length;
-}
 const BARE = /^\s*(?:[-*+]|\d{1,9}[.)]?|#{1,6}|>|[-=_*][-=_* ]*|`{1,2}|~{1,2})\s*$/;
 const TABLE_ROW = /^\s*\|/;
 const DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
@@ -982,14 +976,19 @@ export function settle(text: string): string {
     const starts: number[] = [];
     let at = 0;
     let fence: (Fence & { line: number }) | undefined;
+    let closing = false;
     let scan: Scan = {};
     lines.forEach((line, i) => {
         starts.push(at);
         at += line.length + 1;
         const was = scan.fence;
         scan = scanLine(line, scan);
+        if (i === lines.length - 1 && was && !scan.fence) closing = closesFence(line.trimStart(), was);
         fence = scan.fence && (scan.fence === was ? fence : { ...scan.fence, line: i });
     });
+    // A complete last fence is part of the block. Treating it as inline code
+    // would strip it or insert another copy of it after trailing spaces.
+    if (closing) return text;
     const last = lines.length - 1;
     const upTo = (line: number) => text.slice(0, starts[line]);
     if (fence) {

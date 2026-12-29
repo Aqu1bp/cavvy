@@ -3,7 +3,8 @@ import { createComputed, createEffect, createMemo, createSelector, createSignal,
 import { ChevronDown, FileMinus2, FilePlus2, FileText } from "lucide-solid";
 import type { DiffLine, FileDiff } from "@shared/protocol";
 import { highlightLineStream } from "../../lib/highlight";
-import { langOf, plural } from "../../lib/format";
+import { langOf } from "../../../../src/util/code-language";
+import { plural } from "../../lib/format";
 import { escapeHtml } from "../../lib/markdown";
 import { nearIn, buildComment, linesPhrase, lineRef, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
 import { holdOf, type DiffHold, type Spot } from "../../lib/diff-hold";

@@ -20,6 +20,7 @@ import * as agentMarks from "../../gui/src/lib/agent-marks";
 import * as cards from "../../src/transcript/cards";
 import { MarkdownRenderer } from "../../gui/src/lib/markdown";
 import { BuiltFromEnd, createReveal, DrawnAgain } from "../../gui/src/lib/reveal";
+import { codeTitle } from "../../src/transcript/code";
 import { linesOf } from "../../gui/src/lib/code-metrics";
 import { applyOp } from "../../src/server/timeline";
 
@@ -343,7 +344,7 @@ test("streaming Markdown retains code host, highlights finished lines at a bound
     let mounts = 0, highlights = 0, trailed = 0;
     const highlighted: string[] = [];
     const Code = component(source("blocks/CodeBlock"), "CodeBlock", {
-        RenderBoundary: boundary(), CopyButton: () => node("copy"), trailBlock: () => trailed++, linesOf,
+        RenderBoundary: boundary(), CopyButton: () => node("copy"), trailBlock: () => trailed++, codeTitle, linesOf,
         highlight: async (code: string) => { highlights++; highlighted.push(code); return "highlighted"; },
         highlightMore: async (_writing: number, lines: string) => { highlights++; highlighted.push(lines); return "highlighted\n"; },
         newWriting: () => 1, endWriting() {}, growing: (el: Node) => (html: string) => { el.props.innerHTML = html; },
