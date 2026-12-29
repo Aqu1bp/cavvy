@@ -5,7 +5,7 @@ import { Check, ChevronRight, Columns2, MessageSquare, Pencil, Rows2, Search, Tr
 import type { FileDiff, GhFile, GhFiles, GhPull } from "@shared/protocol";
 import { unwrap } from "solid-js/store";
 import { DiffView, Counts, type DiffComments } from "../blocks/DiffView";
-import { fileTree, threadComment } from "../../lib/github";
+import { fileTree, guideFile, threadComment } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { openExternal } from "../../lib/platform";
 import { reviewSplit, setReviewSplit } from "../../state/ui";
@@ -74,8 +74,7 @@ function commentsFor(o: { review: ReturnType<typeof useFileReview>; place: Place
 export function FileCard(p: { place: Place; pull: GhPull; file: GhFile; head: string; hunks?: readonly number[]; closed: boolean; onToggle: () => void; onViewed?: (on: boolean) => void; scroller?: () => HTMLElement | undefined; ref?: (el: HTMLElement) => void }) {
     const diff = createMemo<FileDiff>(() => {
         // Its lines as they are, not watched one by one: a changed file comes as a new one.
-        const f = unwrap(p.file);
-        return p.hunks ? { ...f, hunks: p.hunks.map((i) => f.hunks[i]).filter((h) => h !== undefined) } : f;
+        return guideFile(unwrap(p.file), p.hunks);
     });
     const rows = () => diff().hunks.reduce((n, h) => n + h.lines.length + 1, 0);
     const [near, setNear] = createSignal(false);

@@ -6,9 +6,10 @@
 // it can where that's possible. Past the message's caps it's refused here
 // with its reason, before it's sent. The server checks it all again.
 
-import { ATTACH_LIMITS, LONG_PASTE, MEDIA_BUDGET, base64Size, type WireFile } from "@shared/protocol";
+import { ATTACH_LIMITS, LONG_PASTE, MEDIA_BUDGET, base64Size, type FileChip, type WireFile } from "@shared/protocol";
 import { attachmentContent, textSource, wireFile, type TextSource } from "../../../src/util/attachment";
 import { lineCount } from "../../../src/util/file-content";
+import { plural } from "./format";
 import { thumbnail } from "./thumbnail";
 
 export type Attachment =
@@ -33,6 +34,11 @@ export function formatSize(n: number): string {
     if (n < 1024) return `${n} B`;
     if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** In a sent message, a side chat answer is measured in lines when known. */
+export function messageFileSize(f: FileChip): string {
+    return f.from === "side-chat" && f.lines !== undefined ? plural(f.lines, "line") : formatSize(f.size);
 }
 
 type NativeBase64 = { toBase64?: (this: Uint8Array) => string };
