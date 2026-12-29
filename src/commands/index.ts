@@ -45,6 +45,7 @@ import { GcloudError } from "../providers/vertex";
 import { checkVertex, enableVertexApi, gcloudAccounts, gcloudProjects, type VertexCheck } from "../auth/gcloud";
 import { forgetClient, defaultModelFrom, type ProviderListing } from "../providers/models";
 import { forgetRemovedProvider, resetNote } from "../providers/model-refs";
+import { DEFAULT_REVIEW_NAME, reviewerFilter } from "../providers/review-model";
 import { modelRef, parseModelRef, type ModelInfo } from "../providers/types";
 import { formatCost, formatPrice, formatTokens, formatUsd } from "../providers/pricing";
 import { getKey, storageDescription } from "../auth/credentials";
@@ -200,7 +201,8 @@ function addDescription(p: ProviderDef): string {
     return "add an API key";
 }
 
-async function modelItems(app: App): Promise<SelectItem<string>[]> {
+async function modelItems(app: App, setting?: "smallModel" | "reviewModel"): Promise<SelectItem<string>[]> {
+    const eligible = setting === "reviewModel" ? reviewerFilter(allProviders()) : undefined;
     const items: SelectItem<string>[] = [];
     const listings = [...app.listings].sort((a, b) => providerOrder(a.provider.id) - providerOrder(b.provider.id));
     for (const l of listings) {
@@ -208,10 +210,12 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
         if (l.status === "offline") continue; // local server not running
         const group = `${p.name}${l.status === "cached" && l.fetchedAt ? theme.subtle(`  · cached ${reportedAge(l.fetchedAt, Date.now(), "seconds")}`) : ""}`;
         if (l.status === "error") {
+            if (setting) continue;
             items.push({ label: theme.error(`⚠ ${truncate(l.error ?? "could not list models", 90)}`), value: "", disabled: true, group: p.name });
             continue;
         }
         for (const m of l.models) {
+            if (eligible && !eligible(m)) continue;
             const named = m.name && m.name !== m.id;
             items.push({
                 label: named ? m.name! : m.id,
@@ -223,6 +227,7 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
             });
         }
     }
+    if (setting) return items;
     // Providers without a key: picking one starts /login for it.
     const have = new Set(listings.map((l) => l.provider.id));
     const missing = allProviders().filter((p) => p.requiresKey && !have.has(p.id));
@@ -1398,7 +1403,7 @@ async function configCommand(app: App) {
             // On one of the user's servers it always is, and there's nothing to turn.
             ...(onServer() ? [] : [{ label: "Bypass in shift+tab cycle", value: "allowBypass" as const, detail: onOff(s.permissions?.allowBypass), description: "lets shift+tab reach bypass permissions" }]),
             { label: "Small model", value: "smallModel", detail: s.smallModel ?? "auto", description: "for session titles and summaries" },
-            { label: "Auto-mode reviewer", value: "reviewModel", detail: s.reviewModel ?? "auto", description: "checks actions in auto mode (auto: Sonnet 5.5 with an Anthropic key)" },
+            { label: "Auto-mode reviewer", value: "reviewModel", detail: s.reviewModel ?? "auto", description: `checks actions in auto mode (auto: ${DEFAULT_REVIEW_NAME} with an Anthropic key)` },
             { label: "Verbose output", value: "verbose", detail: onOff(app.verbose), description: "this session only (ctrl+o)" },
         ];
         const d = new SelectDialog<K>({ title: "Settings", header: [theme.muted(`Saved to ${displayPath(settingsPath("user", app.cwd), app.cwd)}. Enter to change.`)], items, initial: index, numbers: true });
@@ -1449,15 +1454,13 @@ async function configCommand(app: App) {
                 save((x) => (x.followUpBehavior = followUpFor(s.followUpBehavior) === "queue" ? undefined : "queue"));
                 break;
             case "smallModel": {
-                const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: "the cheapest model from the current provider" }, ...(await modelItems(app)).filter((i) => !i.value.startsWith("login:") && !i.disabled)];
+                const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: "the cheapest model from the current provider" }, ...(await modelItems(app, "smallModel"))];
                 const pick = (await app.showDialog(new SelectDialog<string>({ title: "Small model", items: items2, searchable: true, current: (v) => v === (s.smallModel ?? "") }))) as string | undefined;
                 if (pick !== undefined) save((x) => (x.smallModel = pick || undefined));
                 break;
             }
             case "reviewModel": {
-                // Claude Code and Codex run whole turns: they can't answer a one-off request.
-                const api = (ref: string) => getProvider(ref.split(":")[0] ?? "")?.kind !== "agent";
-                const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: "Claude Sonnet 5.5 with an Anthropic key, else the session's model" }, ...(await modelItems(app)).filter((i) => !i.value.startsWith("login:") && !i.disabled && api(i.value))];
+                const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: `Claude ${DEFAULT_REVIEW_NAME} with an Anthropic key, else the session's model` }, ...(await modelItems(app, "reviewModel"))];
                 const pick = (await app.showDialog(new SelectDialog<string>({ title: "Auto-mode reviewer", items: items2, searchable: true, current: (v) => v === (s.reviewModel ?? "") }))) as string | undefined;
                 if (pick !== undefined) save((x) => (x.reviewModel = pick || undefined));
                 break;
