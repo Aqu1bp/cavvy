@@ -3,7 +3,7 @@
 import type { BackendWake } from "../backends/types";
 import { addPermissionRules } from "../config/settings";
 import type { McpAsker } from "../mcp/elicitation";
-import type { PermissionMode } from "../permissions/modes";
+import { canEnterMode, type PermissionMode } from "../permissions/modes";
 import { resolveTarget } from "../providers/model-choice";
 import { modelRef, type ModelInfo } from "../providers/types";
 import type { Tool } from "../tools/types";
@@ -22,6 +22,15 @@ interface Conversation extends SessionFields {
     complete(system: string, prompt: string, signal?: AbortSignal, opts?: CompletionOptions): Promise<string>;
     adoptWake(wake: BackendWake): void;
     notice(message: string, level: "warn"): void;
+}
+
+/** A tool that changes mode already tells the agent in its own response. */
+export function setSessionMode(host: { mode: PermissionMode; agent?: Agent; bypassAllowed(): boolean }, mode: PermissionMode, fromAgent = false): boolean {
+    const from = host.mode;
+    if (!canEnterMode(from, mode, () => host.bypassAllowed())) return false;
+    host.mode = mode;
+    if (!fromAgent) host.agent?.modeChosen(from, mode);
+    return true;
 }
 
 /** The noninteractive CLI and SDK supply a completion but no MCP sampler. */

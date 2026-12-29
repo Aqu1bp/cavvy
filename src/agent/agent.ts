@@ -102,6 +102,7 @@ import { nativeSessionCall, servedSessionName, servedSessionTool, SESSION_TOOL_N
 import { nativeNoteCall, NOTE_TOOL_NAMES, noteServerTools, servedNoteName } from "../tools/suggestion-note-tools";
 import { nativeSuggestCall, SERVED_SUGGEST_NAME, servedSuggestName, servedSuggestTool, SUGGEST_INSTRUCTIONS, SUGGEST_TOOL_NAMES, suggestServerTools, SuggestTaskTool } from "../tools/suggest-tools";
 import { offered } from "../tools/index";
+import { canDriveSessions, canSuggest } from "./tool-list";
 import { delegatedInfo, endedText, lostNote, SessionBackground, type BackgroundTaskInfo } from "./background";
 import { SECRET_INSTRUCTIONS, secretCallError, secretTools, secretToolTitle } from "./secret-tools";
 import { readFile } from "fs/promises";
@@ -736,6 +737,20 @@ export class Agent {
         return true;
     }
 
+    /** A choice before the first request is where the session starts. A running
+     * agent can already have work in flight before it records its first message. */
+    get conversationStarted(): boolean {
+        return this.session.messageCount > 0 || this.busy || this.delegatedTasks.some((t) => t.status === "running");
+    }
+
+    /** A user choice, as distinct from restoring the mode after a rewind or
+     * telling a reopened conversation what happened while it was closed. */
+    modeChosen(from: PermissionMode, to: PermissionMode) {
+        if (from === to) return;
+        if (this.conversationStarted) this.noteModeChange(from, to);
+        else this.dropStateNote("mode");
+    }
+
     /** Take back a note of where the mode or model is that hasn't been sent. */
     dropStateNote(kind: StateKind) {
         this.pendingReminders = this.pendingReminders.filter((r) => r.kind !== kind);
@@ -949,6 +964,10 @@ export class Agent {
         const lost = this.o.isSubagent || keepNotes ? [] : (this.state.background?.takeLost() ?? []);
         // With the kill switch off (liveSessions), only written stopped, as before: the agent isn't told.
         if (lost.length && this.liveSessions) this.addReminder(lostNote(lost));
+        // An agent CLI starts in its own Plan mode. For a model using
+        // Cavvy's tools, explain it once with the first prompt. The user
+        // may have picked the mode before choosing this provider.
+        if (!this.o.isSubagent && !this.session.messageCount && !isAgentBackend(this.client) && this.o.mode.get() === "plan") this.noteModeNow();
         for (const r of keepNotes ? [] : this.pendingReminders.splice(0)) parts.push(reminder(r.text));
         // Codex's edits are checked too: what came after their wait goes with this prompt (after a /goal, with the next).
         const late = keepNotes ? undefined : this.lateDiagnostics();
@@ -1913,7 +1932,8 @@ export class Agent {
         const caller = this.model.provider;
         // An ACP agent (OpenCode, Grok) gets them too, through session/new's mcpServers.
         const acp = agentCli(caller)?.protocol === "acp";
-        const delegating = this.o.settings().delegation !== false && delegationAvailable(caller, this.listings());
+        const settings = this.o.settings();
+        const delegating = settings.delegation !== false && delegationAvailable(caller, this.listings());
         const store = this.state.secrets;
         const ask = this.o.host.ui.requestSecret?.bind(this.o.host.ui);
         // Where there's someone to sign in (not a -p run).
@@ -1924,11 +1944,11 @@ export class Agent {
         // Claude Code has a Monitor of its own; Codex gets Cavvy's.
         const monitoring = watching && baseCli(caller) === "codex";
         // None has a browser to show Cavvy's pane: its tools go to all.
-        const browsing = offered(BrowserNavigateTool, this.o.settings());
+        const browsing = offered(BrowserNavigateTool, settings);
         // Nor a simulator: its tools go to all, on a Mac with Xcode.
-        const simulating = offered(SimulatorControlTool, this.o.settings());
+        const simulating = offered(SimulatorControlTool, settings);
         // The apps on the user's Mac, where they turned that on.
-        const computing = offered(ComputerActTool, this.o.settings());
+        const computing = offered(ComputerActTool, settings);
         // Claude Code has EnterWorktree and ExitWorktree of its own; the others get Cavvy's.
         const worktrees = baseCli(caller) === "codex" || acp;
         // The user's other sessions: where the host reaches them (not a -p run's).
@@ -1938,7 +1958,7 @@ export class Agent {
         // Cavvy's own window: where there's one on this machine to show a theme in.
         const theming = Boolean(this.o.host.ui.showTheme);
         // Suggested tasks: where there's a card to show them on (the app's sessions; not a -p run's).
-        const suggesting = !this.oneShot && Boolean(this.state.suggest) && offered(SuggestTaskTool, this.o.settings());
+        const suggesting = !this.oneShot && canSuggest(this.state, settings);
         // What the list says of them: where the user tagged one, or this session sorts them (no other pays for the tools).
         const noting = Boolean(this.state.notes?.scope());
         if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !computing && !worktrees && !peers && !servers && !theming && !suggesting && !noting) return undefined;
@@ -2011,7 +2031,7 @@ export class Agent {
             instructions.push(THEME_INSTRUCTIONS);
         }
         if (peers) {
-            const drives = Boolean(peers.send && peers.start);
+            const drives = canDriveSessions(peers);
             tools.push(...selfChecked(sessionServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), drives)));
             instructions.push(sessionInstructions(drives));
         }
