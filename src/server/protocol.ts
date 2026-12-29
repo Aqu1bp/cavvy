@@ -68,7 +68,8 @@ export interface FileChip {
     from?: AttachedFrom;
 }
 
-export type PermissionModeId = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
+import type { PermissionMode as PermissionModeId } from "../permissions/mode-list";
+export type { PermissionModeId };
 /** "persistent": only where a model's effortLevels has it. */
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 export type ToolCategoryId = "read" | "edit" | "execute" | "network" | "meta" | "mcp";
@@ -90,13 +91,7 @@ export interface ServersTrash {
     silent: string[];
 }
 
-export const MODE_LABELS: Record<PermissionModeId, { label: string; description: string }> = {
-    default: { label: "Manual", description: "Ask before edits and commands" },
-    acceptEdits: { label: "Accept edits", description: "Edit workspace files without asking" },
-    plan: { label: "Plan", description: "Plan first; change nothing until approved" },
-    auto: { label: "Auto", description: "A reviewer model approves routine actions" },
-    bypassPermissions: { label: "Bypass", description: "Run everything without asking (sandboxes only)" },
-};
+export { MODE_LABELS } from "../permissions/mode-list";
 
 // ---------------------------------------------------------------------------
 // Diffs

@@ -51,7 +51,8 @@ import { addMemoryNote } from "../agent/memory";
 import type { Effort, Settings } from "../config/settings";
 import { loadSettings, loadScope, addPermissionRule, onConfigWarning, updateSettings } from "../config/settings";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
-import { MODE_INFO, nextMode, type PermissionMode } from "../permissions/modes";
+import { modeStyle } from "./mode-style";
+import { canEnterMode, nextMode, type PermissionMode } from "../permissions/modes";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier, REVIEW_REQUEST, reviewText, type ReviewStage } from "../permissions/classifier";
 import { toolPath } from "../permissions/rules";
@@ -634,7 +635,7 @@ export class App {
     private printModelLine() {
         if (!this.model) return;
         const p = getProvider(this.model.provider);
-        this.screen.print(theme.muted(`  model: ${this.model.name ?? this.model.id} ${dim(`(${modelRef(this.model)} via ${p?.name ?? this.model.provider})`)} · mode: ${MODE_INFO[this.mode].label}`));
+        this.screen.print(theme.muted(`  model: ${this.model.name ?? this.model.id} ${dim(`(${modelRef(this.model)} via ${p?.name ?? this.model.provider})`)} · mode: ${modeStyle[this.mode].label}`));
     }
 
     async refreshListings(force = false): Promise<ProviderListing[]> {
@@ -1025,7 +1026,7 @@ export class App {
 
     /** Returns false when the mode change was refused. */
     setMode(m: PermissionMode, opts: { fromAgent?: boolean } = {}): boolean {
-        if (m === "bypassPermissions" && this.mode !== m && !this.bypassAllowed()) {
+        if (!canEnterMode(this.mode, m, () => this.bypassAllowed())) {
             this.notice("Bypass mode is off for this session. Start with --dangerously-skip-permissions (or set permissions.allowBypass in user settings) to enable it.", "error");
             return false;
         }
@@ -3491,7 +3492,7 @@ export class App {
         else if (this.inputMode === "memory") left = theme.memoryMode("# to memorize") + theme.muted(" · backspace to exit");
         else if (this.mode === "default") left = theme.muted("? for shortcuts");
         else {
-            const info = MODE_INFO[this.mode];
+            const info = modeStyle[this.mode];
             left = info.color(`${info.symbol} ${info.short} on`) + theme.muted(" (shift+tab to cycle)");
         }
         const parts: string[] = [];

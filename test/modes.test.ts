@@ -194,3 +194,29 @@ describe("the mode sessions start in", () => {
         rmSync(home, { recursive: true, force: true });
     });
 });
+
+test("the server, clients and terminal share the same mode choices and bypass gate", async () => {
+    const { canEnterMode, modeAllowed } = modes;
+    const { modeStyle } = await import("../src/ui/mode-style");
+    const { MODE_LABELS } = await import("../src/server/protocol");
+    const menu = await import("../gui/src/lib/permission-modes");
+    expect(Object.keys(MODE_LABELS)).toEqual([...PERMISSION_MODES]);
+    for (const from of PERMISSION_MODES) {
+        expect(modeStyle[from]).toMatchObject(MODE_INFO[from]);
+        expect(typeof modeStyle[from].color("test")).toBe("string");
+        for (const allow of [false, true]) {
+            expect(menu.nextMode(from, allow)).toBe(nextMode(from, allow));
+            const rows = menu.permissionModes(allow);
+            for (const to of PERMISSION_MODES) {
+                let reads = 0;
+                const allowed = canEnterMode(from, to, () => { reads++; return allow; });
+                const entering = to === "bypassPermissions" && from !== to;
+                expect(reads).toBe(Number(entering));
+                expect(allowed).toBe(!entering || allow);
+                const row = rows.find((r) => r.id === to)!;
+                expect(row.name).toBe(MODE_LABELS[to].label);
+                expect(!row.off).toBe(modeAllowed(to, allow) === to);
+            }
+        }
+    }
+});

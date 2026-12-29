@@ -17,7 +17,7 @@ import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, PhonesKept, previousBuil
 import { hostOf, offeredHostKey, printable, remoteSh, shQuote, ssh, sshCommandArgv, SshError, trustHostKey } from "./ssh";
 import { draftServer, listServers, removeServer, requireServer, saveServer, ServerError, setServerSync, thisDesktop, type ServerEntry } from "./store";
 import { ServerLinks } from "./manager";
-import type { PermissionMode } from "../permissions/modes";
+import { MODE_LABELS } from "../permissions/mode-list";
 
 const out = (line = "") => process.stdout.write(line + "\n");
 const err = (line: string) => process.stderr.write(line + "\n");
@@ -181,7 +181,6 @@ export function checkLines(name: string, c: HostCheck, service?: ServiceReport):
     return lines;
 }
 
-const MODE_NAMES: Record<PermissionMode, string> = { default: "Manual", acceptEdits: "Accept edits", plan: "Plan", auto: "Auto", bypassPermissions: "Bypass" };
 
 /** How sessions on a server stand with permissions: the mode they start in, and the sandbox Auto mode would use. Nothing for a server that doesn't say. */
 export function permissionLines(c: HostCheck): string[] {
@@ -191,7 +190,7 @@ export function permissionLines(c: HostCheck): string[] {
         : c.sandboxOn
           ? `Auto mode's sandbox is on (${c.sandbox === "bwrap" ? "bubblewrap" : "Seatbelt"}).`
           : `Auto mode's sandbox is off: "sandbox": true in its settings turns it on (bubblewrap, experimental).`;
-    return [`Sessions start in ${MODE_NAMES[c.mode]}. ${sandbox}`];
+    return [`Sessions start in ${MODE_LABELS[c.mode].label}. ${sandbox}`];
 }
 
 async function check(e: ServerEntry): Promise<HostCheck | undefined> {
