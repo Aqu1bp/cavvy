@@ -14,11 +14,11 @@ import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { cavvyHome } from "../config/paths";
 import { childEnv } from "../util/env";
+import { SERVER_NAME } from "./name";
 import { ownKnownHosts } from "./ssh";
 import { ServerError } from "./store";
 
 export const serverKeysDir = () => join(cavvyHome(), "server-keys");
-const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 const keyFile = (name: string) => join(serverKeysDir(), name);
 const hostKeyFile = (name: string) => join(serverKeysDir(), `${name}.host`);
@@ -106,7 +106,7 @@ touch /var/lib/cavvy-setup-done
  * from an attempt that went nowhere are never reused.
  */
 export async function makeServerKey(name: string): Promise<MadeKey> {
-    if (!NAME.test(name)) throw new ServerError("A server's name is lowercase letters, digits and dashes, up to 40 (like build-box).");
+    if (!SERVER_NAME.test(name)) throw new ServerError("A server's name is lowercase letters, digits and dashes, up to 40 (like build-box).");
     mkdirSync(serverKeysDir(), { recursive: true, mode: 0o700 });
     chmodSync(serverKeysDir(), 0o700);
     forgetOldScripts();
@@ -129,7 +129,7 @@ export async function makeServerKey(name: string): Promise<MadeKey> {
 
 /** The key made for a server of that name, if one was: where it is, and the host key the server will show. */
 export function madeKey(name: string): { identityFile: string; hostPublicKey: string } | undefined {
-    if (!NAME.test(name) || !existsSync(keyFile(name)) || !existsSync(`${hostKeyFile(name)}.pub`)) return undefined;
+    if (!SERVER_NAME.test(name) || !existsSync(keyFile(name)) || !existsSync(`${hostKeyFile(name)}.pub`)) return undefined;
     return { identityFile: keyFile(name), hostPublicKey: readFileSync(`${hostKeyFile(name)}.pub`, "utf-8").trim() };
 }
 
@@ -217,7 +217,7 @@ export function forgetOldScripts(now = Date.now()) {
     for (const f of notes) {
         const name = f.slice(0, -".script".length);
         try {
-            if (NAME.test(name) && now - statSync(scriptNote(name)).mtimeMs >= FRESH_MS) forgetScript(name);
+            if (SERVER_NAME.test(name) && now - statSync(scriptNote(name)).mtimeMs >= FRESH_MS) forgetScript(name);
         } catch {
             // gone meanwhile
         }
@@ -226,7 +226,7 @@ export function forgetOldScripts(now = Date.now()) {
 
 /** The server is gone: so are its keys, and what Cavvy's list said its address shows. */
 export function forgetServerKey(name: string, host?: string, port?: number) {
-    if (!NAME.test(name)) return;
+    if (!SERVER_NAME.test(name)) return;
     forgetScript(name);
     for (const f of [keyFile(name), `${keyFile(name)}.pub`, hostKeyFile(name), `${hostKeyFile(name)}.pub`]) rmSync(f, { force: true });
     const file = ownKnownHosts();

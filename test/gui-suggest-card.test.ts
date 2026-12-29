@@ -5,7 +5,8 @@ import type { ModelSummary, SuggestionState, ToolBlock } from "../src/server/pro
 import { cardOf, staysInTurn } from "../src/transcript/cards";
 import { workSegments } from "../gui/src/lib/live-line";
 import { RpcError } from "../gui/src/lib/rpc";
-import { chooseEffort, chooseModel, START_LIMITS, startProblem, startSuggestion, visible, whyLine, type StartCalls, type StartPick } from "../gui/src/state/suggestions";
+import { chooseEffort, chooseModel, START_LIMITS, startedOn, startProblem, startSuggestion, visible, whyLine, type StartCalls, type StartPick } from "../gui/src/state/suggestions";
+import { peerName } from "../mobile/core/src/whose";
 import { suggestionChoices } from "../src/agent/suggest-start";
 import { LOADING_MODELS, startBlocked, startOffline } from "../gui/src/lib/suggestion-form";
 import { SUGGEST_LIMITS } from "../src/agent/suggestions";
@@ -20,6 +21,19 @@ test("a SuggestTask call is a card of its own, by either name; a sub-agent's isn
     // A refused call made no card: its row folds away with the turn's other steps, not beside the card its retry made.
     expect(cardOf(tool("SuggestTask", { status: "error" }))).toBeUndefined();
     expect(cardOf(tool("mcp__cavvy__suggest_task", { status: "error" }))).toBeUndefined();
+});
+
+test("a started task and the phone recognize the same server names", () => {
+    const on = (name: string) => startedOn("origin", { sessionId: "new-task", title: "Task", cwd: "/repo", at: 1, machine: name });
+    const sender = (name: string) => peerName({ key: "My computer", as: name, via: "home", platform: "linux" });
+    for (const name of ["1", "box-2", "x".repeat(40)]) {
+        expect(on(name)).toBe(name);
+        expect(sender(name)).toBe(name);
+    }
+    for (const name of ["", "My Mac", "Box", "box 2", "a.b", "-box", "a/b", "x".repeat(41)]) {
+        expect(on(name)).toBeUndefined();
+        expect(sender(name)).toBe("desktop");
+    }
 });
 
 test("the card's limits are the ones tasks.start has", () => {
