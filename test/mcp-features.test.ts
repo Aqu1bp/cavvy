@@ -540,6 +540,30 @@ describe("@server:uri mentions", () => {
         expect(findMcpMentions("no mentions", [])).toEqual([]);
     });
 
+    test("a resource reference in a review uses the author's words, skipping the file name and quoted code", async () => {
+        const { buildComment, withComments } = await import("../src/transcript/review-comments");
+        const comment = buildComment({
+            id: "c", path: "examples @docs:fixture://pixel test.ts", text: "Please read @docs:fixture://readme",
+            lines: [{ t: "add", text: "compare @docs:fixture://gone and @offline:fixture://demo", b: 2 }],
+        })!;
+        const prompt = withComments("Look here", [comment]);
+        const m = new McpManager(WORK, () => ({ mcpServers: { docs: stdio("legacy") } }), false, undefined, true);
+        managers.push(m);
+        m.load();
+        await m.startAll();
+        const asked: string[] = [];
+        const read = m.readResource.bind(m);
+        m.readResource = (server, uri, ...rest) => {
+            asked.push(uri);
+            return read(server, uri, ...rest);
+        };
+        const result = await expandMcpMentions(prompt, m, {});
+        expect(asked).toEqual(["fixture://readme"]);
+        expect(result.notices).toEqual([]);
+        expect(result.attached).toEqual(["docs:fixture://readme"]);
+        expect(findMcpMentions(prompt, ["docs"]).map((r) => r.uri)).toEqual(asked);
+    });
+
     test("expandMcpMentions attaches text and images, and notes what it couldn't read", async () => {
         const m = new McpManager(WORK, () => ({ mcpServers: { docs: stdio("legacy") } }), false, undefined, true);
         managers.push(m);

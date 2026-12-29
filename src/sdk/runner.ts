@@ -13,8 +13,7 @@ import { PERMISSION_MODES, startMode, type PermissionMode } from "../permissions
 import { BUILTIN_TOOLS } from "../tools/index";
 import type { Tool } from "../tools/types";
 import { isAgentBackend } from "../backends/types";
-import { expandMentions } from "../agent/mentions";
-import { expandMcpMentions } from "../mcp/mentions";
+import { promptParts } from "../agent/prompt";
 import { createRunAgent, endRun, setupRun, startRun, SetupError, type RunSetup } from "../run-setup";
 import { messageOf, TurnTally, type MapOptions, type SDKMessage } from "./messages";
 import { CavvySdkError } from "./errors";
@@ -340,11 +339,10 @@ export function startQuery(params: QueryParams, sink: Sink): RunControl {
                 tally = new TurnTally();
                 let reason: TurnEndReason;
                 try {
-                    const { parts, notices } = await expandMentions(prompt, s.toolState, [cwd, ...(s.settings.permissions?.additionalDirectories ?? [])], s.checker);
-                    // @server:resource mentions, as in `cavvy -p`; nobody answers a server's form here, so those are declined.
-                    const mcp = await expandMcpMentions(prompt, s.mcp, {}, turn.signal);
-                    parts.push(...mcp.parts);
-                    for (const n of [...notices, ...mcp.notices]) warn(n);
+                    const parts = await promptParts(s, prompt, {
+                        signal: turn.signal,
+                        say: (message, level) => { if (level === "warn") warn(message); },
+                    });
                     reason = await agent.run(parts, { signal: turn.signal, display: prompt });
                 } catch (e) {
                     reason = turn.signal.aborted ? "aborted" : "error";

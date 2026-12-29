@@ -60,8 +60,8 @@ import { toolPath } from "../permissions/rules";
 import { BUILTIN_TOOLS, builtinsFor, offered } from "../tools/index";
 import { skillTool } from "../tools/skill-tool";
 import { partialInput, PARTIAL_SCAN } from "../tools/partial-input";
-import { formatSkill, skillMentions, withSkills } from "../agent/skills";
-import { cliRunsSkill, cliRunsSkills } from "../backends/native-skills";
+import { formatSkill } from "../agent/skills";
+import { cliRunsSkill } from "../backends/native-skills";
 import { loadsPluginsNatively, onlyPluginHooks, runsPluginCommand, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { childEnv, killAllShells, runShell } from "../tools/bash";
 import { stoppedMonitorNote } from "../tools/monitor";
@@ -84,8 +84,7 @@ import { accountNeeded, modelIdentity, SessionAccounts } from "../agent/session-
 import { removedAccount, removedAccountNote } from "../providers/accounts";
 import { readsPdf } from "../providers/files";
 import { modelRef, parseModelRef, toolCallsOf, assistantText, type AttachedPart, type ImagePart, type Message, type ModelInfo, type ProviderClient, type ToolCallPart, type UserContent } from "../providers/types";
-import { expandMentions } from "../agent/mentions";
-import { expandMcpMentions } from "../mcp/mentions";
+import { promptParts } from "../agent/prompt";
 import type { McpAsker } from "../mcp/elicitation";
 import { notificationDue, turnNotice } from "../agent/turn-end";
 import { displayPath, isInside, noRoom } from "../util/files";
@@ -5130,23 +5129,13 @@ export class Runtime {
      * it quotes outside text), then what was attached to it. The user is told what was used and attached.
      */
     private async preparePrompt(text: string, opts: { kind?: "prompt" | "command" | "wake"; attachments?: AttachedPart[]; mentionsIn?: string }, signal: AbortSignal, say: (text: string, level: "info" | "warn") => void = (t, l) => this.notice(t, l)): Promise<UserContent[]> {
-        const roots = [this.ws.cwd, ...(this.settings().permissions?.additionalDirectories ?? [])];
-        // $name brings that skill's instructions along; the transcript keeps what was typed.
-        const skills = opts.kind === "command" || opts.kind === "wake" ? [] : skillMentions(text, this.ws.skills);
-        // A wake quotes outside text (PR comments): its @words are not files or MCP resources to attach.
-        const scan = opts.kind === "wake" ? "" : (opts.mentionsIn ?? text);
-        const { parts, attached, notices } = opts.kind === "wake" ? { parts: [{ type: "text" as const, text }], attached: [], notices: [] } : await expandMentions(scan, this.toolState, roots, this.checker);
-        // Claude Code and Codex are sent the $name, and load the skill themselves.
-        parts[0] = { type: "text", text: skills.length && !cliRunsSkills(this.agent?.model.provider) ? withSkills(text, skills) : text };
-        if (skills.length) say(`Using ${skills.length === 1 ? "skill" : "skills"} ${skills.map((s) => s.name).join(", ")}`, "info");
-        const tagged = this.engine.taggedTasks(this, scan);
-        for (const t of tagged) parts.push({ type: "text", text: t.text }), attached.push(`“${t.title}”`);
-        const res = await expandMcpMentions(scan, this.ws.mcp, this.mcpAsker(), signal);
-        parts.push(...res.parts);
-        attached.push(...res.attached);
-        notices.push(...res.notices);
-        for (const n of notices) say(n, "warn");
-        if (attached.length) say(`Attached ${attached.join(", ")}`, "info");
+        const parts = await promptParts({
+            cwd: this.ws.cwd, settings: this.settings(), toolState: this.toolState, checker: this.checker, mcp: this.ws.mcp,
+        }, text, {
+            signal, say, kind: opts.kind, mentionsIn: opts.mentionsIn,
+            skills: this.ws.skills, provider: this.agent?.model?.provider ?? this.model?.provider,
+            taggedTasks: (scan) => this.engine.taggedTasks(this, scan), asker: this.mcpAsker(),
+        });
         if (opts.attachments?.length) {
             this.attachmentWarnings(opts.attachments, say);
             parts.push(...opts.attachments);
