@@ -1,58 +1,19 @@
 import "../styles/cli-env.css";
-import { createMemo, createSignal, createUniqueId, Index, Show } from "solid-js";
+import { createSignal, createUniqueId, Index, Show } from "solid-js";
 import { ChevronRight, Lock, LockOpen, Plus, X } from "lucide-solid";
-import type { AgentEnvVar, AgentInstanceInfo, ProviderInfo } from "@shared/protocol";
+import type { AgentInstanceInfo, ProviderInfo } from "@shared/protocol";
 import { toast } from "../state/app";
 import { useProvidersAt } from "../state/providers-at";
 import { Dialog } from "./ui/Dialog";
-import { envNameProblem, looksSecret } from "@shared/env-names";
+import { createEnvEditor, instanceFields, valueHint, type EnvEditorState } from "../lib/cli-env";
 import { resetToast, shortName } from "../lib/reset-toast";
 
-/**
- * A variable being edited. `saved`: a secret with a value already saved, kept when its value is left blank. `auto`: a
- * new row whose lock follows its name (a credential's name locks it) until the lock is used by hand.
- */
-export interface EnvRow {
-    key: number;
-    name: string;
-    value: string;
-    secret: boolean;
-    saved: boolean;
-    auto: boolean;
-}
-
-let next = 0;
-const blankRow = (): EnvRow => ({ key: next++, name: "", value: "", secret: false, saved: false, auto: true });
-export const envRows = (vars: readonly AgentEnvVar[] | undefined): EnvRow[] =>
-    vars?.length ? vars.map((v) => ({ key: next++, name: v.name, value: v.value ?? "", secret: Boolean(v.secret), saved: Boolean(v.secret), auto: false })) : [blankRow()];
-
-/** What's saved: blank rows dropped; a saved secret left blank keeps its value (sent without one). */
-export const envVars = (rows: readonly EnvRow[]): AgentEnvVar[] =>
-    rows
-        .filter((r) => r.name.trim() || r.value)
-        .map((r) => ({ name: r.name.trim(), ...(r.secret ? { secret: true } : {}), ...(r.secret && !r.value && r.saved ? {} : { value: r.value }) }));
-
-/** What's wrong with each row's name, as the server would refuse it on Save (a reserved name, a bad one, one twice), by row. */
-export function envProblems(rows: readonly EnvRow[]): Map<number, string> {
-    const out = new Map<number, string>();
-    const seen = new Set<string>();
-    for (const r of rows) {
-        const name = r.name.trim();
-        if (!name) continue;
-        const problem = envNameProblem(name) ?? (seen.has(name) ? `${name} is there twice.` : undefined);
-        if (problem) out.set(r.key, problem);
-        seen.add(name);
-    }
-    return out;
-}
-
 /** Name and value rows, each with a lock that makes it secret, and a row more. */
-export function EnvEditor(p: { rows: EnvRow[]; onChange: (rows: EnvRow[]) => void; disabled?: boolean }) {
+function EnvEditor(p: { env: EnvEditorState; disabled?: boolean }) {
     const uid = createUniqueId();
     let addButton: HTMLButtonElement | undefined;
     let list: HTMLDivElement | undefined;
-    const set = (key: number, patch: Partial<EnvRow>) => p.onChange(p.rows.map((r) => (r.key === key ? { ...r, ...patch } : r)));
-    const problems = createMemo(() => envProblems(p.rows));
+    const { rows, problems } = p.env;
     /** The name input of the row at `i` (after a row is added or removed), else Add variable. */
     const focusRow = (i: number) =>
         requestAnimationFrame(() => {
@@ -60,20 +21,20 @@ export function EnvEditor(p: { rows: EnvRow[]; onChange: (rows: EnvRow[]) => voi
             (names?.[Math.min(i, names.length - 1)] ?? addButton)?.focus();
         });
     const add = () => {
-        p.onChange([...p.rows, blankRow()]);
-        focusRow(p.rows.length);
+        p.env.add();
+        focusRow(rows().length - 1);
     };
     const remove = (key: number) => {
-        const at = p.rows.findIndex((r) => r.key === key);
-        p.onChange(p.rows.filter((x) => x.key !== key));
+        const at = rows().findIndex((r) => r.key === key);
+        p.env.remove(key);
         focusRow(at);
     };
     return (
         <div class="env-editor" ref={list}>
             {/* By position, so a row's inputs (and the focus) stay as it's typed into. */}
-            <Index each={p.rows}>
+            <Index each={rows()}>
                 {(row) => {
-                    const r = (): EnvRow => row();
+                    const r = row;
                     const problem = () => problems().get(r().key);
                     const errorId = () => `${uid}-${r().key}-error`;
                     const named = () => r().name.trim() || "this variable";
@@ -92,7 +53,7 @@ export function EnvEditor(p: { rows: EnvRow[]; onChange: (rows: EnvRow[]) => voi
                                     value={r().name}
                                     disabled={p.disabled}
                                     // A credential's name starts its value hidden, unless the lock was set by hand.
-                                    onInput={(e) => set(r().key, { name: e.currentTarget.value, ...(r().auto ? { secret: looksSecret(e.currentTarget.value) } : {}) })}
+                                    onInput={(e) => p.env.rename(r().key, e.currentTarget.value)}
                                 />
                                 <input
                                     class="input input-sm mono env-value"
@@ -100,12 +61,12 @@ export function EnvEditor(p: { rows: EnvRow[]; onChange: (rows: EnvRow[]) => voi
                                     type={r().secret ? "password" : "text"}
                                     autocomplete="off"
                                     spellcheck={false}
-                                    placeholder={r().secret && r().saved ? "Saved" : "value"}
+                                    placeholder={valueHint(r())}
                                     value={r().value}
                                     // A long value, whole, on hover (never a secret's).
                                     title={!r().secret && r().value.length > 40 ? r().value : undefined}
                                     disabled={p.disabled}
-                                    onInput={(e) => set(r().key, { value: e.currentTarget.value })}
+                                    onInput={(e) => p.env.value(r().key, e.currentTarget.value)}
                                 />
                                 <button
                                     type="button"
@@ -116,7 +77,7 @@ export function EnvEditor(p: { rows: EnvRow[]; onChange: (rows: EnvRow[]) => voi
                                     data-tip={r().secret ? "Secret: hidden once saved" : "Make secret"}
                                     disabled={p.disabled}
                                     // A saved secret made plain needs its value typed again: it's never sent back.
-                                    onClick={() => set(r().key, { secret: !r().secret, auto: false, ...(r().secret ? { saved: false } : {}) })}
+                                    onClick={() => p.env.secret(r().key, !r().secret)}
                                 >
                                     {r().secret ? <Lock size={13} /> : <LockOpen size={13} />}
                                 </button>
@@ -159,16 +120,16 @@ function Actions(p: { busy: boolean; blocked: boolean; label: string; onCancel: 
 export function EnvDialog(p: { provider: ProviderInfo; onClose: () => void }) {
     // The machine Settings → Providers shows: this one, or a server.
     const at = useProvidersAt();
-    const [rows, setRows] = createSignal(envRows(p.provider.agentCli?.env));
+    const env = createEnvEditor(p.provider.agentCli?.env);
     const [busy, setBusy] = createSignal(false);
     const [error, setError] = createSignal<string>();
-    const blocked = () => envProblems(rows()).size > 0;
+    const blocked = env.blocked;
     const save = async () => {
         if (busy() || blocked()) return;
         setBusy(true);
         setError(undefined);
         try {
-            await at.link.call("providers.setEnv", { provider: p.provider.id, vars: envVars(rows()) });
+            await at.link.call("providers.setEnv", { provider: p.provider.id, vars: env.vars() });
             toast("Saved. Applies from the next message.", "success");
             p.onClose();
             await at.changed().catch(() => undefined);
@@ -193,7 +154,7 @@ export function EnvDialog(p: { provider: ProviderInfo; onClose: () => void }) {
                     void save();
                 }}
             >
-                <EnvEditor rows={rows()} onChange={setRows} disabled={busy()} />
+                <EnvEditor env={env} disabled={busy()} />
                 <Show when={error()}>
                     <p class="field-error" role="alert">
                         {error()}
@@ -205,9 +166,6 @@ export function EnvDialog(p: { provider: ProviderInfo; onClose: () => void }) {
     );
 }
 
-/** The lines of a box, trimmed, without blank ones. */
-export const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
-
 /** Add a named instance of a CLI, or change one: its name, path, arguments, variables and models. */
 export function InstanceDialog(p: { provider: ProviderInfo; instance?: AgentInstanceInfo; onClose: () => void }) {
     const at = useProvidersAt();
@@ -216,15 +174,15 @@ export function InstanceDialog(p: { provider: ProviderInfo; instance?: AgentInst
     const [path, setPath] = createSignal(p.instance?.path ?? "");
     const [args, setArgs] = createSignal((p.instance?.args ?? []).join("\n"));
     const [models, setModels] = createSignal((p.instance?.models ?? []).join("\n"));
-    const [rows, setRows] = createSignal(envRows(p.instance?.env));
+    const env = createEnvEditor(p.instance?.env);
     const [busy, setBusy] = createSignal(false);
     const [error, setError] = createSignal<string>();
-    const blocked = () => !name().trim() || envProblems(rows()).size > 0;
+    const blocked = () => !name().trim() || env.blocked();
     const save = async () => {
         if (busy() || blocked()) return;
         setBusy(true);
         setError(undefined);
-        const fields = { name: name().trim(), path: path().trim() || undefined, args: lines(args()), env: envVars(rows()), models: lines(models()) };
+        const fields = instanceFields({ name: name(), path: path(), args: args(), models: models() }, env);
         try {
             const r = p.instance ? await at.link.call("providers.updateInstance", { id: p.instance.id, ...fields }) : (await at.link.call("providers.addInstance", { base: p.provider.id, ...fields }), undefined);
             toast(p.instance ? "Saved. Applies from the next message." : `Added ${shortName(fields.name)}`, "success");
@@ -258,7 +216,7 @@ export function InstanceDialog(p: { provider: ProviderInfo; instance?: AgentInst
                 </label>
                 <div class="field instance-field" role="group" aria-label="Environment variables">
                     <span class="field-label" aria-hidden="true">Environment variables</span>
-                    <EnvEditor rows={rows()} onChange={setRows} disabled={busy()} />
+                    <EnvEditor env={env} disabled={busy()} />
                 </div>
                 <label class="field">
                     <span class="field-label">More models</span>

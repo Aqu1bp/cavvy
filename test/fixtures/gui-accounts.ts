@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
+import * as accountLogic from "../../gui/src/lib/accounts";
 import { providerCredits } from "../../src/server/plan-credits";
 import { planLimitKey, type AccountInfo, type PlanLimits } from "../../src/server/protocol";
 
@@ -42,6 +43,7 @@ function fixture(initial = [defaultAccount], provider = "claude-code", extra: { 
         return catalog;
     };
     const Accounts = component(source, "Accounts", {
+        ...accountLogic,
         app: { limits: extra.limits ?? {} }, now: () => 1000, providerCredits, planLimitKey,
         // The machine the accounts are on (state/providers-at.ts): here, the window's own.
         useProvidersAt: () => ({ link: { call }, refresh: refreshProviders, changed: async () => {} }),

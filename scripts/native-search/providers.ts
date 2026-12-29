@@ -1,0 +1,70 @@
+import type { ProviderInfo } from "../../src/server/protocol";
+
+// No CLI, sign-in or keychain access. The one saved variable has a name only.
+export function providerReply(json: string) {
+    if (!json.includes('"providers.') && !json.includes('"accounts.')) return;
+    const { method, id } = JSON.parse(json);
+    if (!method?.startsWith("providers.") && !method?.startsWith("accounts.")) return;
+    const accounts = [{ id: "default", name: "Default", folder: "", managed: true, signedIn: true, plan: "pro" }];
+    const provider: ProviderInfo = {
+        id: "mock", name: "Sample provider", kind: "agent", configured: true, requiresKey: false,
+        agentCli: {
+            installed: true, install: "", signIn: "", plan: "Pro", accounts,
+            env: [{ name: "SAMPLE_KEY", secret: true }, { name: "COLOR", value: "blue" }],
+        },
+    };
+    if (method === "providers.list") return JSON.stringify({ id, result: [provider] });
+    if (method === "accounts.list") return JSON.stringify({ id, result: accounts });
+    throw new Error("Unexpected provider action in settings check");
+}
+
+export async function checkProviders(reply: typeof providerReply, proposed: boolean) {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (message) {
+        const data = typeof message === "string" && reply(message);
+        if (!data) return send.call(this, message);
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    const wait = async (selector: string, label?: string) => {
+        for (let i = 0; i < 500; i++) {
+            const el = Array.from(document.querySelectorAll<HTMLElement>(selector)).find((e) => !label || e.textContent?.trim() === label);
+            if (el) return el;
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error("Missing settings element " + (label ?? selector));
+    };
+    try {
+        (await wait('button[aria-label="Settings"]')).click();
+        (await wait(".settings-pills button", "Providers")).click();
+        (await wait('button[aria-label="Sample provider actions"]')).click();
+        (await wait(".menu-item", "Environment variables…")).click();
+        const saved = await wait(".env-value") as HTMLInputElement;
+        if (saved.type !== "password" || saved.value || saved.placeholder !== "Saved") throw new Error("Wrong saved value");
+        if (proposed) {
+            const lock = await wait(".env-lock");
+            lock.click();
+            if (!document.querySelector(".env-error")) throw new Error("Can lose the saved variable");
+            lock.click();
+            if (document.querySelector(".env-error") || saved.placeholder !== "Saved") throw new Error("Cannot restore a saved variable");
+        }
+        (await wait(".env-add")).click();
+        const name = document.querySelectorAll<HTMLInputElement>(".env-name")[2]!;
+        const value = document.querySelectorAll<HTMLInputElement>(".env-value")[2]!;
+        const edit = (text: string) => {
+            name.value = text;
+            name.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const times = [];
+        for (let i = 0; i < 12; i++) {
+            const locked = i % 2 === 0;
+            const start = performance.now();
+            edit(locked ? "EXAMPLE_TOKEN" : "COLOR");
+            times.push(performance.now() - start);
+            if ((value.type === "password") !== locked || !!document.querySelector(".env-error") === locked)
+                throw new Error("Wrong lock or duplicate warning");
+        }
+        (await wait(".dlg-close")).click();
+        (await wait('[aria-label="Close settings"]')).click();
+        return +times.slice(2).sort((a, b) => a - b)[5]!.toFixed(3);
+    } finally { WebSocket.prototype.send = send; }
+}
