@@ -58,6 +58,8 @@ import { approvalMeaning, McpApprovalError, visible } from "../mcp/approval";
 import { defaultMode, lendingMode, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { cachedListings, clientFor, defaultModelFrom, forgetClient, listAllModels, resolveModelInfo, smallModelFor, type ProviderListing } from "../providers/models";
+import { oneOff } from "../agent/helper-requests";
+import { bindModel, initialModel, resolveTarget } from "../providers/model-choice";
 import { clearModelSettings, type ModelSetting } from "../providers/model-refs";
 import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, saveAgentConfig, SEARCH_PROVIDERS } from "../providers/registry";
 import { WholeTurnsOnly } from "../backends/one-off";
@@ -5125,6 +5127,12 @@ export class Engine {
         return { ...(await fitted(image, box)), version };
     }
 
+    private projectModel(settings: Settings) {
+        return (settings.model && resolveModelInfo(settings.model))
+            || (this.fallbackModel && resolveModelInfo(this.fallbackModel))
+            || defaultModelFrom(this.listings);
+    }
+
     /**
      * A branch name for Home's New worktree (no session yet): the project's small model (smallModel, else a small model of
      * its model's provider), as a session's Generate would pick it. Its cost isn't a session's, so it's counted nowhere.
@@ -5134,28 +5142,25 @@ export class Engine {
         const settings = this.workspaces.get(cwd)?.settings ?? loadSettings(cwd, { trusted: isTrusted(cwd) });
         const none = () => new RpcError("Set a small model in Settings to suggest branch names.", "no_model");
         // The small model set, on whichever provider (Claude Code and Codex answer one-offs too); one whose provider is gone is skipped.
-        const set = settings.smallModel ? resolveModelInfo(settings.smallModel) : undefined;
-        let target = set && (await clientFor(set.provider).then((client) => ({ model: set, client }), () => undefined));
+        const set = await resolveTarget(settings.smallModel);
+        let target = set;
         if (!target) {
-            const main = (settings.model && resolveModelInfo(settings.model)) || (this.fallbackModel && resolveModelInfo(this.fallbackModel)) || defaultModelFrom(this.listings);
+            const main = this.projectModel(settings);
             if (!main) throw none();
             const model = smallModelFor(main.provider, this.listings) ?? main;
             target = { model, client: await clientFor(model.provider).catch(() => { throw none(); }) };
         }
         const { model, client } = target;
-        const res = await client
-            .stream(
-                // A CLI starts a process of its own for it: a few seconds more than an API call.
-                { model, system: BRANCH_NAME_SYSTEM, messages: [{ role: "user", content: [{ type: "text", text: redact(branchPrompt(text)) }] }], tools: [], maxTokens: 100, effort: "low", lightweight: true, signal: AbortSignal.timeout(isAgentBackend(client) ? 60_000 : 30_000) },
-                () => {},
-            )
-            .catch((e) => {
-                // It runs whole turns only (an ACP agent, Antigravity).
-                if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't suggest branch names. Choose ${set === model ? "another" : "a"} small model in Settings.`, "no_model");
-                // The provider's own words (a timeout's "aborted") go to the log, as a session's drafts do (runtime.ts).
-                this.failed(`Suggest a branch name: ${(e as Error)?.message ?? e}`, e);
-                throw new RpcError(DRAFT_FAILED["suggest branch names"], "draft_failed");
-            });
+        // A CLI starts a process of its own for it, so allow a few seconds more.
+        const res = await oneOff(target, BRANCH_NAME_SYSTEM, branchPrompt(text), {
+            maxTokens: 100, effort: "low", signal: AbortSignal.timeout(isAgentBackend(client) ? 60_000 : 30_000),
+        }).catch((e) => {
+            // It runs whole turns only (an ACP agent, Antigravity).
+            if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't suggest branch names. Choose ${set ? "another" : "a"} small model in Settings.`, "no_model");
+            // The provider's own words (a timeout's "aborted") go to the log, as a session's drafts do (runtime.ts).
+            this.failed(`Suggest a branch name: ${(e as Error)?.message ?? e}`, e);
+            throw new RpcError(DRAFT_FAILED["suggest branch names"], "draft_failed");
+        });
         const branch = branchName(textOf(res), worktreeSettings(settings).branchPrefix);
         if (!branch) throw new RpcError(DRAFT_FAILED["suggest branch names"]);
         return { branch, model: modelRef(model) };
@@ -5178,19 +5183,19 @@ export class Engine {
     private async writeGuide(gh: Github, number: number): Promise<GhGuide> {
         const settings = this.workspaces.get(gh.cwd)?.settings ?? loadSettings(gh.cwd, { trusted: isTrusted(gh.cwd) });
         // The model the project works with, not a small one: what comes first and what's worth checking takes judgement.
-        const model = (settings.model && resolveModelInfo(settings.model)) || (this.fallbackModel && resolveModelInfo(this.fallbackModel)) || defaultModelFrom(this.listings);
+        const model = this.projectModel(settings);
         const none = () => new RpcError("Choose a model in Settings to write a guide.", "no_model");
         if (!model) throw none();
         const client = await clientFor(model.provider).catch(() => { throw none(); });
         const [pr, changes] = await Promise.all([readPull(gh, number), readFiles(gh, number)]);
         if (!changes.files.length) throw new RpcError("This pull request changes no files.", "invalid");
-        const res = await client
-            .stream({ model, system: GUIDE_SYSTEM, messages: [{ role: "user", content: [{ type: "text", text: guidePrompt(pr, changes.files) }] }], tools: [], maxTokens: 8000, effort: "low", lightweight: true, signal: AbortSignal.timeout(180_000) }, () => {})
-            .catch((e) => {
-                if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't write a guide. Choose another default model in Settings.`, "no_model");
-                this.failed(`Write a guide for #${number}: ${(e as Error)?.message ?? e}`, e);
-                throw new RpcError("Couldn't write the guide.", "draft_failed");
-            });
+        const res = await oneOff({ model, client }, GUIDE_SYSTEM, guidePrompt(pr, changes.files), {
+            maxTokens: 8000, effort: "low", signal: AbortSignal.timeout(180_000),
+        }).catch((e) => {
+            if (e instanceof WholeTurnsOnly) throw new RpcError(`${providerLabel(model.provider)} can't write a guide. Choose another default model in Settings.`, "no_model");
+            this.failed(`Write a guide for #${number}: ${(e as Error)?.message ?? e}`, e);
+            throw new RpcError("Couldn't write the guide.", "draft_failed");
+        });
         const read = parseGuide(textOf(res), changes.files);
         if (!read) throw new RpcError("Couldn't write the guide.", "draft_failed");
         const guide: GhGuide = { headOid: changes.headOid, base: changes.base, model: modelRef(model), at: Date.now(), ...read };
@@ -5296,22 +5301,15 @@ export class Engine {
     }
 
     private async commandProvider(cwd: string): Promise<string | undefined> {
-        const usable = async (ref: string | undefined) => {
-            const model = ref && resolveModelInfo(ref);
-            if (!model) return undefined;
-            try {
-                await clientFor(model.provider);
-                return model.provider;
-            } catch {
-                return undefined;
-            }
-        };
-        // A new session falls back when its configured model is unavailable; Home must check that provider's commands.
+        // Home offers the commands of the model a new session would start with.
         const settings = this.workspaces.get(cwd)?.settings ?? loadSettings(cwd, { trusted: isTrusted(cwd) });
-        const provider = await usable(settings.model ?? this.fallbackModel);
-        if (provider) return provider;
-        const model = defaultModelFrom(this.listings) ?? defaultModelFrom(await this.refreshListings());
-        return usable(model && modelRef(model));
+        const { choice } = await initialModel({
+            saved: settings.model ?? this.fallbackModel,
+            listings: () => this.listings,
+            refresh: () => this.refreshListings(),
+            take: async (ref) => (await bindModel(ref, this.listings, "cached")).model?.provider,
+        });
+        return choice;
     }
 
     private homeSkillCache = new Map<string, { at: number; skills: Skill[] }>();

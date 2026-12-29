@@ -145,3 +145,41 @@ for (const form of ["cli-env", "instance"]) {
         }
     }, 30_000);
 }
+
+test("a named instance uses the CLI's default on Home and the session's own account in a chat", async () => {
+    const m = await startMachine();
+    const handle = m.engine.handle;
+    const provider = "codex@studio";
+    const accounts = [{ id: "default", name: "Default" }, { id: "p", name: "Personal" }];
+    const writes: { method: string; params: unknown }[] = [];
+    m.engine.handle = async (client, method, params) => {
+        if (method === "models.list") return [{ provider, providerName: "Studio", models: [{ provider, id: "fast", name: "Fast", ref: provider + ":fast" }] }];
+        if (method === "providers.list") return [{ id: "codex", name: "Codex", agentCli: { accounts, defaultAccount: "p" } }];
+        if (method === "accounts.setDefault" || method === "session.setAccount") {
+            writes.push({ method, params });
+            return null;
+        }
+        return handle.call(m.engine, client, method, params);
+    };
+    const p = startPhone(m);
+    try {
+        const id = m.session;
+        const group = () => p.views.get("models")?.groups.find((g: any) => g.provider === provider);
+        const open = (params: object) => p.tell("open", "models", "models", JSON.stringify(params));
+        await until(() => p.views.get("list")?.rows.length);
+        await p.run("start.on", { on: "Mac" });
+        open({});
+        await until(() => group());
+        expect(group().accounts?.find((a: any) => a.on)?.id).toBe("p");
+        await p.run("models.account", { provider, account: "default" });
+        expect(writes).toEqual([{ method: "accounts.setDefault", params: { provider: "codex", id: "default" } }]);
+        p.tell("close", "models");
+        p.tell("open", "session", "session", JSON.stringify({ id }));
+        await p.run("activate", { id });
+        await until(() => p.views.get("session")?.turns?.length);
+        open({ id });
+        expect(group().accounts.find((a: any) => a.on).id).toBe("default");
+        await p.run("models.account", { id, provider, account: "p" });
+        expect(writes[1]).toEqual({ method: "session.setAccount", params: { id, provider, accountId: "p" } });
+    } finally { p.end(); await m.stop(); }
+}, 30_000);

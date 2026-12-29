@@ -37,6 +37,7 @@ import type { PermissionMode } from "../permissions/modes";
 import { MODE_INFO } from "../permissions/modes";
 import type { Decision } from "../permissions/checker";
 import { PermissionChecker } from "../permissions/checker";
+import { oneOff } from "./helper-requests";
 import { AutoClassifier, needsSummary, summaryFits, type ReviewContext } from "../permissions/classifier";
 import { sandboxKind, sandboxPolicy, type Sandbox } from "../permissions/sandbox";
 import { APP_TITLE, cavvyHome } from "../config/paths";
@@ -726,7 +727,7 @@ export class Agent {
      * reads the history afresh (#421). True when it's the provider the agent is on.
      */
     accountChanged(provider: string): boolean {
-        if (this.model.provider !== provider) return false;
+        if (baseCli(this.model.provider) !== baseCli(provider)) return false;
         this.cache = undefined;
         return true;
     }
@@ -1519,12 +1520,10 @@ export class Agent {
                       const r = model ? await helpers.resolveModel?.(model) : undefined;
                       if (model && !r) throw new Error(`${model} isn't set up here`);
                       if (!r) return helpers.complete!(system, prompt, sig);
-                      const res = await r.client.stream({ model: r.model, system, messages: [{ role: "user", content: [{ type: "text", text: redact(prompt) }] }], tools: [], maxTokens: 1024, lightweight: true, signal: sig }, () => {});
-                      if (res.usage) {
-                          const cost = costOf(res.usage, r.model);
-                          this.session.recordUsage(modelRef(r.model), res.usage, cost.usd, cost.unknown);
-                          this.emit({ type: "usage", usage: res.usage, cost, contextTokens: this.contextTokens });
-                      }
+                      const res = await oneOff(r, system, prompt, {
+                          session: this.session, signal: sig, maxTokens: 1024,
+                          onUsage: (usage, cost) => this.emit({ type: "usage", usage, cost, contextTokens: this.contextTokens }),
+                      });
                       return textOf(res);
                   }
                 : undefined,
@@ -2378,7 +2377,7 @@ export class Agent {
 
     /** Children, and the CLI's own background work, keep the accounts they started with even when the parent switches. */
     childUsesAccount(provider: string, id: string): boolean {
-        return this.runningCliTasks().some((t) => t.provider === provider && t.accountId === id)
+        return this.runningCliTasks().some((t) => baseCli(t.provider) === baseCli(provider) && t.accountId === id)
             || [...this.children].some((child) => child.session.accountId(provider) === id || child.childUsesAccount(provider, id));
     }
 
@@ -2428,13 +2427,16 @@ export class Agent {
      * many of its background tasks were running and stopped with it.
      */
     async releaseAccountProcess(provider: string): Promise<StoppedTask[]> {
-        const used = [...this.backendsUsed].filter((b) => (b as { def?: { id?: string } }).def?.id === provider);
+        const cli = baseCli(provider);
+        const used = [...this.backendsUsed].filter((b) => baseCli((b as { def?: { id?: string } }).def?.id) === cli);
         if (!used.length) return [];
-        const running = new Set(this.backgroundTasks().filter((t) => t.provider === provider && t.status === "running").map((t) => t.id));
+        // Background history can also contain an older task with the same id.
+        const key = (t: BackgroundTaskInfo) => `${t.provider}\0${t.id}\0${t.startedAt}`;
+        const running = new Set(this.backgroundTasks().filter((t) => baseCli(t.provider) === cli && t.status === "running").map(key));
         await Promise.all(used.map((b) => b.release?.(this.session.meta.id).catch(() => undefined)));
         // Each by its label (Claude Code's description, Codex's command cut short), the whole command for the tooltip.
         return this.backgroundTasks()
-            .filter((t) => running.has(t.id) && t.status !== "running")
+            .filter((t) => running.has(key(t)) && t.status !== "running")
             .map((t) => ({ label: t.label, ...(t.command && t.command !== t.label ? { command: t.command } : {}) }));
     }
 
@@ -3170,7 +3172,7 @@ export class Agent {
 
     /** Where a CLI backend's sessions live (its account's home and history); other backends have none. */
     private backendPlace(provider: string): AccountPlace | undefined {
-        if (!(ACCOUNT_PROVIDERS as readonly string[]).includes(provider)) return undefined;
+        if (!(ACCOUNT_PROVIDERS as readonly string[]).includes(baseCli(provider))) return undefined;
         return accountPlace(provider, this.session.accountId(provider));
     }
 

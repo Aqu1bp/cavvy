@@ -109,3 +109,75 @@ test("turns the earlier process starts while it's being let go of get the same: 
     await until(() => !app.busy);
     expect(sent()).toContain("TESTS-REPORT-408");
 });
+
+test("leaving a session during an account change keeps the old process's results out of the new one", async () => {
+    const { app, a, text } = testApp();
+    let finish!: () => void;
+    app.agent!.releaseAccountProcess = async () => {
+        await new Promise<void>((resolve) => { finish = resolve; });
+        return [{ label: "earlier session task" }];
+    };
+    const first = app.setAccount("claude-code", work.id);
+    app.newSession();
+    const released: string[] = [];
+    a.releaseForAccount = (provider: string) => released.push(provider);
+    const dropped: string[] = [];
+    app.agent!.dropAdopt = (w) => { dropped.push(w.ref); };
+    a.wake = () => {};
+    app.adoptWake({ provider: "claude-code", ref: "fresh", label: "Ready" });
+    finish();
+    await first;
+    expect(app.session.notices).toEqual([]);
+    expect(text()).not.toContain("earlier session task");
+    expect(released).toEqual([]);
+    expect(dropped).toEqual([]);
+    app.session.release();
+});
+
+test("a failed release drops only the old account's turns and accepts the new process's next turn", async () => {
+    const { app, a } = testApp();
+    a.wake = () => {};
+    const dropped: string[] = [];
+    app.agent!.dropAdopt = (w) => { dropped.push(w.ref); };
+    const arrive = (provider: string, ref: string) => app.adoptWake({ provider, ref });
+    arrive("codex", "first");
+    arrive("claude-code", "old");
+    arrive("codex", "second");
+    app.agent!.releaseAccountProcess = async () => {
+        arrive("claude-code", "during");
+        throw new Error("release failed");
+    };
+    await expect(app.setAccount("claude-code", work.id)).rejects.toThrow("release failed");
+    arrive("claude-code", "new");
+    expect(dropped).toEqual(["old", "during"]);
+    expect([a.accounts.take().ref, a.accounts.take().ref, a.accounts.take().ref]).toEqual(["first", "second", "new"]);
+    expect(a.accounts.waiting).toBe(false);
+});
+
+test("a CLI account change also covers its named instances but keeps their threads separate", async () => {
+    const { app, a } = testApp();
+    const { runCommand } = await import("../src/commands/index");
+    const provider = "claude-code@studio";
+    app.model = { ...app.model!, provider };
+    app.agent!.model = app.model;
+    const released: string[] = [];
+    const dropped: string[] = [];
+    const backend = (id: string) => ({ def: { id }, release: async () => { released.push(id); } });
+    const providers = ["claude-code", provider, "codex@other"];
+    // A stopped task from a different instance can have the same short id.
+    app.agent!.backgroundTasks = () => [
+        { provider, id: "job", label: "Busy", status: released.length ? "stopped" : "running", startedAt: 2 },
+        { provider: "claude-code", id: "job", label: "Old", status: "stopped", startedAt: 1 },
+    ] as ReturnType<NonNullable<typeof app.agent>["backgroundTasks"]>;
+    for (const id of providers) (app.agent as any).backendsUsed.add(backend(id));
+    a.wake = () => {};
+    app.agent!.dropAdopt = (w) => { dropped.push(w.ref); };
+    for (const id of providers) app.adoptWake({ provider: id, ref: id });
+    await runCommand(app, `/account ${work.id}`);
+    expect(app.session.accountId(provider)).toBe(work.id);
+    expect(released).toEqual(["claude-code", provider]);
+    expect(app.session.notices.at(-1)?.stopped?.tasks).toEqual([{ label: "Busy" }]);
+    expect(dropped).toEqual(["claude-code", provider]);
+    expect(a.accounts.take()?.ref).toBe("codex@other");
+    expect(a.accounts.waiting).toBe(false);
+});

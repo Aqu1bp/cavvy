@@ -29,6 +29,7 @@ import type { McpAsker } from "../mcp/elicitation";
 import { formatBytes } from "../util/files";
 import { loadImageFile, prepareImage, type NamedImage, type Prepared, type PrepareOptions } from "../agent/prompt-images";
 import { planPaste, readClipboardImage } from "./images";
+import { completeSession, sessionSampler, type CompletionOptions } from "../agent/helper-requests";
 import { Agent, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
 import { describeTask, endedText, leaveDelegated, leaveShells, SessionBackground } from "../agent/background";
 import type { BackendWake } from "../backends/types";
@@ -54,19 +55,19 @@ import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import { modeStyle } from "./mode-style";
 import { canEnterMode, nextMode, type PermissionMode } from "../permissions/modes";
 import { PermissionChecker } from "../permissions/checker";
-import { AutoClassifier, REVIEW_REQUEST, reviewText, type ReviewStage } from "../permissions/classifier";
+import { AutoClassifier } from "../permissions/classifier";
 import { toolPath } from "../permissions/rules";
 import { McpManager } from "../mcp/manager";
 import { BUILTIN_TOOLS, offered } from "../tools/index";
-import type { Sampler, Tool, ToolDisplay, ToolState, TodoItem } from "../tools/types";
+import type { Tool, ToolDisplay, ToolState, TodoItem } from "../tools/types";
 import { isShellTool } from "../tools/types";
 import { killAllShells, runShell, childEnv } from "../tools/bash";
 import { availableSearchBackend, formatHits, searchWeb } from "../tools/web-tools";
-import { clientFor, listAllModels, cachedListings, defaultModelFrom, resolveModelInfo, reviewTarget, smallModelFor, lookupModel, type ProviderListing } from "../providers/models";
-import { fallbackNotice, unavailableReason } from "../providers/model-refs";
+import { clientFor, listAllModels, cachedListings, resolveModelInfo, type ProviderListing } from "../providers/models";
+import { bindModel, initialModel, resolveTarget, startupNotice } from "../providers/model-choice";
 import { getProvider, resolveBaseUrl } from "../providers/registry";
-import { account, accountSwitch, catalogNote, removedAccount, removedAccountNote, switchHow } from "../providers/accounts";
-import { RpcError } from "../server/rpc-error";
+import { accountNeeded, modelIdentity, SessionAccounts } from "../agent/session-account";
+import { catalogNote, removedAccountNote } from "../providers/accounts";
 import { assistantText, modelRef, parseModelRef, textOf, type ImagePart, type Message, type ModelInfo, type ProviderClient, type TextPart, type ToolCallPart, type UserContent } from "../providers/types";
 import { formatCost, formatTokens } from "../providers/pricing";
 import { attachmentsNote } from "../providers/files";
@@ -99,7 +100,7 @@ import { SERVER_TOOLS, type ServerSetup } from "../tools/server-tools";
 import { planLimitKey } from "../server/protocol";
 import { mergeLimits } from "../backends/limits";
 import { steersMidTurn } from "../backends/defs";
-import type { PlanLimits, StoppedTask } from "../server/protocol";
+import type { PlanLimits } from "../server/protocol";
 import { keepAwake } from "../agent/keep-awake";
 import { localFolderOf } from "../config/shared-local";
 
@@ -188,7 +189,7 @@ export class App {
     });
     /** The model the session's CLI last said it served, and for which model and account. */
     private served?: { by: string; id?: string };
-    private servedKey = (m: ModelInfo) => `${modelRef(m)}|${this.session.accountId(m.provider)}`;
+    private servedKey = (m: ModelInfo) => modelIdentity(this.session, m);
     servedModel(): string | undefined {
         return this.model && this.served?.by === this.servedKey(this.model) ? this.served.id : undefined;
     }
@@ -245,8 +246,6 @@ export class App {
     private pendingSubmit?: { draft: Draft; cancel: () => void };
     /** Set once the startup model choice is done. */
     private modelReady = false;
-    /** The model of a session resumed at startup, tried before the default. */
-    private resumedModel?: string;
     /** A model switch in progress; prompts wait for it so they go to the right model. */
     private switching?: Promise<unknown>;
     private inputMode: InputMode = "prompt";
@@ -336,7 +335,7 @@ export class App {
             session: () => this.session,
             settings: () => this.settings,
             idle: () => this.schedulable(),
-            identity: () => (this.model ? `${modelRef(this.model)}|${this.session.accountId(this.model.provider)}` : ""),
+            identity: () => modelIdentity(this.session, this.model),
             run: (prompt, job, label) => this.runScheduled(prompt, label, job.kind === "resume"),
             notice: (text, level) => this.notice(text, level),
             limitLeft: () => this.toolState.wakes?.poke(),
@@ -567,39 +566,25 @@ export class App {
     }
 
     private async pickStartupModel() {
-        // --model, then a resumed session's own model, then the saved default.
-        const candidates = [this.init.modelRef, this.resumedModel, this.settings.model ?? this.init.fallbackModel].filter((r): r is string => Boolean(r && parseModelRef(r)));
-        // The resumed session's model, else the saved default, when it couldn't be used: said once, by name.
-        let missed: string | undefined;
-        const tell = async () => {
-            if (!missed || !this.model) return;
-            const why = (await unavailableReason(missed)) ?? (missed === this.resumedModel ? "The model this session used isn't available" : "The default model isn't available");
-            this.notice(fallbackNotice(why, this.model), "warn");
-        };
-        for (const ref of new Set(candidates)) {
-            // An explicit --model should say why it can't be used.
-            const ok = await this.setModel(ref, { quiet: ref !== this.init.modelRef, persist: false });
-            if (ok) {
-                await tell();
-                this.printModelLine();
-                void this.refreshListings();
-                return;
-            }
-            if (ref !== this.init.modelRef) missed ??= ref;
-        }
-        this.listings = cachedListings();
-        let pick = defaultModelFrom(this.listings);
-        if (!pick) {
-            // Includes local servers (Ollama, LM Studio), which are probed with a short timeout.
-            this.status = "Loading model list";
-            this.renderLive();
-            this.listings = await listAllModels().catch(() => []);
-            this.status = undefined;
-            pick = defaultModelFrom(this.listings);
-        } else void this.refreshListings();
-        if (pick && (await this.setModel(modelRef(pick), { quiet: true, persist: false }))) {
-            await tell();
+        const { choice, missed, refreshed } = await initialModel({
+            explicit: this.init.modelRef,
+            session: this.session.model,
+            saved: this.settings.model ?? this.init.fallbackModel,
+            quietDefault: this.session.messageCount > 0,
+            listings: () => (this.listings = cachedListings()),
+            refresh: async () => {
+                this.status = "Loading model list";
+                this.renderLive();
+                this.listings = await listAllModels().catch(() => []);
+                this.status = undefined;
+                return this.listings;
+            },
+            take: async (ref, source) => (await this.setModel(ref, { quiet: source !== "explicit" })) ? this.model : undefined,
+        });
+        if (choice) {
+            if (missed) this.notice(await startupNotice(missed, choice), "warn");
             this.printModelLine();
+            if (!refreshed) void this.refreshListings();
             return;
         }
         const providers = await configuredProviders();
@@ -654,45 +639,21 @@ export class App {
     }
 
     /** Keep account changes between turns, like model changes. */
-    async setAccount(provider: string, id: string) {
-        if (this.busy) throw new RpcError("Switch accounts once this response is done, or interrupt it first.", "busy");
-        const selected = account(provider, id);
-        const had = this.session.backends.get(provider)?.id;
-        // Already this one (added again under the same id, #410): what waited for an account goes now.
-        if (!this.session.setAccount(provider, selected.id)) return this.releaseForAccount(provider);
-        this.schedules.cancelLimitResume("account");
-        // As the desktop's: an idle compaction planned on the earlier account's cache doesn't run on the new one.
-        if (this.agent?.accountChanged(provider)) this.idleCompact.disarm();
-        const name = getProvider(provider)?.name ?? provider;
-        const how = switchHow(had, this.session.backends.get(provider)?.id, this.session.messageCount > 0);
-        // Kept as the desktop keeps it (one line, the latest of switches with no message between); the model list's
-        // caveat is only said here, in the terminal, which has no picker to say it.
-        const switched = accountSwitch(provider, selected, name, how, had !== undefined && how !== "native");
-        const line = switched ? this.session.recordSwitch(switched).notice : undefined;
-        if (line) this.notice(line.text);
-        else this.notice(`Using ${name} · ${selected.name}.`);
-        const catalog = catalogNote(provider, selected, name);
-        if (catalog) this.notice(catalog);
-        this.renderLive();
-        // As the desktop's (Runtime.setAccount): the process signed in as the earlier account goes now, with its work.
-        // Turns it started that wait to be taken over, or that it starts while it's let go of, aren't (dropAdopt, #408).
-        // Counted: a second switch meanwhile can finish first (nothing left to let go of), and this one's still going.
-        let stopped: StoppedTask[] = [];
-        this.releasing.set(provider, (this.releasing.get(provider) ?? 0) + 1);
-        try {
-            for (const w of this.adopts.filter((w) => w.provider === provider)) this.dropAdopt(w);
-            stopped = (await this.agent?.releaseAccountProcess(provider)) ?? [];
-        } finally {
-            const left = (this.releasing.get(provider) ?? 1) - 1;
-            if (left) this.releasing.set(provider, left);
-            else this.releasing.delete(provider);
-        }
-        if (stopped.length) {
-            this.session.recordStopped(line, { provider, cli: name, tasks: stopped });
-            this.notice(`${name} was restarted for the account change, which stopped:\n${stopped.map((t) => `· ${t.label}`).join("\n")}`, "warn");
-            this.renderLive();
-        }
-        this.releaseForAccount(provider);
+    setAccount(provider: string, id: string) {
+        return this.accounts.select(this, provider, id, {
+            switched: (name, selected, change) => {
+                this.notice(change?.notice.text ?? `Using ${name} · ${selected.name}.`);
+                // The terminal has no model picker to explain the catalog.
+                const catalog = catalogNote(provider, selected, name);
+                if (catalog) this.notice(catalog);
+                this.renderLive();
+            },
+            stopped: (name, tasks) => {
+                this.notice(`${name} was restarted for the account change, which stopped:\n${tasks.map((t) => `· ${t.label}`).join("\n")}`, "warn");
+                this.renderLive();
+            },
+            ready: () => this.releaseForAccount(provider),
+        });
     }
 
     // ---- A removed CLI account (#410): nothing runs on an account the user didn't choose.
@@ -702,20 +663,12 @@ export class App {
 
     /** The session's model is a CLI, and the account this session selected for it was removed: the CLI and the account's id. */
     private removedAccount(): { provider: string; id: string } | undefined {
-        const provider = this.model?.provider;
-        const id = provider && this.session ? removedAccount(provider, this.session.accountId(provider)) : undefined;
-        return provider && id ? { provider, id } : undefined;
+        return accountNeeded(this.session, this.model?.provider);
     }
 
-    /**
-     * Nothing may run until the user picks an account for the session's CLI: its account was removed, or messages are
-     * held for one (even if it's back, added again under its id: picking it sends them first).
-     */
-    private needsAccount(): { provider: string; id: string } | undefined {
-        const gone = this.removedAccount();
-        if (gone) return gone;
+    private needsAccount() {
         const provider = this.model?.provider;
-        return provider && this.heldForAccount?.provider === provider ? { provider, id: this.session.accountId(provider) } : undefined;
+        return accountNeeded(this.session, provider, baseCli(this.heldForAccount?.provider) === baseCli(provider));
     }
 
     /**
@@ -733,8 +686,8 @@ export class App {
     /** An account was picked for `provider`'s CLI (setAccount): the messages held for one go now, in order, each once. */
     private releaseForAccount(provider: string) {
         const held = this.heldForAccount;
-        if (this.model?.provider !== provider || this.removedAccount()) return;
-        if (held?.provider !== provider) {
+        if (baseCli(this.model?.provider) !== baseCli(provider) || this.removedAccount()) return;
+        if (baseCli(held?.provider) !== baseCli(provider)) {
             // What waited for it meanwhile (a watch's events, a schedule) can go now.
             this.toolState.wakes?.poke();
             this.schedules.poke();
@@ -802,26 +755,16 @@ export class App {
 
     /** Switch the active model. Returns false if the provider isn't usable. */
     async setModel(ref: string, opts: { quiet?: boolean; persist?: boolean } = {}): Promise<boolean> {
-        const parsed = parseModelRef(ref);
-        if (!parsed) {
-            this.notice(`Model must be "provider:model", e.g. anthropic:claude-opus-5-5`, "error");
+        const result = await bindModel(ref, this.listings);
+        if (result.error) {
+            if (!opts.quiet) {
+                if (result.error === "format") this.notice(`Model must be "provider:model", e.g. anthropic:claude-opus-5-5`, "error");
+                else if (result.error === "provider") this.notice(`Unknown provider "${result.id}". See /providers.`, "error");
+                else this.notice(result.error === "client" ? result.message : `Unknown model "${ref}"`, "error");
+            }
             return false;
         }
-        const def = getProvider(parsed.provider);
-        if (!def) {
-            this.notice(`Unknown provider "${parsed.provider}". See /providers.`, "error");
-            return false;
-        }
-        let client: ProviderClient;
-        try {
-            client = await clientFor(parsed.provider);
-        } catch (e) {
-            if (!opts.quiet) this.notice((e as Error).message, "error");
-            return false;
-        }
-        let info = this.listings.find((l) => l.provider.id === parsed.provider)?.models.find((m) => m.id === parsed.id) ?? resolveModelInfo(ref);
-        if (!info) return false;
-        if (!info.contextWindow && def.kind !== "anthropic") info = (await lookupModel(ref).catch(() => undefined)) ?? info;
+        const { model: info, client, provider: def } = result;
         const prev = this.model;
         this.model = info;
         this.client = client;
@@ -897,49 +840,11 @@ export class App {
         this.classifier.setComplete(this.client ? (system, prompt, signal, opts) => this.complete(system, prompt, signal, opts) : undefined);
     }
 
-    /** One-shot completion on a cheap model (summaries), the auto-mode reviewer with `review`, or with `main` on the session's model. */
-    async complete(system: string, prompt: string, signal?: AbortSignal, opts?: { main?: boolean; review?: ReviewStage; maxTokens?: number; stopped?: (reason: string | undefined) => void }): Promise<string> {
-        let model = this.model!;
-        let client = this.client!;
-        const smallRef = this.settings.smallModel;
-        if (opts?.review) {
-            const r = await reviewTarget(this.settings.reviewModel);
-            if (r) ({ model, client } = r);
-        } else if (opts?.main) {
-            // the session's own model
-        } else {
-            const p = smallRef ? parseModelRef(smallRef) : undefined;
-            const chosen = p && (await clientFor(p.provider).then((c) => c, () => undefined));
-            if (chosen) {
-                client = chosen;
-                model = resolveModelInfo(smallRef!) ?? model;
-            } else {
-                // None set, or its provider was removed or turned off: a small model of the session's provider.
-                const small = smallModelFor(model.provider, this.listings);
-                if (small) model = small;
-            }
-        }
-        const res = await client.stream(
-            // Not a session message, so redact here (WebFetch pages, reviewer prompts).
-            { model, system, messages: [{ role: "user", content: [{ type: "text", text: redact(prompt) }] }], tools: [], maxTokens: opts?.maxTokens ?? 2048, effort: "low", lightweight: true, signal, ...(opts?.review ? REVIEW_REQUEST[opts.review] : {}) },
-            () => {},
-        );
-        if (res.usage) {
-            const { costOf } = await import("../providers/pricing");
-            const c = costOf(res.usage, model);
-            this.session.recordUsage(modelRef(model), res.usage, c.usd, c.unknown);
-        }
-        opts?.stopped?.(res.stopReason);
-        return opts?.review ? reviewText(res) : textOf(res);
-    }
-
-    /** MCP sampling: the session's own model, the server's token limit, and why it stopped. */
-    private sampler(): Sampler {
-        return async (system, prompt, signal, maxTokens) => {
-            let stopReason: string | undefined;
-            const text = await this.complete(system, prompt, signal, { main: true, maxTokens, stopped: (r) => (stopReason = r) });
-            return { text, model: this.model ? modelRef(this.model) : "unknown", stopReason };
-        };
+    complete(system: string, prompt: string, signal?: AbortSignal, opts?: CompletionOptions) {
+        return completeSession({
+            session: this.session, model: this.model!, client: this.client!,
+            settings: this.settings, listings: this.listings,
+        }, system, prompt, signal, opts);
     }
 
     tools(): Tool<any>[] {
@@ -996,23 +901,13 @@ export class App {
             },
             helpers: {
                 complete: (s, p, sig) => this.complete(s, p, sig),
-                sample: this.sampler(),
+                sample: sessionSampler(this),
                 webSearch: async (query, signal) => {
                     const backend = await availableSearchBackend(this.settings.webSearch);
                     if (!backend) throw new Error("Web search is turned off (settings.webSearch = off)");
                     return formatHits(query, await searchWeb(query, backend, signal));
                 },
-                resolveModel: async (ref) => {
-                    const p = parseModelRef(ref);
-                    if (!p) return undefined;
-                    try {
-                        const client = await clientFor(p.provider);
-                        const model = resolveModelInfo(ref);
-                        return model ? { model, client } : undefined;
-                    } catch {
-                        return undefined;
-                    }
-                },
+                resolveModel: resolveTarget,
             },
         });
         if (this.session.model === undefined && this.model) this.session.setModel(modelRef(this.model));
@@ -1111,7 +1006,7 @@ export class App {
     private bindBackground() {
         if (this.toolState.background && this.boundBackground === this.session) return;
         this.boundBackground = this.session;
-        this.adopts = [];
+        this.accounts = new SessionAccounts();
         this.toolState.background = new SessionBackground(this.session, Date.now, this.toolState.shells);
         this.toolState.background.onChange(() => this.persistBackground());
         const lost = this.toolState.background.shown().filter((t) => t.lost);
@@ -1153,27 +1048,12 @@ export class App {
     }
 
     /** Turns agent CLIs started by themselves, waiting for the session to be free to adopt them (wake). */
-    private adopts: BackendWake[] = [];
+    private accounts = new SessionAccounts();
 
     /** An agent CLI started a turn by itself: it becomes a wake turn, when nothing else runs. */
     adoptWake(w: BackendWake) {
         if (this.exiting) return;
-        // From the process an account change is letting go of: not taken over under the new account.
-        if (this.releasing.has(w.provider)) return this.dropAdopt(w);
-        this.adopts.push(w);
-        this.wake();
-    }
-
-    /** Agent CLIs whose process for this session an account change is letting go of (setAccount), with how many such releases are under way. */
-    private releasing = new Map<string, number>();
-
-    /**
-     * As the desktop's (Runtime.dropAdopt): a turn a CLI started by itself in the process an account change lets go
-     * of isn't taken over (#408). What it reported is shown and told to the model.
-     */
-    private dropAdopt(w: BackendWake) {
-        this.adopts = this.adopts.filter((x) => x !== w);
-        this.agent?.dropAdopt(w);
+        if (this.accounts.accept(w, this.agent)) this.wake();
     }
 
     /** A controller for the current session's /goal; a resumed session's goal comes back paused. */
@@ -1448,7 +1328,6 @@ export class App {
         if (!this.session.model || this.init.modelRef) return;
         // At startup initModel() picks it up; switching it here too would race that.
         if (this.modelReady) void this.trackSwitch(this.setModel(this.session.model, { quiet: true }).catch(() => false));
-        else this.resumedModel = this.session.model;
     }
 
     // -----------------------------------------------------------------------
@@ -2106,7 +1985,7 @@ export class App {
     mcpAsker(): McpAsker {
         return {
             askQuestion: (q, opts, multi) => this.askQuestion(q, opts, multi),
-            sample: this.sampler(),
+            sample: sessionSampler(this),
             warn: (m) => this.notice(m, "warn"),
         };
     }
@@ -2859,7 +2738,7 @@ export class App {
             this.afterStop = undefined;
             if (after) return void (await this.submitText(after));
             // A turn its agent CLI started by itself runs whatever the user stopped: it's taken now.
-            if (this.adopts.length) this.wake();
+            if (this.accounts.waiting) this.wake();
             return this.schedules.poke();
         }
         const next = this.nextQueued();
@@ -2867,7 +2746,7 @@ export class App {
             // Nothing the user typed is waiting: the goal decides whether another turn starts; then a schedule, or
             // events a watch raised meanwhile, can have their turn.
             if (reason && goal === this.goal) await goal?.afterTurn(reason, from, Boolean(opts.goal), this.turnStart);
-            if (this.adopts.length) this.wake();
+            if (this.accounts.waiting) this.wake();
             this.toolState.wakes?.poke();
             this.schedules.poke();
             // Nothing followed it: from here the conversation is idle.
@@ -3011,7 +2890,7 @@ export class App {
     private wake() {
         // Looked at again later: the turns a CLI started itself (adopts) are looked for here, not in the
         // WakeQueue, whose poke does nothing without events of its own.
-        const again = () => (this.adopts.length ? this.wake() : this.toolState.wakes?.poke());
+        const again = () => (this.accounts.waiting ? this.wake() : this.toolState.wakes?.poke());
         // An idle compaction stops: the wake runs on the cache that's still warm, not after a summary nobody asked for.
         if (this.idleCompacting) return void this.yieldIdleCompaction().then(again);
         // Busy or with messages queued, the turn's end looks again.
@@ -3025,7 +2904,7 @@ export class App {
             return;
         }
         // A turn an agent CLI started by itself goes first: it's running already, its events held until it's taken.
-        const adopt = this.adopts.shift();
+        const adopt = this.accounts.take();
         if (adopt) {
             const label = adopt.label?.trim() || `${getProvider(adopt.provider)?.name ?? adopt.provider} reported back`;
             return void this.startTurn(label, { display: label, kind: "wake", adopt });
