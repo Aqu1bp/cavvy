@@ -506,6 +506,40 @@ final class SearchTest: XCTestCase {
         }
     }
 
+    @MainActor func testScriptDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openPanels(app)
+        let scripts = app.buttons["Scripts"].firstMatch
+        XCTAssertTrue(scripts.waitForExistence(timeout: 10))
+        scripts.tap()
+        let add = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Add your first script")).firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        add.tap()
+        let save = app.buttons["Add script"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        let name = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "dev")).firstMatch
+        let command = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "bun run dev")).firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertTrue(command.waitForExistence(timeout: 10))
+        name.tap()
+        name.typeText("Verify")
+        command.tap()
+        command.typeText("echo draft")
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        if "@BUILD@" == "after" {
+            name.tap()
+            name.typeText(String(repeating: "x", count: 41))
+            XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: false, timeout: 10))
+            XCTAssertEqual(command.value as? String, "echo draft")
+        }
+        // Never save or run the draft.
+        XCUIDevice.shared.press(.home)
+    }
+
     @MainActor func testTerminal() {
         continueAfterFailure = false
         let app = XCUIApplication()

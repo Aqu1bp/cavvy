@@ -34,6 +34,14 @@ on:
       - gui/src/lib/attachments.ts
       - gui/src/lib/image-view.ts
       - src/server/attachments.ts
+      - src/server/scripts.ts
+      - src/server/script-input.ts
+      - gui/src/state/project-scripts.ts
+      - gui/src/state/script-form.ts
+      - gui/src/components/ProjectScripts.tsx
+      - gui/src/components/ScriptDialog.tsx
+      - mobile/core/src/act.ts
+      - mobile/core/src/page.ts
       - gui/src/components/TerminalPanel.tsx
       - gui/src/components/TerminalScreen.tsx
       - gui/src/lib/terminal*.ts

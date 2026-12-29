@@ -63,3 +63,38 @@ export async function checkTerminal(probe: typeof terminalProbe) {
         WebSocket.prototype.send = send;
     }
 }
+
+/** Exercise the real editor and cancel it without saving or starting a command. */
+export async function checkScripts(proposed: boolean) {
+    const wait = async (selector: string) => {
+        for (let i = 0; i < 500; i++) {
+            const el = document.querySelector<HTMLElement>(selector);
+            if (el?.offsetHeight) return el;
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error("Missing script control " + selector);
+    };
+    (await wait('button[aria-label="Add script"]')).click();
+    const name = await wait('#script-form [placeholder="dev"]') as HTMLInputElement;
+    const command = await wait("#script-form input.mono") as HTMLInputElement;
+    const save = await wait('button[form="script-form"]') as HTMLButtonElement;
+    const type = (field: HTMLInputElement, value: string) => {
+        field.value = value;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    if (!save.disabled) throw new Error("Empty script accepted");
+    type(name, "Verify");
+    type(command, "echo draft");
+    if (save.disabled) throw new Error("Missing script fields");
+    type(command, "echo \u202edraft");
+    if (proposed && (!save.disabled || !(await wait("#script-form [role=alert]")).textContent?.includes("control characters"))) {
+        throw new Error("Script with a control character accepted");
+    }
+    type(command, "echo fixed");
+    (await wait("#script-form .script-icons button:nth-child(2)")).click();
+    if (save.disabled || name.value !== "Verify" || command.value !== "echo fixed" || document.querySelector('#script-form [aria-checked="true"]')?.textContent?.trim() !== "Test") {
+        throw new Error("Lost the edited script");
+    }
+    (await wait('[role=dialog]:has(#script-form) .dlg-close')).click();
+    return !document.getElementById("script-form");
+}

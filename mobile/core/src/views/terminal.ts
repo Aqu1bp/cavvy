@@ -1,19 +1,21 @@
 // The same terminal sessions as in the window, with SwiftTerm drawing the output and acknowledging it on the phone.
 
 import { batch, createMemo, createSignal, onCleanup, type Accessor, type Setter } from "solid-js";
-import { SCRIPT_ICONS, SCRIPT_LIMITS, type ProjectScript, type ProjectScripts, type ScriptIcon, type TerminalLogin } from "@shared/protocol";
+import { SCRIPT_ICONS, type ScriptIcon, type TerminalLogin } from "@shared/protocol";
 import { TerminalSession, type FirstShell } from "../../../../gui/src/lib/terminal-session";
 import { basename } from "../../../../gui/src/lib/format";
 import { RpcError, type Rpc } from "../../../../gui/src/lib/rpc";
 import { MAX_TABS, loadTabs, restoreTabs, saveTabs, TerminalClosures, type SavedTab } from "../../../../gui/src/lib/terminal";
 import { app, connOn, handleFor, homeOn, linkFor, reportError, toast } from "../../../../gui/src/state/app";
 import { setSettingsTab, terminalActions, type SetupRun } from "../../../../gui/src/state/ui";
-import { act } from "../act";
+import { projectScripts } from "../../../../gui/src/state/project-scripts";
+import { SCRIPT_LABEL, scriptForm } from "../../../../gui/src/state/script-form";
+import { act, formActions } from "../act";
 import { cutOff, machineOfKey } from "../hub";
 import { toJson } from "../json";
 import { openPrinted } from "../links";
 import { signInPage } from "../sign-in-page";
-import { asked, page, type PageRow } from "../page";
+import { openingError, page, type PageRow } from "../page";
 import { short } from "../paths";
 import { view } from "../view";
 import { nameOn } from "./sessions";
@@ -64,7 +66,6 @@ function shell(at: Machine, tab: SavedTab, first?: FirstShell) {
     });
 }
 const lost = (e: unknown) => e instanceof RpcError && e.code === "disconnected";
-const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A machine's shells of this phone's. */
 class Machine {
@@ -206,88 +207,95 @@ act({
 
 // ---- project scripts
 
-const ICONS: Record<ScriptIcon, { icon: string; label: string }> = {
-    play: { icon: "play", label: "Run" },
-    test: { icon: "testtube.2", label: "Test" },
-    lint: { icon: "checklist", label: "Lint" },
-    build: { icon: "hammer", label: "Build" },
-    setup: { icon: "arrow.down.circle", label: "Setup" },
-    debug: { icon: "ladybug", label: "Debug" },
+const ICONS: Record<ScriptIcon, string> = {
+    play: "play", test: "testtube.2", lint: "checklist", build: "hammer", setup: "arrow.down.circle", debug: "ladybug",
 };
+
+// The editor belongs to the menu it opened from. It sees setup changes as they
+// arrive and a saved tap cannot open an editor for a different machine.
+const scriptMenus = new Map<string, ReturnType<typeof projectScripts>>();
 page<{ id?: string }>("scripts", ({ id }) => {
-    const at = placeOf(id);
-    const link = () => linkFor(at.on);
-    const list = asked<ProjectScripts>(async () => (await link()).call("scripts.list", { cwd: at.cwd! }));
-    let off: (() => void) | undefined;
-    void link().then((l) => (off = l.onEvent((e) => { if (e.type === "scripts.changed" && (!list.get() || list.get()!.project === e.project)) void list.again(); }))).catch(() => undefined);
-    onCleanup(() => off?.());
-    act({
-        "scripts.run": (p) => { const s = list.get()?.scripts.find((x) => x.id === p.script); if (s) void up(at.on, { cwd: at.cwd!, ...scriptTab(s) }); return { close: 1 }; },
-        "scripts.delete": async (p) => (await (await link()).call("scripts.delete", { cwd: at.cwd!, id: p.script }), list.again()),
-        async "scripts.up"(p) {
-            const ids = list.get()!.scripts.map((s) => s.id);
-            const i = ids.indexOf(p.script);
-            if (i < 1) return;
-            [ids[i - 1], ids[i]] = [ids[i]!, ids[i - 1]!];
-            list.set(await (await link()).call("scripts.reorder", { cwd: at.cwd!, ids }));
-        },
+    const place = createMemo(() => placeOf(id), undefined, { equals: (a, b) => a?.cwd === b.cwd && a?.on === b.on });
+    const menu = createMemo(() => {
+        const { on, cwd } = place();
+        if (!cwd || on === undefined) return;
+        const at = projectScripts(id, cwd);
+        const action = formActions();
+        const menu = action("scripts");
+        scriptMenus.set(menu, at);
+        onCleanup(() => { scriptMenus.delete(menu); });
+        act({
+            [action("scripts.run")]: (p) => {
+                const s = at.scripts().find((s) => s.id === p.script);
+                if (!s || !at.online()) return;
+                void up(on, { cwd, ...scriptTab(s) });
+                return { close: 1 };
+            },
+            [action("scripts.delete")]: (p) => at.change("delete", p.script),
+            [action("scripts.up")]: (p) => at.change("up", p.script),
+        });
+        return { at, action, menu };
     });
     return () => {
-        const l = list.get();
-        const all = l?.scripts ?? [];
+        const m = menu();
+        if (!m) {
+            const error = openingError(id);
+            return { title: "Scripts", sections: [], loading: !error, error };
+        }
+        const { at, action, menu: from } = m;
+        const l = at.list(), all = at.scripts();
+        const off = !at.online();
+        const error = off ? "Not connected" : at.error();
         return {
-            title: "Scripts", loading: !l && !list.error(), error: list.error(), refresh: undefined,
+            title: "Scripts", loading: !l && !error, error,
             sections: [
                 {
                     foot: l?.setAside ? `${l.setAside.count} in ${short(l.setAside.file)} can't be used` : undefined,
                     rows: all.map((s, i): PageRow => ({
-                        k: "row", id: s.id, icon: ICONS[s.icon ?? "play"].icon, label: s.name, detail: s.command, value: s.runOnWorktreeCreate ? "Setup" : undefined, do: ["scripts.run", { script: s.id }],
+                        k: "row", id: s.id, icon: ICONS[s.icon ?? "play"], label: s.name, detail: s.command, value: s.runOnWorktreeCreate ? "Setup" : undefined,
+                        off, moreOff: off || at.writing(), do: [action("scripts.run"), { script: s.id }],
                         more: [
-                            { label: "Edit", do: ["go", { page: "script", id, script: s }] },
-                            ...(i ? [{ label: "Move up", do: ["scripts.up", { script: s.id }] as PageRow["do"] & {} }] : []),
-                            { label: "Delete", tone: "danger", do: ["scripts.delete", { script: s.id }], sure: { title: `Delete “${s.name}”?`, yes: "Delete" } },
+                            { label: "Edit", do: ["go", { page: "script", from, scriptId: s.id }] },
+                            ...(i ? [{ label: "Move up", do: [action("scripts.up"), { script: s.id }] as PageRow["do"] & {} }] : []),
+                            { label: "Delete", tone: "danger", do: [action("scripts.delete"), { script: s.id }], sure: { title: `Delete “${s.name}”?`, yes: "Delete" } },
                         ],
                     })),
                 },
-                Boolean(l) && all.length < SCRIPT_LIMITS.perProject && { rows: [{ k: "row", id: "add", icon: "plus", label: all.length ? "Add script…" : "Add your first script…", go: ["script", { id }] }] },
+                Boolean(l) && !at.full() && { rows: [{ k: "row", id: "add", icon: "plus", label: all.length ? "Add script…" : "Add your first script…", off, go: ["script", { from }] }] },
             ],
         };
     };
 });
 
-page<{ id?: string; script?: ProjectScript }>("script", ({ id, script }) => {
-    const at = placeOf(id);
-    const [name, setName] = createSignal(script?.name ?? "");
-    const [command, setCommand] = createSignal(script?.command ?? "");
-    const [icon, setIcon] = createSignal<ScriptIcon>(script?.icon ?? "play");
-    const [setup, setSetup] = createSignal(Boolean(script?.runOnWorktreeCreate));
-    const [error, setError] = createSignal<string>();
-    const [busy, setBusy] = createSignal(false);
+page<{ from: string; scriptId?: string }>("script", ({ from, scriptId }) => {
+    const at = scriptMenus.get(from);
+    const script = scriptId ? at?.scripts().find((s) => s.id === scriptId) : undefined;
+    const title = scriptId ? "Edit script" : "Add script";
+    if (!at || (scriptId && !script)) return () => ({
+        title, sections: [], error: at ? "That script is no longer available." : "That folder is no longer open.",
+    });
+    const { draft, edit, busy, error, ready, save, hint } = scriptForm(at, script);
+    const action = formActions();
+    const [ack, setAck] = createSignal({ name: 0, command: 0 });
     act({
-        "script.name": (p) => void setName(p.text),
-        "script.command": (p) => void setCommand(p.text),
-        "script.icon": (p) => void setIcon(p.value),
-        "script.setup": (p) => void setSetup(p.on),
-        async "script.save"() {
-            setBusy(true);
-            setError(undefined);
-            try {
-                await (await linkFor(at.on)).call("scripts.save", { cwd: at.cwd!, id: script?.id, name: name(), command: command(), icon: icon(), runOnWorktreeCreate: setup() });
-                return { close: 1 };
-            } catch (e) {
-                setError(said(e));
-            } finally {
-                setBusy(false);
-            }
-        },
+        [action("script.field")]: (p) => batch(() => {
+            edit(p.field, p.text);
+            setAck((a) => ({ ...a, [p.field]: p.edit }));
+        }),
+        [action("script.icon")]: (p) => edit("icon", p.value),
+        [action("script.setup")]: (p) => edit("setup", p.on),
+        [action("script.save")]: async () => await save() ? { close: 1 } : undefined,
+    });
+    const field = (id: "name" | "command", label: string, placeholder: string): PageRow => ({
+        k: "field", id, label, value: draft()[id], placeholder, mono: id === "command", draft: true, off: busy(), ack: ack()[id], do: [action("script.field"), { field: id }],
     });
     return () => ({
-        title: script ? "Edit script" : "Add script", error: undefined,
+        title, error: at.closed() ? "That folder is no longer open." : !at.online() ? "Not connected" : undefined,
         sections: [
-            { rows: [{ k: "field", id: "name", label: "Name", value: name(), placeholder: "dev", draft: true, do: ["script.name"] }, { k: "field", id: "command", label: "Command", value: command(), placeholder: "bun run dev", mono: true, draft: true, do: ["script.command"] }] },
-            { rows: [{ k: "pick", id: "icon", label: "Icon", value: icon(), options: SCRIPT_ICONS.map((i) => ({ id: i, label: ICONS[i].label })), do: ["script.icon"] }] },
-            { foot: "Only in projects you trust.", rows: [{ k: "toggle", id: "setup", label: "Run when a worktree is created", on: setup(), do: ["script.setup"] }, error() && { k: "note", id: "error", label: error(), tone: "danger" }] },
+            { rows: [field("name", "Name", "dev"), field("command", "Command", "bun run dev")] },
+            { rows: [{ k: "pick", id: "icon", label: "Icon", value: draft().icon ?? "play", off: busy(), options: SCRIPT_ICONS.map((i) => ({ id: i, label: SCRIPT_LABEL[i] })), do: [action("script.icon")] }] },
+            { foot: hint(), rows: [{ k: "toggle", id: "setup", label: "Run when a worktree is created", on: draft().setup, off: busy(), do: [action("script.setup")] }, error() && { k: "note", id: "error", label: error(), tone: "danger" }] },
         ],
-        buttons: [{ k: "button", id: "save", label: script ? "Save" : "Add script", busy: busy(), off: busy() || !name().trim() || !command().trim(), do: ["script.save"] }],
+        buttons: [{ k: "button", id: "save", label: script ? "Save" : "Add script", busy: busy(), off: !ready(), do: [action("script.save")] }],
     });
 });
