@@ -16,6 +16,7 @@ const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const { rewindCommand } = await import("../src/commands/rewind");
 const { paths } = await import("../src/config/paths");
 const { stripAnsi } = await import("../src/ui/ansi");
+const { Editor, plainText } = await import("../src/ui/editor");
 import type { AssistantMessage, Message, UserMessage } from "../src/providers/types";
 import type { ToolState } from "../src/tools/types";
 import type { PermissionMode } from "../src/permissions/modes";
@@ -740,7 +741,7 @@ describe("/rewind command", () => {
     function fakeApp(s: ReturnType<typeof setup>, proj: string, answers: ((d: any) => unknown)[]) {
         const printed: string[] = [];
         const shown: any[] = [];
-        let input = "";
+        const editor = new Editor();
         const app = {
             cwd: proj,
             session: s.session,
@@ -749,7 +750,7 @@ describe("/rewind command", () => {
             busy: false,
             lastResponse: "stale",
             classifier: { clearCache() {} },
-            editor: { set: (t: string) => (input = t) },
+            editor,
             print: (l: string[]) => printed.push(...l.map((x) => stripAnsi(x))),
             notice: (m: string) => printed.push(m),
             init: { trusted: s.trusted },
@@ -760,7 +761,7 @@ describe("/rewind command", () => {
                 return answer(d);
             },
         };
-        return { app: app as any, printed, shown, input: () => input };
+        return { app: app as any, printed, shown, input: () => plainText(editor.text) };
     }
     const pickLabel = (label: string) => (d: any) => d.list.items.find((i: any) => stripAnsi(i.label) === label)?.value;
     const pickValue = (v: unknown) => (d: any) => d.list.items.find((i: any) => i.value === v && !i.disabled)?.value;
@@ -792,6 +793,73 @@ describe("/rewind command", () => {
         expect(f.input()).toBe("two");
         expect(f.app.lastResponse).toBe("done one");
         expect(rewindTargets(Session.load(s.session.path).messages).map((t) => t.text)).toEqual(["one"]);
+    });
+
+    test("a rewind puts images back into the prompt, whether or not it has inline labels", async () => {
+        const image = { type: "image", mediaType: "image/png", data: "YWJj" } as const;
+        for (const text of ["see [Image #7] here", "see this"]) {
+            const proj = project();
+            const s = setup(proj, {});
+            s.session.push({ role: "user", content: [{ type: "text", text }, image] });
+            const f = fakeApp(s, proj, [pickLabel(text), pickValue("conversation")]);
+            await rewindCommand(f.app);
+            expect(f.input()).toBe(text === "see this" ? "see this [Image #1]" : "see [Image #1] here");
+            expect(f.app.editor.attachedImages().map((i: { part: unknown }) => i.part)).toEqual([image]);
+        }
+    });
+
+    test("rewind keeps a new draft typed as the choice returns, including its images", async () => {
+        const proj = project();
+        const s = setup(proj, {});
+        s.session.push({ role: "user", content: [{ type: "text", text: "previous" }] });
+        const f = fakeApp(s, proj, [pickLabel("previous"), () => {
+            f.app.editor.insert("next ");
+            f.app.editor.attachImage({ name: "new", bytes: 3, part: { type: "image", mediaType: "image/png", data: "YWJj" } });
+            return "conversation";
+        }]);
+        await rewindCommand(f.app);
+        expect(f.input()).toBe("previous\n\nnext [Image #1]");
+        expect(f.app.editor.attachedImages()[0]?.name).toBe("new");
+    });
+
+    test("rewind warns before losing an attachment the terminal can't put back", async () => {
+        const proj = project();
+        const s = setup(proj, {});
+        s.session.push({ role: "user", content: [{ type: "text", text: "look" }, { type: "file", kind: "text", name: "note", lines: 1, size: 4, pasted: true, text: "once" }] });
+        const f = fakeApp(s, proj, [pickLabel("look"), pickValue("cancel")]);
+        await rewindCommand(f.app);
+        expect(stripAnsi(f.shown[1].header.join("\n"))).toContain("Rewind in the app to keep file attachments.");
+        expect(rewindTargets(s.session.messages).length).toBe(1);
+    });
+
+    test("conversation rewind retires just the dropped turns from Changes, even after reopening", async () => {
+        const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+        const { gitArgv, gitEnv } = await import("../src/util/git");
+        const proj = project();
+        const env = gitEnv();
+        for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+        expect(Bun.spawnSync(gitArgv(["init", "-q"]), { cwd: proj, env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }).exitCode).toBe(0);
+        const s = setup(proj, { one: [write(join(proj, "one"), "A")], two: [write(join(proj, "two"), "B")] }, { trusted: true });
+        const shots = s.agent.turnSnapshots!;
+        try {
+            await s.run("one");
+            await s.run("two");
+            await shots.settled();
+            const first = cpOf(s.session, "one");
+            expect(shots.shown().map((t) => t.id)).toEqual([first, cpOf(s.session, "two")]);
+            const f = fakeApp(s, proj, [pickLabel("two"), pickValue("conversation")]);
+            await rewindCommand(f.app);
+            expect(readFileSync(join(proj, "two"), "utf8")).toBe("B");
+            expect(shots.shown().map((t) => t.id)).toEqual([first]);
+            const reopened = TurnSnapshots.for(Session.load(s.session.path), proj)!;
+            try {
+                expect(reopened.shown().map((t) => t.id)).toEqual([first]);
+            } finally {
+                await reopened.stop();
+            }
+        } finally {
+            await shots.stop();
+        }
     });
 
     test("rewinding restores the whole continued answer for /copy", async () => {

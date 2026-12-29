@@ -150,6 +150,35 @@ final class SearchTest: XCTestCase {
         XCTAssert(result.waitForExistence(timeout: 10))
     }
 
+    @MainActor func testRewindPreview() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let chat = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "List update 9")).firstMatch
+        XCTAssert(chat.waitForExistence(timeout: 60))
+        chat.tap()
+        XCTAssert(app.buttons["Panels"].firstMatch.waitForExistence(timeout: 20))
+        // The list test renames the summary. The open session has its original title.
+        let menu = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "Audit the homepage 1", "List update 9")).firstMatch
+        XCTAssert(menu.waitForExistence(timeout: 15))
+        menu.tap()
+        let rewind = app.buttons["Rewind…"].firstMatch
+        XCTAssert(rewind.waitForExistence(timeout: 10))
+        rewind.tap()
+        let prompt = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Explain section 1")).firstMatch
+        XCTAssert(prompt.waitForExistence(timeout: 15))
+        prompt.tap()
+        let only = app.buttons["Conversation only"].firstMatch
+        XCTAssert(only.waitForExistence(timeout: 10))
+        XCTAssert(only.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        for label in ["Restore both", "Code only"] {
+            let button = app.buttons[label].firstMatch
+            XCTAssert(button.exists)
+            XCTAssertFalse(button.isEnabled)
+        }
+    }
+
     @MainActor func testCommitDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()

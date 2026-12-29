@@ -2,6 +2,7 @@
 // and paste placeholders. Rendering produces wrapped lines with a fake cursor.
 
 import { width, inverse, theme } from "./ansi";
+import type { AttachedPart, ImagePart } from "../providers/types";
 import type { NamedImage } from "../agent/prompt-images";
 
 const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -242,6 +243,24 @@ export class Editor {
         }
         for (const id of this.pastes.keys()) if (!live.has(id)) this.pastes.delete(id);
         for (const id of this.attachments.keys()) if (!liveImages.has(id)) this.attachments.delete(id);
+    }
+
+    /** A saved message into the editor at the cursor: its text, with each image where its label was. */
+    insertSaved(q: { text: string; attachments?: AttachedPart[] }) {
+        const images = (q.attachments ?? []).filter((a): a is ImagePart => a.type === "image");
+        let n = 0;
+        // Each [Image #k] label gets its image again, in order (the editor numbers them afresh).
+        const attach = (image: ImagePart) => this.attachImage({ name: `image ${++n}`, bytes: Math.floor((image.data.length * 3) / 4), part: image });
+        for (const piece of q.text.split(/(\[Image #\d+\])/)) {
+            const image = /^\[Image #\d+\]$/.test(piece) ? images[n] : undefined;
+            if (image) attach(image);
+            else if (piece) this.insert(piece);
+        }
+        // The app keeps a message's images beside its text, with no labels in it: they go after the text.
+        for (const image of images.slice(n)) {
+            if (this.text && !/\s$/.test(this.text)) this.insert(" ");
+            attach(image);
+        }
     }
 
     /** Insert an `[Image #N]` placeholder; the image goes out with the prompt. Returns its attachment id. */
