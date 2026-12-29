@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { PluginInfo } from "../src/server/protocol";
-import { canInstallHere, countsText, isInstalled, pluginIndex, uninstallText, whereText } from "../gui/src/lib/plugins";
+import { isPluginScope, setScopes, toggleScope } from "../src/plugins/choices";
+import { canInstallHere, countsText, installChoices, isInstalled, pluginIndex, uninstallText, whereText } from "../gui/src/lib/plugins";
 
 function plugin(name: string, category?: string): PluginInfo {
     return { id: name + "@demo", name, category, marketplace: "demo", enabled: false, scopes: {}, errors: [] };
@@ -52,4 +53,24 @@ test("missing plugins stay with installed plugins and only trusted folders offer
     expect(canInstallHere(info)).toBe(false);
     expect(canInstallHere({ ...info, cwd: "/a", trusted: false })).toBe(false);
     expect(canInstallHere({ ...info, cwd: "/a" })).toBe(true);
+});
+
+test("plugin choices follow settings precedence, including a narrower explicit off", () => {
+    const names = ["user", "project", "local"] as const;
+    expect(installChoices(false).map((s) => s.value)).toEqual(["user"]);
+    expect(installChoices(true).map((s) => s.value)).toEqual([...names]);
+    expect([null, 1, ["user"], "", "user=project", ...names].filter(isPluginScope)).toEqual([...names]);
+    for (const user of [undefined, false, true]) {
+        for (const project of [undefined, false, true]) {
+            for (const local of [undefined, false, true]) {
+                const scopes = { user, project, local };
+                expect(setScopes(scopes)).toEqual(names.filter((s) => typeof scopes[s] === "boolean"));
+                expect(toggleScope(scopes)).toBe(local !== undefined ? "local" : project !== undefined ? "project" : "user");
+                const enabled = local ?? project ?? user ?? false;
+                const p = { ...plugin("Example"), enabled, scopes };
+                expect(whereText(p)).toBe(!enabled ? "Off here" : local ? "On just for you here" : project ? "On for everyone in this project" : "On for you everywhere");
+            }
+        }
+    }
+    expect(countsText({ commands: 0, skills: 0, mcpServers: 0, hooks: 0, lspServers: 0, agents: 0 })).toBe("");
 });

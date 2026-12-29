@@ -64,6 +64,10 @@ export async function checkPlugins(reply: typeof pluginsReply) {
             const rows = document.querySelectorAll(".plugin-card-main");
             if (rows.length !== 1 || !rows[0]?.textContent?.includes("Item 199")) throw new Error("Wrong plugin match");
         }
+        (await wait(".plugin-card-main")).click();
+        await wait('[data-scope="user"][aria-checked="true"]');
+        if (document.querySelectorAll(".option-list [data-scope]").length !== 1) throw new Error("The catalog has no project");
+        (await wait(".dlg-close")).click();
         if (reads !== 1) throw new Error("More than one plugin request");
         (await wait('[aria-label="Close settings"]')).click();
         return +times.slice(2).sort((a, b) => a - b)[5]!.toFixed(3);

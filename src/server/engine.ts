@@ -170,6 +170,7 @@ import { listThemes, removeTheme, restoreTheme, watchThemes } from "../themes/st
 import { ID as THEME_ID, type ThemeEntry } from "../themes/format";
 import type { ThemeReplaced } from "./protocol";
 import { listPlugins } from "../plugins/install";
+import { isPluginScope } from "../plugins/choices";
 import { pluginLogo } from "../plugins/logos";
 import { runPluginCli } from "../plugins/cli";
 import { pluginServerMatch } from "../plugins/loader";
@@ -1432,7 +1433,7 @@ export class Engine {
         const dir = cwd ?? homedir();
         const trusted = cwd ? isTrusted(dir) : false;
         const scope = "scope" in p && p.scope !== undefined ? p.scope : undefined;
-        if (scope !== undefined && scope !== "user" && scope !== "project" && scope !== "local") throw new RpcError("scope must be user, project or local", "invalid");
+        if (scope !== undefined && !isPluginScope(scope)) throw new RpcError("scope must be user, project or local", "invalid");
         if (scope && scope !== "user" && !cwd) throw new RpcError(`Open a project to use the ${scope} scope.`, "invalid");
         let argv: string[];
         switch (p.action) {

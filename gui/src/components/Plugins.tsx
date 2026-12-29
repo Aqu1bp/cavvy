@@ -4,16 +4,17 @@
 // Marketplaces is where catalogs are added. Every change goes through the server, which reloads each open
 // folder's settings, commands and MCP servers.
 
-import { createMemo, createSignal, For, Match, onMount, Show, Switch, type JSX } from "solid-js";
+import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { Activity, Briefcase, CodeXml, Database, Ellipsis, ExternalLink, FlaskConical, GraduationCap, Palette, Puzzle, RefreshCw, Rocket, RotateCw, Search, Shield, Trash2, X } from "lucide-solid";
 import "../styles/plugins.css";
-import type { PluginActionParams, PluginInfo, PluginMarketplaceInfo, PluginScope, PluginsInfo } from "@shared/protocol";
-import { app, awayMachine, awayUnopened, linkFor, machineOf, reportError, rpc, toast } from "../state/app";
+import type { PluginActionParams, PluginInfo, PluginMarketplaceInfo, PluginScope } from "@shared/protocol";
+import { reportError, rpc } from "../state/app";
+import { pluginCatalog, pluginFolder } from "../state/plugin-catalog";
 import { machine as windowMachine, os } from "../lib/platform";
 import { ago, tildify } from "../lib/format";
 import { openExternal } from "../lib/platform";
 import { logoFor } from "../lib/avatars";
-import { canInstallHere, categoryOf, countsText, isInstalled, logoOwner, pluginIndex, pluginSearchText, SCOPE_DONE, SCOPES, SUGGESTED, uninstallText, whereText, type CategoryIcon } from "../lib/plugins";
+import { canInstallHere, categoryOf, countsText, isInstalled, logoOwner, pluginIndex, pluginSearchText, SCOPE_DONE, installChoices, SUGGESTED, uninstallText, whereText, type CategoryIcon } from "../lib/plugins";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Dialog } from "./ui/Dialog";
 import { Menu } from "./ui/Menu";
@@ -57,10 +58,8 @@ function Blank(p: { title: string; children?: JSX.Element }) {
 }
 
 export function Plugins() {
-    const [info, setInfo] = createSignal<PluginsInfo>();
-    const [loading, setLoading] = createSignal(true);
-    /** What's under way: an action key ("install:fmt@m"), so only that row shows a spinner. */
-    const [busy, setBusy] = createSignal<string>();
+    const { info, loading, busy, load, close, change } = pluginCatalog();
+    onCleanup(close);
     const [view, setView] = createSignal<View>("installed");
     const [query, setQuery] = createSignal("");
     const [category, setCategory] = createSignal<string>();
@@ -75,78 +74,30 @@ export function Plugins() {
     const [where, setWhere] = createSignal("");
     /** The user's servers, to pick from (in a window on this computer; a window on a server has its own only). */
     const [servers, setServers] = createSignal<string[]>([]);
-    /** Where the rows shown came from: what's done to one is done there, in the folder it was listed for. */
-    let origin: { link: typeof rpc; cwd?: string } | undefined;
-    let asked = 0;
-    /** The folder in view, when it's on that machine: its project's own plugins count there, and nowhere else. */
-    const folderOn = (on: string) => {
-        const id = app.activeId;
-        // By name, each as the user's own computer names it ("" itself): the window's own machine is a server's
-        // name in a window on one, where "" from awayMachine is this computer's.
-        const own = windowMachine ?? "";
-        const its = awayMachine(id) ?? (awayUnopened(id) ? (machineOf(id!) ?? "") : own);
-        return its === (on || own) ? app.homeCwd : undefined;
-    };
     let searchEl: HTMLInputElement | undefined;
     let sourceEl: HTMLInputElement | undefined;
 
-    const load = async () => {
-        const mine = ++asked;
-        const on = where();
-        try {
-            // The window's own Cavvy, or that server's, reached first.
-            const from = { link: on ? await linkFor(on) : rpc, cwd: folderOn(on) };
-            const got = await from.link.call("plugins.list", { cwd: from.cwd });
-            // Another machine was picked meanwhile: its list is on its way.
-            if (mine !== asked) return;
-            origin = from;
-            setInfo(got);
-        } catch (e) {
-            if (mine !== asked) return;
-            // Nothing of the machine shown before stays under this one's name.
-            origin = undefined;
-            setInfo(undefined);
-            reportError(e);
-        } finally {
-            if (mine === asked) setLoading(false);
-        }
-    };
+    const read = (on: string) => load(on, pluginFolder(on)).catch(reportError);
     const pick = (on: string) => {
         // The one shown, picked again, only when its list didn't come: tried again.
-        if ((on === where() && origin) || busy()) return;
+        if ((on === where() && info()) || busy()) return;
         setWhere(on);
         setDetails(undefined);
         setConfirm(undefined);
         // What was typed for one machine (a marketplace's path there) isn't sent to another.
         setSource("");
-        origin = undefined;
-        setInfo(undefined);
-        setLoading(true);
-        void load();
+        void read(on);
     };
     onMount(() => {
         if (!windowMachine) void rpc.call("servers.list", {}).then((r) => setServers(r.servers.map((s) => s.name)), () => undefined);
-        void load().then(() => {
-            const i = info();
+        void read(where()).then((i) => {
             // First visit with nothing installed: show what there is to install.
-            if (i && !i.plugins.some((p) => p.installed || p.missing)) setView(i.marketplaces.length ? "discover" : "marketplaces");
+            if (i && !i.plugins.some(isInstalled)) setView(i.marketplaces.length ? "discover" : "marketplaces");
         });
     });
 
     const act: Act = async (key, params, done) => {
-        const from = origin;
-        if (busy() || !from) return;
-        setBusy(key);
-        try {
-            const r = await from.link.call("plugins.action", { ...params, cwd: from.cwd } as PluginActionParams);
-            if (origin === from) setInfo(r);
-            toast(r.message.split("\n")[0]!.replace(/^✔\s*/, ""), "success");
-            done?.();
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setBusy(undefined);
-        }
+        if (await change(key, params)) done?.();
     };
     const install = (pl: PluginInfo, scope: PluginScope = "user", done?: () => void) => act(`install:${pl.id}`, { action: "install", id: pl.id, scope }, done);
 
@@ -232,7 +183,7 @@ export function Plugins() {
                     {/* The list didn't come (the machine didn't answer): not an empty one, which would offer to add a marketplace there. */}
                     <Match when={!info()}>
                         <Blank title={where() || windowMachine ? `Couldn't load ${where() || windowMachine}'s plugins` : "Couldn't load plugins"}>
-                            <button class="btn btn-sm" onClick={() => (setLoading(true), void load())}>
+                            <button class="btn btn-sm" onClick={() => void read(where())}>
                                 Try again
                             </button>
                         </Blank>
@@ -390,7 +341,7 @@ function PluginDetails(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]
     const [scope, setScope] = createSignal<PluginScope>("user");
     const pl = p.plugin;
     const cat = categoryOf(pl.category);
-    const scopes = () => (p.projectScopes ? SCOPES : SCOPES.filter((s) => s.value === "user"));
+    const scopes = () => installChoices(p.projectScopes);
     const installing = () => p.busy === `install:${pl.id}`;
     let group: HTMLDivElement | undefined;
     const move = (e: KeyboardEvent) => {
