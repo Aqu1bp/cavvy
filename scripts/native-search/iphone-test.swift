@@ -126,6 +126,25 @@ final class SearchTest: XCTestCase {
         }
     }
 
+    @MainActor func testMcpServers() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        openPanels(app)
+        for label in ["MCP servers", "Sample books"] {
+            let button = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 15), "Missing \(label)")
+            button.tap()
+        }
+        XCTAssertTrue(app.staticTexts["read-sample-books"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["--sample"].firstMatch.exists)
+        let approve = app.buttons["Approve and connect"].firstMatch
+        XCTAssertTrue(approve.waitForExistence(timeout: 10))
+        XCTAssertTrue(approve.isEnabled)
+        XCTAssertTrue(app.buttons["Reject"].firstMatch.exists)
+    }
+
     @MainActor func testFileDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()

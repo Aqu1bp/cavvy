@@ -52,6 +52,7 @@ import { isFollowUp } from "../agent/queue-store";
 import { commandSources, loadCustomCommands, pluginCommandFor, type CustomCommand } from "../agent/custom-commands";
 import { sessionCommands } from "../agent/commands";
 import { loadSkills, sameSkills, type Skill } from "../agent/skills";
+import { offerCounts } from "../mcp/presentation";
 import { McpManager, SignInReplaced } from "../mcp/manager";
 import { deliverCallback } from "../mcp/oauth";
 import { APP_NAME } from "../config/name";
@@ -569,10 +570,7 @@ export class Workspace {
         return [...this.mcp.servers.values()].slice(0, MAX_MCP_STATUS).map((s) => ({
             name: s.name,
             status: s.status,
-            tools: s.tools.length,
-            // No empty fields (they'd travel as null).
-            ...((s.resources?.length ?? 0) + (s.templates?.length ?? 0) ? { resources: (s.resources?.length ?? 0) + (s.templates?.length ?? 0) } : {}),
-            ...(s.prompts?.length ? { prompts: s.prompts.length } : {}),
+            ...offerCounts(s),
             error: s.error ? visible(redact(s.error.split("\n")[0]!)).text.slice(0, 500) : undefined,
             source: s.source,
             // No fingerprint here; and no empty fields (they'd travel as null).
