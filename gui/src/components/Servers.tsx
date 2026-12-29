@@ -5,14 +5,14 @@
 import { children, createEffect, createResource, createSignal, createUniqueId, For, Match, Show, Switch, type JSX } from "solid-js";
 import { render } from "solid-js/web";
 import { ArrowLeft, Check, ChevronDown, CircleArrowUp, Laptop, Plus, RefreshCw, Server, Trash2 } from "lucide-solid";
-import type { AddResult, ServerProblem, UnknownHost } from "@shared/protocol";
+import type { ServerProblem, UnknownHost } from "@shared/protocol";
 import { homeRpc, machineIssue, setMachineIssue, switchMachine, trustMachine, userAsked } from "../lib/machines";
 import { machine, os } from "../lib/platform";
-import { checkLines } from "../lib/server-check";
+import { createServerForm, hostKey, type AddStep } from "../lib/server-form";
 import { updateServer } from "../lib/server-update";
-import { app, homeOn, reportError, rpc, setApp, toast, warmLink } from "../state/app";
+import { app, homeOn, reportError, rpc, setApp, warmLink } from "../state/app";
 import { goHomeOn, goingTo } from "../state/go-home";
-import { HERE, refreshServerList, serverList, serverTouched, setServerSync } from "../state/servers";
+import { HERE, removeServerOn, refreshServerList, serverList, serverTouched, setServerSync } from "../state/servers";
 import { Dialog } from "./ui/Dialog";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
@@ -161,11 +161,11 @@ function HostKey(p: { unknown: UnknownHost }) {
         <dl class="fp">
             <For each={p.unknown.fingerprints}>
                 {(f) => {
-                    const m = /^(\S+) \((\S+)\)$/.exec(f);
+                    const { label, value } = hostKey(f);
                     return (
                         <div class="fp-row">
-                            <dt>{m?.[2] ?? "Key"}</dt>
-                            <dd class="mono">{m?.[1] ?? f}</dd>
+                            <dt>{label}</dt>
+                            <dd class="mono">{value}</dd>
                         </div>
                     );
                 }}
@@ -190,8 +190,7 @@ function ServerMenu(p: { anchor: () => HTMLElement | undefined }) {
     const remove = async (name: string, rented?: boolean) => {
         close();
         try {
-            await servers().call("servers.remove", { name });
-            toast(rented ? `Removed ${name}. Its server still runs.` : `Removed ${name}`, "info", { label: "Undo", run: () => servers().call("servers.restore", { name }).then(() => undefined) });
+            await removeServerOn(servers(), name, rented);
         } catch (e) {
             reportError(e);
         }
@@ -257,79 +256,16 @@ function ServerMenu(p: { anchor: () => HTMLElement | undefined }) {
     );
 }
 
-type AddStep =
-    | { at: "form" }
-    | { at: "working"; text: string; percent?: number }
-    | { at: "trust"; unknown: UnknownHost }
-    | { at: "sync"; added: Extract<AddResult, { status: "added" }> }
-    | { at: "done"; name: string; note?: string; copied?: string; left?: string; lines?: string[] }
-    | { at: "failed"; problem: ServerProblem };
-
-/** Adding a server: its address, its key when it's new to this computer, the one-time copy, and what it lacks. */
+/** Keep the dialog open while its connection is asking for the next decision. */
 function AddServerDialog() {
     const formId = createUniqueId();
-    const [name, setName] = createSignal("");
-    const [destination, setDestination] = createSignal("");
-    const [identity, setIdentity] = createSignal("");
-    const [step, setStep] = createSignal<AddStep>({ at: "form" });
-    const close = () => {
-        // Not while it's being added: what comes next (its key to trust, what it lacks) would be asked of nobody.
-        if (step().at === "working") return;
-        setAddServerOpen(false);
-        setStep({ at: "form" });
-        setName("");
-        setDestination("");
-        setIdentity("");
-    };
-    const draft = () => ({ name: name().trim(), destination: destination().trim(), ...(identity().trim() ? { identityFile: identity().trim() } : {}) });
-
-    // What it's doing, as this computer's Cavvy says it.
-    servers().onEvent((e) => {
-        if (e.type === "servers.progress" && e.name === name().trim() && step().at === "working") setStep({ at: "working", text: e.text, percent: e.percent });
-    });
-
-    /** What the copy leaves here, said so nobody looks for it there. */
-    const notCopied = (left?: string) => (left ? `Left here, as they could hold a key: ${left}.` : undefined);
-    const finish = async (r: Extract<AddResult, { status: "added" }>, copied?: string) => {
-        // The first server: its sessions are listed from now on, not from the window's next start, and a new
-        // session says where it runs.
+    const { step, name, setName, destination, setDestination, identity, setIdentity, ready, add, sync, back, reset } = createServerForm(servers, () => {
         watchOthers(HERE);
         if (app.hello) setApp("hello", "servers", (app.hello.servers ?? 0) + 1);
-        let lines: string[] | undefined;
-        try {
-            lines = checkLines(r.name, await servers().call("servers.check", { name: r.name }));
-        } catch {
-            lines = undefined;
-        }
-        setStep({ at: "done", name: r.name, note: r.note, copied, left: notCopied(r.left), lines });
+    }, "desktop", reportError);
+    const close = () => {
+        if (reset()) setAddServerOpen(false);
     };
-    const add = async (trust?: string[]) => {
-        setStep({ at: "working", text: `Connecting…` });
-        try {
-            const r = await servers().call("servers.add", { ...draft(), ...(trust ? { trust } : {}) });
-            if (r.status === "unknown-host") setStep({ at: "trust", unknown: r.unknown });
-            else if (r.status === "failed") setStep({ at: "failed", problem: r.problem });
-            else setStep({ at: "sync", added: r });
-        } catch (e) {
-            setStep({ at: "failed", problem: { message: (e as Error).message } });
-        }
-    };
-    // Kept in sync, or not: either way it's added, and the switch is in the Machines menu after.
-    const sync = async (yes: boolean) => {
-        const s = step();
-        if (s.at !== "sync") return;
-        const added = { ...s.added, left: undefined };
-        setStep({ at: "working", text: yes ? "Syncing…" : "Finishing…" });
-        try {
-            await servers().call("servers.setSync", { name: added.name, on: yes });
-            if (!yes) return await finish(added);
-            const r = (await servers().call("servers.sync", { name: added.name })).results[0];
-            await finish(added, r && !r.ok ? r.error : undefined);
-        } catch (e) {
-            await finish(added, (e as Error).message);
-        }
-    };
-
     const here = HERE === "This Mac" ? "this Mac" : "this computer";
     const at = <K extends AddStep["at"]>(k: K) => (step().at === k ? (step() as Extract<AddStep, { at: K }>) : undefined);
     // A title, at most a line under it, the step's own body, and its buttons in the foot. It hangs from the
@@ -349,7 +285,7 @@ function AddServerDialog() {
         if (s.at === "sync") return "Settings, skills, plugins and API keys. Not sign-ins.";
         if (s.at === "failed") return s.problem.message;
         // Ready: what it says about the copy, under the title as the design has it.
-        if (s.at === "done") return [s.note, s.copied, s.left].filter(Boolean).join(" ") || undefined;
+        if (s.at === "done") return [s.note, s.copied].filter(Boolean).join(" ") || undefined;
         return undefined;
     };
     const foot = () => {
@@ -361,17 +297,17 @@ function AddServerDialog() {
                     <button type="button" class="btn" onClick={close}>
                         Cancel
                     </button>
-                    <button type="submit" form={formId} class="btn btn-primary" disabled={!name().trim() || !destination().trim()}>
+                    <button type="submit" form={formId} class="btn btn-primary" disabled={!ready()}>
                         Add
                     </button>
                 </Match>
                 <Match when={at("trust")}>
                     {(t) => (
                         <>
-                            <button type="button" class="btn" onClick={() => setStep({ at: "form" })}>
+                            <button type="button" class="btn" onClick={back}>
                                 Cancel
                             </button>
-                            <button type="button" class="btn btn-primary" autofocus onClick={() => void add(t().unknown.fingerprints)}>
+                            <button type="button" class="btn btn-primary" autofocus onClick={() => void add(t().unknown)}>
                                 Trust
                             </button>
                         </>
@@ -401,7 +337,7 @@ function AddServerDialog() {
                     <button type="button" class="btn" onClick={close}>
                         Cancel
                     </button>
-                    <button type="button" class="btn btn-primary" autofocus onClick={() => setStep({ at: "form" })}>
+                    <button type="button" class="btn btn-primary" autofocus onClick={back}>
                         Back
                     </button>
                 </Match>
@@ -420,7 +356,7 @@ function AddServerDialog() {
                         class="form-stack"
                         onSubmit={(e) => {
                             e.preventDefault();
-                            if (name().trim() && destination().trim()) void add();
+                            void add();
                         }}
                     >
                         <label class="field">
