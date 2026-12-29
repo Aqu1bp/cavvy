@@ -10,6 +10,7 @@ import { RPC_PATH, socketProtocols } from "../server/socket-wire";
 import type { ConnectResult, MachineOverview, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, ServerEvent, ServerSyncStatus, SessionLists, SessionSummary } from "../server/protocol";
 import { SUGGEST_LIMITS } from "../agent/suggest-limits";
 import { lendKind, type Lendable } from "../tools/lent";
+import { failureFields } from "../server/rpc-error";
 import { openBoundedSocket, type BoundedSocket } from "./bounded-socket";
 import type { SyncRunResult } from "./sync-state";
 
@@ -583,10 +584,10 @@ export class MachineWatch {
                 timer,
                 gone: () => reject(new Error(`${this.name} went away before it answered.`)),
                 done: (r) => {
-                    const error = r.error && typeof r.error === "object" ? (r.error as { message?: unknown; code?: unknown; folder?: unknown }) : undefined;
                     // Why, in a few of its words on one line (marked as its words, so they're shown as that server's),
                     // and its kind when it names one (a window treats some apart).
-                    if (error) {
+                    if ("error" in r) {
+                        const error = failureFields(r.error);
                         const message = cut(error.message, 300).replace(/\s+/g, " ").trim() || "It didn't work.";
                         const code = typeof error.code === "string" && /^[a-z_]{1,40}$/.test(error.code) ? error.code : undefined;
                         // The phone can archive a session before opening it. Trust needs the exact folder

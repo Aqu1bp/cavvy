@@ -7,6 +7,7 @@
 // a server that's working, a copy) says so in what it returns, and the
 // window calls again with the answer.
 
+import { replyError } from "../server/rpc-error";
 import { localCredentials, socketProtocols } from "../server/socket-wire";
 import { PROTOCOL_VERSION, type AddResult, type ConnectResult, type MachineOverview, type ServerCheck, type ServerProblem, type ServerSummary, type ServerSyncItemResult, type UnknownHost, type UpdateResult } from "../server/protocol";
 import { existsSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from "fs";
@@ -876,13 +877,13 @@ export class ServerLinks {
         });
         ws.onmessage = (ev) => {
             try {
-                const msg = JSON.parse(String(ev.data)) as { id?: number; result?: unknown; error?: { message?: string; code?: string } };
-                if (typeof msg.id !== "number") return;
+                const msg = JSON.parse(String(ev.data)) as { id?: number; result?: unknown; error?: unknown } | null;
+                if (typeof msg?.id !== "number") return;
                 const p = pending.get(msg.id);
                 if (!p) return;
                 pending.delete(msg.id);
                 clearTimeout(p.timer);
-                if (msg.error) p.reject(Object.assign(new Error(msg.error.message ?? "Sync failed."), msg.error.code ? { code: msg.error.code } : {}));
+                if ("error" in msg) p.reject(replyError(msg.error, "Sync failed."));
                 else p.resolve(msg.result);
             } catch {
                 // ignore malformed frames

@@ -130,6 +130,23 @@ test("a server whose sessions change faster than sessions ever do is told as its
     expect(listed).toBeGreaterThan(400);
 });
 
+test("unreadable errors from another machine stay refusals, with the same checks on trust folders", async () => {
+    const folder = "/a folder/with  two spaces";
+    const replies = [
+        { error: null },
+        { error: { code: "needs_trust", folder: [] } },
+        { error: { code: "needs_trust", message: "Trust it", folder } },
+        { result: null },
+    ];
+    const { watch } = serverSaying([], undefined, [], () => replies.shift());
+    await until("it to be connected", () => watch.overview().state === "connected");
+    const archive = () => watch.call("session.archive", { id: "s1" });
+    await expect(archive()).rejects.toMatchObject({ message: "It didn't work.", theirs: true });
+    await expect(archive()).rejects.toThrow("The folder to trust couldn't be read.");
+    await expect(archive()).rejects.toMatchObject({ code: "needs_trust", folder, theirs: true });
+    expect(await archive()).toBeNull();
+});
+
 test("what a session's row offers is asked of the server for a window that isn't on it: answered, refused in its words, or given up", async () => {
     const { watch, asked } = serverSaying([{ id: "s1", title: "one", status: "idle", updatedAt: 1 }], undefined, [], (m) =>
         m.method === "session.pin" ? { result: null } : m.method === "session.delete" ? { error: { message: `${"Still working. ".repeat(100)}`, code: "busy" } } : m.method === "session.archive" ? { result: { big: "x".repeat(200_000) } } : m.method === "session.settle" ? { error: { message: "That isn't allowed.\n\nOpen the session   and sign in again." } } : undefined,
