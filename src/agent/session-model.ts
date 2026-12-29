@@ -24,7 +24,6 @@ interface View {
     closed(): boolean;
     makeAgent(): void;
     absent?(): boolean;
-    started?(): boolean;
     clearServedModel?(): void;
 }
 
@@ -48,7 +47,6 @@ export class SessionModels {
         if (result.error) return result;
         const { model, client } = result;
         const previous = h.model;
-        const started = this.view.started?.() ?? true;
         // A failed choice must not invalidate a valid choice still finishing.
         this.selected = mine;
         this.reading++;
@@ -65,7 +63,7 @@ export class SessionModels {
         if (!h.agent) this.view.makeAgent();
         else {
             h.agent.setModel(model, client);
-            if (!started) h.agent.dropStateNote("model");
+            if (!h.agent.conversationStarted) h.agent.dropStateNote("model");
             else if (previous) h.agent.noteModelChange(modelRef(previous), model);
         }
         await leaving;

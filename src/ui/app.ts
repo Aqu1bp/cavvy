@@ -27,7 +27,7 @@ import type { McpAsker } from "../mcp/elicitation";
 import { formatBytes } from "../util/files";
 import { loadImageFile, prepareImage, type NamedImage, type Prepared, type PrepareOptions } from "../agent/prompt-images";
 import { planPaste, readClipboardImage } from "./images";
-import { sessionAgent, sessionAsker } from "../agent/session-agent";
+import { sessionAgent, sessionAsker, setSessionMode } from "../agent/session-agent";
 import { completeSession, type CompletionOptions } from "../agent/helper-requests";
 import type { Agent, Admitted, AgentEvent, PermissionRequest, PermissionResponse, TurnEndReason } from "../agent/agent";
 import { describeTask, endedText, leaveDelegated, leaveShells, SessionBackground } from "../agent/background";
@@ -41,9 +41,8 @@ import { sessionHookServices, sessionStartHooks } from "../agent/session-hooks";
 import { Notifier } from "./notify";
 import { Session } from "../agent/session";
 import { SessionSchedules } from "../agent/schedule-host";
-import { CRON_TOOLS } from "../agent/schedule-tools";
+import { sessionTools } from "../agent/tool-list";
 import { diskPeers } from "../agent/peers";
-import { SESSION_READ_TOOLS } from "../tools/session-tools";
 import { shortTime } from "../agent/schedule";
 import { appendPromptHistory, loadPromptHistory } from "../agent/session";
 import { rewindTargets } from "../agent/checkpoints";
@@ -53,7 +52,7 @@ import type { Effort, Settings } from "../config/settings";
 import { loadSettings, loadScope, onConfigWarning, saveSignInRecipe } from "../config/settings";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import { modeStyle } from "./mode-style";
-import { canEnterMode, nextMode, type PermissionMode } from "../permissions/modes";
+import { nextMode, type PermissionMode } from "../permissions/modes";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
 import { PLAN_APPROVALS, type PlanMode } from "../permissions/plan";
@@ -61,7 +60,6 @@ import { permissionPrompt } from "../permissions/approval";
 import { toolStatus } from "../permissions/outcome";
 import type { PermissionOption } from "../permissions/approval-info";
 import { McpManager, waitForMcp } from "../mcp/manager";
-import { builtinsFor } from "../tools/index";
 import type { Tool, ToolDisplay, ToolResult, ToolState, TodoItem } from "../tools/types";
 import { isShellTool } from "../tools/types";
 import { disposeSessionTools, stopToolEvents, switchSessionTools } from "../agent/session-tools";
@@ -88,7 +86,6 @@ import { slashCommand, slashDraft } from "../agent/command-text";
 import { completionToken, insertName, mentionOf, rankNames, withResources } from "../agent/completion";
 import { sessionCompactAt } from "../backends/compact-at";
 import { loadSkills, type Skill } from "../agent/skills";
-import { skillTool } from "../tools/skill-tool";
 import { pluginsFor } from "../plugins/loader";
 import { loadsPluginsNatively, onlyPluginHooks, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
 import { displayPath } from "../util/files";
@@ -101,7 +98,7 @@ import { signInRecipes } from "../agent/sign-in-recipes";
 import { onServer } from "../servers/role";
 import { SignInDialog } from "./sign-in-dialog";
 import type { ConfirmRequest } from "../tools/types";
-import { lazyServerSetup, SERVER_TOOLS } from "../tools/server-tools";
+import { lazyServerSetup } from "../tools/server-tools";
 import { planLimitKey } from "../server/protocol";
 import { mergeLimits } from "../backends/limits";
 import { steersMidTurn } from "../backends/defs";
@@ -814,9 +811,7 @@ export class App {
     }
 
     tools(): Tool<any>[] {
-        const builtin = builtinsFor(this.settings, this.client);
-        const skill = skillTool(this.skills);
-        return [...builtin, ...(skill ? [skill] : []), ...CRON_TOOLS, ...SESSION_READ_TOOLS, ...(this.toolState.servers ? SERVER_TOOLS : []), ...this.mcp.tools()];
+        return sessionTools({ settings: this.settings, client: this.client, skills: this.skills, mcp: this.mcp, interactive: this.toolState });
     }
 
     makeAgent() {
@@ -864,13 +859,10 @@ export class App {
 
     /** Returns false when the mode change was refused. */
     setMode(m: PermissionMode, opts: { fromAgent?: boolean } = {}): boolean {
-        if (!canEnterMode(this.mode, m, () => this.bypassAllowed())) {
+        if (!setSessionMode(this, m, opts.fromAgent)) {
             this.notice("Bypass mode is off for this session. Start with --dangerously-skip-permissions (or set permissions.allowBypass in user settings) to enable it.", "error");
             return false;
         }
-        const from = this.mode;
-        this.mode = m;
-        if (!opts.fromAgent && this.agent) this.agent.noteModeChange(from, m);
         this.renderLive();
         return true;
     }

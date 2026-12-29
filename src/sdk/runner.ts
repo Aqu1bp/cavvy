@@ -278,7 +278,7 @@ export function startQuery(params: QueryParams, sink: Sink): RunControl {
                 const from = mode;
                 mode = m;
                 // As the terminal does: a backend's running turn takes it, and the model hears of it.
-                agent?.noteModeChange(from, m);
+                agent?.modeChosen(from, m);
             };
 
             const custom = (o.tools ?? []).map(toAgentTool);
