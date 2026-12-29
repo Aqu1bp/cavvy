@@ -10,6 +10,7 @@ import { join } from "path";
 import { signedOutIn, signInRecipes } from "../agent/sign-in-recipes";
 import type { Settings } from "../config/settings";
 import { teardownCommandError, type ServerSetup } from "../tools/server-tools";
+import { bootHelp, serverNeeds } from "./readiness";
 import { childEnv } from "../util/env";
 import { runBounded } from "../util/run-bounded";
 import { redact } from "../util/redact";
@@ -197,11 +198,13 @@ export function serverSetup(o: { links(): Promise<ServerLinks>; settings(): Sett
             if (kb > 0 && kb < SMALL_KB) lacks.push(`memory (${Math.round(kb / 1024)} MB: Cavvy with an agent CLI needs about 1 GB, so agents there may be stopped for want of it)`);
             try {
                 const c = await links.check(spec.name);
-                for (const cli of c.clis) if (!cli.installed && ["claude-code", "codex"].includes(cli.id)) lacks.push(`${cli.product} (${cli.install})`);
-                if (!c.git) lacks.push("git");
-                if (!c.gh.installed) lacks.push("the GitHub CLI (gh), for pull requests");
-                if (c.bootFix) lacks.push(`Cavvy there won't come back after a reboot until an administrator runs \`${c.bootFix}\``);
-                else if (c.bootHere) lacks.push(`Cavvy there won't come back after a reboot until the user runs \`cavvy servers boot ${spec.name}\` in a terminal on their own computer`);
+                const needs = serverNeeds(c);
+                for (const cli of needs.install) lacks.push(`${cli.product} (${cli.install})`);
+                if (needs.git) lacks.push("git");
+                if (needs.github === "install") lacks.push("the GitHub CLI (gh), for pull requests");
+                const fix = bootHelp(c);
+                if (fix?.there) lacks.push(`Cavvy there won't come back after a reboot until an administrator runs \`${fix.there}\``);
+                else if (fix?.here) lacks.push(`Cavvy there won't come back after a reboot until the user runs \`cavvy servers boot ${spec.name}\` in a terminal on their own computer`);
             } catch {
                 // It's added; what it lacks is found out when it's next looked at.
             }
