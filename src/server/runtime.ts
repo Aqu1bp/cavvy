@@ -62,7 +62,8 @@ import { partialInput, PARTIAL_SCAN } from "../tools/partial-input";
 import { formatSkill } from "../agent/skills";
 import { cliRunsSkill } from "../backends/native-skills";
 import { loadsPluginsNatively, onlyPluginHooks, runsPluginCommand, sessionHookSettings, withoutPluginHooks } from "../plugins/native";
-import { childEnv, killAllShells, runShell } from "../tools/bash";
+import { killAllShells } from "../tools/bash";
+import { userShell } from "../tools/user-shell";
 import { stoppedMonitorNote } from "../tools/monitor";
 import type { Tool, ToolResult, ToolState } from "../tools/types";
 import { isShellTool } from "../tools/types";
@@ -89,7 +90,7 @@ import { displayPath, isInside, noRoom } from "../util/files";
 import { gitBranch, headBranch } from "../util/git";
 import { pathSettling } from "../util/env";
 import { HIDDEN_CHANGE } from "../util/hidden-change";
-import { redact, redactPrefix, lineRedactor } from "../util/redact";
+import { redact, redactPrefix } from "../util/redact";
 import { redactedReport } from "../lsp/diagnostics";
 import { trustedByUser } from "../config/trust";
 import { answerAttachments, attachedLabel, attachedPrompt, fileSaver, toWire, type AnswerAttach } from "./attachments";
@@ -160,7 +161,7 @@ import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
 import { numberedTitles, titlesByNumber } from "./title-queue";
 import { SecretStore, secretValueError } from "../agent/secrets";
-import { endLeftRunning, leftNotice, SESSION_VAR } from "../util/session-processes";
+import { endLeftRunning, leftNotice } from "../util/session-processes";
 import { MAX_RESTART_RESUMES } from "./working";
 import { findBefore, type FindCache } from "./find";
 import { nextSlice } from "../util/slices";
@@ -5323,44 +5324,31 @@ export class Runtime {
     /** `!command` from the input box: the user runs it themselves; the model sees it with the next prompt. */
     private async runUserShell(command: string) {
         if (!command) return;
+        const shell = userShell(command);
         this.busy = true;
         this.idleCompact.disarm();
         const ac = (this.abort = new AbortController());
-        const turn: Turn = { id: this.newId(), prompt: { text: `!${command}` }, blocks: [], status: "running", startedAt: Date.now() };
+        const turn: Turn = { id: this.newId(), prompt: { text: `!${shell.display}` }, blocks: [], status: "running", startedAt: Date.now() };
         this.op({ op: "turn", turn });
         this.turnId = turn.id;
         const blockId = this.newId();
-        this.op({ op: "block", turnId: turn.id, block: { t: "shell", id: blockId, command, output: "", running: true } });
-        this.setState({ busy: true, status: "running", activity: { label: "Running", since: Date.now(), detail: command.slice(0, 80) } });
+        this.op({ op: "block", turnId: turn.id, block: { t: "shell", id: blockId, command: shell.display, output: "", running: true } });
+        this.setState({ busy: true, status: "running", activity: { label: "Running", since: Date.now(), detail: shell.display.slice(0, 80) } });
         this.worked(turn.startedAt!);
         this.engine.sessionChanged(this);
         this.flush();
         let status: TurnStatus = "done";
-        const lines = lineRedactor();
         try {
-            const res = await runShell({
-                command,
-                cwd: this.toolState.cwd,
-                timeoutMs: 120_000,
+            const res = await shell.run({
+                state: this.toolState,
+                sessionId: this.id,
+                env: this.settings().env,
                 signal: ac.signal,
-                // Marked as the session's, like the commands its agent runs (util/session-processes.ts).
-                env: { ...childEnv(this.settings().env), [SESSION_VAR]: this.id },
-                // Line by line (the rest comes with the full output at the end).
-                onData: (chunk) => {
-                    const ready = lines(chunk);
-                    if (ready) this.op({ op: "append", turnId: turn.id, blockId, field: "output", text: ready });
-                },
+                agent: () => this.agent,
+                onOutput: (text) => this.op({ op: "append", turnId: turn.id, blockId, field: "output", text }),
             });
-            const out = redact(res.output.replace(/\s+$/, ""));
-            this.op({ op: "block.patch", turnId: turn.id, blockId, patch: { output: out.slice(-24_000) || "(no output)", exitCode: res.exitCode, running: false } });
-            if (res.newCwd && res.newCwd !== this.toolState.cwd) {
-                const from = this.toolState.cwd;
-                this.toolState.cwd = res.newCwd;
-                void this.agent?.cwdChanged(from);
-            }
+            this.op({ op: "block.patch", turnId: turn.id, blockId, patch: { output: res.output.slice(-24_000) || "(no output)", exitCode: res.exitCode, running: false } });
             if (res.aborted) status = "aborted";
-            const text = `<bash-input>${command}</bash-input>\n<bash-stdout>${out.slice(0, 20_000)}</bash-stdout>${res.exitCode ? `\n<bash-exit-code>${res.exitCode}</bash-exit-code>` : ""}`;
-            this.agent?.addReminder(`The user ran a shell command themselves (output shown to them):\n${text}`);
         } catch (e) {
             status = "error";
             this.op({ op: "block.patch", turnId: turn.id, blockId, patch: { output: redact((e as Error).message), running: false, exitCode: null } });
