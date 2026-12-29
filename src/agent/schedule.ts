@@ -72,6 +72,8 @@ export const realClock: Clock = {
 export interface SchedulerHost {
     /** Whether a prompt can start now: no turn, dialog, question or goal continuation in the way. */
     idle(): boolean;
+    /** A job is due but must wait for the host to finish preparing. Leave it due until the host pokes again. */
+    defer?(): boolean;
     /** Start the job's prompt as a turn (the host shows it as scheduled). */
     fire(job: ScheduledJob): void;
     /** The jobs changed (added, removed, ran, paused): save the durable ones, refresh what shows them. */
@@ -420,7 +422,7 @@ export class Scheduler {
         if (this.host.idle()) {
             // Run now (from the user) runs even a paused job.
             const next = this.jobs.filter((j) => j.due).sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0))[0];
-            if (next) {
+            if (next && !this.host.defer?.()) {
                 next.due = undefined;
                 next.dueAt = undefined;
                 next.runs++;

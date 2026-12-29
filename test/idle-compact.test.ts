@@ -712,6 +712,38 @@ describe("the GUI server, against a cached Anthropic API", () => {
         }
     });
 
+    test("switching models while idle compaction stops cancels the limit resume and runs the ordinary job once", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        const gate = Promise.withResolvers<void>();
+        mock.hold = (r) => (r.compaction ? gate.promise : undefined);
+        try {
+            await longTurn(engine, c, id, rt);
+            const history = rt.session.messages.length;
+            rt.schedules.resumeAfter(Date.now() + MIN);
+            const resume = rt.schedules.scheduler.list()[0]!;
+            fire(rt);
+            await until(() => rt.compactingWhileIdle);
+            rt.scheduleAction(resume.id, "run");
+            const loop = rt.schedules.scheduler.add({ kind: "loop", prompt: "check the build", everyMs: 60 * MIN, runNow: true });
+            const change = engine.handle(c, "session.setModel", { id, ref: "mockant:claude-sonnet-5-5", persist: false });
+            rt.schedules.poke();
+            await change;
+            await until(() => rt.idle && rt.session.messages.length >= history + 2);
+            expect(rt.model?.id).toBe("claude-sonnet-5-5");
+            expect(rt.schedules.resuming).toBe(false);
+            expect(rt.schedules.scheduler.list()).toMatchObject([{ id: loop.id, runs: 1 }]);
+            expect(rt.session.messages.length).toBe(history + 2);
+            expect(JSON.stringify(rt.session.messages[history])).toContain("check the build");
+            const request = mock.requests.filter((r) => !r.compaction).at(-1)!;
+            expect(request.body.model).toBe("claude-sonnet-5-5");
+            expect(JSON.stringify(request.body)).not.toContain("Your usage limit has reset");
+        } finally {
+            gate.resolve();
+            mock.hold = undefined;
+            await engine.stop();
+        }
+    });
+
     test("a schedule that comes due while it compacts takes over: the compaction stops and the prompt runs on the warm cache", async () => {
         const { engine, c, id, rt } = await engineWithSession();
         let release!: () => void;
@@ -914,6 +946,24 @@ describe("the TUI", () => {
         expect(text()).not.toContain("Cancelled");
         expect(app.busy).toBe(false);
         expect(app.session.summary).toBeUndefined();
+    });
+
+    test("deleting a due schedule while idle compaction stops keeps it from sending", async () => {
+        const { app, requests } = testApp({ hold: true });
+        (app as any).modelReady = true;
+        await app.startTurn("review everything");
+        fire(app);
+        const until = Date.now() + 5000;
+        while (!requests.some(isCompaction) && Date.now() < until) await Bun.sleep(5);
+        expect(app.idleCompacting).toBe(true);
+        const job = app.schedules.scheduler.add({ kind: "loop", prompt: "check the build", everyMs: 60 * MIN, runNow: true });
+        app.schedules.poke();
+        const deleted = app.schedules.scheduler.remove(job.id);
+        while ((app.idleCompacting || app.busy) && Date.now() < until) await Bun.sleep(5);
+        expect(app.busy).toBe(false);
+        expect(app.schedules.scheduler.size).toBe(0);
+        expect(app.session.messages.some((m) => JSON.stringify(m).includes("check the build"))).toBe(false);
+        expect(deleted?.runs).toBe(0);
     });
 
     test("a schedule that comes due while it compacts takes over: the compaction stops and the prompt runs", async () => {

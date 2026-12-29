@@ -903,7 +903,8 @@ describe("in the app's server", () => {
             process.env.FAKE_SCENARIO = "cmd";
             process.env.FAKE_GOAL_TURNS = "1";
             fakeEnv.write();
-            await (rt as any).runScheduled("Your usage limit has reset. Continue where you left off.", { kind: "resume", prompt: "", at: Date.now() }, "Resuming after the usage limit reset");
+            rt.schedules.scheduler.add({ kind: "resume", prompt: "Your usage limit has reset. Continue where you left off.", at: Date.now() });
+            rt.schedules.poke();
             await until(() => !rt.busy && shown(rt).some((n: string) => n.startsWith("✓ Goal achieved")));
             const sets = received().filter((m) => m.method === "thread/goal/set").map((m) => m.params.status);
             expect(sets.at(-1)).toBe("active");
