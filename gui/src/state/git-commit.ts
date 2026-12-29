@@ -1,8 +1,9 @@
 // The changes reader and commit form, both loaded on demand.
+import { gitUnavailable } from "@shared/git-availability";
 import type { GitCommitHead } from "@shared/protocol";
 import { canCommit, commitKey, type CommitRequest } from "../lib/commit-form";
 import { app, handleFor, reportError, rpc, toast } from "./app";
-import { commitUnavailable, refreshGitChanges } from "./changes";
+import { refreshGitChanges } from "./changes";
 import { setCommitRequest } from "./ui";
 
 /** Only the commit dialog's explicit Commit click calls this. Errors stay in the dialog. */
@@ -27,7 +28,7 @@ function gitCommitMessage(id: string, paths: string[], pathTokens: string[] = []
 export const commitActions = {
     // The form only shows file names and counts. Leave the diff with the server.
     read: (id: string) => rpc.call("session.gitChanges", { id, scope: "uncommitted", summary: true }),
-    blocked: (id: string) => commitUnavailable(handleFor(id)),
+    blocked: (id: string) => gitUnavailable(handleFor(id)?.view),
     topic(id: string) {
         const h = handleFor(id);
         return h?.view.state.title || h?.view.turns.find((t) => t.prompt)?.prompt?.text || "";

@@ -10,6 +10,7 @@
 // committing, pushing and opening in the editor stay with the session's own folder. Only the files
 // near the view have their diff drawn (lib/review-stack.ts), so a 300-file view opens like one file.
 
+import { gitUnavailable } from "@shared/git-availability";
 import { batch, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy, Ellipsis, FileText, FolderOpen, GitBranch, MessageSquare, Pilcrow, RefreshCw, Rows2, SquareArrowOutUpRight } from "lucide-solid";
 import type { GitScope, SessionWorktreeInfo } from "@shared/protocol";
@@ -20,7 +21,7 @@ import { panelFull, review, reviewSplit, setReviewSplit } from "../state/ui";
 import { openPanelFile, projectKey } from "../state/file-panel";
 import { canCommit } from "../lib/commit-form";
 import { askToCommit } from "../state/git-commit";
-import { commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useChanges, type ReviewScope } from "../state/changes";
+import { fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
 import { ageWords, plural, since } from "../lib/format";
@@ -764,7 +765,7 @@ function DiffReader(p: { handle: SessionHandle }) {
     const more = () => (shownScope() !== "cavvy" && git()?.more) || 0;
     const error = () => view()?.error;
     /** Commit opens the Commit dialog with every file; it picks from there. A collapsed folder or a nested repository can't be. */
-    const commitDisabled = () => commitUnavailable(p.handle) ?? (loading() ? "Loading changes" : error() ? "Refresh first" : !files().some(canCommit) ? "Nothing to commit" : undefined);
+    const commitDisabled = () => gitUnavailable(p.handle.view) ?? (loading() ? "Loading changes" : error() ? "Refresh first" : !files().some(canCommit) ? "Nothing to commit" : undefined);
     const absolute = (path: string) => {
         const full = path.startsWith("/") ? path : path.startsWith("~/") && app.hello?.homeDir ? `${app.hello.homeDir}/${path.slice(2)}` : `${shownRoot()}/${path}`;
         // Files elsewhere in the repository come as ../path.
@@ -1189,14 +1190,14 @@ function DiffReader(p: { handle: SessionHandle }) {
                         </span>
                     </Show>
                     <Show when={shownScope() === "session"}>
-                        <span title={commitUnavailable(p.handle)}>
-                            <button class="btn" disabled={Boolean(commitUnavailable(p.handle))} onClick={() => void askToCommit(id())}>
+                        <span title={gitUnavailable(p.handle.view)}>
+                            <button class="btn" disabled={Boolean(gitUnavailable(p.handle.view))} onClick={() => void askToCommit(id())}>
                                 Commit…
                             </button>
                         </span>
                     </Show>
-                    <span title={commitUnavailable(p.handle)?.replace(/committing/g, "pushing")}>
-                        <button class="btn btn-primary" disabled={Boolean(commitUnavailable(p.handle))} onClick={() => setPublishRequest(id())}>
+                    <span title={gitUnavailable(p.handle.view, "publishing")}>
+                        <button class="btn btn-primary" disabled={Boolean(gitUnavailable(p.handle.view, "publishing"))} onClick={() => setPublishRequest(id())}>
                             Push…
                         </button>
                     </span>

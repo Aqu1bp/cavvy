@@ -84,6 +84,7 @@ on:
       - mobile/core/src/views/dialogs.ts
       - mobile/app/App/Cards.swift
       - src/server/git-pr-ref.ts
+      - src/server/git-availability.ts
       - gui/src/components/blocks/DiffView.tsx
       - gui/src/components/github/**
       - gui/src/lib/github.ts

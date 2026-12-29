@@ -171,6 +171,43 @@ test("leaving a commit sheet doesn't hide a later failure or change another shee
     expect(phone.views.get("toasts").some((t: any) => t.text.includes("Hook failed"))).toBe(true);
 }, 15_000);
 
+test("a held message lets Git work, but a live CLI task blocks even a Commit tap from before it started", async () => {
+    const server = await start();
+    const id = machine.session;
+    phone.tell("open", "changes", "changes", JSON.stringify({ id }));
+    const foot = () => phone.views.get("changes")?.foot;
+    await until(() => foot()?.commit);
+    const socket = [...phone.sockets].find(([, w]) => !w.watch && !w.lane)![0];
+    let seq = 10_000;
+    const patch = (patch: object) => phone.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id, ops: [{ op: "state", patch }], seq: ++seq } }));
+    patch({ queued: ["later"], queueIds: [1], queuedModes: null });
+    await until(() => !foot()?.commit);
+    expect(foot().push).toBe(false);
+    patch({ queuedModes: ["held"] });
+    await until(() => foot()?.commit);
+    expect(foot().push).toBe(true);
+    patch({ queued: ["later", "next"], queueIds: [1, 2], queuedModes: ["held", "turn"] });
+    await until(() => !foot()?.push);
+    await phone.run("changes.ask", { id });
+    expect(sheet()).toBeUndefined();
+    patch({ queuedModes: ["held", "held"] });
+    await until(() => foot()?.commit);
+    await phone.run("changes.ask", { id });
+    await open(sheet().params);
+    await edit("Keep this");
+    expect(row("go").off).toBe(false);
+    const task = { id: "task", kind: "shell", label: "Build", provider: "claude-code", status: "running", startedAt: 1, stoppable: true };
+    patch({ backgroundTasks: [task] });
+    await until(() => row("go").off);
+    expect(foot()).toMatchObject({ push: false, commit: false });
+    await press("go");
+    expect(server.calls("session.gitCommit")).toHaveLength(0);
+    patch({ backgroundTasks: [{ ...task, status: "done" }, { ...task, id: "watch", kind: "monitor" }] });
+    await until(() => !row("go").off);
+    expect(row("message").value).toBe("Keep this");
+    expect(foot()).toMatchObject({ push: true, commit: true });
+}, 15_000);
+
 test("Commit can't pick up the previous scope's files during a refresh", async () => {
     const server = await start();
     const id = machine.session;

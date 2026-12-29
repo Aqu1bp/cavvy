@@ -1,6 +1,7 @@
 // What changed: the views the window's diff reader offers (gui/src/components/ReviewPane.tsx), the files of the one
 // picked, and each file's lines once it's opened. A file is a view of its own, so opening one sends that one.
 
+import { gitUnavailable } from "@shared/git-availability";
 import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
 import { canCommit } from "../../../../gui/src/lib/commit-form";
@@ -13,7 +14,7 @@ import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stac
 import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
 import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
 import { handleFor, rpc, toast, type SessionHandle } from "../../../../gui/src/state/app";
-import { changedOutside, commitUnavailable, refreshGitChanges, sessionShown, useChanges, type ReviewScope } from "../../../../gui/src/state/changes";
+import { changedOutside, refreshGitChanges, sessionShown, useChanges, type ReviewScope } from "../../../../gui/src/state/changes";
 import { projectChanges, projectDiff } from "../../../../gui/src/state/project-changes";
 import { watchPullRequest } from "../../../../gui/src/state/pull-request";
 import { projectKey } from "../../../../gui/src/state/file-panel";
@@ -94,7 +95,7 @@ createRoot(() =>
 function actionsFor(x: NonNullable<ReturnType<typeof readerFor>>) {
     const g = x.git(), scope = x.scope();
     if (!g?.repo || !ownOnScreen(x.place().worktree, scope, g)) return;
-    const free = !commitUnavailable(x.h);
+    const free = !gitUnavailable(x.h.view);
     const commit = scope === "uncommitted" ? free && !x.loading() && !g.error && x.files().some(canCommit)
         : scope === "session" ? free : undefined;
     return { commit, push: free };
