@@ -14,12 +14,12 @@ import { asLoaded, loadSettings, type Effort, type Settings } from "./config/set
 import type { PermissionMode } from "./permissions/modes";
 import { PermissionChecker } from "./permissions/checker";
 import { AutoClassifier, type ReviewStage } from "./permissions/classifier";
-import { McpManager } from "./mcp/manager";
+import { McpManager, waitForMcp } from "./mcp/manager";
 import { builtinsFor } from "./tools/index";
 import { skillTool } from "./tools/skill-tool";
 import { loadSkills, type Skill } from "./agent/skills";
 import type { Tool, ToolState } from "./tools/types";
-import { killAllShells } from "./tools/bash";
+import { disposeSessionTools, stopToolEvents } from "./agent/session-tools";
 import { agentHelpers } from "./agent/session-agent";
 import { cachedListings, listAllModels } from "./providers/models";
 import { bindModel, initialModel, startupNotice } from "./providers/model-choice";
@@ -76,14 +76,6 @@ export interface RunSetup {
     /** Built-in tools this run offers (nobody can answer AskUserQuestion) and the MCP servers' tools. */
     tools(): Tool<any>[];
     complete(system: string, prompt: string, signal?: AbortSignal, opts?: { main?: boolean; review?: ReviewStage }): Promise<string>;
-}
-
-/** `p`, or undefined after `ms`. The timer doesn't outlive the race, so a finished SDK script can exit. */
-function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
-    let end!: (v: undefined) => void;
-    const timeout = new Promise<undefined>((r) => (end = r));
-    const timer = setTimeout(() => end(undefined), ms);
-    return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 
 /** Settings from disk with `over` on top: lists of rules add up, maps merge by key. */
@@ -173,7 +165,7 @@ async function setupWith(o: RunSetupOptions, settings: Settings, resumed: Sessio
     const checker = new PermissionChecker(() => settings, o.cwd);
     const mcp = new McpManager(o.cwd, () => settings, o.trusted);
     mcp.load();
-    await within(mcp.startAll(), 15_000);
+    await waitForMcp(mcp.startAll(), 15_000);
     for (const s of mcp.servers.values()) {
         if (s.status === "failed") o.warn(`MCP server ${s.name} failed: ${(s.error ?? "").split("\n")[0]}`);
         if (s.status === "needs-approval") o.warn(`MCP server ${s.name} from .mcp.json is not approved${s.approval?.reason === "changed" ? " (what it runs changed since it was approved)" : ""}; run cavvy interactively and use /mcp to approve it.`);
@@ -246,6 +238,7 @@ export function startRun(s: RunSetup, warn: HookNotice): Promise<unknown> {
  * turn). `started` is startRun's promise.
  */
 export async function endRun(s: RunSetup, agent: Agent | undefined, started: Promise<unknown> | undefined, warn: HookNotice): Promise<void> {
+    stopToolEvents(s.toolState);
     // A SessionStart hook still running and the SessionEnd hooks get at most 5 seconds between them.
     // (Raced too: a hook's leftover background process can hold its output open after the abort.)
     const deadline = AbortSignal.timeout(5000);
@@ -258,7 +251,7 @@ export async function endRun(s: RunSetup, agent: Agent | undefined, started: Pro
         : undefined;
     // Delegated tasks still running end with the run.
     try {
-        await Promise.all([ended, agent?.dispose(), agent?.turnSnapshots?.stop(), killAllShells({ state: s.toolState }), s.toolState.lsp?.dispose(), s.toolState.browser?.dispose(),s.toolState.simulator?.dispose(), s.toolState.computer?.dispose(), within(s.mcp.closeAll(), 1500)]);
+        await Promise.all([ended, agent?.dispose(), agent?.turnSnapshots?.stop(), disposeSessionTools(s.toolState), waitForMcp(s.mcp.closeAll())]);
     } finally {
         s.original?.release();
     }

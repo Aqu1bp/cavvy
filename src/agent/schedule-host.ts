@@ -181,7 +181,7 @@ export class SessionSchedules {
         this.scheduler.poke();
     }
 
-    /** A resume waits for the usage limit to reset (or is paused): a turn an event started would hit it again, and call the resume off. */
+    /** A resume waits for the usage limit to reset (or is paused): reports can wait for it instead of hitting the limit again. */
     get resuming(): boolean {
         return this.scheduler.list().some((j) => j.kind === "resume");
     }

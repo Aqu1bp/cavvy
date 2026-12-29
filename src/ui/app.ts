@@ -3,7 +3,7 @@
 
 import { stepText } from "../transcript/steps";
 import { wakeTurn } from "../agent/wake-turn";
-import { WakeQueue, WatcherMap, stopWatchers, type Wake } from "../agent/wakes";
+import { WakeQueue, WatcherMap } from "../agent/wakes";
 import { spawnSync } from "bun";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "fs";
 import { join } from "path";
@@ -46,7 +46,7 @@ import { diskPeers } from "../agent/peers";
 import { SESSION_READ_TOOLS } from "../tools/session-tools";
 import { shortTime } from "../agent/schedule";
 import { appendPromptHistory, loadPromptHistory } from "../agent/session";
-import { resetToolState, rewindTargets } from "../agent/checkpoints";
+import { rewindTargets } from "../agent/checkpoints";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { addMemoryNote } from "../agent/memory";
 import type { Effort, Settings } from "../config/settings";
@@ -60,16 +60,18 @@ import { PLAN_APPROVALS, type PlanMode } from "../permissions/plan";
 import { permissionPrompt } from "../permissions/approval";
 import { toolStatus } from "../permissions/outcome";
 import type { PermissionOption } from "../permissions/approval-info";
-import { McpManager } from "../mcp/manager";
+import { McpManager, waitForMcp } from "../mcp/manager";
 import { builtinsFor } from "../tools/index";
 import type { Tool, ToolDisplay, ToolResult, ToolState, TodoItem } from "../tools/types";
 import { isShellTool } from "../tools/types";
-import { killAllShells, childEnv } from "../tools/bash";
+import { disposeSessionTools, stopToolEvents, switchSessionTools } from "../agent/session-tools";
+import { childEnv } from "../tools/bash";
 import { userShell } from "../tools/user-shell";
 import { listAllModels, cachedListings, resolveModelInfo, type ProviderListing } from "../providers/models";
 import { initialModel, startupNotice } from "../providers/model-choice";
 import { getProvider } from "../providers/registry";
 import { SessionModels } from "../agent/session-model";
+import { prepareTurn, turnStarted, type SessionTurn } from "../agent/session-turn";
 import { accountNeeded, heldAfterChoice, modelIdentity, SessionAccounts } from "../agent/session-account";
 import { catalogNote, removedAccountNote } from "../providers/accounts";
 import { assistantText, modelRef, parseModelRef, textOf, type Message, type ModelInfo, type ProviderClient, type TextPart, type ToolCallPart, type UserContent } from "../providers/types";
@@ -513,8 +515,7 @@ export class App {
         this.abort?.abort();
         this.signIns.dispose();
         this.dropSignIns();
-        stopWatchers(this.toolState);
-        this.toolState.wakes?.dispose();
+        stopToolEvents(this.toolState);
         if (this.backgroundTimer) clearInterval(this.backgroundTimer);
         this.backgroundTimer = undefined;
         const disposed = this.agent?.dispose();
@@ -528,7 +529,7 @@ export class App {
         this.screen.flushNow();
         // SessionEnd hooks get at most 5 seconds; the last turn's closing snapshot, which goes on after the turn, as long.
         const ended = this.sessionHook("SessionEnd", { reason: "exit" }, AbortSignal.timeout(5000));
-        await Promise.all([ended, disposed, this.agent?.turnSnapshots?.stop(), killAllShells({ state: this.toolState }), this.toolState.lsp?.dispose(), this.toolState.browser?.dispose(),this.toolState.simulator?.dispose(), this.toolState.computer?.dispose(), Promise.race([this.mcp.closeAll(), new Promise((r) => setTimeout(r, 1500))])]);
+        await Promise.all([ended, disposed, this.agent?.turnSnapshots?.stop(), disposeSessionTools(this.toolState), waitForMcp(this.mcp.closeAll())]);
         if (finishWorktree) {
             for (const line of await finishWorktree().catch((e: Error) => [theme.error(`Couldn't remove the worktree: ${redact(e.message)}`)])) this.screen.print(line);
             this.screen.flushNow();
@@ -845,6 +846,7 @@ export class App {
                     askSignIn: (req, then) => this.signIns.ask(req, then),
                     confirm: (req, signal) => this.confirm(req, signal),
                 },
+                tookMessage: () => this.schedules.userSent(),
                 drainQueued: (_record, admit) => this.drainQueued(admit),
                 unsteered: (steers) => this.unsteered(steers.flatMap((s) => s.texts), steers.map((s) => s.id)),
                 backgroundChanged: () => this.persistBackground(),
@@ -873,15 +875,6 @@ export class App {
         return true;
     }
 
-    /** Another conversation doesn't get the last one's browser tabs or app windows: the tabs close, and it looks for itself. */
-    private leaveBrowser() {
-        this.toolState.computer?.dispose();
-        this.toolState.computer = undefined;
-        const browser = this.toolState.browser;
-        this.toolState.browser = undefined;
-        void browser?.dispose().catch(() => undefined);
-    }
-
     newSession() {
         const prev = this.session;
         this.leaveHeld();
@@ -890,12 +883,7 @@ export class App {
         prev.release();
         this.bindBackground();
         this.dropSignIns();
-        stopWatchers(this.toolState);
-        this.toolState.wakes?.clear();
-        this.toolState.fileState.clear();
-        this.toolState.todos = [];
-        this.toolState.secrets?.clear();
-        this.leaveBrowser();
+        switchSessionTools(this.toolState, this.session.messages);
         this.checker.resetSession();
         this.makeAgent();
         this.schedules.switchSession();
@@ -921,11 +909,7 @@ export class App {
         prev?.release();
         this.bindBackground();
         this.dropSignIns();
-        stopWatchers(this.toolState);
-        this.toolState.wakes?.clear();
-        resetToolState(this.toolState, this.session.messages);
-        this.toolState.secrets?.clear();
-        this.leaveBrowser();
+        switchSessionTools(this.toolState, this.session.messages);
         this.checker.resetSession();
         if (this.agent) this.makeAgent();
         this.replayTranscript();
@@ -1011,7 +995,7 @@ export class App {
             },
             changed: () => this.goalChanged(),
             alert: (kind, _text, elapsed) => void this.notifier.notify(kind, elapsed),
-            startTurn: (prompt, display) => void this.startTurn(prompt, { display, kind: "command", goal: true }),
+            startTurn: (prompt, display) => void this.startTurn(prompt, { display, kind: "command", goal: "continue" }),
         });
         if (session.goal) {
             this.goal.restore(session.goal);
@@ -2370,26 +2354,18 @@ export class App {
     /** `draft` carries the images typed with the prompt (or with the command that built it). */
     /** `mentionsIn`: the part of `text` the user wrote, whose @mentions attach files and MCP resources (a skill's or an MCP prompt's text is sent as written). */
     /** `extra`: parts that go with the prompt as they are (an MCP prompt's images). */
-    /** `goal`: a turn the goal started (src/agent/goal.ts). */
-    /** `adopt`: a wake turn its agent CLI started by itself (adoptWake): nothing is sent, the turn takes its events. */
-    async startTurn(text: string, opts: { display?: string; kind?: "prompt" | "command" | "wake"; draft?: Draft; extra?: UserContent[]; mentionsIn?: string; wakes?: Wake[]; goal?: boolean; adopt?: BackendWake } = {}) {
+    async startTurn(text: string, opts: SessionTurn & { draft?: Draft; extra?: UserContent[] } = {}) {
         if (!this.agent) {
             this.notice("No model is selected. Pick one with /model (or add an API key with /login).", "error");
             return;
         }
-        // The session's CLI account was removed (#410): nothing is stored or sent. The user's message waits for an
-        // account (it's the prompt, or a command that built it); a watch's events go back in their queue.
         const signIns = this.signIns;
-        const gone = opts.adopt ? undefined : this.needsAccount();
-        if (gone) {
-            if (opts.wakes) return void this.toolState.wakes?.requeue(opts.wakes);
-            if (!opts.goal && !this.scheduledTurn && opts.kind !== "wake") return this.holdForAccount(gone, opts.draft ?? { text: opts.kind === "command" ? (opts.display ?? text) : text, attachments: new Map() });
-            return this.notice(`${removedAccountNote(getProvider(gone.provider)?.name ?? gone.provider, gone.id, false)} Use /account.`, "warn");
-        }
-        // The user's own turn overtakes a pending goal check, and a paused goal picks up after it. A scheduled prompt
-        // leaves a paused goal paused; the resume after a usage limit is the exception, as in Claude Code.
-        // A watch's events don't either: they aren't the user's.
-        if (!opts.goal && opts.kind !== "wake" && this.scheduledTurn !== true) this.goal?.userTurn();
+        const source = prepareTurn(this, opts, this.scheduledTurn, {
+            missing: () => this.needsAccount(),
+            hold: (gone) => this.holdForAccount(gone, opts.draft ?? { text: opts.kind === "command" ? (opts.display ?? text) : text, attachments: new Map() }),
+            warn: (message) => this.notice(`${message} Use /account.`, "warn"),
+        });
+        if (!source) return;
         const goal = this.goal;
         const from = this.session.messageCount;
         // Busy from here on, so prompts typed while MCP servers finish connecting queue up.
@@ -2399,11 +2375,7 @@ export class App {
         keepAwake.set(this, true);
         // Busy now: what's sent waits behind this turn, and the rest released for an account follows it.
         this.draining = undefined;
-        this.idleCompact.disarm();
-        // The user's own turn: a resume waiting for the usage limit isn't needed.
-        if (!this.scheduledTurn) this.schedules.userSent();
-        // What a stop held back may start turns again: this one is the user's.
-        if (!this.scheduledTurn && opts.kind !== "wake") this.toolState.wakes?.resume();
+        turnStarted(this, source);
         this.scheduledTurn = false;
         const ac = (this.abort = new AbortController());
         this.turnStart = Date.now();

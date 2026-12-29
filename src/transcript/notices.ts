@@ -39,7 +39,7 @@ export function isLatestLimitCard(b: NoticeBlock, lastTurn: Block[] | undefined)
 
 /**
  * The resume waiting to pick the session up again, if this limit's card is the one to show it: the card is the last
- * turn's latest limit (a turn since cancels the resume, or stops on the limit with a card of its own).
+ * turn's latest limit. If a CLI reports back in a turn of its own, the composer lists the pending resume.
  */
 export function waitingResume(b: NoticeBlock, lastTurn: Block[] | undefined, schedules: ScheduleInfo[] | undefined): (ScheduleInfo & { nextAt: number }) | undefined {
     if (b.level !== "error" || !b.limit) return undefined;

@@ -243,6 +243,8 @@ export interface AgentHost {
     /** Persist "don't ask again" rules. */
     saveRules?(rules: string[], scope: "local" | "project" | "user"): void;
     ui: UiBridge;
+    /** A user's prompt joined this run. For a steer the CLI can refuse, only once it has taken it. */
+    tookMessage?(): void;
     /**
      * Messages the user typed while the agent was busy, to steer the running turn with. `record`, when
      * given, is run once some are taken and before their turn starts, so the output before them is recorded first.
@@ -1332,6 +1334,7 @@ export class Agent {
             }
         }
         if (lost.length) this.emit({ type: "notice", level: "warn", message: `Not sent (stopped while its UserPromptSubmit hooks ran): ${lost.join("\n\n")}` });
+        if (!defer && texts.length && !this.o.isSubagent) this.o.host.tookMessage?.();
         return { texts, context, attachments, ...(transaction ? { transaction } : {}) };
     }
 
@@ -2839,6 +2842,7 @@ export class Agent {
                 const mine = messages.filter((m) => m.id === undefined || !wokeBy.has(m.id));
                 // Not once its turn is over: a late answer isn't about what waits by then.
                 if (this.o.isSubagent || !mine.length || over()) return;
+                this.o.host.tookMessage?.();
                 this.tasks().endWaits();
                 for (const m of mine) unread.add(m);
             },
@@ -2989,6 +2993,7 @@ export class Agent {
                     if (this.cutOff || signal.aborted) blocked = false;
                 }
                 if (!taken) return undefined;
+                if (!this.o.isSubagent) this.o.host.tookMessage?.();
                 // Stored as a prompt sent then would be, with what a hook adds after it. Nothing is awaited from
                 // "go" to here, nor from here to the backend sending it: an interrupt can't fall in between.
                 const history = this.o.isSubagent ? undefined : this.state.fileHistory;

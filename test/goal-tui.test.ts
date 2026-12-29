@@ -177,6 +177,31 @@ test("a background shell still running holds the goal check until it exits", asy
     expect(checks).toHaveLength(1);
 }, 15_000);
 
+test("setting a goal counts as a user command, its automatic follow-up does not", async () => {
+    const { app, checks } = testApp(['{"verdict":"not_met","reason":"keep going"}', '{"verdict":"met","reason":"done"}']);
+    const stream = app.client!.stream.bind(app.client);
+    let cancelled = false;
+    app.client!.stream = async (req, on) => {
+        if (!checks.length && /check whether a coding agent/.test(req.system)) {
+            cancelled = !app.schedules.resuming;
+            app.schedules.resumeAfter(Date.now() + 3_600_000);
+        }
+        return stream(req, on);
+    };
+    try {
+        expect(app.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+        await runCommand(app, "/goal lint passes");
+        await until(() => !app.goal!.active && !app.busy);
+        expect(checks).toHaveLength(2);
+        expect(cancelled).toBe(true);
+        expect(app.schedules.resuming).toBe(true);
+    } finally {
+        app.schedules.dispose();
+        app.toolState.wakes?.dispose();
+        app.session.release();
+    }
+});
+
 test("scheduled prompts wait while a goal is between turns, and leave a paused goal paused (the usage-limit resume picks it up)", async () => {
     const { app, checks } = testApp(['{"verdict":"met","reason":"done"}']);
     (app as any).modelReady = true;
