@@ -32,6 +32,7 @@ function testApp(o: { persist?: boolean; settings?: Record<string, unknown> } = 
 /** An agent whose turn runs until `end()`; `nudges` counts the times it was told of a message to steer with. */
 function workingAgent(app: InstanceType<typeof App>) {
     const runs: string[] = [];
+    const started = Promise.withResolvers<void>();
     let end = () => {};
     const agent = {
         nudges: 0,
@@ -42,12 +43,13 @@ function workingAgent(app: InstanceType<typeof App>) {
             runs.push(parts[0].text);
             await new Promise<void>((r) => {
                 end = r;
+                started.resolve();
                 o.signal.addEventListener("abort", () => r());
             });
         },
     };
     app.agent = agent as any;
-    return { agent, runs, end: () => end() };
+    return { agent, runs, started: started.promise, end: () => end() };
 }
 
 const queued = (app: InstanceType<typeof App>) => (app as any).queued.map((d: { text: string; mode: string }) => [d.text, d.mode]);
@@ -154,6 +156,46 @@ describe("steer or queue", () => {
         expect(printed.join("\n")).not.toContain("say forbidden things");
         end();
         await turn;
+    });
+
+    test("identical drafts keep their own hook context if one is withdrawn and a new one arrives", async () => {
+        const { app } = testApp();
+        const { end, started } = workingAgent(app);
+        const turn = app.submitText("first");
+        await started;
+        await app.submitText("same");
+        await app.submitText("same");
+        const first = app.queueEntries()[0]!.draft;
+        let n = 0;
+        const go = await (app as any).drainQueued(async (text: string) => {
+            if (++n === 2) {
+                expect(app.takeOutQueued(first, false)).toBe(true);
+                await app.submitText("same");
+            }
+            return { text, admission: "go", context: `extra ${n}` };
+        });
+        expect(go).toEqual([{ text: "same", admission: "go", context: "extra 2" }]);
+        expect(queued(app)).toEqual([["same", "steer"]]);
+        expect(drain(app)).toEqual(["same"]);
+        end();
+        await turn;
+    });
+
+    test("a stop during the second hook leaves the whole batch available for Esc", async () => {
+        const { app } = testApp();
+        const { end, started } = workingAgent(app);
+        const turn = app.submitText("first");
+        await started;
+        await app.submitText("blocked");
+        await app.submitText("interrupted");
+        const go = await (app as any).drainQueued(async (text: string) => ({ text, admission: text === "blocked" ? "blocked" : "stopped" }));
+        expect(go).toEqual([]);
+        expect(queued(app)).toEqual([["blocked", "steer"], ["interrupted", "steer"]]);
+        expect(app.editor.text).toBe("");
+        (app as any).interrupt();
+        end();
+        await turn;
+        expect(app.editor.text).toBe("blocked\ninterrupted");
     });
 
     test("one its hooks block with something typed since goes to history instead, and the user is told; stopped meanwhile, they stay queued", async () => {

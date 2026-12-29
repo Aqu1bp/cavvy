@@ -24,6 +24,8 @@ export interface WakeInput {
     unlimited?: true;
     /** Kept in the session's log until it's told, so closing the session with it waiting loses nothing. */
     saved?: true;
+    /** Already delivered another way while this message was in flight. */
+    superseded?: () => boolean;
     /** Called as a turn takes it (true), and again if that turn never got it and it waits once more (false). */
     taken?: (yes: boolean) => void;
 }
@@ -107,9 +109,16 @@ export class WakeQueue {
         this.schedule(this.coalesceMs);
     }
 
+    /** A call can deliver a report even after this queue handed it over to the backend. */
+    private unread(wakes: Wake[]) {
+        const unread = wakes.filter((w) => !w.superseded?.());
+        for (const w of unread) w.taken?.(false);
+        return unread;
+    }
+
     /** Wakes taken for a turn that never started (stopped before it was sent): first in line again. */
     requeue(wakes: Wake[]) {
-        for (const w of wakes) w.taken?.(false);
+        wakes = this.unread(wakes);
         if (this.disposed || !wakes.length) return;
         this.items.unshift(...wakes);
         // Its turn didn't happen: it doesn't count against the limit.
@@ -155,7 +164,7 @@ export class WakeQueue {
 
     /** Wakes taken to join a turn that never reached the model (it ended first): first in line again, their counts undone. */
     putBack(wakes: Wake[]) {
-        for (const w of wakes) w.taken?.(false);
+        wakes = this.unread(wakes);
         if (this.disposed || !wakes.length) return;
         for (const at of new Set(wakes.flatMap((w) => (w.counted === undefined ? [] : [w.counted])))) {
             const i = this.memory.started.indexOf(at);
