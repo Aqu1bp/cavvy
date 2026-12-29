@@ -349,9 +349,10 @@ globalThis.start = async () => {
     globalThis.patch = (...args) => h.set("agents", 0, ...JSON.parse(JSON.stringify(args)));
     globalThis.describe = setDescription;
 };`);
-    let row: any;
+    let row: any, rows: any[];
+    const byId = (id: string) => rows.find((r) => r.id === id);
     const errors: string[] = [];
-    const native = new Proxy({ log: (line: string) => errors.push(line), emit: (_key: string, json: string) => { row = JSON.parse(json).rows?.find((r: any) => r.k === "live"); } }, { get: (o, k) => Reflect.get(o, k) ?? (() => {}) });
+    const native = new Proxy({ log: (line: string) => errors.push(line), emit: (_key: string, json: string) => { rows = JSON.parse(json).rows; row = rows?.find((r) => r.k === "live"); } }, { get: (o, k) => Reflect.get(o, k) ?? (() => {}) });
     const ctx = createContext({ native, boot: { storage: {}, name: "Phone", locale: "en-US" } });
     runInContext(readFileSync((await buildCore({ entry, outdir: dir, name: "agent.js" })).path, "utf8"), ctx);
     await ctx.start();
@@ -374,12 +375,30 @@ globalThis.start = async () => {
     expect(row.detail).toBe("One");
     ctx.patch("blocks", 2, "text", "Two");
     expect(row.detail).toBe("Two");
+    expect(row.step).toBe("idea");
+    expect(byId("idea")).toBeUndefined();
     ctx.patch("status", "waiting");
     expect(row.label).toBe("Waiting for you");
     ctx.patch("status", "running");
     expect(row.detail).toBe("Two");
+    ctx.patch("blocks", 2, "durationMs", 0);
+    ctx.patch("blocks", 3, { t: "text", id: "reply", text: "Answer" });
+    expect(byId("reply").writing).toBe(true);
+    ctx.patch("status", "waiting");
+    expect(row.label).toBe("Waiting for you");
+    expect(byId("reply").writing).toBeUndefined();
+    ctx.patch("blocks", 4, { t: "notice", id: "note", level: "info", text: "After the answer" });
+    ctx.patch("report", " Answer ");
     ctx.patch("status", "done");
     expect(row).toBeUndefined();
+    expect(byId("reply")).toBeDefined();
+    expect(byId("report")).toBeUndefined();
+    ctx.patch("turnAfter", "note");
+    ctx.patch("status", "running");
+    expect(byId("reply").writing).toBeUndefined();
+    ctx.patch("status", "done");
+    // The same words in the next turn are a separate result.
+    expect(byId("report").k).toBe("text");
 });
 
 test("the saved phone copy trims only finished agents before a gap", async () => {

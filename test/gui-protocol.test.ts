@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { applyOp, coalesce, fromWireState, tail, wireReplacer, AGENT_BLOCKS, PROGRESS_LIMIT } = await import("../src/server/timeline");
+const { agentLive, agentsAfterDrop, applyOp, coalesce, fromWireState, tail, wireReplacer, AGENT_BLOCKS, PROGRESS_LIMIT } = await import("../src/server/timeline");
 const { fileDiff, trimInput, truncateText } = await import("../src/server/diffs");
 const { agentHead, agentStep, agentsFromTurns, cutOffPrompt, promptKey, replay, runsAgent, shownStep, toolBlockFromCall, UiLog, withoutActionsNote } = await import("../src/server/history");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
@@ -1045,6 +1045,23 @@ test("a reply that's over reads as working while the run goes on", async () => {
     expect(activity()).toBeUndefined();
     await engine.stop();
 }, 20_000);
+
+test("unfinished agents keep their work across paging but cannot run after reopening", () => {
+    const runs = (["running", "waiting", "done", "failed", "stopped"] as const).map((status): AgentRun => ({
+        ...agent(status), status, blocks: [{ id: "step", t: "text", text: "Checking" }],
+    }));
+    expect(runs.map(agentLive)).toEqual([true, true, false, false, false]);
+    expect(runs.some((a) => agentLive({ ...a, replayed: true }))).toBe(false);
+    const page = agentsAfterDrop(runs, new Set(["t1"]));
+    expect(page.map((a) => a.blocks.length)).toEqual([1, 1, 0, 0, 0]);
+    const turn: Turn = {
+        id: "t1", status: "done", endedAt: 50,
+        blocks: runs.map((a) => ({ t: "tool", id: a.id, name: "Task", title: "Task", status: "ok", agent: true })),
+    };
+    const reopened = agentsFromTurns([turn], undefined, new Map(runs.map((a) => [a.id, a])));
+    expect(reopened.map((a) => a.status)).toEqual(["stopped", "stopped", "done", "failed", "stopped"]);
+    expect(reopened.every((a) => a.replayed && !agentLive(a))).toBe(true);
+});
 
 test("a reopened task comes back with its own sub-agents, whose calls are in its steps, not in a turn", () => {
     const run = (id: string, parentId?: string): AgentRun => ({ id, turnId: "old", parentId, description: id, agentType: "general-purpose", status: "running", startedAt: 1, toolCount: 0, tokens: 0, blocks: [] });

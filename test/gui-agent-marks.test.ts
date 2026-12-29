@@ -2,12 +2,48 @@ import { expect, test } from "bun:test";
 import { agentProvider, agentStep, fullCall, providerStack, stepWords } from "../gui/src/lib/agent-marks";
 import { runnerName } from "../gui/src/lib/background";
 import { plural } from "../gui/src/lib/format";
-import type { ToolBlock } from "../src/server/protocol";
+import { agentElapsed, agentGroup, agentResult, agentWriting } from "../gui/src/lib/activity";
+import type { AgentRun, ToolBlock } from "../src/server/protocol";
 import { componentCode, elements } from "./gui-component-harness";
 
 const tool = (o: Partial<ToolBlock>): ToolBlock => ({ t: "tool", id: "c1", name: "Bash", title: "Bash", status: "running", ...o });
 const LONG = "set -e W=/Users/me/Desktop/cavvy/.claude/worktrees/agent-1 K=/tmp/k\nbun test ./test/foo.test.ts";
 const title = `Bash(${LONG.replace(/\s+/g, " ").slice(0, 117)}…)`;
+
+const agent = (status: AgentRun["status"], props: Partial<AgentRun> = {}): AgentRun => ({
+    id: "one", agentType: "explore", turnId: "turn", startedAt: 1000, toolCount: 0, tokens: 0, description: "Read", blocks: [], status, ...props,
+});
+
+test("a second request starts after the previous answer, including its hook note", () => {
+    const text = { t: "text", id: "first", text: "First result" } as const;
+    const note = { t: "notice", id: "note", level: "info", text: "Hook" } as const;
+    const blocks = [text, note];
+    expect(agentResult(agent("done", { blocks }))).toEqual({ text: text.text, block: text.id });
+    expect(agentResult(agent("done", { blocks, report: "  First result " }))).toEqual({ text: text.text, block: text.id });
+    expect(agentResult(agent("done", { blocks, report: "New" }))).toEqual({ text: "New", block: undefined });
+    expect(agentResult(agent("done", { blocks, turnAfter: note.id }))).toBeUndefined();
+    expect(agentResult(agent("done", { blocks, turnAfter: text.id }))).toBeUndefined();
+    expect(agentResult(agent("failed", { blocks: [...blocks, tool({ status: "error" })] }))).toBeUndefined();
+    expect(agentResult(agent("running", { blocks, report: "Still working" }))).toBeUndefined();
+    expect(agentWriting(agent("waiting", { blocks: [text] }))).toBeUndefined();
+    expect(agentWriting(agent("running", { blocks: [text], turnAfter: text.id }))).toBeUndefined();
+    expect(agentWriting(agent("running", { blocks: [text] }))).toBe(text.id);
+});
+
+test("the sub-agent heading counts each status once and only a live timer reads the clock", () => {
+    let reads = 0;
+    const done = agent("done", { endedAt: 1300 });
+    const waiting = agent("waiting");
+    const now = () => { reads++; return 3200; };
+    expect(agentElapsed(done, now)).toBe("0s");
+    expect(reads).toBe(0);
+    expect(agentElapsed(waiting, now)).toBe("2s");
+    expect(reads).toBe(1);
+    expect(agentGroup([done, agent("failed"), waiting, agent("stopped"), agent("running")])).toEqual({
+        live: true, verb: "Running 5 sub-agents", meta: "1 needs you · 1 done · 1 failed · 1 stopped",
+    });
+    expect(agentGroup([done, done, agent("stopped")])).toEqual({ live: false, verb: "Ran 3 sub-agents", meta: "1 stopped" });
+});
 
 test("who runs a sub-agent: its model's provider when it isn't the session's own, else the session's", () => {
     expect(agentProvider({ model: "openai:gpt-5" }, "claude-code")).toBe("openai");

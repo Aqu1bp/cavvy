@@ -151,7 +151,7 @@ import type {
     NoticeData,
 } from "./protocol";
 import type { PeerBlock, SessionFindMatch } from "./protocol";
-import { agentListing, applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
+import { agentListing, agentLive, unfinishedAgent, applyOp, coalesce, findBlock, findTurn, lastProgress, type SessionView } from "./timeline";
 import { planName } from "./plans";
 import type { Engine, Workspace } from "./engine";
 import { MCP_SERVER_NAME } from "../agent/delegation";
@@ -180,7 +180,7 @@ export function agentsFor(agents: readonly AgentRun[], turns: readonly Turn[], a
     const sent: AgentRun[] = [];
     const more: AgentsMore = { count: 0, failed: 0 };
     for (const a of agents) {
-        if (a.status === "running" || a.status === "waiting") sent.push(sentAgent(whole(a)));
+        if (unfinishedAgent(a)) sent.push(sentAgent(whole(a)));
         // Of a turn sent with its work folded: its row is in that work, and comes whole with the turn (session.turn).
         else if (folded?.has(a.turnId)) sent.push(listedAgent(a));
         else if (all || ids.has(a.turnId)) sent.push(sentAgent(whole(a)));
@@ -1341,12 +1341,12 @@ export class Runtime {
         // Sub-agents: those of the latest turns, and any still working, kept whole.
         const recent = new Set<string>();
         for (let i = Math.max(0, all.length - KEEP_BUILT); i < all.length; i++) recent.add(all[i]!.id);
-        for (const a of this.view.agents) if (!recent.has(a.turnId) && a.status !== "running" && a.status !== "waiting") this.letGoAgent(a);
+        for (const a of this.view.agents) if (!recent.has(a.turnId) && !unfinishedAgent(a)) this.letGoAgent(a);
     }
 
     /** Kept whole by trimBuilt: of one of the latest turns, or still working. */
     private agentKept(a: AgentRun): boolean {
-        if (a.status === "running" || a.status === "waiting") return true;
+        if (unfinishedAgent(a)) return true;
         const all = this.view.turns;
         for (let i = all.length - 1; i >= Math.max(0, all.length - KEEP_BUILT); i--) if (all[i]!.id === a.turnId) return true;
         return false;
@@ -2632,7 +2632,7 @@ export class Runtime {
                 placingTurn: () => this.pendingPrompt !== undefined,
                 backgroundChanged: () => {
                     // Named at once: one that's asking the user sends nothing more until it's answered, and its card outlives the turn.
-                    for (const a of this.view.agents) if (a.status === "running" || a.status === "waiting") this.nameTask(a);
+                    for (const a of this.view.agents) if (unfinishedAgent(a)) this.nameTask(a);
                     this.syncBackground();
                 },
                 // A task's end is a notice of the window's (notifyBackground), not a line in the transcript too.
@@ -3191,7 +3191,7 @@ export class Runtime {
         // that result is Claude Code's refusal, not the skill's. One still working (Claude Code's in the background) only
         // says it started: its report comes when it ends.
         const sub = reportsAgent(call.name, result.isError) ? this.view.agents.find((a) => a.id === call.id) : undefined;
-        if (sub && sub.status !== "running" && sub.status !== "waiting") this.agentPatch(call.id, { report: redact(withoutActionsNote(result.content)) });
+        if (sub && !unfinishedAgent(sub)) this.agentPatch(call.id, { report: redact(withoutActionsNote(result.content)) });
         if (patch.diff || b?.category === "edit") this.setState({ filesChanged: this.filesChanged(), edits: ++this.edits });
         this.syncShells();
     }
@@ -3315,7 +3315,7 @@ export class Runtime {
         this.agentLabels.set(id, label);
         this.nameTask(a);
         // A new turn of one that had ended (Codex's, messaged after it answered): it's running again, and its next answer is its report.
-        if (e.type === "request_start" && a.endedAt !== undefined && a.status !== "running" && a.status !== "waiting") {
+        if (e.type === "request_start" && a.endedAt !== undefined && !unfinishedAgent(a)) {
             this.agentText.delete(id);
             this.agentPatch(id, { status: "running", endedAt: undefined, report: undefined, turnAfter: a.blocks.at(-1)?.id ?? a.turnAfter });
         }
@@ -3378,7 +3378,7 @@ export class Runtime {
                 this.noteMade(e.call, e.result, e.durationMs, this.view.agents.find((x) => x.id === id)?.blocks.find((x): x is ToolBlock => x.t === "tool" && x.id === e.call.id));
                 // Its own sub-agent's call: the result is that one's report, as a Task's (or a Skill's) in a turn is (one still working only says it started).
                 const sub = reportsAgent(e.call.name, e.result.isError) ? this.view.agents.find((x) => x.id === e.call.id && x.parentId === id) : undefined;
-                if (sub && sub.status !== "running" && sub.status !== "waiting") this.agentPatch(sub.id, { report: redact(withoutActionsNote(e.result.content)) });
+                if (sub && !unfinishedAgent(sub)) this.agentPatch(sub.id, { report: redact(withoutActionsNote(e.result.content)) });
                 break;
             }
             case "notice": {
@@ -3441,7 +3441,7 @@ export class Runtime {
 
     /** The running sub-agent a permission request comes from: by its tool call, or by the label it asks with. */
     private agentAsking(req: PermissionRequest): AgentRun | undefined {
-        const live = this.view.agents.filter((a) => a.status === "running" || a.status === "waiting");
+        const live = this.view.agents.filter(unfinishedAgent);
         if (req.callId) {
             const byCall = live.find((a) => a.blocks.some((b) => b.id === req.callId));
             if (byCall) return byCall;
@@ -3967,7 +3967,7 @@ export class Runtime {
             const agentId = p.interaction.kind === "permission" ? p.interaction.agentId : undefined;
             // A delegated task's own sub-agent asks for the task.
             const agent = agentId ? this.outermost(agentId) : undefined;
-            if (opts.keepDelegated && agent?.taskId && (agent.status === "running" || agent.status === "waiting")) continue;
+            if (opts.keepDelegated && agent?.taskId && unfinishedAgent(agent)) continue;
             this.settle(id, undefined);
         }
     }
@@ -6095,7 +6095,7 @@ export class Runtime {
     private endAgentsGone(tasks: readonly BackgroundTaskInfo[]) {
         for (const t of tasks) {
             if (t.kind !== "agent" || t.status !== "stopped" || !(t.withProcess || t.lost) || !t.toolUseId) continue;
-            const a = this.view.agents.find((x) => x.id === t.toolUseId && !x.replayed && (x.status === "running" || x.status === "waiting") && (t.endedAt === undefined || x.startedAt <= t.endedAt));
+            const a = this.view.agents.find((x) => x.id === t.toolUseId && agentLive(x) && (t.endedAt === undefined || x.startedAt <= t.endedAt));
             if (!a) continue;
             for (const b of a.blocks) if (b.t === "tool" && (b.status === "running" || b.status === "streaming" || b.status === "queued" || b.status === "awaiting")) this.op({ op: "agent.block.patch", id: a.id, blockId: b.id, patch: { status: "error", summary: "Stopped with its process", progress: undefined } });
             this.agentEnded(a.id, "aborted");

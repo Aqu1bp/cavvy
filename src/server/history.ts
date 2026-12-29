@@ -18,6 +18,7 @@ import { redact, redactedJson } from "../util/redact";
 import { attachedPrompt } from "./attachments";
 import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
+import { unfinishedAgent } from "./timeline";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
 import { promptText, STEERING } from "../agent/history-digest";
@@ -801,7 +802,7 @@ export function agentsFromTurns(turns: Turn[], ownModel?: string, recorded?: Map
 
 /** A logged sub-agent as it comes back: nothing of it runs any more, and there's no task to stop. */
 function restoredAgent(rec: AgentRun, t: Turn): AgentRun {
-    const live = rec.status === "running" || rec.status === "waiting";
+    const live = unfinishedAgent(rec);
     return { ...rec, turnId: t.id, taskId: undefined, activity: undefined, replayed: true, blocks: rec.blocks.map(ended), ...(live ? { status: "stopped", endedAt: rec.endedAt ?? t.endedAt } : {}) };
 }
 

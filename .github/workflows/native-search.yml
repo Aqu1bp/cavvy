@@ -192,11 +192,13 @@ on:
       - gui/src/lib/session-status.ts
       - mobile/core/src/standing.ts
       - mobile/core/src/views/sessions.ts
+      - gui/src/components/Agents.tsx
       - gui/src/components/TurnView.tsx
       - gui/src/components/blocks/Activity.tsx
       - gui/src/components/blocks/Notices.tsx
       - gui/src/lib/turn-layout.ts
       - gui/src/lib/activity.ts
+      - src/server/timeline.ts
       - gui/src/state/turn-changes.ts
       - mobile/core/src/rows.ts
       - mobile/core/src/views/step.ts
