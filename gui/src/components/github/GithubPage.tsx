@@ -2,17 +2,17 @@
 // clicked there, a new one, or Esc takes it away.
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 import { Check, FolderGit2, FolderPlus, Plus } from "lucide-solid";
-import type { GhLabel } from "@shared/protocol";
+import { TITLE_LIMIT } from "../../../../src/server/github/edits";
 import { app } from "../../state/app";
 import { prefs } from "../../state/prefs";
 import { focusComposer, github, onGithub, openGithub, setSettingsTab } from "../../state/ui";
 import { isDesktop, os } from "../../lib/platform";
-import { addPlace, choicesEntry, choosePlace, failureOf, forgetPlace, holdPlace, listEntry, newIssue, place, places, sentText, setTyped, typed, type Place } from "../../state/github";
-import { OPEN } from "../../lib/github";
+import { addPlace, choosePlace, forgetPlace, holdPlace, place, places, same, type Place } from "../../state/github";
+import { issueForm } from "../../state/issue-form";
 import { Dialog } from "../ui/Dialog";
 import { Bar } from "./Bar";
 import { Avatar, Caret, Drop, Item, Label, Picker, Writer } from "./bits";
-import { List } from "./List";
+import { issueQuery, List } from "./List";
 import { goBack, Issue, Pull } from "./Item";
 import "../../styles/github.css";
 
@@ -25,47 +25,25 @@ function PlacePick(p: { place: Place }) {
 }
 
 function NewIssue(p: { place: Place; onClose: () => void }) {
-    const [title, setTitle] = createSignal(typed(p.place, "new:title"));
-    const [labels, setLabels] = createSignal<GhLabel[]>([]);
-    const [people, setPeople] = createSignal<string[]>([]);
-    const [busy, setBusy] = createSignal(false);
-    const [failed, setFailed] = createSignal<string>();
-    const body = () => typed(p.place, "new:body");
-    const c = () => choicesEntry(p.place);
-    // Which repository it's for: the folder's as this opens, and it's sent to that one or refused.
-    void c().load();
-    // Picked from another repository's, when that turned out to have changed: not this one's.
-    createEffect(on(() => c().data?.repo, () => (setLabels([]), setPeople([])), { defer: true }));
+    const f = issueForm(() => p.place, issueQuery(p.place));
+    const { busy, labels, people } = f;
     const send = async () => {
-        if (!title().trim() || busy()) return;
-        setBusy(true);
-        setFailed(undefined);
-        const text = body();
-        try {
-            if (c().loading || !c().data) await c().load();
-            if (!c().data) throw new Error(c().error?.text ?? "Can't reach GitHub.");
-            const made = await newIssue(p.place, { repo: c().data!.repo, title: title().trim(), body: body().trim(), labels: labels().map((l) => l.name), assignees: people() });
-            sentText(p.place, "new:title", title());
-            sentText(p.place, "new:body", text);
-            void listEntry(p.place, "issue", OPEN).load();
+        const made = await f.save();
+        if (made) {
             p.onClose();
             openGithub({ page: "issues", number: made.number });
-        } catch (e) {
-            setFailed(failureOf(e).text);
-        } finally {
-            setBusy(false);
         }
     };
     return (
         <Dialog open onClose={() => !busy() && p.onClose()} width={620} title="New issue">
             <div class="gh-form">
-                <input class="input" autofocus aria-label="Title" placeholder="Title" maxLength={256} readOnly={busy()} value={title()} onInput={(e) => (setTitle(e.currentTarget.value), setTyped(p.place, "new:title", e.currentTarget.value))} />
+                <input class="input" autofocus aria-label="Title" placeholder="Title" maxLength={TITLE_LIMIT} readOnly={!f.editable()} value={f.title()} onInput={(e) => f.edit("title", e.currentTarget.value)} />
                 <div class="gh-form-picks">
-                    <Drop label="Labels" class="btn btn-sm" dialog align="start" width={260} trigger={labels().length ? <>{labels().map((l) => <Label label={l} />)}</> : "Labels"}>{() => <Picker failed={c().error?.text} retry={() => void c().load()} items={c().data?.labels} name={(l) => l.name} on={(l) => labels().some((x) => x.name === l.name)} toggle={(l, on) => setLabels((all) => (on ? [...all, l] : all.filter((x) => x.name !== l.name)))} placeholder="Find a label" none="No labels" draw={(l) => <Label label={l} />} />}</Drop>
-                    <Drop label="Assignees" class="btn btn-sm" dialog align="start" width={260} trigger={people().length ? <>{people().map((x) => <Avatar who={{ login: x }} size={16} />)}{people().join(", ")}</> : "Assignees"}>{() => <Picker failed={c().error?.text} retry={() => void c().load()} items={c().data?.people} name={(x) => x} on={(x) => people().includes(x)} toggle={(x, on) => setPeople((all) => (on ? [...all, x] : all.filter((y) => y !== x)))} placeholder="Assign someone" none="No one to assign" draw={(x) => <><Avatar who={{ login: x }} size={18} />{x}</>} />}</Drop>
+                    <Drop label="Labels" class="btn btn-sm" disabled={!f.editable()} dialog align="start" width={260} trigger={labels().length ? <>{labels().map((l) => <Label label={l} />)}</> : "Labels"}>{() => <Picker failed={f.choices()?.error?.text} retry={f.refresh} items={f.options()?.labels} name={(l) => l.name} on={(l) => labels().some((x) => same(x.name, l.name))} toggle={f.pickLabel} placeholder="Find a label" none="No labels" draw={(l) => <Label label={l} />} />}</Drop>
+                    <Drop label="Assignees" class="btn btn-sm" disabled={!f.editable()} dialog align="start" width={260} trigger={people().length ? <>{people().map((x) => <Avatar who={{ login: x }} size={16} />)}{people().join(", ")}</> : "Assignees"}>{() => <Picker failed={f.choices()?.error?.text} retry={f.refresh} items={f.options()?.people} name={(x) => x} on={(x) => people().some((y) => same(y, x))} toggle={f.pickPerson} placeholder="Assign someone" none="No one to assign" draw={(x) => <><Avatar who={{ login: x }} size={18} />{x}</>} />}</Drop>
                 </div>
-                <Writer value={body()} onInput={(v) => setTyped(p.place, "new:body", v)} placeholder="Describe it" submit="Create issue" rows={9} ready={Boolean(title().trim())} busy={busy()} onSubmit={() => void send()} onCancel={() => !busy() && p.onClose()} />
-                <Show when={failed()}><p class="field-error" role="alert">{failed()}</p></Show>
+                <Writer value={f.body()} readOnly={!f.editable()} onInput={(v) => f.edit("body", v)} placeholder="Describe it" submit="Create issue" rows={9} ready={f.ready()} busy={busy()} onSubmit={() => void send()} onCancel={() => !busy() && p.onClose()} />
+                <Show when={f.problem() || f.failed() || f.choices()?.error?.text}><p class="field-error" role="alert">{f.problem() || f.failed() || f.choices()?.error?.text}<Show when={f.choices()?.error && !f.problem()}> <button type="button" onClick={f.refresh}>Retry</button></Show></p></Show>
             </div>
         </Dialog>
     );

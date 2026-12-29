@@ -11,6 +11,7 @@ import { chooseProject } from "./actions";
 import { github, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
 import { draftOf, isPull, issuePrompt, jobPrompt, landed, OPEN, readIn, reviewParts, reviewsByPath, reviewWords, sameFileReview, type Job } from "../lib/github";
+import { itemChanges, titleProblem } from "../../../src/server/github/edits";
 import { buildComment, type ReviewComment } from "../../../src/transcript/review-comments";
 
 // ---- Whose repository ----
@@ -411,6 +412,56 @@ export async function act(p: Place, number: number, action: GhAction, o: { issue
         if (action.do === "viewed") marking--;
     }
 }
+/** An issue's title or a pull request's title and base. A refreshed item can
+ * change in place while the editor is open. Keep the original values. */
+export function itemEditForm(place: () => Place | undefined, item: () => GhPull | GhIssue | undefined) {
+    const snapshot = () => {
+        const p = place(), v = item();
+        if (p && v) return { key: p.key, repo: v.about.repo, number: v.number, id: v.id, title: v.title, base: isPull(v) ? v.base : undefined };
+    };
+    const original = createMemo<ReturnType<typeof snapshot>>((was) => was ?? snapshot());
+    const [typedTitle, setTitle] = createSignal<string>();
+    const [typedBase, setBase] = createSignal<string>();
+    const [busy, setBusy] = createSignal(false);
+    let closed = false;
+    onCleanup(() => { closed = true; });
+    const title = () => typedTitle() ?? original()?.title ?? "";
+    const base = () => typedBase() ?? original()?.base;
+    const change = createMemo(() => {
+        const was = original();
+        return was && itemChanges(was, title(), base());
+    });
+    const current = () => {
+        const was = original(), v = item();
+        return was && v && place()?.key === was.key && v.about.repo === was.repo && v.number === was.number && v.id === was.id;
+    };
+    const problem = () => {
+        if (!original()) return;
+        if (!current()) return "Repository changed. Reopen the editor.";
+        if (!item()?.canEdit) return "You can no longer edit this.";
+        return titleProblem(change()?.title ?? "");
+    };
+    const ready = () => !busy() && !problem() && !!change();
+    const save = async () => {
+        const p = place(), was = original(), next = change();
+        if (closed || !p || !was || !next || !ready()) return false;
+        setBusy(true);
+        try {
+            await act(p, was.number, next, { issue: was.base === undefined, repo: was.repo });
+            return !closed && !!current();
+        } catch {
+            return false; // act already showed the error.
+        } finally {
+            setBusy(false);
+        }
+    };
+    return {
+        title, base, busy, ready, problem, save,
+        editTitle: (value: string) => { if (!busy()) setTitle(value); },
+        editBase: (value: string) => { if (!busy() && original()?.base !== undefined) setBase(value); },
+    };
+}
+
 /** For a click with nothing to keep: a failure has been said already. */
 export const doing = (work: Promise<unknown>) => void work.catch(() => undefined);
 
