@@ -20,9 +20,9 @@ import { skillTool } from "./tools/skill-tool";
 import { loadSkills, type Skill } from "./agent/skills";
 import type { Tool, ToolState } from "./tools/types";
 import { killAllShells } from "./tools/bash";
-import { runWebSearch } from "./tools/web-tools";
+import { agentHelpers } from "./agent/session-agent";
 import { cachedListings, listAllModels } from "./providers/models";
-import { bindModel, initialModel, resolveTarget, startupNotice } from "./providers/model-choice";
+import { bindModel, initialModel, startupNotice } from "./providers/model-choice";
 import type { ProviderDef } from "./providers/registry";
 import type { ProviderListing } from "./providers/models";
 import { modelRef, type ModelInfo, type ProviderClient, type Usage } from "./providers/types";
@@ -230,11 +230,7 @@ export function createRunAgent(s: RunSetup, o: RunAgentOptions): Agent {
         appendSystemPrompt: o.appendSystemPrompt,
         systemPrompt: s.system,
         host: o.host,
-        helpers: {
-            complete: s.complete,
-            webSearch: (query, signal) => runWebSearch(settings, query, signal),
-            resolveModel: resolveTarget,
-        },
+        helpers: agentHelpers(() => settings, s.complete),
     });
 }
 

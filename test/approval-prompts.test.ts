@@ -1,8 +1,12 @@
 // The two interactive hosts must offer the same lifetime for an approval.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterAll, expect, test } from "bun:test";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
+const { Session } = await import("../src/agent/session");
+const { paths } = await import("../src/config/paths");
 const { App } = await import("../src/ui/app");
 const { stripAnsi } = await import("../src/ui/ansi");
 const { BashTool } = await import("../src/tools/bash");
@@ -141,5 +145,67 @@ test("the terminal and saved history distinguish a decline from output quoting a
         expect(text).toContain(status === "denied" ? "Declined by user" : result.content);
         expect(resultPatch(result).status).toBe(status);
         expect(resultPatch(result, false, quoted).status).toBe(status);
+    }
+});
+
+function withAgent(folder: string) {
+    const app = new App({ cwd: folder, trusted: true, mode: "default", allowBypass: false, startupNotes: [] });
+    app.session = Session.create(folder, { persist: false });
+    app.client = { listModels: async () => [], stream: async () => { throw new Error("unexpected turn"); } };
+    app.model = { provider: "test", id: "one" };
+    app.makeAgent();
+    return app;
+}
+
+test("an agent remembers the chosen model and saves the rules of one approval together in the original project", async () => {
+    const folder = tempDir();
+    const app = withAgent(folder);
+    const file = paths.localSettings(folder);
+    const other = tempDir();
+    const first = "Bash(touch:*)", second = "Bash(cp:*)";
+    try {
+        expect(app.session.model).toBe("test:one");
+        app.model = { provider: "test", id: "two" };
+        app.makeAgent();
+        expect(app.session.model).toBe("test:one");
+        app.toolState.cwd = other;
+        const save = app.agent!.options.host.saveRules!;
+        save([first, second, first], "local");
+        expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ permissions: { allow: [first, second] } });
+        expect(app.settings.permissions?.allow).toEqual([first, second]);
+        expect(await Bun.file(paths.localSettings(other)).exists()).toBe(false);
+        expect(await Bun.file(paths.projectSettings(folder)).exists()).toBe(false);
+    } finally {
+        await app.agent?.dispose();
+        app.session.release();
+    }
+});
+
+test("a failed rule save reports the session-only grant, hides sensitive paths and leaves the file intact", async () => {
+    const secret = "approval-example-folder";
+    const folder = join(tempDir(), secret);
+    const file = paths.localSettings(folder);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ permissions: { deny: ["WebFetch"] } }));
+    const app = withAgent(folder);
+    const warnings: string[] = [];
+    app.notice = (text) => { warnings.push(text); };
+    expect(app.settings.permissions?.deny).toContain("WebFetch");
+    const broken = '{"unrelated":';
+    writeFileSync(file, broken);
+    registerFreshSecret(secret, "example");
+    try {
+        const rule = "Bash(touch:*)";
+        app.checker.sessionAllow.push(rule);
+        app.agent!.options.host.saveRules!([rule], "local");
+        expect(readFileSync(file, "utf8")).toBe(broken);
+        expect(warnings.join(" ")).toContain("Allowed for this session only");
+        expect(warnings.join(" ")).not.toContain(secret);
+        expect(app.checker.sessionAllow).toContain(rule);
+        expect(app.settings.permissions?.deny).toContain("WebFetch");
+    } finally {
+        forgetFreshSecret(secret);
+        await app.agent?.dispose();
+        app.session.release();
     }
 });

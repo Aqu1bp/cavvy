@@ -11,7 +11,7 @@ import { installState, startInstall } from "../servers/sync-install";
 import { FAR_GRACE_MS, searchServers, suggestionsOnServers, withServers, trashOnServers } from "./far-search";
 import { answerPeers, choiceOf, homeFarPeers, peersDenied, PEERS_WAIT_MS, serverFarPeers } from "./far-peers";
 import { noteScheduleIndex, readScheduleIndex } from "../agent/schedule-host";
-import type { ServerSetup } from "../tools/server-tools";
+import { lazyServerSetup, type ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { localSignInHost } from "../agent/sign-in-host";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
@@ -4784,29 +4784,23 @@ export class Engine {
         return this.serverLinks;
     }
 
-    private setup?: Promise<ServerSetup>;
+    private setup?: ServerSetup;
     /**
      * The user's servers as an agent's tools use them (ServerKey, ServerAdd, ServerRemove): the same manager the
      * windows' Servers list uses. Loaded with the first call: what reaches a server isn't needed to start.
      */
     serverSetup(): ServerSetup {
-        const real = () => (this.setup ??= import("../servers/agent-setup").then((m) => m.serverSetup({ links: () => this.servers(), settings: () => loadSettings(homedir(), { trusted: false }) })));
-        return {
-            get: async (name) => (await real()).get(name),
-            names: async () => (await real()).names(),
-            hasKey: async (name) => (await real()).hasKey(name),
-            makeKey: async (name) => (await real()).makeKey(name),
-            copy: async (name) => (await real()).copy(name),
-            add: async (spec, o) => (await real()).add(spec, o).finally(() => void this.serversChanged()),
-            remove: async (name, o) =>
-                (await real())
-                    .remove(name, o)
-                    .finally(() => {
-                        // Only once it's gone from the list: a teardown that failed leaves it, and its sessions, as they were.
-                        if (!getServer(name)) this.dropGuests(name);
-                        void this.serversChanged();
-                    }),
-        };
+        return this.setup ??= lazyServerSetup(
+            async () => {
+                const { serverSetup } = await import("../servers/agent-setup");
+                return serverSetup({ links: () => this.servers(), settings: () => loadSettings(homedir(), { trusted: false }) });
+            },
+            (removed) => {
+                // A failed teardown keeps the server and its sessions.
+                if (removed && !getServer(removed)) this.dropGuests(removed);
+                void this.serversChanged();
+            },
+        );
     }
 
     /** An agent added or removed a server: windows hear how many there are now (the first one changes what a window shows). `phones`: a window did, and only the phones are told. */

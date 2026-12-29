@@ -26,8 +26,9 @@ import type { McpAsker } from "../mcp/elicitation";
 import { formatBytes } from "../util/files";
 import { loadImageFile, prepareImage, type NamedImage, type Prepared, type PrepareOptions } from "../agent/prompt-images";
 import { planPaste, readClipboardImage } from "./images";
-import { completeSession, sessionSampler, type CompletionOptions } from "../agent/helper-requests";
-import { Agent, type Admitted, type AgentEvent, type PermissionRequest, type PermissionResponse, type TurnEndReason } from "../agent/agent";
+import { sessionAgent, sessionAsker } from "../agent/session-agent";
+import { completeSession, type CompletionOptions } from "../agent/helper-requests";
+import type { Agent, Admitted, AgentEvent, PermissionRequest, PermissionResponse, TurnEndReason } from "../agent/agent";
 import { describeTask, endedText, leaveDelegated, leaveShells, SessionBackground } from "../agent/background";
 import type { BackendWake } from "../backends/types";
 import { IdleCompactTimer } from "../agent/idle-compact";
@@ -48,7 +49,7 @@ import { resetToolState, rewindTargets } from "../agent/checkpoints";
 import { buildSystemPrompt } from "../agent/system-prompt";
 import { addMemoryNote } from "../agent/memory";
 import type { Effort, Settings } from "../config/settings";
-import { loadSettings, loadScope, addPermissionRule, onConfigWarning, saveSignInRecipe } from "../config/settings";
+import { loadSettings, loadScope, onConfigWarning, saveSignInRecipe } from "../config/settings";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import { modeStyle } from "./mode-style";
 import { canEnterMode, nextMode, type PermissionMode } from "../permissions/modes";
@@ -63,9 +64,8 @@ import { builtinsFor } from "../tools/index";
 import type { Tool, ToolDisplay, ToolResult, ToolState, TodoItem } from "../tools/types";
 import { isShellTool } from "../tools/types";
 import { killAllShells, runShell, childEnv } from "../tools/bash";
-import { runWebSearch } from "../tools/web-tools";
 import { clientFor, listAllModels, cachedListings, resolveModelInfo, type ProviderListing } from "../providers/models";
-import { bindModel, initialModel, resolveTarget, startupNotice } from "../providers/model-choice";
+import { bindModel, initialModel, startupNotice } from "../providers/model-choice";
 import { getProvider } from "../providers/registry";
 import { accountNeeded, modelIdentity, SessionAccounts } from "../agent/session-account";
 import { catalogNote, removedAccountNote } from "../providers/accounts";
@@ -96,7 +96,7 @@ import { signInRecipes } from "../agent/sign-in-recipes";
 import { onServer } from "../servers/role";
 import { SignInDialog } from "./sign-in-dialog";
 import type { ConfirmRequest } from "../tools/types";
-import { SERVER_TOOLS, type ServerSetup } from "../tools/server-tools";
+import { lazyServerSetup, SERVER_TOOLS } from "../tools/server-tools";
 import { planLimitKey } from "../server/protocol";
 import { mergeLimits } from "../backends/limits";
 import { steersMidTurn } from "../backends/defs";
@@ -346,7 +346,13 @@ export class App {
         this.toolState.peers = diskPeers(() => this.session.meta.id, () => this.cwd);
         (this.toolState.watchers as WatcherMap).onChange = () => this.renderLive();
         // The user's servers, for an agent to set one up, add one or remove one: from their own machine (a server reaches no other).
-        if (!onServer()) this.toolState.servers = this.serverSetup();
+        if (!onServer()) {
+            this.toolState.servers = lazyServerSetup(async () => {
+                const [{ serverSetup }, { ServerLinks }] = await Promise.all([import("../servers/agent-setup"), import("../servers/manager")]);
+                const links = new ServerLinks();
+                return serverSetup({ links: async () => links, settings: () => this.settings });
+            });
+        }
         this.editor.setHistory(loadPromptHistory(init.cwd));
     }
 
@@ -852,33 +858,21 @@ export class App {
         if (!this.model || !this.client) return;
         // Tasks the old one delegated stop with it.
         void this.agent?.dispose();
-        this.agent = new Agent({
-            session: this.session,
+        this.agent = sessionAgent(this, {
+            folder: this.cwd,
+            settingsChanged: () => this.reloadSettings(),
             trusted: () => this.init.trusted,
             skills: () => this.skills,
             model: this.model,
             client: this.client,
             settings: () => this.settings,
             approvedMcpServers: () => this.mcp.approvedServers(),
-            checker: this.checker,
-            classifier: this.classifier,
-            tools: () => this.tools(),
-            mode: { get: () => this.mode, set: (m) => this.setMode(m, { fromAgent: true }) },
-            toolState: this.toolState,
             listings: () => this.listings,
             maxTurns: this.init.maxTurns,
             appendSystemPrompt: this.init.appendSystemPrompt,
             host: {
                 emit: (e) => this.onAgentEvent(e),
                 askPermission: (req) => this.askPermission(req),
-                saveRules: (rules, scope) => {
-                    try {
-                        for (const r of rules) addPermissionRule(scope, this.cwd, "allow", r);
-                    } catch (e) {
-                        this.notice(`Allowed for this session only; the rule wasn't saved. ${redact((e as Error).message)}`, "warn");
-                    }
-                    this.reloadSettings();
-                },
                 ui: {
                     askQuestion: (q, opts, multi) => this.askQuestion(q, opts, multi),
                     approvePlan: (plan) => this.approvePlan(plan),
@@ -889,17 +883,9 @@ export class App {
                 },
                 drainQueued: (_record, admit) => this.drainQueued(admit),
                 unsteered: (steers) => this.unsteered(steers.flatMap((s) => s.texts), steers.map((s) => s.id)),
-                wake: (w) => this.adoptWake(w),
                 backgroundChanged: () => this.persistBackground(),
             },
-            helpers: {
-                complete: (s, p, sig) => this.complete(s, p, sig),
-                sample: sessionSampler(this),
-                webSearch: (query, signal) => runWebSearch(this.settings, query, signal),
-                resolveModel: resolveTarget,
-            },
         });
-        if (this.session.model === undefined && this.model) this.session.setModel(modelRef(this.model));
     }
 
     /**
@@ -1709,25 +1695,6 @@ export class App {
         return signal.aborted ? undefined : value;
     }
 
-    /** The servers' manager behind the server tools, as `cavvy servers` uses it; loaded with the first call. */
-    private serverSetup(): ServerSetup {
-        let made: Promise<ServerSetup> | undefined;
-        const real = () =>
-            (made ??= Promise.all([import("../servers/agent-setup"), import("../servers/manager")]).then(([setup, { ServerLinks }]) => {
-                const links = new ServerLinks();
-                return setup.serverSetup({ links: async () => links, settings: () => this.settings });
-            }));
-        return {
-            get: async (name) => (await real()).get(name),
-            names: async () => (await real()).names(),
-            hasKey: async (name) => (await real()).hasKey(name),
-            makeKey: async (name) => (await real()).makeKey(name),
-            copy: async (name) => (await real()).copy(name),
-            add: async (spec, o) => (await real()).add(spec, o),
-            remove: async (name, o) => (await real()).remove(name, o),
-        };
-    }
-
     /** Before something that spends money or can't be taken back: asked whatever the mode. Esc, or the turn stopping, is a no. */
     private async confirm(req: ConfirmRequest, signal: AbortSignal): Promise<"yes" | "other" | "no"> {
         if (signal.aborted) return "no";
@@ -1799,13 +1766,8 @@ export class App {
         this.signIns = this.newSignIns();
     }
 
-    /** How what MCP servers ask for (forms, sampling) reaches the user outside a tool call: @-mentions, prompts. */
     mcpAsker(): McpAsker {
-        return {
-            askQuestion: (q, opts, multi) => this.askQuestion(q, opts, multi),
-            sample: sessionSampler(this),
-            warn: (m) => this.notice(m, "warn"),
-        };
+        return sessionAsker(this, (q, opts, multi) => this.askQuestion(q, opts, multi));
     }
 
     private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
