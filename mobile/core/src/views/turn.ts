@@ -5,7 +5,7 @@ import type { Block, TextBlock, ToolBlock, Turn, TurnPlace } from "@shared/proto
 import type { Item } from "../../../../gui/src/lib/activity";
 import { sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../../../../gui/src/lib/turn-layout";
 import { changesOf, FILES_SHOWN, reviewable } from "../../../../gui/src/state/turn-changes";
-import { formatSize } from "../../../../gui/src/lib/attachments";
+import { messageFileSize } from "../../../../gui/src/lib/attachments";
 import { basename, plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../../../gui/src/lib/format";
 import { createLiveLine, liveThoughtId, stepOf, workedLabel, workSegments, writingId } from "../../../../gui/src/lib/live-line";
 import { replyText } from "../../../../src/transcript/response";
@@ -57,7 +57,7 @@ function promptOf(session: string, t: Turn, sideOf?: string): Record<string, unk
         text: shell ? text.slice(1) : text, tags, copy: tags && written, shell: shell || undefined, short: (shortPrompt(text) && !comments.length) || undefined,
         long: longPrompt(text) || undefined, steered: p.steered || undefined, scheduled: p.scheduled,
         images: p.images ? { n: p.images, key: p.imagesKey, sizes: p.imageSizes, pos: t.pos } : undefined,
-        files: p.files?.map((f) => ({ name: f.name, size: f.from === "side-chat" && f.lines !== undefined ? plural(f.lines, "line") : formatSize(f.size) })),
+        files: p.files?.map((f) => ({ name: f.name, size: messageFileSize(f) })),
         comments: comments.length ? comments.map((c) => ({ path: c.path, at: `${c.path.split("/").pop()}:${linesLabel(c)}`, text: c.text })) : undefined,
         // A side chat isn't rewound: that's its session's.
         rewind: p.index != null && !t.archived && !sideOf ? p.index : undefined,

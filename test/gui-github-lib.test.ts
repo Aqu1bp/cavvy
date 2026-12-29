@@ -1,7 +1,7 @@
 // What the Pull requests and Issues screens work out (gui/src/lib/github.ts): grouping, checks, where comments sit.
 
 import { describe, expect, test } from "bun:test";
-import { reviewsByPath, sameFileReview, checkGroups, checkWords, draftOf, fileTree, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, otherPull, readIn, refOf, repoAt, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
+import { reviewsByPath, sameFileReview, checkGroups, checkWords, draftOf, fileTree, guideFile, githubWords, issuePrompt, jobPrompt, landed, looseThreads, mergeAsk, mergeFacts, pullGroups, otherPull, readIn, refOf, repoAt, reviewParts, reviewWords, threadComment, timeline, timelineRows } from "../gui/src/lib/github";
 import { itemChanges, titleProblem } from "../src/server/github/edits";
 import { buildComment } from "../src/transcript/review-comments";
 import { parsePatch } from "../src/server/github/patch";
@@ -73,6 +73,16 @@ describe("checks", () => {
 const patch = "@@ -1,4 +1,5 @@\n one\n-two\n+TWO\n+more\n three\n four";
 const file = (path: string, p = patch): GhFile => ({ path, status: "modified", added: 2, removed: 1, hunks: parsePatch(p).hunks });
 const thread = (over: Partial<GhThread>): GhThread => ({ id: "T", path: "a.ts", side: "new", resolved: false, outdated: false, canResolve: true, comments: [], ...over });
+
+test("a guide shows only the requested hunks, in order, without changing the whole file", () => {
+    const f = file("a.ts", "@@ -1 +1 @@\n-old\n+first\n@@ -18 +18 @@\n-other\n+second");
+    const [first, second] = f.hunks;
+    expect(f.hunks).toHaveLength(2);
+    expect(guideFile(f, [1, 7, 0])).toEqual({ ...f, hunks: [second, first] });
+    expect(guideFile(f, []).hunks).toEqual([]);
+    expect(guideFile(f)).toBe(f);
+    expect(f.hunks).toEqual([first, second]);
+});
 
 describe("comments on lines", () => {
     test("a thread sits under its lines, by its side's numbers", () => {

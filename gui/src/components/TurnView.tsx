@@ -7,7 +7,7 @@ import type { AgentRun, Block, CompactBlock, ImportedBlock, NoticeBlock, PeerBlo
 import { basename, plural, promptTime, longPeerMessage, longPrompt, shellPrompt, shortPrompt, stripAnsi, tildify } from "../lib/format";
 import { placeName, PLACES_SHOWN, placeSub, placesTotal, WHO_NAMED } from "../lib/turn-places";
 import { createLiveLine, liveThoughtId, workedLabel, workSegments, writingId } from "../lib/live-line";
-import { formatSize } from "../lib/attachments";
+import { formatSize, messageFileSize } from "../lib/attachments";
 import { linesLabel, linesPhrase, splitComments } from "../../../src/transcript/review-comments";
 import { prefs } from "../state/prefs";
 import { changesOf, FILES_SHOWN, reviewable, type Changed, type ChangesProps } from "../state/turn-changes";
@@ -186,7 +186,7 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; sideOf?: string;
                         {(f) => (
                             <span class="msg-file" title={`${f.name} · ${formatSize(f.size)}${f.lines !== undefined ? ` · ${plural(f.lines, "line")}` : ""}`}>
                                 <span class="mono truncate">{f.name}</span>
-                                <span class="dim">{f.from === "side-chat" && f.lines !== undefined ? plural(f.lines, "line") : formatSize(f.size)}</span>
+                                <span class="dim">{messageFileSize(f)}</span>
                             </span>
                         )}
                     </For>
