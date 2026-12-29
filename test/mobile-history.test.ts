@@ -226,6 +226,40 @@ test("a saved row opens offline even before the core has any list", async () => 
     expect(phone.views.get("chat").turns).toHaveLength(1);
 }, 15_000);
 
+test("a saved chat and its terminal know their machine while the list is still on its way", async () => {
+    const id = machine.older[5]!;
+    const snap = await machine.handle("session.open", { id });
+    const kept = new Map([[`Mac/${id}`, JSON.stringify(snap)]]);
+    const gate = Promise.withResolvers<void>();
+    const handle = machine.engine.handle;
+    machine.engine.handle = async function (client, method, params) {
+        if (method === "sessions.lists") await gate.promise;
+        return handle.call(this, client, method, params);
+    };
+    try {
+        phone = startPhone(machine, { kept, away: true });
+        phone.tell("open", "chat", "session", JSON.stringify({ id }));
+        await phone.run("activate", { id, on: "Mac" });
+        phone.tell("open", "panel", "terminals", JSON.stringify({ id }));
+        const panel = () => phone.views.get("panel");
+        expect(phone.views.get("chat")).toMatchObject({ machine: "Mac", on: "Mac" });
+        expect(panel()).toMatchObject({ cwd: snap.state.cwd, on: "Mac", ready: false });
+        phone.away = false;
+        phone.tell("online");
+        await until(() => panel().ready);
+        expect(list().rows).toEqual([]);
+        expect(panel()).toMatchObject({ cwd: snap.state.cwd, on: "Mac", name: "Mac" });
+        await phone.run("gh.enter", { session: id });
+        expect(JSON.parse(phone.storage["phone.github"]!)).toEqual({ on: "Mac", cwd: snap.state.cwd });
+        gate.resolve();
+        await until(() => list().rows.some((r: any) => r.id === id));
+        expect(panel().on).toBe("Mac");
+    } finally {
+        gate.resolve();
+        machine.engine.handle = handle;
+    }
+}, 15_000);
+
 test("a notification that beats the saved rows still opens the offline copy", async () => {
     const id = machine.older[7]!;
     const snap = await machine.handle("session.open", { id });

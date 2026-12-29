@@ -3,7 +3,7 @@ import { watchCodeMetrics } from "./lib/code-metrics";
 import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
 import { PanelRight, Unplug } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
-import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
+import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rowOf, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
@@ -748,7 +748,7 @@ export function App() {
                                     >
                                         <Match when={!split() && openingScreen() && app.opening}>
                                             {(opening) => <>
-                                                <Header title={(app.sessions.find((s) => s.id === opening().id) ?? app.archived.find((s) => s.id === opening().id))?.title} />
+                                                <Header title={rowOf(opening().id)?.title} />
                                                 <div class="session-opening" aria-busy={!opening().error}>
                                                     <Show when={opening().error} fallback={<Show when={opening().visible}><div role="status"><Spinner size={16} /> Opening session…</div><div class="session-skeleton" aria-hidden="true"><i /><i /><i /></div></Show>}>
                                                         <p role="alert" class="selectable">Couldn't open this session: {opening().error}</p>

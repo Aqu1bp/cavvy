@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMou
 import { ArrowDown, ArrowUpLeft, GitFork } from "lucide-solid";
 import type { Turn } from "@shared/protocol";
 import { fork, forkAnchor } from "../state/actions";
-import { activate, app, earlierArriving, fillGap, forgetEarlier, loadEarlier, loadEarlierTo, onRenew, onReset, toast, transcriptMounted, type SessionHandle } from "../state/app";
+import { activate, earlierArriving, fillGap, forgetEarlier, loadEarlier, loadEarlierTo, onRenew, onReset, rowOf, toast, transcriptMounted, type SessionHandle } from "../state/app";
 import { findOpen, jumpTarget, openFind, panelHold, setFindQuery, rewindTarget, setJumpTarget, setRewindOpen, shellLayout, takeDockGlide } from "../state/ui";
 import { GROW_EASE, GROW_MS } from "../lib/composer-size";
 import { prefs } from "../state/prefs";
@@ -1597,7 +1597,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                         <For each={(p.handle.view.state.planLinks ?? []).filter((l) => l.role === "from")}>
                             {(l) => (
                                 <button class="origin-link" title="Open the planning session" onClick={() => void activate(l.session)}>
-                                    <ArrowUpLeft size={13} /> Plan from <span class="truncate">“{app.sessions.find((s) => s.id === l.session)?.title ?? app.archived.find((s) => s.id === l.session)?.title ?? l.title ?? "another session"}”</span>
+                                    <ArrowUpLeft size={13} /> Plan from <span class="truncate">“{rowOf(l.session)?.title ?? l.title ?? "another session"}”</span>
                                 </button>
                             )}
                         </For>

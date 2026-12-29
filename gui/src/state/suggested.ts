@@ -4,11 +4,11 @@ import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import type { ServerEvent, SuggestionCard, SuggestionRow, SuggestionSort, SuggestionState } from "@shared/protocol";
 import { tagText } from "../../../src/agent/suggestion-tags";
 import { newSession } from "./actions";
-import { app, linkFor, machinesInside, reportError, requestTrust, rpc, toast } from "./app";
+import { app, knownMachineOf, linkFor, machinesInside, reportError, requestTrust, rowOf, rpc, toast } from "./app";
 import { RpcError } from "../lib/rpc";
 import { setComposerAdd } from "./ui";
 import { machine } from "../lib/platform";
-import { knownMachineOf, linkOn, START_LIMITS, type StartCalls } from "./suggestions";
+import { linkOn, START_LIMITS, type StartCalls } from "./suggestions";
 import { prefs, setPrefs } from "./prefs";
 import { plural } from "../lib/format";
 
@@ -55,7 +55,7 @@ export const sawSuggested = () => setPrefs("suggestedSeen", Date.now());
 
 /** The session's title: its row's, or as the list has it. */
 export function sessionTitle(r: SuggestionRow, sessions?: ReadonlyMap<string, { title?: string }>) {
-    const title = sessions ? sessions.get(r.session)?.title : app.sessions.find((s) => s.id === r.session)?.title ?? app.archived.find((s) => s.id === r.session)?.title;
+    const title = sessions ? sessions.get(r.session)?.title : rowOf(r.session)?.title;
     return title ?? r.from ?? "";
 }
 /** It has a question or an approval open. */

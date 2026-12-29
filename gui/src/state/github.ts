@@ -6,7 +6,7 @@ import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { isPhone } from "../lib/platform";
 import { RpcError } from "../lib/rpc";
-import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
+import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rowOf as sessionRow, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
 import { github, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
 import { basename, plural } from "../lib/format";
@@ -27,10 +27,10 @@ const linkOf = (p: Place) => p.at.there?.link ?? rpc;
 
 /** The project in view: the session's (not the worktree it works in), else Home's. */
 export function inView(sessionId = app.activeId): Place | undefined {
-    const s = sessionId ? [...app.sessions, ...app.archived].find((x) => x.id === sessionId) : undefined;
+    const s = sessionId ? sessionRow(sessionId) : undefined;
     // One not sent yet is in no list.
     const now = s ?? handleFor(sessionId)?.view.state;
-    const cwd = now ? (s?.run?.cwd ?? now.from ?? now.cwd) : app.homeCwd;
+    const cwd = sessionId ? (s?.run?.cwd ?? now?.from ?? now?.cwd) : app.homeCwd;
     if (!cwd) return undefined;
     return placeOf(cwd, sessionId === undefined ? homeAt() : { ...homeAt(), there: linkedMachine(sessionId) });
 }

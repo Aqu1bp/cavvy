@@ -80,7 +80,7 @@ export function cardOf(session: string, it: Interaction, count: number): Record<
         }
         case "secret": return { ...card, title: it.name, sub: "Only its shell commands see the value", text: it.purpose };
         case "confirm": return { ...card, title: `${it.title}?`, facts: it.facts, commands: it.commands, yes: it.yes, other: it.other, no: it.no };
-        case "signin": return { ...card, step: it.step, name: it.name, target: it.target, on: it.machine ?? nameOn(app.sessions.find((s) => s.id === session)?.machine), warning: it.warning, error: it.error, ended: it.ended || undefined, expired: it.expired || undefined, busy: it.busy || undefined, canToken: it.canToken || undefined, canSave: it.canSave || undefined, ran: it.ran || undefined, back: it.back || undefined, url: it.url, open: it.open || undefined, site: it.site, code: it.code, tokenUrl: it.tokenUrl, term: it.term, command: it.command, rows: it.rows };
+        case "signin": return { ...card, step: it.step, name: it.name, target: it.target, on: it.machine ?? nameOn(machineOf(session)), warning: it.warning, error: it.error, ended: it.ended || undefined, expired: it.expired || undefined, busy: it.busy || undefined, canToken: it.canToken || undefined, canSave: it.canSave || undefined, ran: it.ran || undefined, back: it.back || undefined, url: it.url, open: it.open || undefined, site: it.site, code: it.code, tokenUrl: it.tokenUrl, term: it.term, command: it.command, rows: it.rows };
     }
 }
 
@@ -132,7 +132,7 @@ view<{ id: string }>("session", (p) => {
     createEffect(on(asks, (a) => {
         // Only for a sign-in the user started here just now: a card can't have this phone listen by itself.
         if (!a || Date.now() - signInPressed.at > 60_000) return;
-        const name = row()?.machine ?? "";
+        const name = machineOf(id) ?? "";
         const said = (error?: string) => asking && void respond(id, a.it, { kind: "signin", action: "port", ...(error && { error }) });
         let asking = true;
         rpc.call("servers.forward", { name, port: a.port, target: a.target }).then(() => said(), (e: Error) => said(e.message));
@@ -171,16 +171,17 @@ view<{ id: string }>("session", (p) => {
         const handle = h();
         const s = handle?.view.state;
         const r = row();
-        const on = nameOn(r?.machine);
+        // A saved chat can open before even the first page of the list.
+        const machine = machineOf(id);
         const conn = connFor(id);
         const opening = app.opening?.id === id ? app.opening : undefined;
-        const base = { id, title: handle ? sessionTitle(handle, r) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine: r?.machine, on, pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
+        const base = { id, title: handle ? sessionTitle(handle, r) : (r?.title ?? ""), project: s?.projectName ?? r?.projectName, machine, on: nameOn(machine), pinned: r?.pinned, archived: r?.archived, settled: r?.settled, conn, problem: awayLine(id) };
         if (opening?.waitingFor === "machine" && !r) {
             const progress = listProgress();
             return { ...base, loading: progress === "loading", error: progress === "loading" ? undefined : progress === "offline" ? "Can't reach that machine." : "Couldn't find this session." };
         }
         // With no line, that's the trouble, not its machine: said above, and opened once there is one.
-        if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error || cutOff(r?.machine), error: cutOff(r?.machine) ? undefined : opening?.error };
+        if (!handle || !s) return { ...base, gone: wasDeleted(id) || undefined, loading: !opening?.error || cutOff(machine), error: cutOff(machine) ? undefined : opening?.error };
         const turns = handle.view.turns;
         const works = whereWorks(s);
         const ctx = contextView(s, true);
