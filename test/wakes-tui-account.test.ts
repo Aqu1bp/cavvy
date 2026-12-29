@@ -5,8 +5,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { realpathSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
+import { holdModelSetup } from "./helpers/model-setup";
 import type { AssistantMessage, ChatRequest } from "../src/providers/types";
-import type { BackendWake } from "../src/backends/types";
 
 const { cleanup } = isolate();
 const { App } = await import("../src/ui/app");
@@ -49,12 +49,6 @@ async function until(what: () => boolean, ms = 5000) {
     }
 }
 
-/** A switch under way meanwhile: the app can't start a turn, and the CLI's turn waits to be taken over. */
-function waiting(a: any, w: BackendWake) {
-    a.switching = new Promise(() => {});
-    a.adoptWake(w);
-}
-
 test("a background report from the CLI keeps a paused resume in the terminal", async () => {
     const { app, a, sent, text } = testApp();
     try {
@@ -77,10 +71,11 @@ test("a background report from the CLI keeps a paused resume in the terminal", a
 });
 
 test("a report waiting to be taken over is shown, and goes to the model with the next prompt", async () => {
-    const { app, a, sent, text } = testApp();
-    waiting(a, { provider: "claude-code", ref: "turn-r", label: "Background task finished: Map auth", report: "AUTH-REPORT-408" });
+    const { app, sent, text } = testApp();
+    const finishSetup = holdModelSetup(app);
+    app.adoptWake({ provider: "claude-code", ref: "turn-r", label: "Background task finished: Map auth", report: "AUTH-REPORT-408" });
     await app.setAccount("claude-code", work.id);
-    a.switching = undefined;
+    await finishSetup();
     expect(text()).toContain("AUTH-REPORT-408");
     expect(app.session.notices.some((n) => n.text.includes("Claude Code started a turn of its own") && n.text.includes("AUTH-REPORT-408"))).toBe(true);
     // Past wake's 1s deferral: it isn't taken over.

@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
+import { holdModelSetup } from "./helpers/model-setup";
 import { stopLiveCodex, fakeLog } from "./helpers/fake-env";
 
 const { cleanup } = isolate();
@@ -2609,11 +2610,11 @@ describe("the app", () => {
         };
         const { agent } = await makeAgent({ provider: "fake-cli", client: backend });
         app.agent = agent;
-        (app as any).switching = true;
+        const finishSetup = holdModelSetup(app);
         app.adoptWake({ provider: "fake-cli", ref: "turn-3", label: "Background task finished: Map auth" });
         await Bun.sleep(200);
         expect(turns).toEqual([]);
-        (app as any).switching = false;
+        await finishSetup();
         await until(() => turns.length === 1 && !app.busy, 5000);
         expect(turns[0].adopt).toBe("turn-3");
         expect(agent.session.messages.find((m) => m.role === "user")?.meta).toMatchObject({ kind: "wake", display: "Background task finished: Map auth", background: true });

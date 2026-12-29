@@ -188,7 +188,7 @@ export class App {
         plan: (now) => this.agent?.idleCompactPlan(now) ?? null,
         // Not while anything waits on the user, or they're typing: they're back.
         // Nor on a CLI account that was removed (#410): nothing runs there.
-        ready: () => !this.busy && !this.exiting && !this.switching && !this.dialogs.length && !this.dialogQueue.length && !this.queued.length && this.editor.isEmpty && !this.pendingSubmit && !this.goal?.pending() && !this.needsAccount(),
+        ready: () => !this.busy && !this.exiting && !this.models.setup && !this.dialogs.length && !this.dialogQueue.length && !this.queued.length && this.editor.isEmpty && !this.pendingSubmit && !this.goal?.pending() && !this.needsAccount(),
         run: () => void this.compactIdle(),
     });
     /** The model the session's CLI last said it served, and for which model and account. */
@@ -250,8 +250,6 @@ export class App {
     private pendingSubmit?: { draft: Draft; cancel: () => void };
     /** Set once the startup model choice is done. */
     private modelReady = false;
-    /** A model switch in progress; prompts wait for it so they go to the right model. */
-    private switching?: Promise<unknown>;
     private inputMode: InputMode = "prompt";
     private md?: MarkdownStream;
     private mdLines = 0;
@@ -374,7 +372,7 @@ export class App {
     private schedulable(): boolean {
         // A goal between its turns (checking, retrying, waiting on background work) goes first: scheduled prompts wait for it.
         // Nor while the session's CLI account is gone (#410): they run once the user picks another.
-        return (!this.busy || this.idleCompacting) && !this.dialogs.length && !this.dialogQueue.length && !this.switching && !this.pendingSubmit && !this.exiting && this.modelReady && Boolean(this.session) && !this.goal?.pending() && !this.needsAccount();
+        return (!this.busy || this.idleCompacting) && !this.dialogs.length && !this.dialogQueue.length && !this.models.setup && !this.pendingSubmit && !this.exiting && this.modelReady && Boolean(this.session) && !this.goal?.pending() && !this.needsAccount();
     }
 
     private async runScheduled(prompt: string, label: string, resume = false): Promise<unknown> {
@@ -469,7 +467,7 @@ export class App {
         const source = this.init.resumeFile ? "resume" : "startup";
         void this.sessionHook("SessionStart", { source }, undefined, withoutPluginHooks(this.settings));
 
-        await this.trackSwitch(this.initModel());
+        await this.models.track(this.initModel());
         if (!loadsPluginsNatively(this.model?.provider)) void this.sessionHook("SessionStart", { source }, undefined, onlyPluginHooks(this.settings));
         if (this.init.fastMode && !this.model?.supportsFastMode) {
             this.session.setFastMode(false);
@@ -562,14 +560,6 @@ export class App {
     // -----------------------------------------------------------------------
     // Model
 
-    private trackSwitch<T>(p: Promise<T>): Promise<T> {
-        const tracked = p.finally(() => {
-            if (this.switching === tracked) this.switching = undefined;
-        });
-        this.switching = tracked;
-        return tracked;
-    }
-
     private async initModel() {
         try {
             await this.pickStartupModel();
@@ -592,7 +582,7 @@ export class App {
                 this.status = undefined;
                 return this.listings;
             },
-            take: async (ref, source) => (await this.setModel(ref, { quiet: source !== "explicit" })) ? this.model : undefined,
+            take: async (ref, source) => (await this.applyModel(ref, { quiet: source !== "explicit" })) ? this.model : undefined,
         });
         if (choice) {
             if (missed) this.notice(await startupNotice(missed, choice), "warn");
@@ -761,7 +751,12 @@ export class App {
     });
 
     /** Switch the active model. Returns false if the provider isn't usable. */
-    async setModel(ref: string, opts: { quiet?: boolean; persist?: boolean } = {}): Promise<boolean> {
+    setModel(ref: string, opts: { quiet?: boolean; persist?: boolean } = {}): Promise<boolean> {
+        return this.models.track(this.applyModel(ref, opts));
+    }
+
+    // Startup tracks the whole selection, including any fallbacks.
+    private async applyModel(ref: string, opts: { quiet?: boolean; persist?: boolean }): Promise<boolean> {
         const result = await this.models.select(ref, this.listings);
         if (!result) return false;
         if (result.error) {
@@ -1148,7 +1143,7 @@ export class App {
         });
         if (!this.session.model || this.init.modelRef) return;
         // At startup initModel() picks it up; switching it here too would race that.
-        if (this.modelReady) void this.trackSwitch(this.setModel(this.session.model, { quiet: true }).catch(() => false));
+        if (this.modelReady) void this.setModel(this.session.model, { quiet: true }).catch(() => false);
     }
 
     // -----------------------------------------------------------------------
@@ -2323,10 +2318,10 @@ export class App {
 
     /** A prompt, or a draft with images, as typed: a command, queued while busy, or a turn. `followUp`: what it does if a turn is running (default: the setting). */
     /** `drained`: one of the messages released for an account (releaseHeld), whose reservation this is. */
-    async submitText(input: string | Draft, followUp?: FollowUp, drained = false) {
+    async submitText(input: string | Draft, followUp?: FollowUp, drained = false): Promise<void> {
+        if (this.models.setup) return this.models.afterSetup(() => this.submitText(input, followUp, drained));
         const draft: Draft = typeof input === "string" ? { text: input, attachments: new Map() } : input;
         const text = plainText(draft.text);
-        if (this.switching) await this.switching.catch(() => undefined);
         if (slashDraft(text)) {
             const handled = await runCommand(this, text, draft);
             if (handled) return;
@@ -2580,7 +2575,7 @@ export class App {
             compacting: this.idleCompacting,
             queued: this.queued.length,
             closed: this.exiting,
-            blocked: !!(this.switching || this.dialogs.length),
+            blocked: !!(this.models.setup || this.dialogs.length),
         });
     }
 

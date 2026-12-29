@@ -28,11 +28,36 @@ interface View {
 }
 
 export class SessionModels {
+    private loading?: Promise<unknown>;
+    private waiting?: PromiseWithResolvers<void>;
     private choosing = 0;
     private selected = 0;
     private reading = 0;
 
     constructor(private host: Host, private view: View) {}
+
+    /** Startup or a later change. An earlier choice finishing cannot clear a newer one. */
+    get setup() {
+        return this.loading;
+    }
+
+    track<T>(choice: Promise<T>): Promise<T> {
+        const current = choice.finally(() => {
+            if (this.loading !== current) return;
+            this.loading = undefined;
+            this.waiting?.resolve();
+            this.waiting = undefined;
+        });
+        this.loading = current;
+        return current;
+    }
+
+    /** A failed choice leaves the last usable model. Recheck for a replacement just before dispatch. */
+    async afterSetup<T>(run: () => T | Promise<T>): Promise<T> {
+        // Wait for the current choice to finish, even if it overtakes an earlier request.
+        while (this.loading) await (this.waiting ??= Promise.withResolvers<void>()).promise;
+        return run();
+    }
 
     private helpers() {
         const h = this.host;

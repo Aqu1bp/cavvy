@@ -7,6 +7,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
+import { holdModelSetup } from "./helpers/model-setup";
 
 const iso = isolate();
 const { Engine } = await import("../src/server/engine");
@@ -521,11 +522,11 @@ test("a CLI's own turn that arrives while the session can't start one (a model s
         await rt.ready;
         const turns: BackendTurn[] = [];
         rt.agent!.setModel(backendModel("fake-cli", "x"), adoptingBackend(turns) as never);
-        (rt as any).switching = true;
+        const finishSetup = holdModelSetup(rt);
         rt.adoptWake({ provider: "fake-cli", ref: "turn-9", label: "Background task finished: Map auth" });
         await Bun.sleep(300);
         expect(turns).toEqual([]);
-        (rt as any).switching = false;
+        await finishSetup();
         // No watch event is waiting: only the adoption queue brings it on.
         expect(rt.toolState.wakes!.size).toBe(0);
         await until(() => turns.length === 1 && rt.idle, 5000);
@@ -548,10 +549,10 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
         try {
             await rt.ready;
             // The session can't start a turn just now: the CLI's turn waits in its queue (wake defers it).
-            (rt as any).switching = true;
+            const finishSetup = holdModelSetup(rt);
             rt.adoptWake({ provider: "claude-code", ref: "turn-r", label: "Background task finished: Map auth", report: "AUTH-REPORT-408" });
             await rt.setAccount("claude-code", work.id);
-            (rt as any).switching = false;
+            await finishSetup();
             expect(rt.session.notices.some((n) => n.text.includes("Claude Code started a turn of its own") && n.text.includes("AUTH-REPORT-408"))).toBe(true);
             // Past wake's 1s deferral: it isn't taken over under the new account.
             await Bun.sleep(1300);
@@ -625,10 +626,10 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
             await rt.ready;
             const turns: BackendTurn[] = [];
             rt.agent!.setModel(backendModel("fake-cli", "x"), adoptingBackend(turns) as never);
-            (rt as any).switching = true;
+            const finishSetup = holdModelSetup(rt);
             rt.adoptWake({ provider: "fake-cli", ref: "turn-o", label: "Background task finished: Write docs" });
             await rt.setAccount("claude-code", work.id);
-            (rt as any).switching = false;
+            await finishSetup();
             await until(() => turns.length === 1 && rt.idle, 5000);
             expect(turns[0]!.adopt).toBe("turn-o");
         } finally {
