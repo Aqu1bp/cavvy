@@ -1,26 +1,16 @@
 import "../styles/project-changes.css";
-import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { ChevronRight, FileDiff } from "lucide-solid";
-import type { FileDiff as Lines } from "@shared/protocol";
+import type { GitFileDiff } from "@shared/protocol";
 import { dirOf, nameOf, type Change } from "../lib/inspector";
-import { rpcFor } from "../state/app";
+import { projectDiff, type ProjectList } from "../state/project-changes";
 import { Counts, DiffView } from "./blocks/DiffView";
-
-export type FolderFile = { path: string; change: Change; added: number; removed: number; from?: string };
-export type FolderChanges = { cwd: string; repo: boolean; files: FolderFile[]; count: number; more: number; atLeast: boolean; added: number; removed: number; error?: string };
 
 const KIND: Partial<Record<Change, string>> = { added: "Added", untracked: "New", deleted: "Deleted", renamed: "Renamed", typechange: "Type changed" };
 
-/**
- * One file's row, and its lines under it once it's opened: read then, and again each time the folder is (`file` is a
- * new object then), the lines shown staying until the new ones are in.
- */
-function Row(p: { cwd: string; file: FolderFile }) {
+function Row(p: { list: ProjectList; id: string; file: GitFileDiff }) {
     const [open, setOpen] = createSignal(false);
-    const [diff] = createResource(
-        () => open() && p.file,
-        (f) => rpcFor(undefined).call("git.changes", { cwd: p.cwd, path: f.path }).then((g): Lines => g.files.find((x) => x.path === f.path) ?? { path: f.path, status: "modified", added: 0, removed: 0, hunks: [] }),
-    );
+    const diff = projectDiff(p.list, p.id, open);
     return (
         <>
             <button type="button" class="pc-row" aria-expanded={open()} title={p.file.from ? `${p.file.from} → ${p.file.path}` : p.file.path} onClick={() => setOpen(!open())}>
@@ -33,25 +23,27 @@ function Row(p: { cwd: string; file: FolderFile }) {
                 <span class="stat"><Counts added={p.file.added} removed={p.file.removed} /></span>
             </button>
             <Show when={open()}>
-                <Show when={!diff.error} fallback={<p class="pc-more selectable" role="alert">{(diff.error as Error)?.message || "Couldn't read the file's changes"}</p>}>
-                    <Show when={diff.latest}>
+                <Switch>
+                    <Match when={diff()?.error}>{(e) => <p class="pc-more selectable" role="alert">{e()}</p>}</Match>
+                    <Match when={diff()?.file}>
                         {(d) => (
                             <Show when={d().hunks.length} fallback={<p class="pc-more">{d().note || "No lines to show"}</p>}>
                                 <div class="pc-diff"><DiffView diff={d()} class="inline" windowed /></div>
                             </Show>
                         )}
-                    </Show>
-                </Show>
+                    </Match>
+                    <Match when={diff()}>{(d) => <p class="pc-more">{d().note || "No changes left in it."}</p>}</Match>
+                </Switch>
             </Show>
         </>
     );
 }
 
 /** The chosen folder's uncommitted files before a session is there: which, and by how much; a file's lines open under it. */
-export default function ProjectChanges(p: { changes: FolderChanges | undefined; retry: () => void }) {
+export default function ProjectChanges(p: { changes: ProjectList; retry: () => void }) {
     return (
         <Switch fallback={<div class="blank" role="tabpanel" aria-label="Changes" aria-busy="true" />}>
-            <Match when={p.changes?.error}>
+            <Match when={p.changes()?.error}>
                 {(error) => (
                     <div class="blank" role="tabpanel" aria-label="Changes">
                         <p class="blank-title selectable" role="alert">{error()}</p>
@@ -59,19 +51,19 @@ export default function ProjectChanges(p: { changes: FolderChanges | undefined; 
                     </div>
                 )}
             </Match>
-            <Match when={p.changes && !p.changes.count && p.changes}>
+            <Match when={p.changes()?.count === 0 && p.changes()}>
                 {(c) => (
                     <div class="blank" role="tabpanel" aria-label="Changes">
                         <FileDiff size={22} /><p class="blank-title">{c().repo ? "No changes" : "Not a Git repository"}</p>
                     </div>
                 )}
             </Match>
-            <Match when={p.changes}>
+            <Match when={p.changes()}>
                 {(c) => (
                     <div class="inspector-body insp-body pc-list" role="tabpanel" aria-label="Changes">
                         {/* By path: a file's row, and what's open under it, stays when the folder is read again. */}
-                        <For each={c().files.map((f) => f.path)}>
-                            {(path) => <Show when={c().files.find((f) => f.path === path)}>{(f) => <Row cwd={c().cwd} file={f()} />}</Show>}
+                        <For each={[...c().files.keys()]}>
+                            {(key) => <Show when={c().files.get(key)}>{(f) => <Row list={p.changes} id={key} file={f()} />}</Show>}
                         </For>
                         <Show when={c().more}>
                             <p class="pc-more">{`${c().atLeast ? "At least " : ""}${c().more.toLocaleString()} more`}</p>

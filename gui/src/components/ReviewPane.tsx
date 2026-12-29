@@ -20,7 +20,7 @@ import { panelFull, review, reviewSplit, setReviewSplit } from "../state/ui";
 import { openPanelFile, projectKey } from "../state/file-panel";
 import { canCommit } from "../lib/commit-form";
 import { askToCommit } from "../state/git-commit";
-import { changedOutside, commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, type ReviewScope } from "../state/changes";
+import { commitUnavailable, fetchGitChanges, lastView, readerOpened, refreshGitChanges, sessionReadReady, sessionShown, useChanges, type ReviewScope } from "../state/changes";
 import { editorName, openInEditor } from "../state/actions";
 import { copyText, revealPath } from "../lib/platform";
 import { plural, since } from "../lib/format";
@@ -757,19 +757,12 @@ function DiffReader(p: { handle: SessionHandle }) {
     const own = () => ownOnScreen(worktree(), shownScope(), git());
     /** The folder the files on screen are relative to. */
     const shownRoot = () => (own() ? p.handle.view.state.cwd : (git()?.worktree ?? worktree() ?? p.handle.view.state.cwd));
-    const [cavvy, { refetch: refetchCavvy }] = createResource(
-        () => sessionReadReady(p.handle) && shownScope() === "cavvy" && { id: id(), n: p.handle.view.state.filesChanged, edits: p.handle.view.state.edits, busy: p.handle.view.state.busy, outside: changedOutside() },
-        ({ id }) =>
-            rpc.call("session.changes", { id }).catch((e) => {
-                if (sessionReadReady(p.handle)) reportError(e);
-                return { files: [], added: 0, removed: 0, tracked: true };
-            }),
-    );
+    const [cavvy, record] = useChanges(() => p.handle, () => shownScope() === "cavvy");
     const view = () => (shownScope() === "cavvy" ? cavvy() : git());
-    const loading = () => (shownScope() === "cavvy" ? cavvy.loading : git.loading);
+    const loading = () => (shownScope() === "cavvy" ? record.loading() : git.loading);
     const files = (): Row[] => view()?.files ?? [];
     const more = () => (shownScope() !== "cavvy" && git()?.more) || 0;
-    const error = () => (shownScope() !== "cavvy" ? git()?.error : undefined);
+    const error = () => view()?.error;
     /** Commit opens the Commit dialog with every file; it picks from there. A collapsed folder or a nested repository can't be. */
     const commitDisabled = () => commitUnavailable(p.handle) ?? (loading() ? "Loading changes" : error() ? "Refresh first" : !files().some(canCommit) ? "Nothing to commit" : undefined);
     const absolute = (path: string) => {
@@ -854,7 +847,6 @@ function DiffReader(p: { handle: SessionHandle }) {
         // Every view of it (the header's Changes too), not this one only.
         refreshGitChanges();
         if (away()) void refetchWorktrees();
-        if (shownScope() === "cavvy") void refetchCavvy();
     };
 
     /** A file's comments: by its handle when its name was shown redacted (another may show the same), else by name. They wait in this session's composer until the next message. */
