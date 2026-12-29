@@ -2,6 +2,7 @@
 // reconnecting with backoff (asking for fresh credentials each time, so a
 // restarted desktop sidecar with a new port and token is picked up).
 
+import { socketProtocols, STREAM_PATH, type Credentials } from "../../../src/server/socket-wire";
 import type { Method, ParamsOf, ResultOf, ServerEvent, ServerMessage } from "@shared/protocol";
 import { decodeBrowserFrame, decodeSimulatorFrame, type BrowserImageFrame, type SimulatorImageFrame } from "../../../src/server/browser-wire";
 import { quickRetry } from "../../../src/util/quick-retry";
@@ -10,11 +11,7 @@ import { isPhone } from "./platform";
 import { reportProblem } from "./problems";
 import { RequestAges } from "./request-age";
 
-export interface Credentials {
-    /** ws:// URL of the server's /ws endpoint. */
-    url: string;
-    token: string;
-}
+export type { Credentials };
 
 export type ConnectionState = "connecting" | "open" | "reconnecting" | "unauthorized" | "unavailable";
 
@@ -71,7 +68,7 @@ export class Rpc {
             const credentials = await this.credentials(true);
             if (!credentials) return;
             const url = new URL(credentials.url);
-            url.pathname = "/browser-stream";
+            url.pathname = STREAM_PATH;
             return { ...credentials, url: url.toString() };
         }, this.windowKey);
         stream.retriesCredentials = this.retriesCredentials;
@@ -165,7 +162,7 @@ export class Rpc {
             return;
         }
         const key = this.windowKey?.();
-        const protocols = ["cavvy.v1", `auth.${creds.token}`, ...(key ? [`window.${key}`] : [])];
+        const protocols = socketProtocols(creds.token, key);
         // Hand the server just the resume request with the upgrade. Reserve 0 for its
         // answer so that a change of session can never give another call that answer.
         const first = allowResume && this.resume ? resumeProtocol(this.resume()) : undefined;

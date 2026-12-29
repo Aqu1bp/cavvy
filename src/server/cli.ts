@@ -11,6 +11,7 @@ import { existsSync } from "fs";
 import { APP_NAME, APP_VERSION, paths } from "../config/paths";
 import { openInBrowser } from "../util/open-browser";
 import { redact } from "../util/redact";
+import { readDesktopCommands, sidecarLine } from "./sidecar";
 import { startServer } from "./server";
 import { onConfigWarning } from "../config/settings";
 import { adoptLoginPath } from "./login-env";
@@ -114,29 +115,19 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
 
     if (handshake) {
         // `build`: what the app says its own problems happened in (desktop-electron/src/problems.ts).
-        process.stdout.write(JSON.stringify({ type: "ready", port: srv.port, token: srv.token, version: APP_VERSION, build: toldBuild() }) + "\n");
+        process.stdout.write(sidecarLine({ type: "ready", port: srv.port, token: srv.token, version: APP_VERSION, build: toldBuild() }));
         // A downloaded app's update asks the desktop app to quit (one line, {"type":"quit-for-update"}): if the quit
         // is cancelled, it says so with a line "restart-cancelled" (app-update.ts).
-        setQuitForUpdate(() => process.stdout.write(JSON.stringify({ type: "quit-for-update" }) + "\n"));
+        setQuitForUpdate(() => process.stdout.write(sidecarLine({ type: "quit-for-update" })));
         // The desktop app holds our stdin: it writes a line when it quits (and
         // waits for us to close the sessions), and if it's gone, so are we.
         void (async () => {
             const reader = Bun.stdin.stream().getReader();
-            let pending = "";
+            const quit = readDesktopCommands(updateQuitCancelled);
             try {
                 for (;;) {
                     const { done, value } = await reader.read();
-                    if (done) break;
-                    pending += new TextDecoder().decode(value);
-                    let i: number;
-                    let quit = false;
-                    while ((i = pending.indexOf("\n")) >= 0) {
-                        const line = pending.slice(0, i).trim();
-                        pending = pending.slice(i + 1);
-                        if (line === "restart-cancelled") updateQuitCancelled();
-                        else quit = true;
-                    }
-                    if (quit) break;
+                    if (done || quit(value)) break;
                 }
             } catch {
                 // closed

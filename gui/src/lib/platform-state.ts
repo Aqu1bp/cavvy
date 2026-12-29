@@ -1,3 +1,5 @@
+import { validWindowKey } from "../../../src/server/socket-wire";
+
 export const MACHINE_KEY = "cavvy.machine";
 const WINDOW_KEY = "cavvy.window";
 
@@ -8,7 +10,7 @@ export function createWindowKey(storage: () => Pick<Storage, "getItem" | "setIte
         if (key) return key;
         try {
             const kept = storage().getItem(WINDOW_KEY);
-            if (kept && /^[0-9a-f]{32}$/.test(kept)) return (key = kept);
+            if (kept && validWindowKey(kept)) return (key = kept);
         } catch {
             // Storage can be disabled.
         }

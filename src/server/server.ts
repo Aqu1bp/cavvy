@@ -10,6 +10,7 @@
 //     name to 127.0.0.1 can't reach it even if it guessed the port;
 //   - the GUI's files are served with a strict Content-Security-Policy.
 
+import { HOST_PATH, isListAsk, RPC_PATH, socketOffer, STREAM_PATH, SUBPROTOCOL, validWindowKey } from "./socket-wire";
 import { randomBytes, timingSafeEqual } from "crypto";
 import { existsSync, statSync } from "fs";
 import { extname, join, normalize, resolve, sep } from "path";
@@ -75,7 +76,6 @@ export interface RunningServer {
 
 /** The desktop app's webview origins: Tauri's (macOS/Linux, Windows), and the Electron shell's (desktop-electron). */
 const APP_ORIGINS = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "cavvy://app"];
-const SUBPROTOCOL = "cavvy.v1";
 const CODE_TTL_MS = 120_000;
 /**
  * How long a window on another machine's streamed text is held to go with what follows, and how much of it goes as soon
@@ -130,15 +130,6 @@ interface Conn {
     compress?: boolean;
     /** What's held of a stream for it (compress): sent before anything else is. */
     flushHeld?: () => void;
-}
-
-/** What may be asked in a socket's address ("/ws?first="): a machine's list, which changes nothing. */
-function isListAsk(text: string): boolean {
-    try {
-        return (JSON.parse(text) as { method?: unknown }).method === "sessions.lists";
-    } catch {
-        return false;
-    }
 }
 
 export async function startServer(o: ServeOptions = {}): Promise<RunningServer> {
@@ -286,34 +277,32 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
             const url = new URL(req.url);
             // A phone's connection comes in through this machine's own loopback (src/link), naming the port it has on the
             // phone. Only one with a sign-in this server made for a phone is let past the name: a page has none.
-            const offered = url.pathname === "/ws" || url.pathname === "/browser-stream" ? /(?:^|[\s,])auth\.([0-9a-f]{64})(?=$|[\s,])/.exec(req.headers.get("sec-websocket-protocol") ?? "")?.[1] : undefined;
+            const offered = url.pathname === RPC_PATH || url.pathname === STREAM_PATH ? /(?:^|[\s,])auth\.([0-9a-f]{64})(?=$|[\s,])/.exec(req.headers.get("sec-websocket-protocol") ?? "")?.[1] : undefined;
             const phone = offered && req.headers.get("origin") === null ? phones?.check(offered) : undefined;
             if (!hostOk(req.headers.get("host")) && !(phone && LOOPBACK.test((req.headers.get("host") ?? "").toLowerCase()))) {
                 debug(`refused host ${req.headers.get("host")}`);
                 return new Response("Forbidden host", { status: 403 });
             }
-            if (url.pathname === "/ws" || url.pathname === "/browser-stream" || url.pathname === "/browser-host") {
+            if (url.pathname === RPC_PATH || url.pathname === STREAM_PATH || url.pathname === HOST_PATH) {
                 // The desktop app's main process, never a page: a page always sends its origin.
-                if (url.pathname === "/browser-host" && req.headers.get("origin") !== null) {
+                if (url.pathname === HOST_PATH && req.headers.get("origin") !== null) {
                     debug(`refused browser host from origin ${req.headers.get("origin")}`);
                     return new Response("Forbidden origin", { status: 403 });
                 }
                 // The desktop app's own pages are on the machine it runs on, not on one it reaches through a tunnel.
-                if (url.pathname === "/browser-host" && signIns) return new Response("Not found", { status: 404 });
+                if (url.pathname === HOST_PATH && signIns) return new Response("Not found", { status: 404 });
                 if (!originOk(req.headers.get("origin"), req.headers.get("host"))) {
                     debug(`refused WebSocket from origin ${req.headers.get("origin")}`);
                     return new Response("Forbidden origin", { status: 403 });
                 }
-                const protocols = (req.headers.get("sec-websocket-protocol") ?? "").split(",").map((s) => s.trim());
-                const auth = protocols.find((p) => p.startsWith("auth."))?.slice(5) ?? "";
+                const { compatible, auth, window, resume } = socketOffer(req.headers.get("sec-websocket-protocol"));
                 const who: { machine: string; client?: string } | undefined = phone ?? signIns?.check(auth);
-                if (!protocols.includes(SUBPROTOCOL) || (!phone && (signIns ? who === undefined : !sameSecret(auth, token)))) {
+                if (!compatible || (!phone && (signIns ? who === undefined : !sameSecret(auth, token)))) {
                     debug(`refused WebSocket without the token (origin ${req.headers.get("origin")})`);
                     return new Response("Unauthorized", { status: 401 });
                 }
                 // The window's key (kept by the window across reloads), which its terminals belong to. Never logged.
-                const window = protocols.find((p) => p.startsWith("window."))?.slice(7);
-                if (window !== undefined && !/^[0-9a-f]{32}$/.test(window)) {
+                if (window !== undefined && !validWindowKey(window)) {
                     debug("refused WebSocket with a malformed window key");
                     return new Response("Bad window key", { status: 400 });
                 }
@@ -321,12 +310,12 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                 // A window on another machine (signed in through a tunnel, or reaching an address that isn't loopback):
                 // its messages compressed. A reply streamed at a model's pace was 5.1 bytes a character as message text,
                 // 0.78 on the wire (measured; test/ws-compress.test.ts). This machine's own windows aren't: no link to save.
-                const remote = url.pathname === "/ws" && (who !== undefined || (host !== "127.0.0.1" && host !== "localhost" && req.headers.get("host")?.toLowerCase() === `${host}:${port}`));
+                const remote = url.pathname === RPC_PATH && (who !== undefined || (host !== "127.0.0.1" && host !== "localhost" && req.headers.get("host")?.toLowerCase() === `${host}:${port}`));
                 // "/ws?answers": a phone's second connection, for what's large. It's only answered: what happens is told on the first.
-                const conn: Conn = { browser: url.pathname === "/browser-stream", ...(url.searchParams.has("answers") ? { answers: true } : {}), ...(url.searchParams.has("first") ? { first: url.searchParams.get("first")! } : {}), machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === "/browser-host" ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
+                const conn: Conn = { browser: url.pathname === STREAM_PATH, ...(url.searchParams.has("answers") ? { answers: true } : {}), ...(url.searchParams.has("first") ? { first: url.searchParams.get("first")! } : {}), machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === HOST_PATH ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
                 if (phone) conn.client.phone = phone.machine;
-                if (phone && window && url.pathname === "/ws" && !conn.answers && conn.first === undefined) {
-                    conn.resume = protocols.find((p) => p.startsWith("resume."));
+                if (phone && window && url.pathname === RPC_PATH && !conn.answers && conn.first === undefined) {
+                    conn.resume = resume;
                 }
                 // Compression is offered to the windows on another machine only: one on this machine would compress what
                 // it sends, and the server take it apart on its one thread (a 12 MB send held every session 62 ms, against 11; Linux, Chrome).

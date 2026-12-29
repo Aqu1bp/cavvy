@@ -26,6 +26,25 @@ async function show(id: string) {
 }
 const times = (all: string[], method: string) => all.filter((m) => m === method).length;
 
+test("Swift gets a separate picture socket on the same machine and window", async () => {
+    const w = await start();
+    const { url, protocols } = await phone.run("stream", { id: machine.session });
+    expect(url).toBe(`ws://127.0.0.1:${machine.port}/browser-stream`);
+    expect(protocols.length).toBe(3);
+    expect(protocols[0]).toBe("cavvy.v1");
+    expect(protocols[1] === "auth." + machine.token).toBe(true);
+    expect(protocols[2] === "window." + phone.storage["cavvy.window"]).toBe(true);
+    const pictures = new WebSocket(url, protocols);
+    try {
+        await until(() => pictures.readyState === WebSocket.OPEN);
+        expect(pictures.protocol).toBe("cavvy.v1");
+    } finally {
+        pictures.close();
+    }
+    await show(machine.session);
+    expect(windowSocket()).toBe(w);
+});
+
 test("the window and list share one sign-in; the first tap asks for the chat before one set of models", async () => {
     const w = await start();
     expect(phone.connects).toBe(1);
