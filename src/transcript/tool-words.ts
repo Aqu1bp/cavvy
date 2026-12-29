@@ -3,6 +3,7 @@
 // turn's live line (live-line.ts) and find (find.ts).
 
 import type { Block, ToolBlock } from "../server/protocol";
+import { duration } from "../util/duration";
 import type { Card } from "./cards";
 import { sleepSeconds, splitTitle } from "./tool-title";
 
@@ -431,7 +432,9 @@ export function sameInARow(steps: readonly Block[], o: { /** Calls drawn as card
     for (const b of steps) {
         const k = b.t === "tool" && b.status === "ok" && !b.diff && !b.agent && !o.apart?.(b) ? JSON.stringify(toolLabel(b)) : undefined;
         if (b.t === "tool" && k !== undefined && first && k === key) {
-            more.set(first.id, [...(more.get(first.id) ?? []), b]);
+            const calls = more.get(first.id);
+            if (calls) calls.push(b);
+            else more.set(first.id, [b]);
             joined.add(b.id);
             continue;
         }
@@ -439,4 +442,27 @@ export function sameInARow(steps: readonly Block[], o: { /** Calls drawn as card
         key = k ?? "";
     }
     return { more, joined };
+}
+
+/** All calls count towards the time, including repeats with identical results. */
+export function callDuration(first: ToolBlock, also?: readonly ToolBlock[]) {
+    let ms = first.durationMs ?? 0;
+    if (also) for (const t of also) ms += t.durationMs ?? 0;
+    return ms >= 1000 ? duration(ms) : undefined;
+}
+
+/** When a counted row opens, show each input and result once, in order.
+ * Keep the output as a string so large results need no second copy in JSON. */
+export function distinctCalls(first: ToolBlock, also?: readonly ToolBlock[]): ToolBlock[] {
+    if (!also?.length) return [first];
+    const seen = new Map<string, Set<string | undefined>>();
+    return [first, ...also].filter((t) => {
+        const input = JSON.stringify(t.input ?? null);
+        const result = t.output ?? t.summary;
+        const outputs = seen.get(input);
+        if (outputs?.has(result)) return false;
+        if (outputs) outputs.add(result);
+        else seen.set(input, new Set([result]));
+        return true;
+    });
 }

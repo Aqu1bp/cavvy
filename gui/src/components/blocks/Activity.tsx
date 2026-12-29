@@ -37,7 +37,7 @@ import {
 import type { AgentRun, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
 import { duration, plural, sleepSeconds, stripAnsi, turnDuration } from "../../lib/format";
 import { toolLive } from "@shared/timeline";
-import { commandDescription, editFailure, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel, askedOf } from "../../../../src/transcript/tool-words";
+import { callDuration, commandDescription, distinctCalls, editFailure, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel, askedOf } from "../../../../src/transcript/tool-words";
 import { commandCut, commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../../src/transcript/command-row";
 import { firstLine, highlightShell, type ShellToken } from "../../lib/shell-highlight";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
@@ -555,16 +555,7 @@ function ToolRowContent(p: ToolRowProps) {
     const label = createMemo(() => toolLabel(p.tool));
     /** Running in the turn's activity: its verb has the light crossing it. */
     const shines = () => p.activity && toolLive(p.tool) && p.tool.status !== "awaiting" && p.tool.status !== "queued";
-    const all = () => [p.tool, ...(p.also ?? [])];
-    // Opened, a counted row shows each different call once: the same file read three times is one output.
-    const distinct = createMemo(() => {
-        const seen = new Set<string>();
-        return all().filter((t) => {
-            const k = JSON.stringify([t.input ?? null, t.output ?? t.summary ?? null]);
-            return !seen.has(k) && Boolean(seen.add(k));
-        });
-    });
-    const ms = () => (p.also?.length ? all().reduce((n, t) => n + (t.durationMs ?? 0), 0) : p.tool.durationMs);
+    const times = () => 1 + (p.also?.length ?? 0);
     const target = () => `tool-target tool-arg ${p.activity ? "warg" : ""}`;
     const skip = () => p.tool.status === "streaming" || undefined;
     const meta = () => p.also?.length ? undefined : toolResultLabel(p.tool, label().arg);
@@ -604,7 +595,7 @@ function ToolRowContent(p: ToolRowProps) {
                     </Show>
                     {!toolLive(p.tool) && label().arg && " "}
                     <Show when={p.also?.length}>
-                        <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
+                        <span class="tool-times num" title={`${times()} times in a row`} data-find-skip>×{times()}</span>
                     </Show>
                     <Show when={!pictured() && toolFile(p.tool)}>
                         {(f) => (
@@ -630,10 +621,8 @@ function ToolRowContent(p: ToolRowProps) {
                             <Stat added={p.tool.diff!.added} removed={p.tool.diff!.removed} />
                         </Show>
                         <Show when={p.tool.diagnostics}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                        <Show when={ms() !== undefined && ms()! >= 1000}>
-                            <span class="tool-dur num" data-find-skip>
-                                {duration(ms()!)}
-                            </span>
+                        <Show when={callDuration(p.tool, p.also)}>
+                            {(time) => <span class="tool-dur num" data-find-skip>{time()}</span>}
                         </Show>
                         <Show when={!p.activity || !toolLive(p.tool)}><StatusIcon tool={p.tool} /></Show>
                     </span>
@@ -653,7 +642,7 @@ function ToolRowContent(p: ToolRowProps) {
             </Show>
             <Show when={open()}>
                 <div class="tool-detail" data-find-skip>
-                    <For each={distinct()}>{(t) => <ToolDetails tool={t} openLink={p.detailsOnly} />}</For>
+                    <For each={distinctCalls(p.tool, p.also)}>{(t) => <ToolDetails tool={t} openLink={p.detailsOnly} />}</For>
                 </div>
             </Show>
         </div>
@@ -966,7 +955,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
     const time = () => {
         const tk = task();
         if (tk) return tk.status === "running" ? turnDuration(now() - tk.startedAt) : tk.endedAt !== undefined ? duration(tk.endedAt - tk.startedAt) : undefined;
-        return live() ? liveTime(t()) : t().durationMs !== undefined && t().durationMs! >= 1000 ? duration(t().durationMs!) : undefined;
+        return live() ? liveTime(t()) : callDuration(t());
     };
     // What became of its background task, as its tag and footer say it.
     const taskWord = () => {

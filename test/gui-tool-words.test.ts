@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resultEchoes, runningVerb, sameInARow, toolKind, toolLabel } from "../src/transcript/tool-words";
+import { callDuration, distinctCalls, resultEchoes, runningVerb, sameInARow, toolKind, toolLabel } from "../src/transcript/tool-words";
 
 // How a call is worded in the work log and on the live line (src/transcript/tool-words.ts): in words, never by a
 // tool's internal name, an element ref or the code it ran.
@@ -96,6 +96,23 @@ test("the same call made again right after is counted in one row; a failure, or 
     expect(more.get("a")?.map((t) => t.id)).toEqual(["b", "c"]);
     expect([...joined]).toEqual(["b", "c"]);
     expect(more.has("d")).toBe(false);
+});
+
+test("counted calls keep the first of each input and result, including summaries", () => {
+    const a = call({ summary: "same", durationMs: 1200 });
+    const b = call({ output: "same", summary: "different" });
+    const c = call({ output: "", summary: "same", durationMs: 500 });
+    const d = call({ input: { offset: 2 }, output: "same" });
+    expect(distinctCalls(a, [b, c, d, c])).toEqual([a, c, d]);
+    expect(callDuration(a, [b, c, d, c])).toBe("2s");
+    expect(callDuration(b)).toBeUndefined();
+    expect(callDuration(c)).toBeUndefined();
+    expect(callDuration(c, [c])).toBe("1s");
+
+    let reads = 0;
+    Object.defineProperty(a, "input", { get() { reads++; return {}; } });
+    expect(distinctCalls(a)[0]).toBe(a);
+    expect(reads).toBe(0);
 });
 
 test("a tool with no words of its own is said by its name in words, never as the tool spells it", () => {

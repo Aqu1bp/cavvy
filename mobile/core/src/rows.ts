@@ -18,7 +18,7 @@ import { scheduleBusy } from "../../../gui/src/state/schedules";
 import { cliName, COMPACTED_LABEL, errorParts, GOAL_MARK, hasCompactSummary, isLatestLimitCard, noticeKind, plainOf, continuationLabel, waitingResume, warnParts } from "../../../src/transcript/notices";
 import { planBody, planCalls, planState, planTitle, linkOwner } from "../../../gui/src/lib/plan-chat";
 import { summarize } from "../../../gui/src/lib/run-summary";
-import { askedOf, commandDescription, editFailure, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel } from "../../../src/transcript/tool-words";
+import { askedOf, callDuration, commandDescription, distinctCalls, editFailure, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel } from "../../../src/transcript/tool-words";
 import { now } from "../../../gui/src/lib/clock";
 import { app, handleFor, loadBlock } from "../../../gui/src/state/app";
 import { prefs } from "../../../gui/src/state/prefs";
@@ -152,8 +152,7 @@ function callRow(w: Where, t: ToolBlock, also: ToolBlock[] = [], d = 1): Row[] {
     const label = toolLabel(t);
     const live = toolLive(t);
     const row: Row = { k: "step", id: t.id, d, icon: iconOf(t), live: live || undefined, tone: t.status === "error" ? "err" : t.status === "denied" ? "warn" : undefined, also: also.length ? also.map((x) => x.id) : undefined };
-    const ms = also.length ? [t, ...also].reduce((n, x) => n + (x.durationMs ?? 0), 0) : t.durationMs;
-    if (ms !== undefined && ms >= 1000) row.time = duration(ms);
+    row.time = callDuration(t, also);
     if (live && t.startedAt) row.since = t.startedAt;
     if (card === "command") {
         const task = taskOf(t, backgroundOf(w.state));
@@ -220,8 +219,7 @@ export function opened(w: Where, b: Block, also: Block[]): Row | undefined {
     if (b.t !== "tool") return undefined;
     const more = also.filter((x): x is ToolBlock => x.t === "tool");
     const row = callRow(w, b, more)[0];
-    const seen = new Set<string>();
-    const distinct = [b, ...more].filter((x) => { const k = JSON.stringify([x.input ?? null, x.output ?? x.summary ?? null]); return !seen.has(k) && Boolean(seen.add(k)); });
+    const distinct = distinctCalls(b, more);
     const command = cardOf(b) === "command";
     const thoughts = also.flatMap((x) => (x.t === "thinking" ? opened(w, x, [])!.parts as Row[] : [])).map((p, i) => ({ ...p, label: i ? undefined : "Thinking" }));
     // The command itself, where nothing was said of what it's for: it's right under.
