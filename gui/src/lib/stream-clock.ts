@@ -69,12 +69,21 @@ export function offStep(fn: (now: number) => void) {
 }
 
 /**
+ * Whether an endless animation started (an `animationstart` event). Asked before getAnimations(), which costs more the more
+ * animations there are: a long turn's end starts thousands of short ones at once, and asking each stuck the window for minutes.
+ */
+export function startsEndless(e: AnimationEvent): boolean {
+    return getComputedStyle(e.target as Element, e.pseudoElement || null).animationIterationCount.includes("infinite");
+}
+
+/**
  * Holds what animates for good (stylesheets' `infinite` ones, each changing every STEP_MS or a multiple of it: steps()) to the
  * grid, by starting it on a step of it. Started anywhere, three of them mean three times the windows drawn.
  */
 export function alignAnimations() {
     document.addEventListener("animationstart", (e) => {
         const target = e.target as Element;
+        if (!startsEndless(e)) return;
         // One's own unless it's on a pseudo-element: a turn drawn again starts many short ones, and this runs for each.
         for (const a of target.getAnimations(e.pseudoElement ? { subtree: true } : undefined)) {
             if ((a as CSSAnimation).animationName !== e.animationName || a.effect?.getComputedTiming().iterations !== Infinity) continue;
