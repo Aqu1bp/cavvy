@@ -1866,7 +1866,7 @@ export class CodexLive {
                 }
             } else {
                 const settings: LiveSettings = { model: t.model, mode: t.mode, effort: t.effort, fastMode: t.fastMode };
-                r = await s.runTurn({ text: run.next.text, images: run.next.images }, t.sink, t.signal, { spawn: t, settings, host: t.session });
+                r = await s.runTurn({ text: run.next.text, images: run.next.images }, t.sink, t.signal, { spawn: t, settings, host: t.session, held: t.held });
                 // Never sent (stopped first): the messages it carried go to the next turn.
                 if (!run.next.started && run.next.queued) run.conn?.keepUnsent(run.next.queued);
                 if (first && r.refused) refused = true;

@@ -231,7 +231,7 @@ export class LiveCliSession {
      * while starting) ends the turn with an error; an adapter that can't say how to start one (the CLI isn't
      * installed) throws. Closing the session meanwhile ends it aborted, and starts nothing.
      */
-    async runTurn(input: TurnInput, sink: TurnSink, signal: AbortSignal, o: { spawn: SpawnConfig; settings: LiveSettings; host: SessionHost }): Promise<LiveTurnResult> {
+    async runTurn(input: TurnInput, sink: TurnSink, signal: AbortSignal, o: { spawn: SpawnConfig; settings: LiveSettings; host: SessionHost; held?: Promise<unknown> }): Promise<LiveTurnResult> {
         if (this.closed) throw new Error(`This ${this.adapter.def.name} session was closed`);
         if (this.claimed) throw new Error(`${this.adapter.def.name} is already running a turn`);
         this.claimed = true;
@@ -242,6 +242,11 @@ export class LiveCliSession {
             let deferred: { tasks: number } | undefined;
             try {
                 deferred = await this.prepare(o.spawn, o.settings, signal);
+                // The process started meanwhile (BackendTurn.held); gone since, another is started for the prompt.
+                if (o.held) {
+                    await untilAborted(o.held, signal);
+                    if (!this.conn) deferred = await this.prepare(o.spawn, o.settings, signal);
+                }
             } catch (e) {
                 if (e instanceof Stopped || (e instanceof StartError && (this.closed || signal.aborted))) return { reason: "aborted", refused: true };
                 if (e instanceof SessionUnavailable) return { reason: "error", error: e.message, refused: true, resumeFailed: true, ...(e.forkUnsupported ? { forkUnsupported: true } : {}) };

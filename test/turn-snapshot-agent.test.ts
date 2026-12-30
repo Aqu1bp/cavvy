@@ -84,6 +84,35 @@ test("backend queued prompts wait for start snapshots before backend work resume
     session.release();
 });
 
+for (const [how, over, hooks, expected] of [
+    ["starts while the snapshot is taken", { holdsPrompt: true }, false, ["backend", "start:first", "prompt", "end"]],
+    ["waits for the snapshot where it can't hold the prompt", {}, false, ["start:first", "backend", "prompt", "end"]],
+    ["waits for the snapshot where hooks run on the prompt", { holdsPrompt: true }, true, ["start:first", "backend", "prompt", "end"]],
+] as const) test(`a backend ${how}`, async () => {
+    const events: string[] = [];
+    const backend = {
+        agentBackend: true as const,
+        ...over,
+        setMode() {},
+        listModels: async () => [],
+        stream: async () => answer(),
+        compact: async () => ({ reason: "done" as const, text: "", actions: [] }),
+        runTurn: async (turn: BackendTurn) => {
+            events.push("backend");
+            await turn.held;
+            events.push("prompt");
+            return { reason: "done" as const, text: "done", actions: [] };
+        },
+    };
+    const { agent, session, run } = setup(backend, hooks ? { settings: { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "true" }] }] } } } : {});
+    recordSnapshots(agent, events);
+    const begin = agent.turnSnapshots!.begin.bind(agent.turnSnapshots);
+    agent.turnSnapshots!.begin = async (id, prompt) => (await Bun.sleep(20), begin(id, prompt));
+    await run();
+    expect(events).toEqual([...expected]);
+    session.release();
+});
+
 test("tool-result steering gets a snapshot id while edit copies stay with the original rewind target", async () => {
     const events: string[] = [];
     let requests = 0;

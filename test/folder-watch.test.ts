@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { lutimesSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "fs";
+import { chmodSync, lstatSync, lutimesSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate } from "./helpers/isolate";
 
@@ -103,7 +103,8 @@ test("a link put where a sync's marker would go is never written through, and th
 
 test("a process's first watch is ready only once it's live: a change made at once is told", async () => {
     // Fresh processes, as the app's first watch after a launch: on a Mac, a change made before a new watch's stream is
-    // live is never told, so ready waits for it to be (a marker in a repository, a moment elsewhere).
+    // live is never told, so ready waits for it to be (a marker in a repository, its .git file in a linked worktree, a
+    // moment elsewhere).
     const script = (root: string) => `
         const { mkdirSync, writeFileSync } = require("fs");
         const { join } = require("path");
@@ -117,13 +118,52 @@ test("a process's first watch is ready only once it's live: a change made at onc
         releaseWatch(w);
         console.log(JSON.stringify({ seen }));
         process.exit(0);`;
-    for (const kind of ["repo", "plain", "repo", "plain", "repo", "plain"]) {
+    for (const kind of ["repo", "plain", "worktree", "repo", "plain", "worktree", "repo", "plain", "worktree"]) {
         const root = join(realpathSync(iso.home), `first-${kind}-${Math.random().toString(36).slice(2)}`);
         mkdirSync(join(root, kind === "repo" ? ".git" : "src"), { recursive: true });
+        if (kind === "worktree") writeFileSync(join(root, ".git"), "gitdir: /elsewhere/.git/worktrees/one\n");
         const run = Bun.spawnSync([process.execPath, "-e", script(root)], { timeout: 20_000, stdout: "pipe", stderr: "pipe" });
         expect({ kind, out: run.stdout.toString().trim(), err: run.stderr.toString().slice(0, 300) }).toEqual({ kind, out: JSON.stringify({ seen: true }), err: "" });
     }
 }, 120_000);
+
+test("a linked worktree's watch is live without the fixed wait, and leaves its .git file as it was", async () => {
+    const times: number[] = [];
+    for (let i = 0; i < 5; i++) {
+        const root = join(realpathSync(iso.home), `linked-${i}`);
+        mkdirSync(root);
+        const link = join(root, ".git");
+        writeFileSync(link, "gitdir: /elsewhere/.git/worktrees/one\n");
+        chmodSync(link, 0o640);
+        utimesSync(link, new Date(1_700_000_000_123), new Date(1_700_000_000_123));
+        const at = performance.now();
+        const w = acquireWatch(root);
+        await w.ready;
+        times.push(performance.now() - at);
+        expect(w.healthy).toBe(true);
+        const st = lstatSync(link);
+        expect({ mode: st.mode & 0o777, mtime: st.mtimeMs, text: readFileSync(link, "utf8") }).toEqual({ mode: 0o640, mtime: 1_700_000_000_123, text: "gitdir: /elsewhere/.git/worktrees/one\n" });
+        expect(readdirSync(root)).toEqual([".git"]);
+        releaseWatch(w);
+    }
+    // The fixed wait is 250 ms every time; the quickest of five says whether it's still taken.
+    expect(Math.min(...times)).toBeLessThan(200);
+});
+
+test("a link put where a worktree's .git file would be isn't followed", async () => {
+    const root = join(realpathSync(iso.home), "linked-away");
+    const other = join(realpathSync(iso.home), "not-its-own");
+    mkdirSync(root);
+    writeFileSync(other, "x");
+    const before = lstatSync(other).ctimeMs;
+    symlinkSync(other, join(root, ".git"));
+    await Bun.sleep(5);
+    const w = acquireWatch(root);
+    await w.ready;
+    expect(w.healthy).toBe(true);
+    expect(lstatSync(other).ctimeMs).toBe(before);
+    releaseWatch(w);
+});
 
 test("a folder that can't be watched says so, and is let go of for one started afresh", async () => {
     const w = acquireWatch(join(iso.home, "not-there"));

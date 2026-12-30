@@ -413,6 +413,7 @@ export const requestId = () => `cavvy-${Date.now().toString(36)}-${(++requestSeq
 
 export class ClaudeCodeBackend implements AgentBackendClient {
     readonly agentBackend = true as const;
+    readonly holdsPrompt = true;
     /** Turns running now: the main agent's, and sub-agents' on Claude Code. */
     private turns = new Set<ClaudeTurn>();
     /**
@@ -545,6 +546,8 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         // A turn Claude Code started by itself (a wake) is on the live process, whatever the setting says now: its
         // report is taken there, never asked again of a new process.
         if (t.adopt || (t.liveSessions !== false && !t.untilQuiet)) return this.live.runTurn(t);
+        // Its process is given the prompt as it starts.
+        await t.held;
         // A process still kept for the session (live sessions turned off since): it goes first, or it would go on
         // beside this run in the same Claude Code session (its background work reporting there).
         const kept = this._live?.get(t.sessionKey);

@@ -407,6 +407,7 @@ export type LimitOrdering = { revision: number; reads: number; acceptedRead: num
 
 export class CodexBackend implements AgentBackendClient {
     readonly agentBackend = true as const;
+    readonly holdsPrompt = true;
     /** Order snapshots across sessions of each account, including reads answered in reverse order. */
     private limitUpdates = new Map<string, LimitOrdering>();
 
@@ -533,6 +534,7 @@ export class CodexBackend implements AgentBackendClient {
         // One app-server per session, kept across turns (#219); agentCli.liveSessions false: one per turn, as before.
         // A turn Codex started by itself (a wake) is on the live app-server, whatever the setting says now.
         if (t.liveSessions !== false || t.adopt) return (await this.liveSessions()).runTurn(t);
+        await t.held;
         // Turned off with an app-server still kept for the session: it goes first.
         await (await this.liveSessions()).leave(t);
         const turn = new CodexTurn(this.def, t, this.labels, this.limitOrdering(t.accountId));
