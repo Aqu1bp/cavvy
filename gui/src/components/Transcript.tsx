@@ -1637,6 +1637,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                 <div class="transcript-room" style={{ height: room() ? `${room()}px` : undefined }} />
                 </div>
             </div>
+            <div class="transcript-fade" aria-hidden="true" style={{ "--dock-h": dock() }} />
             </div>
             <Show when={finding()}>
                 <FindBar {...find} scroller={() => scroller} dock={() => p.dock ?? 0} col={() => content} show={show} anchor={anchor} clearAnchor={() => setAnchor(undefined)} onNavigate={navigated} />

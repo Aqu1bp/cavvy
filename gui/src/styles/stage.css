@@ -1,8 +1,6 @@
 /* ---- The session's stage: the transcript, and the composer floating over its end ----
-   The stage fills the conversation column, under the title bar. The transcript is on the
-   window's glass with nothing under it to fade into, so it fades out itself: under the
-   title bar and before the dock. Nothing ever passes behind either, so neither needs a
-   ground of its own, or a blur.
+   The stage fills the conversation column, under the title bar. The transcript fades
+   out under the title bar and before the dock. Neither needs a ground of its own or a blur.
 
    The transcript (Transcript, AgentView) gets its responsive padding directly.
    Inheriting spacing variables from .stage makes WebKit restyle every tool row
@@ -12,7 +10,7 @@
 
    --dock-h changes whenever the composer grows or shrinks (a prompt wrapping
    to another line, say), so it isn't inherited: it's set on the boxes
-   that use it (.transcript, .transcript-end, .jump; Transcript.tsx, Agents.tsx), and its
+   that use it (.transcript, .transcript-fade, .transcript-end and .jump), and its
    turns aren't restyled with it. Not passed down with `--dock-h: inherit`
    either: WebKit doesn't recompute that when the parent's value changes. */
 
@@ -22,8 +20,8 @@
     initial-value: 140px;
 }
 
-/* How much higher the conversation fades out while "Latest" shows over its end (.jump-shown): set on the scroller
-   alone, so its turns aren't restyled when it changes. */
+/* How much higher the conversation fades out while "Latest" shows over its end (.jump-shown).
+   The scroller and the fade set this themselves so the turns aren't restyled when it changes. */
 @property --jump-room {
     syntax: "<length>";
     inherits: false;
@@ -59,8 +57,45 @@
 
 /* "Latest" floats over the end (Transcript.tsx): what's under it fades out first, so it sits in the clear and
    doesn't cover the last lines in view (opening a turn's work at the end leaves its last words right there). */
-.stage .transcript.jump-shown {
+.stage .transcript.jump-shown,
+.stage .transcript.jump-shown + .transcript-fade {
     --jump-room: calc(34 * var(--sp));
+}
+
+/* On an opaque sheet, painting its colour over just the edges saves compositing a full
+   mask every frame of a streaming reply. Keep the scroller on its own layer for the
+   same text smoothing. Scenes need the mask to let the picture through, as do forced
+   colours (no background gradients) and the agent view (no transcript-hold). */
+@media (forced-colors: none) {
+    :root:not([data-themed="scene"]) .transcript-hold > .transcript {
+        mask-image: none;
+        will-change: scroll-position;
+    }
+
+    :root:not([data-themed="scene"]) .transcript-hold::after,
+    :root:not([data-themed="scene"]) .transcript-fade {
+        position: absolute;
+        left: 0;
+        right: var(--scrollbar-w);
+        pointer-events: none;
+    }
+
+    :root:not([data-themed="scene"]) .transcript-hold::after {
+        content: "";
+        top: 0;
+        height: calc(var(--bar-h, 52px) + 18px);
+        background: linear-gradient(var(--sheet) var(--bar-h, 52px), transparent);
+    }
+
+    :root:not([data-themed="scene"]) .transcript-fade {
+        /* Measure both stops from the bottom, as in the mask. The top edge of this box
+           rounds to a whole pixel and would otherwise move the fade as text size changes. */
+        --fade-h: calc(var(--dock-h) + 24 * var(--sp) + var(--jump-room));
+        bottom: 0;
+        height: var(--fade-h);
+        max-height: 100%;
+        background: linear-gradient(to top, var(--sheet) calc(var(--fade-h) - 26 * var(--sp)), transparent var(--fade-h));
+    }
 }
 
 .stage .transcript-col {

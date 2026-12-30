@@ -1094,7 +1094,7 @@ try {
     assert.equal(button("jump"), undefined);
     turnHeights.clear(); dispose();
 
-    // The composer dock's height (SessionView's dock prop) is set on the two boxes that keep room for it, and find
+    // The composer dock's height (SessionView's dock prop) is set on each box that keeps room for it, and find
     // keeps a match above it: --dock-h isn't inherited, and WebKit keeps an inherited one stale.
     dispose();
     const [dockH, setDockH] = solid.createSignal<number | undefined>(244);
@@ -1103,13 +1103,18 @@ try {
     scroll(0); setFindShown(true);
     const box = (cls: string) => all(root).find((n) => has(n, cls))!;
     const dockOf = (n: Node) => n.props.style?.["--dock-h"];
+    const fade = box("transcript-fade");
+    assert.equal((fade as any).previousElementSibling, scroller(), "the fade rises with the scroller's jump-shown class");
+    assert.equal(dockOf(fade), "244px");
     assert.equal(dockOf(box("transcript-end")), "244px", "the transcript's end has the dock's height");
     assert.equal(dockOf(box("jump")), "244px", "the Latest pill has the dock's height");
     assert.equal(findProps?.dock(), 244, "find keeps a match above the dock");
     setDockH(300);
+    assert.equal(dockOf(fade), "300px", "the fade follows the dock as it grows");
     assert.equal(dockOf(box("transcript-end")), "300px", "the end follows the dock as it grows");
     assert.equal(findProps.dock(), 300, "find follows the dock as it grows");
     setDockH(undefined);
+    assert.equal(dockOf(fade), undefined, "unmeasured, the fade has the same initial height as the end");
     assert.equal(dockOf(box("transcript-end")), undefined, "unmeasured, the end has --dock-h's initial value");
     setFindShown(false);
 
