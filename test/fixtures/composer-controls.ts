@@ -121,6 +121,7 @@ const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
 const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [{ provider: "mock", models: available }] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
+const [parked, setParked] = solid.createSignal(false);
 const [composerAdd, setComposerAdd] = solid.createSignal<any>();
 const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, completionEdit, completionToken, createCompletions, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
     ...catalog, comparison, enoughModels, comparisonAttachmentProblem, startRun,
@@ -131,7 +132,7 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     app: appState,
     handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack, ready: opened }) : undefined,
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
-    usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
+    usePane: () => ({ focused: () => !parked(), parked, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
     setModelPickerOpen: noop, setModePickerOpen: noop, answerText, composerFileProblem, takesPdf,
     AttachmentChips: (p: typeof chips) => void (chips = p),
     readAttachment: async (f: { name: string }) => f.name.endsWith(".pdf")
@@ -160,6 +161,33 @@ const input = (text: string) => { ta.selectionStart = text.length; ta.selectionE
 const key = (key: string, extra = {}) => { const event = { key, isComposing: false, keyCode: 0, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}, ...extra }; ta.props.onKeyDown(event); return event; };
 tick();
 assert.equal(focused, ta);
+// A mouse press can start the focus fade before the click parks the pane. The transition event can also
+// arrive after parking. Only the box's own shadow should be cancelled in either order.
+{
+    const box = nodes.find((n) => n.props.class === "composer-box card-surface");
+    const cancelled: string[] = [];
+    const fade = (name: string, target = box, propertyName = "box-shadow") => box.props.onTransitionRun({
+        type: "transitionrun", target, propertyName, animation: { playState: "finished", cancel: () => cancelled.push(name) },
+    });
+    fade("before");
+    fade("child", ta);
+    fade("other", box, "opacity");
+    assert.deepEqual(cancelled, []);
+    setParked(true);
+    assert.deepEqual(cancelled, ["before"]);
+    fade("after");
+    assert.deepEqual(cancelled, ["before", "after"]);
+    focused = undefined;
+    setParked(false);
+    tick();
+    assert.equal(focused, ta);
+    fade("visible");
+    box.props.onTransitionEnd({ type: "transitionend", target: box, propertyName: "box-shadow" });
+    setParked(true);
+    assert.deepEqual(cancelled, ["before", "after"]);
+    setParked(false);
+    tick();
+}
 // Its top is faded only while it's scrolled (composer.css: [data-scrolled]); where it's scrolled to isn't read as it
 // mounts, when that would lay the page out.
 assert.equal(ta.topReads, 0);
