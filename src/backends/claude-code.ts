@@ -29,6 +29,7 @@
 
 import type { HookConfig } from "../config/settings";
 import { backendMatcher, claudeCodeHookOutput, type HookEvent } from "../agent/hooks";
+import { readFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { basename, isAbsolute, join } from "path";
 import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, Usage } from "../providers/types";
@@ -411,9 +412,20 @@ export function claudePromptHooks(hooks: BackendTurn["hooks"]): { hooks?: Record
 let requestSeq = 0;
 export const requestId = () => `cavvy-${Date.now().toString(36)}-${(++requestSeq).toString(36)}`;
 
+/** Whether a Claude Code settings file has hooks for as it starts; one that can't be read as JSON, if it names any. */
+function hasStartHook(file: string): boolean {
+    let text = "";
+    try {
+        text = readFileSync(file, "utf8");
+        const hooks = JSON.parse(text)?.hooks?.SessionStart;
+        return Array.isArray(hooks) && hooks.length > 0;
+    } catch {
+        return text.includes("SessionStart");
+    }
+}
+
 export class ClaudeCodeBackend implements AgentBackendClient {
     readonly agentBackend = true as const;
-    readonly holdsPrompt = true;
     /** Turns running now: the main agent's, and sub-agents' on Claude Code. */
     private turns = new Set<ClaudeTurn>();
     /**
@@ -533,6 +545,11 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         await this._live?.release(sessionKey);
     }
 
+    holdsPrompt(cwd: string, accountId?: string): boolean {
+        const own = claudeConfigDir(this.def.id, { cwd, accountId }) ?? join(process.env.HOME || homedir(), ".claude");
+        return ![join(own, "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")].some(hasStartHook);
+    }
+
     /** Stop every live process (Cavvy is quitting). */
     async shutdown(): Promise<void> {
         await this._live?.shutdown();
@@ -546,8 +563,6 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         // A turn Claude Code started by itself (a wake) is on the live process, whatever the setting says now: its
         // report is taken there, never asked again of a new process.
         if (t.adopt || (t.liveSessions !== false && !t.untilQuiet)) return this.live.runTurn(t);
-        // Its process is given the prompt as it starts.
-        await t.held;
         // A process still kept for the session (live sessions turned off since): it goes first, or it would go on
         // beside this run in the same Claude Code session (its background work reporting there).
         const kept = this._live?.get(t.sessionKey);
@@ -2559,7 +2574,7 @@ export function resultDisplay(p: PendingTool, r: unknown, cwd: string): ToolDisp
 }
 
 /** The config folder this turn's Claude Code reads (its skills are under it). */
-export function claudeConfigDir(provider: string, t: BackendTurn): string | undefined {
+export function claudeConfigDir(provider: string, t: Pick<BackendTurn, "accountId" | "cwd">): string | undefined {
     try {
         return accountEnv(provider, t.accountId, t.cwd).CLAUDE_CONFIG_DIR;
     } catch {

@@ -919,9 +919,16 @@ export function pickBase(cwd: string, baseRef: BaseRef): { ref?: string; label?:
     return { label: currentBase(cwd) };
 }
 
+/** The top of the worktree a folder is in, its branch and its commit, asked of Git at once; undefined off a branch, or before the first commit. */
+function placeOf(cwd: string): { top: string; branch: string; commit: string } | undefined {
+    const said = runGit(cwd, ["rev-parse", "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD"]) ?? "";
+    // The folder's name can hold a line break: the other two can't.
+    const [, top, commit, branch] = /^([^]+)\n([0-9a-f]{40,64})\nrefs\/heads\/(.+)\n$/.exec(said) ?? [];
+    return top && commit && branch ? { top, branch, commit } : undefined;
+}
+
 /** The same place in `worktree` as `cwd` is in its own worktree, if that folder is there. */
-function sameSubfolder(cwd: string, worktree: string): { cwd: string; matched: boolean } {
-    const top = runGit(cwd, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
+function sameSubfolder(cwd: string, worktree: string, top = runGit(cwd, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "")): { cwd: string; matched: boolean } {
     if (!top) return { cwd: worktree, matched: false };
     const rel = relative(canonical(top), canonical(cwd));
     if (!rel) return { cwd: worktree, matched: true };
@@ -988,15 +995,12 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
     const detached = o.detached === true && o.name === undefined;
     // A worktree removed earlier with its branch kept comes back on that branch.
     const branch = `${prefix}${name}`;
-    // Where the folder is, as Git listed it: the branch and commit to start from, without asking again.
-    const own = worktreeOf(repo, cwd);
-    const at = repo.records.find((r) => !r.bare && canonical(r.path) === own);
-    const head = at?.branch && at.head && /^(?!0+$)[0-9a-f]{40,64}$/.test(at.head) ? { branch: at.branch, commit: at.head } : undefined;
+    const here = placeOf(cwd);
     const kept = !detached && o.name !== undefined && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]) !== undefined;
-    const base: ReturnType<typeof pickBase> = kept ? { label: branch } : o.from ? { ref: o.from, label: shortBranch(o.from) } : head && o.baseRef !== "fresh" ? { label: head.branch } : pickBase(cwd, o.baseRef ?? "head");
+    const base: ReturnType<typeof pickBase> = kept ? { label: branch } : o.from ? { ref: o.from, label: shortBranch(o.from) } : here && o.baseRef !== "fresh" ? { label: here.branch } : pickBase(cwd, o.baseRef ?? "head");
     let made: { path: string; branch?: string; commit: string };
     try {
-        made = detached ? await createWorktree({ path: cwd, folder: defaultFolder(name), base: base.ref }, log, { detached: true, known: { repo, head: head?.commit } }) : await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
+        made = detached ? await createWorktree({ path: cwd, folder: defaultFolder(name), base: base.ref }, log, { detached: true, known: { repo, head: here?.commit } }) : await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
     } catch (e) {
         if (e instanceof RpcError && e.code === "branch_in_use") throw new RpcError(`${branch} is checked out in another worktree. Pick another name, or work there.`, "branch_in_use");
         if (e instanceof RpcError && e.code === "bad_base" && o.from && !kept) throw noBranch(o.from);
@@ -1011,7 +1015,7 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
     }
     // It shares the main checkout's local settings ("Always allow" rules, MCP approvals).
     recordSessionWorktree(made.path, main);
-    const there = own === canonical(cwd) ? { cwd: made.path, matched: true } : sameSubfolder(cwd, made.path);
+    const there = sameSubfolder(cwd, made.path, here?.top);
     return done({ name, path: made.path, cwd: there.cwd, sameFolder: there.matched, branch: made.branch, base: made.commit, baseLabel: base.label, created: true, fromBranch: kept, note: base.note });
 }
 

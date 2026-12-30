@@ -326,7 +326,7 @@ export interface BackendTurn {
     liveSessions?: boolean;
     /**
      * Nothing of the turn goes to the CLI before this settles (the folder's snapshot as the prompt found it): its process
-     * can start meanwhile. Only for a backend that says it `holdsPrompt`.
+     * can start meanwhile. Only on a live process, of a backend that says it `holdsPrompt`.
      */
     held?: Promise<unknown>;
     /** Start a turn that tells the CLI when a background command it started ends after its turn (Codex; default true). */
@@ -473,8 +473,11 @@ export interface AgentBackendClient extends ProviderClient {
     setIdleMode?(): void;
     /** It can take over a turn its CLI started by itself (BackendTurn.adopt). */
     readonly adoptsTurns?: boolean;
-    /** It starts its CLI while a turn's prompt is held, and sends the prompt after (BackendTurn.held). */
-    readonly holdsPrompt?: boolean;
+    /**
+     * On its live process, it can start its CLI while a turn's prompt is held, and send the prompt after (BackendTurn.held).
+     * Not where the CLI has hooks of its own that run as it starts: they can write in the folder.
+     */
+    holdsPrompt?(cwd: string, accountId?: string): boolean;
     /**
      * Ask for background tasks of a session to stop (these, or every one): how each went. A stop counts once
      * the task is reported not running (SessionEvent background_task); none here means the backend can't.

@@ -927,9 +927,7 @@ export class Agent {
         const settings = this.hookSettings();
         const promptText = promptTextOf(content);
         const { id: checkpoint, taken } = this.startCheckpoint(opts.display ?? promptText);
-        // An agent CLI's process starts while the folder's snapshot is taken, and is sent the prompt only then. Not
-        // ahead of hooks, which can write in the folder.
-        const held = isAgentBackend(this.client) && this.client.holdsPrompt && !opts.adopt && !settings.hooks?.UserPromptSubmit?.length ? taken : undefined;
+        const held = this.startsAhead(settings, opts) ? taken : undefined;
         if (!held) await taken;
         if (this.cutOff) return "aborted";
 
@@ -984,7 +982,14 @@ export class Agent {
         if (unadopted) return this.cannotAdopt(unadopted);
 
         // Claude Code, Codex: the backend runs the whole turn with its own tools (the prompt as stored: redacted).
-        if (isAgentBackend(this.client)) return this.runBackend(this.client, prompt.content, signal, opts.kind === "wake", opts.adopt, held);
+        if (isAgentBackend(this.client)) {
+            try {
+                return await this.runBackend(this.client, prompt.content, signal, opts.kind === "wake", opts.adopt, held);
+            } finally {
+                // Ended with the snapshot still being taken (its CLI couldn't start): what follows a turn, a hook say, can write in the folder.
+                await held?.catch(() => {});
+            }
+        }
 
         let turns = 0;
         let maxTokenStrikes = 0;
@@ -1370,6 +1375,16 @@ export class Agent {
         const { id, taken } = this.startCheckpoint(prompt, snapshotOnly, record);
         await taken;
         return id;
+    }
+
+    /**
+     * Whether an agent CLI's process starts while the folder's snapshot is taken, and is sent the prompt only then: on a
+     * live process, with no hook that could write in the folder meanwhile (the prompt's, or one the CLI starts with).
+     */
+    private startsAhead(settings: Settings, opts: RunOptions): boolean {
+        if (!isAgentBackend(this.client) || opts.adopt || !this.liveSessions || !this.o.host.wake) return false;
+        if (settings.hooks?.UserPromptSubmit?.length || this.o.settings().hooks?.SessionStart?.length) return false;
+        return Boolean(this.client.holdsPrompt?.(this.state.cwd, this.session.accountId(this.model.provider)));
     }
 
     /** `taken`: once the folder's snapshot is in, for a prompt that waits for it alongside something else. */
