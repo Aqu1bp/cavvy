@@ -197,11 +197,11 @@ function sink() {
     return { texts, emit: (e: AgentEvent) => void (e.type === "text" && texts.push(e.text)) };
 }
 
-async function turn(s: LiveCliSession, text: string, o: { system?: string; model?: string; signal?: AbortSignal; sink?: ReturnType<typeof sink>; mark?: string } = {}) {
+async function turn(s: LiveCliSession, text: string, o: { system?: string; model?: string; signal?: AbortSignal; sink?: ReturnType<typeof sink>; mark?: string; held?: Promise<unknown> } = {}) {
     const k = o.sink ?? sink();
     const spawn: SpawnConfig = { cwd: tmpdir(), model, mode: "default", additionalDirectories: [], trusted: true, rules: { deny: [], ask: [], root: tmpdir() }, appendSystemPrompt: o.system, processMark: o.mark };
     const settings: LiveSettings = { model: o.model ? backendModel("fake", o.model) : model, mode: "default" };
-    const r = await s.runTurn({ text, images: [] }, k, o.signal ?? new AbortController().signal, { spawn, settings, host });
+    const r = await s.runTurn({ text, images: [] }, k, o.signal ?? new AbortController().signal, { spawn, settings, host, held: o.held });
     return { ...r, texts: k.texts, pid: pidOf(k.texts[0] ?? "") };
 }
 
@@ -242,6 +242,49 @@ test("nothing starts until the first turn, then one process serves every turn", 
     expect(s.sessionId).toBe(`s-${one.pid}`);
     expect(pool.session("a", "fake")).toBe(s);
     expect(pool.session("b", "fake")).not.toBe(s);
+});
+
+test("a held prompt goes once what it waits for is done; its process starts meanwhile", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    const sent: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const running = turn(s, "one", { held });
+    await until(() => fake.connections.length === 1 && s.state === "idle");
+    const conn = fake.connections[0]!, prompt = conn.prompt.bind(conn);
+    conn.prompt = async (input) => (sent.push(input.text), prompt(input));
+    await Bun.sleep(30);
+    expect(sent).toEqual([]);
+    release();
+    expect(await running).toMatchObject({ reason: "done", texts: [`echo one (pid ${s.pid})`] });
+    expect(sent).toEqual(["one"]);
+});
+
+test("stopped while its prompt is held: nothing is sent, and the process takes the next", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    const stop = new AbortController();
+    const running = turn(s, "one", { held: new Promise(() => {}), signal: stop.signal });
+    await until(() => fake.connections.length === 1 && s.state === "idle");
+    const pid = s.pid;
+    stop.abort();
+    expect(await running).toMatchObject({ reason: "aborted", refused: true, texts: [] });
+    expect((await turn(s, "two")).texts).toEqual([`echo two (pid ${pid})`]);
+});
+
+test("its process gone while the prompt is held: another is started for it", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    let release!: () => void;
+    const running = turn(s, "one", { held: new Promise<void>((resolve) => (release = resolve)) });
+    await until(() => fake.connections.length === 1 && s.state === "idle");
+    const first = s.pid;
+    await s.restart();
+    release();
+    const r = await running;
+    expect(r.texts).toEqual([`echo one (pid ${s.pid})`]);
+    expect(r.pid).not.toBe(first);
 });
 
 test("an idle process is reaped after idleMs, and the next turn resumes its session in a new one", async () => {

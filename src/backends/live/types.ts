@@ -22,7 +22,7 @@ export type { BackgroundTaskInfo } from "./info";
  * them later). A resumed or forked session is the session's to choose:
  * LiveCliSession resumes the session its process reported, once there is one.
  */
-export type SpawnConfig = Omit<BackendTurn, "prompt" | "images" | "documents" | "request" | "requestAfter" | "synthetic" | "goalContext" | "signal" | "session" | "sink" | "adopt" | "sessionKey">;
+export type SpawnConfig = Omit<BackendTurn, "prompt" | "images" | "documents" | "request" | "requestAfter" | "synthetic" | "goalContext" | "signal" | "session" | "sink" | "adopt" | "sessionKey" | "held">;
 
 /** How to start the process. */
 export interface SpawnSpec {

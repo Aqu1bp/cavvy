@@ -29,6 +29,7 @@
 
 import type { HookConfig } from "../config/settings";
 import { backendMatcher, claudeCodeHookOutput, type HookEvent } from "../agent/hooks";
+import { readFileSync, statSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { basename, isAbsolute, join } from "path";
 import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, Usage } from "../providers/types";
@@ -43,7 +44,7 @@ import { cliEnv } from "../providers/agent-env";
 import { claudeCodeWindow } from "../providers/anthropic-models";
 import { signInAdvice } from "./account-login";
 import { accountProtectionFolders } from "./account-permissions";
-import { claudeMemoryDirectory } from "./claude-memory";
+import { claudeMemoryDirectory, claudeMemoryRoot } from "./claude-memory";
 import type { PermissionMode } from "../permissions/modes";
 import { isShellTool, type ToolDisplay } from "../tools/types";
 import { diffLines, diffStats } from "../util/diff";
@@ -411,6 +412,22 @@ export function claudePromptHooks(hooks: BackendTurn["hooks"]): { hooks?: Record
 let requestSeq = 0;
 export const requestId = () => `cavvy-${Date.now().toString(36)}-${(++requestSeq).toString(36)}`;
 
+/** The hooks Claude Code runs before it has a prompt. */
+const START_HOOKS = ["SessionStart", "InstructionsLoaded"];
+
+/** Whether a Claude Code settings file has hooks for as it starts; one that can't be read as JSON, if it names any. */
+function hasStartHook(file: string): boolean {
+    let text = "";
+    try {
+        if (!statSync(file).isFile()) return false;
+        text = readFileSync(file, "utf8");
+        const hooks = JSON.parse(text)?.hooks;
+        return START_HOOKS.some((e) => Array.isArray(hooks?.[e]) && hooks[e].length > 0);
+    } catch {
+        return START_HOOKS.some((e) => text.includes(e));
+    }
+}
+
 export class ClaudeCodeBackend implements AgentBackendClient {
     readonly agentBackend = true as const;
     /** Turns running now: the main agent's, and sub-agents' on Claude Code. */
@@ -530,6 +547,14 @@ export class ClaudeCodeBackend implements AgentBackendClient {
 
     async release(sessionKey: string): Promise<void> {
         await this._live?.release(sessionKey);
+    }
+
+    holdsPrompt(cwd: string, accountId?: string): boolean {
+        const own = claudeConfigDir(this.def.id, { cwd, accountId }) ?? join(process.env.HOME || homedir(), ".claude");
+        // A worktree's or subfolder's local settings can be the main checkout's.
+        const root = claudeMemoryRoot(cwd);
+        const projects = [...new Set([cwd, ...(root ? [root] : [])])];
+        return ![join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])].some(hasStartHook);
     }
 
     /** Stop every live process (Cavvy is quitting). */
@@ -2556,7 +2581,7 @@ export function resultDisplay(p: PendingTool, r: unknown, cwd: string): ToolDisp
 }
 
 /** The config folder this turn's Claude Code reads (its skills are under it). */
-export function claudeConfigDir(provider: string, t: BackendTurn): string | undefined {
+export function claudeConfigDir(provider: string, t: Pick<BackendTurn, "accountId" | "cwd">): string | undefined {
     try {
         return accountEnv(provider, t.accountId, t.cwd).CLAUDE_CONFIG_DIR;
     } catch {

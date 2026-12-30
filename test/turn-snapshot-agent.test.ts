@@ -19,7 +19,7 @@ afterAll(() => {
 });
 
 const answer = (): AssistantMessage => ({ role: "assistant", provider: "test", model: "test", content: [{ type: "text", text: "done" }], stopReason: "end_turn" });
-function setup(client: ProviderClient, opts: { trusted?: boolean; subagent?: boolean; queue?: string[][]; tools?: any[]; settings?: any } = {}) {
+function setup(client: ProviderClient, opts: { trusted?: boolean; subagent?: boolean; queue?: string[][]; tools?: any[]; settings?: any; wake?: () => void } = {}) {
     const cwd = realpathSync(tempDir("cavvy-turn-agent-"));
     dirs.push(cwd);
     const session = Session.create(cwd, { system: "test" });
@@ -35,7 +35,7 @@ function setup(client: ProviderClient, opts: { trusted?: boolean; subagent?: boo
         toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map() },
         trusted: () => opts.trusted ?? true,
         isSubagent: opts.subagent,
-        host: { emit() {}, ui: {}, drainQueued: () => opts.queue?.shift() ?? [] },
+        host: { emit() {}, ui: {}, drainQueued: () => opts.queue?.shift() ?? [], wake: opts.wake },
     });
     const run = () => agent.run([{ type: "text", text: "first" }], { signal: new AbortController().signal });
     return { agent, session, run };
@@ -82,6 +82,85 @@ test("backend queued prompts wait for start snapshots before backend work resume
     await run();
     expect(events).toEqual(["start:first", "backend:first", "start:steered", "backend:steered", "end"]);
     session.release();
+});
+
+const HOOK = [{ hooks: [{ type: "command", command: "true" }] }];
+for (const [how, over, settings, expected] of [
+    ["starts while the snapshot is taken", { holdsPrompt: () => true }, {}, ["backend", "start:first", "prompt", "end"]],
+    ["waits for the snapshot where it can't hold the prompt", {}, {}, ["start:first", "backend", "prompt", "end"]],
+    ["waits for the snapshot where the CLI has hooks as it starts", { holdsPrompt: () => false }, {}, ["start:first", "backend", "prompt", "end"]],
+    ["waits for the snapshot where hooks run on the prompt", { holdsPrompt: () => true }, { hooks: { UserPromptSubmit: HOOK } }, ["start:first", "backend", "prompt", "end"]],
+    ["waits for the snapshot where a plugin's hooks run as it starts", { holdsPrompt: () => true }, { hooks: { SessionStart: HOOK } }, ["start:first", "backend", "prompt", "end"]],
+    ["waits for the snapshot with live sessions off", { holdsPrompt: () => true }, { agentCli: { liveSessions: false } }, ["start:first", "backend", "prompt", "end"]],
+] as const) test(`a backend ${how}`, async () => {
+    const events: string[] = [];
+    const backend = {
+        agentBackend: true as const,
+        ...over,
+        setMode() {},
+        listModels: async () => [],
+        stream: async () => answer(),
+        compact: async () => ({ reason: "done" as const, text: "", actions: [] }),
+        runTurn: async (turn: BackendTurn) => {
+            events.push("backend");
+            await turn.held;
+            events.push("prompt");
+            return { reason: "done" as const, text: "done", actions: [] };
+        },
+    };
+    const { agent, session, run } = setup(backend, { settings, wake() {} });
+    recordSnapshots(agent, events);
+    const begin = agent.turnSnapshots!.begin.bind(agent.turnSnapshots);
+    agent.turnSnapshots!.begin = async (id, prompt) => (await Bun.sleep(20), begin(id, prompt));
+    await run();
+    expect(events).toEqual([...expected]);
+    session.release();
+});
+
+test("a CLI that can't start ends the turn only once the snapshot is in, so a StopFailure hook isn't in it", async () => {
+    const events: string[] = [];
+    const backend = {
+        agentBackend: true as const,
+        holdsPrompt: () => true,
+        setMode() {},
+        listModels: async () => [],
+        stream: async () => answer(),
+        compact: async () => ({ reason: "done" as const, text: "", actions: [] }),
+        runTurn: async () => (events.push("backend"), { reason: "error" as const, text: "", actions: [], error: "not installed", refused: true }),
+    };
+    const { agent, session, run } = setup(backend, { wake() {} });
+    recordSnapshots(agent, events);
+    const begin = agent.turnSnapshots!.begin.bind(agent.turnSnapshots);
+    agent.turnSnapshots!.begin = async (id, prompt) => (await Bun.sleep(30), begin(id, prompt));
+    expect(await run()).toBe("error");
+    events.push("ended");
+    expect(events.slice(0, 2)).toEqual(["backend", "start:first"]);
+    expect(events.indexOf("start:first")).toBeLessThan(events.indexOf("ended"));
+    session.release();
+});
+
+test("a stop while the prompt is held doesn't wait for the snapshot; an untrusted folder's CLI settings aren't read", async () => {
+    let asked = 0;
+    const stop = new AbortController();
+    const backend = {
+        agentBackend: true as const,
+        holdsPrompt: () => (asked++, true),
+        setMode() {},
+        listModels: async () => [],
+        stream: async () => answer(),
+        compact: async () => ({ reason: "done" as const, text: "", actions: [] }),
+        runTurn: async () => (stop.abort(), { reason: "aborted" as const, text: "", actions: [], refused: true }),
+    };
+    const { agent, session } = setup(backend, { wake() {} });
+    agent.turnSnapshots!.begin = () => new Promise(() => {});
+    agent.turnSnapshots!.end = async () => {};
+    expect(await agent.run([{ type: "text", text: "first" }], { signal: stop.signal })).toBe("aborted");
+    expect(asked).toBe(1);
+    session.release();
+    const untrusted = setup(backend, { trusted: false, wake() {} });
+    await untrusted.run();
+    expect(asked).toBe(1);
+    untrusted.session.release();
 });
 
 test("tool-result steering gets a snapshot id while edit copies stay with the original rewind target", async () => {
