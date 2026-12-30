@@ -47,7 +47,10 @@ test("the conversation fades out under the title bar and before the dock, so not
         expect(solid(edge, "right")).toBe("var(--scrollbar-w)");
         expect(solid(edge, "background")).toContain("var(--sheet)");
     }
-    expect(solid(".transcript-hold::after", "height")).toContain("var(--bar-h");
+    // Both treatments end at the same height, including in the side chat with its zero-height bar.
+    expect(stage.find((r) => r.selectors.includes(".stage") && r.decls.has("--bar-fade-h"))?.decls.get("--bar-fade-h")).toBe("calc(var(--bar-h, 52px) + 18px)");
+    expect(mask).toContain("#000 var(--bar-fade-h)");
+    expect(solid(".transcript-hold::after", "height")).toBe("var(--bar-fade-h)");
     expect(solid(".transcript-fade", "height")).toBe("var(--fade-h)");
     expect(solid(".transcript-fade", "--fade-h")).toContain("var(--dock-h)");
     // No ground or blur under the title bar for it to scroll behind.

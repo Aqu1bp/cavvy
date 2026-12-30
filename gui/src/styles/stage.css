@@ -36,6 +36,8 @@
     --dock-w: var(--column-w);
     /* How far both are from the column's edges. */
     --stage-x: calc(18 * var(--sp));
+    /* The title bar and its fade stay fixed as text grows. A side chat has only the fade. */
+    --bar-fade-h: calc(var(--bar-h, 52px) + 18px);
 }
 
 .stage .transcript {
@@ -46,7 +48,7 @@
        the bottom would be gone. */
     mask-image: linear-gradient(
         transparent var(--bar-h, 52px),
-        #000 calc(var(--bar-h, 52px) + 18px),
+        #000 var(--bar-fade-h),
         #000 calc(100% - var(--dock-h) - 24 * var(--sp) - var(--jump-room)),
         transparent calc(100% - var(--dock-h) + 2 * var(--sp) - var(--jump-room))
     ), linear-gradient(#000, #000);
@@ -83,7 +85,7 @@
     :root:not([data-themed="scene"]) .transcript-hold::after {
         content: "";
         top: 0;
-        height: calc(var(--bar-h, 52px) + 18px);
+        height: var(--bar-fade-h);
         background: linear-gradient(var(--sheet) var(--bar-h, 52px), transparent);
     }
 
