@@ -14,7 +14,7 @@ const { applyOp } = await import("../src/server/timeline");
 const { writeThread } = await import("../scripts/perf-thread");
 const { TurnStore } = await import("../src/server/turn-store");
 const { findSessionAnywhere, Session } = await import("../src/agent/session");
-const { turnStoring, turnBuilding, storedFirst } = await import("../src/server/runtime");
+const { Runtime, turnStoring, turnBuilding, storedFirst } = await import("../src/server/runtime");
 // An open from the store reads only its last turns' heads (the rest as they're asked for): as few as it reads, so that
 // these sessions (60 to 150 turns) have earlier turns left to read.
 const firstRead = storedFirst.turns;
@@ -461,6 +461,60 @@ test(`${what} opened the first time is built from its latest turns, and comes ou
     turnBuilding.tailPrompts = prompts;
     expect(canon(tail)).toEqual(canon(whole));
 }, 120_000);
+
+// A compaction can leave the last segment empty. Even then a window can show a full page while earlier turns load.
+test("a first page across compactions reads the title and recent turns before the middle of the chat", async () => {
+    const cwd = tempDir("cavvy-turn-store-page-");
+    const s = Session.create(cwd);
+    s.setModel("mock:mock-opus");
+    s.compact("Before any prompts", []);
+    for (let i = 0; i < 12; i++) {
+        s.push({ role: "user", content: [{ type: "text", text: `Prompt ${i}` }], meta: { kind: "prompt" } });
+        if (i === 3 || i === 10) {
+            const id = `check-${i}`;
+            s.push({ role: "assistant", provider: "mock", model: "mock-opus", stopReason: "tool_use", content: [{ type: "tool_call", id, name: "Task", input: { description: "Check the answer" } }] });
+            s.push({ role: "user", content: [{ type: "tool_result", toolCallId: id, toolName: "Task", content: i === 10 ? "Failed" : "Done", isError: i === 10 }], meta: { kind: "tool_results" } });
+        }
+        s.push({ role: "assistant", provider: "mock", model: "mock-opus", stopReason: "end_turn", content: [{ type: "text", text: `Reply ${i}` }] });
+        s.compact(`Summary ${i}`, []);
+    }
+    const session = Session.load(s.path);
+    // As on a large log, a message isn't parsed until its segment is read. Observe that read, not a time limit.
+    const message = session.peekLoadedLines()!.filter((l) => l.t === "msg")[6]!;
+    const value = message.m;
+    let read = false;
+    Object.defineProperty(message, "m", { get() { read = true; return value; } });
+    const rt = new Runtime(srv.engine, srv.engine.workspaceFor(cwd), session, { resumed: true });
+    try {
+        expect(rt.firstPrompt()).toBe("Prompt 0");
+        expect(read).toBe(false);
+        const [page, phone] = await Promise.all([rt.snapshotSoon(5), rt.snapshotSoon(100, { maximum: 1 }, true)]);
+        expect(page.turns.length).toBe(5);
+        expect(page.earlier).toBeGreaterThan(0);
+        expect(phone.turns.length).toBe(1);
+        expect(page.turns.at(-1)!.blocks[0]?.t).toBe("compact");
+        expect(page.turns.at(-2)!.prompt?.text).toBe("Prompt 11");
+        expect(read).toBe(false);
+        const all = await rt.snapshotSoon();
+        expect(read).toBe(true);
+        expect(all.turns.length).toBe(25);
+        expect(all.turns.slice(-5)).toEqual(page.turns);
+        expect(rt.snapshot(100, { maximum: 1 }, true).turns).toEqual(phone.turns);
+        expect(rt.firstPrompt()).toBe("Prompt 0");
+        expect(all.agents.map((a) => a.status)).toEqual(["done", "failed"]);
+        // The two windows have different pages. Only the wider one already has the failed agent.
+        expect(page.agents.map((a) => a.id)).toEqual(["check-10"]);
+        expect(phone.agents).toHaveLength(0);
+        for (const snap of [page, phone]) {
+            const resumed = rt.resume(snap.epoch!, snap.seq)!;
+            for (const op of resumed.ops) applyOp(snap, op);
+            expect(snap.agentsMore).toEqual(snap === page ? { count: 1, failed: 0 } : { count: 2, failed: 1 });
+            expect(snap.earlier).toBe(all.turns.length - snap.turns.length);
+        }
+    } finally {
+        await rt.close();
+    }
+});
 
 // Named, while its earlier turns are still being built, after the prompt it was built from: not the first of its latest
 // turns, which named it until they were all in (and the window's header, as more were shown, otherwise).

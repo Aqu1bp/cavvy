@@ -1042,7 +1042,8 @@ export interface SessionSnapshot {
     seq: number;
     /** Whose `seq` it is: the session as the server has it read in now (session.open's `since`). */
     epoch?: string;
-    /** Turns before these that weren't sent (session.open's `last`): session.turns has them. */
+    /** Turns before these that weren't sent (session.open's `last`): session.turns has them.
+     * A first page returned while older segments load has a lower bound until history.counts. */
     earlier?: number;
     /** Sub-agents not sent (finished, of those turns): session.agentList has them. */
     agentsMore?: AgentsMore;
@@ -1104,6 +1105,8 @@ export type SessionOp =
     | { op: "append"; turnId: string; blockId: string; field: "text" | "progress" | "output"; text: string }
     /** `earlier`: turns before these that weren't sent (session.turns has them), as a long session opens. */
     | { op: "reset"; turns: Turn[]; agents?: AgentRun[]; earlier?: number; agentsMore?: AgentsMore }
+    /** The whole chat, once a first open has built its older segments. Each window has its own page of it. */
+    | { op: "history.counts"; turns: number; agents: number; failed: number }
     /** A sub-agent started (or replaced, with the same id). */
     | { op: "agent"; agent: AgentRun }
     | { op: "agent.patch"; id: string; patch: Partial<Omit<AgentRun, "id" | "blocks">> }
