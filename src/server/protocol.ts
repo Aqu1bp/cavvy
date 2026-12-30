@@ -1035,6 +1035,15 @@ export interface SessionState {
     goal?: GoalState;
 }
 
+/** Which turns to include when a window opens a chat, imports it or opens a fork. */
+interface SessionFirstPage {
+    last?: number;
+    budget?: number;
+    fold?: boolean;
+    /** The window can apply history.counts after a first page with provisional totals. */
+    historyCounts?: boolean;
+}
+
 export interface SessionSnapshot {
     state: SessionState;
     turns: Turn[];
@@ -3067,7 +3076,7 @@ export interface Methods {
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
-    "session.open": { params: { id: string; last?: number; budget?: number; fold?: boolean; since?: { epoch: string; seq: number } }; result: SessionSnapshot | SessionResumed };
+    "session.open": { params: SessionFirstPage & { id: string; since?: { epoch: string; seq: number } }; result: SessionSnapshot | SessionResumed };
     /** A turn whole: one sent folded (Turn.folded), as its work is shown. Null when it's gone (a rewind). */
     "session.turn": { params: { id: string; turnId: string }; result: { turn: Turn; agents: AgentRun[] } | null };
     /**
@@ -3134,7 +3143,7 @@ export interface Methods {
      * conversation as built; open it (session.open) for the fork itself. Calls on it wait until it's made, and fail
      * as making it did.
      */
-    "session.fork": { params: { id: string; index: number; text: string; turn: string; last?: number; budget?: number; fold?: boolean; soon?: boolean }; result: SessionSnapshot };
+    "session.fork": { params: SessionFirstPage & { id: string; index: number; text: string; turn: string; soon?: boolean }; result: SessionSnapshot };
     "session.changes": { params: { id: string }; result: ChangesInfo };
     /**
      * `worktree`: another worktree of the session's repository to look at (a path `session.worktrees` lists);
@@ -3327,7 +3336,7 @@ export interface Methods {
     /** Recent Claude Code and Codex sessions that ran in this folder. */
     "cliSessions.list": { params: { cwd: string }; result: CliSessionsList };
     /** Import one into a Cavvy session (or open the one that already holds it). */
-    "cliSessions.import": { params: { cwd: string; source: string; id: string; last?: number; budget?: number; fold?: boolean }; result: SessionSnapshot };
+    "cliSessions.import": { params: SessionFirstPage & { cwd: string; source: string; id: string }; result: SessionSnapshot };
     "projects.recent": { params: Record<string, never>; result: ProjectInfo[] };
     /** This window's browser before a session is started. No chat or worktree is created. */
     /** `server`: the folder is on that server of this machine's, so its pages open here as that server's sessions' do (lent). */

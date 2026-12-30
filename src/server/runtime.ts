@@ -2031,10 +2031,13 @@ export class Runtime {
      * As snapshot, waiting for the turns before the latest segment's (buildEarlier) only if what's asked for reaches
      * them: one asking for the last turns that fit 64 KB is answered at once.
      */
-    async snapshotSoon(last?: number, budget?: number | { maximum: number }, fold = false): Promise<SessionSnapshot> {
+    async snapshotSoon(last?: number, budget?: number | { maximum: number }, fold = false, historyCounts = false): Promise<SessionSnapshot> {
         // More asked for than an open from the store read: as many more read.
         if (this.unread && (last === undefined || last > this.view.turns.length)) this.readStored(last === undefined ? Infinity : last - this.view.turns.length);
         while (this.earlierBuilt && (last !== undefined || budget !== undefined)) {
+            // Older windows ignore history.counts. Without the totals in the snapshot they can
+            // show an empty task list even after all the finished sub-agents have been read.
+            if (this.earlierPage && !historyCounts) break;
             const snap = this.snapshot(last, budget, fold);
             if ((snap.earlier ?? 0) > this.earlierAtLeast || (this.earlierPage && snap.turns.length === last)) {
                 if (this.earlierPage) this.historyCountsDue = true;

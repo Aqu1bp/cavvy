@@ -488,7 +488,8 @@ test("a first page across compactions reads the title and recent turns before th
     try {
         expect(rt.firstPrompt()).toBe("Prompt 0");
         expect(read).toBe(false);
-        const [page, phone] = await Promise.all([rt.snapshotSoon(5), rt.snapshotSoon(100, { maximum: 1 }, true)]);
+        const older = rt.snapshotSoon(5);
+        const [page, phone] = await Promise.all([rt.snapshotSoon(5, undefined, false, true), rt.snapshotSoon(100, { maximum: 1 }, true, true)]);
         expect(page.turns.length).toBe(5);
         expect(page.earlier).toBeGreaterThan(0);
         expect(phone.turns.length).toBe(1);
@@ -502,6 +503,12 @@ test("a first page across compactions reads the title and recent turns before th
         expect(rt.snapshot(100, { maximum: 1 }, true).turns).toEqual(phone.turns);
         expect(rt.firstPrompt()).toBe("Prompt 0");
         expect(all.agents.map((a) => a.status)).toEqual(["done", "failed"]);
+        // An older window opened at the same time. It can't apply history.counts, so its
+        // initial reply must tell it about the finished task outside its page.
+        const old = await older;
+        expect(old.turns).toEqual(page.turns);
+        expect(old.earlier).toBe(all.turns.length - old.turns.length);
+        expect(old.agentsMore).toEqual({ count: 1, failed: 0 });
         // The two windows have different pages. Only the wider one already has the failed agent.
         expect(page.agents.map((a) => a.id)).toEqual(["check-10"]);
         expect(phone.agents).toHaveLength(0);
@@ -538,7 +545,7 @@ test(`${what} opened the first time is named after its first prompt while its ea
         // Asked while they're still being built: held until it's been asked.
         let release!: () => void;
         turnBuilding.held = new Promise<void>((r) => (release = r));
-        await call("session.open", { id: t.id, last: 5 });
+        await call("session.open", { id: t.id, last: 5, historyCounts: true });
         expect(rt().earlierBuilt).toBeDefined();
         expect(rt().firstPrompt()).toBe(whole);
         release();
