@@ -64,6 +64,13 @@
     --jump-room: calc(34 * var(--sp));
 }
 
+/* Keep the same paint boundary with and without the mask. Otherwise switching a
+   scrolled conversation to a scene can crash Chromium during the crossfade, or
+   leave text showing through the title bar when motion is off. */
+.transcript-hold > .transcript {
+    contain: layout size paint;
+}
+
 /* On an opaque sheet, painting its colour over just the edges saves compositing a full
    mask every frame of a streaming reply. Keep the scroller on its own layer for the
    same text smoothing. Scenes need the mask to let the picture through, as do forced

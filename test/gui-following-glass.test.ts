@@ -37,6 +37,9 @@ test("the conversation fades out under the title bar and before the dock, so not
     const mask = stage.findLast((r) => r.selectors.includes(".stage .transcript") && r.decls.has("mask-image"))?.decls.get("mask-image") ?? "";
     expect(mask).toContain("var(--bar-h");
     expect(mask).toContain("var(--dock-h)");
+    // The scrolled area stays paint-contained through the crossfade in either direction.
+    const scroller = stage.find((r) => r.selectors.includes(".transcript-hold > .transcript"));
+    expect(scroller?.decls.get("contain")).toBe("layout size paint");
     // Over a solid sheet only the edges need painting. The fades leave the scrollbar and pointer alone.
     expect(css).toContain("@media (forced-colors: none)");
     const solid = (part: string, prop: string) => stage.find((r) => r.selectors.includes(`:root:not([data-themed="scene"]) ${part}`) && r.decls.has(prop))?.decls.get(prop);
