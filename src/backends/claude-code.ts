@@ -29,7 +29,7 @@
 
 import type { HookConfig } from "../config/settings";
 import { backendMatcher, claudeCodeHookOutput, type HookEvent } from "../agent/hooks";
-import { readFileSync } from "fs";
+import { readFileSync, statSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { basename, isAbsolute, join } from "path";
 import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, Usage } from "../providers/types";
@@ -419,6 +419,7 @@ const START_HOOKS = ["SessionStart", "InstructionsLoaded"];
 function hasStartHook(file: string): boolean {
     let text = "";
     try {
+        if (!statSync(file).isFile()) return false;
         text = readFileSync(file, "utf8");
         const hooks = JSON.parse(text)?.hooks;
         return START_HOOKS.some((e) => Array.isArray(hooks?.[e]) && hooks[e].length > 0);
