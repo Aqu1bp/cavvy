@@ -375,16 +375,21 @@ function checkIdentity(repo: Repo, folders: string[]) {
         const d = runGit(cwd, ["rev-parse", ...flag])?.replace(/\n$/, "");
         return d ? canonical(d) : undefined;
     };
-    const common = (cwd: string) => dirOf(cwd, ["--path-format=absolute", "--git-common-dir"]);
+    /** A folder's two dirs, asked of Git at once; one by one where a name holds a line break. */
+    const dirsOf = (cwd: string) => {
+        const [common, own, ...more] = runGit(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir"])?.replace(/\n$/, "").split("\n") ?? [];
+        if (common && own && !more.length) return { common: canonical(common), own: canonical(own) };
+        return { common: dirOf(cwd, ["--path-format=absolute", "--git-common-dir"]), own: dirOf(cwd, ["--absolute-git-dir"]) };
+    };
     const inconsistent = (dir: string) =>
         new RpcError(`${dir} has Git metadata that doesn't match this repository (its Git directory or common directory points elsewhere), so Cavvy won't run Git there. Check it with git rev-parse --git-common-dir.`, "inconsistent");
-    const expected = common(repo.main);
+    const ofMain = dirsOf(repo.main), expected = ofMain.common;
     if (!expected) throw inconsistent(repo.main);
     const main = canonical(repo.main);
     for (const dir of folders) {
         const worktree = worktreeOf(repo, dir);
-        if (!worktree || common(dir) !== expected) throw inconsistent(dir);
-        const own = dirOf(dir, ["--absolute-git-dir"]);
+        const { common, own } = canonical(dir) === main ? ofMain : dirsOf(dir);
+        if (!worktree || common !== expected) throw inconsistent(dir);
         if (worktree === main ? own !== expected : !own || dirname(own) !== join(expected, "worktrees")) throw inconsistent(dir);
     }
 }
@@ -438,18 +443,18 @@ function checkConfigTrust(repo: Repo, cwd: string, worktrees: string[], action: 
  * What creating a worktree from `cwd` checks before anything else: a
  * repository with a main worktree, Git metadata that's its own, and config
  * the user trusts (or that can't run anything). Returns the main worktree.
+ * `repo`: as its caller has just read it.
  */
-export function checkCreate(cwd: string): string {
-    const repo = repoOf(cwd);
+export function checkCreate(cwd: string, repo = repoOf(cwd)): string {
     checkIdentity(repo, [cwd]);
     checkConfigTrust(repo, cwd, [], "create");
     return repo.main;
 }
 
 /** Keep managed checkouts out of status and git add in every worktree, without changing tracked files. */
-export function excludeManagedWorktrees(main: string, log?: Log) {
+export function excludeManagedWorktrees(main: string, log?: Log, commonDir?: string) {
     try {
-        const common = runGit(main, ["rev-parse", "--git-common-dir"])?.replace(/\n$/, "");
+        const common = commonDir ?? runGit(main, ["rev-parse", "--git-common-dir"])?.replace(/\n$/, "");
         if (!common) throw new Error("Couldn't find the common Git directory.");
         const file = resolve(main, common, "info", "exclude");
         // An exclude (or info directory) linked into the checkout mustn't change tracked files.
@@ -470,18 +475,18 @@ export function excludeManagedWorktrees(main: string, log?: Log) {
 /**
  * `git worktree add -b <branch> <path> <commit>`; the new branch starts at the base's commit, with no upstream.
  * `existingBranch`: checks out a branch that's already there instead (`base` is ignored). `detached`: on no branch, at the
- * base's commit, in `folder`.
+ * base's commit, in `folder`. `known`: the repository as its caller has just read it, and the commit HEAD is at there.
  */
 export async function createWorktree(o: CreateWorktreeParams, log?: Log, x?: { existingBranch?: boolean }): Promise<{ path: string; branch: string; commit: string }>;
-export async function createWorktree(o: Omit<CreateWorktreeParams, "branch"> & { folder: string }, log: Log | undefined, x: { detached: true }): Promise<{ path: string; branch?: undefined; commit: string }>;
-export async function createWorktree(o: Omit<CreateWorktreeParams, "branch"> & { branch?: string }, log?: Log, x: { existingBranch?: boolean; detached?: boolean } = {}): Promise<{ path: string; branch?: string; commit: string }> {
+export async function createWorktree(o: Omit<CreateWorktreeParams, "branch"> & { folder: string }, log: Log | undefined, x: { detached: true; known?: { repo: Repo; head?: string } }): Promise<{ path: string; branch?: undefined; commit: string }>;
+export async function createWorktree(o: Omit<CreateWorktreeParams, "branch"> & { branch?: string }, log?: Log, x: { existingBranch?: boolean; detached?: boolean; known?: { repo: Repo; head?: string } } = {}): Promise<{ path: string; branch?: string; commit: string }> {
     const cwd = resolve(o.path);
     // Made from someone else's code (a fork's pull request): the new one holds it too, so it isn't trusted by path either.
     const foreign = othersCode(cwd);
-    const main = checkCreate(cwd);
+    const main = checkCreate(cwd, x.known?.repo);
     const branch = x.detached ? undefined : checkBranch(cwd, o.branch!, { existing: x.existingBranch });
     // The commit, not the name: a remote branch as base doesn't become the new branch's upstream.
-    const commit = resolveBase(cwd, x.existingBranch ? `refs/heads/${branch}` : o.base);
+    const commit = (o.base === undefined && x.known?.head) || resolveBase(cwd, x.existingBranch ? `refs/heads/${branch}` : o.base);
     const target = o.location ? chosenTarget(o.location) : managedTarget(main, o.folder || defaultFolder(branch!));
     target.prepare();
     // A partial clone fetches the files it checks out (its config is trusted, or it would have been refused above).
@@ -499,7 +504,7 @@ export async function createWorktree(o: Omit<CreateWorktreeParams, "branch"> & {
         if (/invalid reference|not a valid object|unknown revision/.test(r.stderr)) throw new RpcError("The base isn't a branch or commit in this repository.", "bad_base");
         throw new RpcError("Git couldn't create the worktree.", "git_failed");
     }
-    if (isManaged(main, target.path, true)) excludeManagedWorktrees(main, log);
+    if (isManaged(main, target.path, true)) excludeManagedWorktrees(main, log, linkedDirs(target.path)?.common);
     if (foreign) trustOwnOnly(target.path);
     return { path: target.path, branch, commit };
 }
@@ -768,6 +773,19 @@ export interface WorktreeMarker {
     ownBranch?: boolean;
 }
 
+/** A linked worktree's own Git dir and its repository's, as the .git file Git wrote in it says; undefined where that says anything else. */
+function linkedDirs(worktree: string): { own: string; common: string } | undefined {
+    try {
+        const file = join(worktree, ".git");
+        if (!lstatSync(file).isFile()) return undefined;
+        const own = /^gitdir: (.+)\n?$/.exec(readFileSync(file, "utf8"))?.[1];
+        if (!own || !isAbsolute(own) || basename(dirname(own)) !== "worktrees" || !isDir(own)) return undefined;
+        return { own, common: dirname(dirname(own)) };
+    } catch {
+        return undefined;
+    }
+}
+
 function gitDirOf(worktree: string): string | undefined {
     return runGit(worktree, ["rev-parse", "--absolute-git-dir"])?.replace(/\n$/, "") || undefined;
 }
@@ -830,7 +848,7 @@ export function othersPresent(worktree: string): boolean {
 }
 
 export function writeMarker(worktree: string, marker: WorktreeMarker) {
-    const dir = gitDirOf(worktree);
+    const dir = linkedDirs(worktree)?.own ?? gitDirOf(worktree);
     if (!dir) throw new Error(`Couldn't find ${worktree}'s Git directory.`);
     writeFileSync(join(dir, MARKER), JSON.stringify(marker) + "\n");
 }
@@ -901,9 +919,16 @@ export function pickBase(cwd: string, baseRef: BaseRef): { ref?: string; label?:
     return { label: currentBase(cwd) };
 }
 
+/** The top of the worktree a folder is in, its branch and its commit, asked of Git at once; undefined off a branch, or before the first commit. */
+function placeOf(cwd: string): { top: string; branch: string; commit: string } | undefined {
+    const said = runGit(cwd, ["rev-parse", "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD"]) ?? "";
+    // The folder's name can hold a line break: the other two can't.
+    const [, top, commit, branch] = /^([^]+)\n([0-9a-f]{40,64})\nrefs\/heads\/(.+)\n$/.exec(said) ?? [];
+    return top && commit && branch ? { top, branch, commit } : undefined;
+}
+
 /** The same place in `worktree` as `cwd` is in its own worktree, if that folder is there. */
-function sameSubfolder(cwd: string, worktree: string): { cwd: string; matched: boolean } {
-    const top = runGit(cwd, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
+function sameSubfolder(cwd: string, worktree: string, top = runGit(cwd, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "")): { cwd: string; matched: boolean } {
     if (!top) return { cwd: worktree, matched: false };
     const rel = relative(canonical(top), canonical(cwd));
     if (!rel) return { cwd: worktree, matched: true };
@@ -970,11 +995,12 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
     const detached = o.detached === true && o.name === undefined;
     // A worktree removed earlier with its branch kept comes back on that branch.
     const branch = `${prefix}${name}`;
+    const here = placeOf(cwd);
     const kept = !detached && o.name !== undefined && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]) !== undefined;
-    const base: ReturnType<typeof pickBase> = kept ? { label: branch } : o.from ? { ref: o.from, label: shortBranch(o.from) } : pickBase(cwd, o.baseRef ?? "head");
+    const base: ReturnType<typeof pickBase> = kept ? { label: branch } : o.from ? { ref: o.from, label: shortBranch(o.from) } : here && o.baseRef !== "fresh" ? { label: here.branch } : pickBase(cwd, o.baseRef ?? "head");
     let made: { path: string; branch?: string; commit: string };
     try {
-        made = detached ? await createWorktree({ path: cwd, folder: defaultFolder(name), base: base.ref }, log, { detached: true }) : await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
+        made = detached ? await createWorktree({ path: cwd, folder: defaultFolder(name), base: base.ref }, log, { detached: true, known: { repo, head: here?.commit } }) : await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
     } catch (e) {
         if (e instanceof RpcError && e.code === "branch_in_use") throw new RpcError(`${branch} is checked out in another worktree. Pick another name, or work there.`, "branch_in_use");
         if (e instanceof RpcError && e.code === "bad_base" && o.from && !kept) throw noBranch(o.from);
@@ -989,8 +1015,8 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
     }
     // It shares the main checkout's local settings ("Always allow" rules, MCP approvals).
     recordSessionWorktree(made.path, main);
-    const at = sameSubfolder(cwd, made.path);
-    return done({ name, path: made.path, cwd: at.cwd, sameFolder: at.matched, branch: made.branch, base: made.commit, baseLabel: base.label, created: true, fromBranch: kept, note: base.note });
+    const there = sameSubfolder(cwd, made.path, here?.top);
+    return done({ name, path: made.path, cwd: there.cwd, sameFolder: there.matched, branch: made.branch, base: made.commit, baseLabel: base.label, created: true, fromBranch: kept, note: base.note });
 }
 
 /** What removing a worktree would lose. Nothing here changes anything. */

@@ -529,6 +529,10 @@ export class CodexBackend implements AgentBackendClient {
         return (this.live ??= (await import("./codex-live")).codexLive(this));
     }
 
+    holdsPrompt(): boolean {
+        return true;
+    }
+
     async runTurn(t: BackendTurn): Promise<BackendResult> {
         // One app-server per session, kept across turns (#219); agentCli.liveSessions false: one per turn, as before.
         // A turn Codex started by itself (a wake) is on the live app-server, whatever the setting says now.

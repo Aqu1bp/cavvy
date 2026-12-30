@@ -127,7 +127,8 @@ export class LiveRun {
     readonly out: LiveOutput = newOutput();
     next: Segment;
     skills?: CodexSkill[];
-    skillsRead = false;
+    /** The app-server that has them: one restarted since is told again. */
+    skillsOn?: CodexLiveConnection;
     failure?: string;
     aborted = false;
     /** The connection it last ran on (a crash starts another). */
@@ -398,9 +399,9 @@ export class CodexLiveConnection extends CodexTurn {
         }
         // Cavvy's skills are registered before the thread opens, so its first turn has them (as on the per-turn path).
         const run = this.adapter.run;
-        if (run && !run.compact && !run.t.adopt && !run.skillsRead) {
+        if (run && !run.compact && !run.t.adopt && run.skillsOn !== this) {
             run.skills = await this.nativeSkills(t);
-            run.skillsRead = true;
+            run.skillsOn = this;
         }
         const startMode = this.host.mode();
         const model = o.settings.model.id === "default" ? undefined : o.settings.model.id;
@@ -831,9 +832,9 @@ export class CodexLiveConnection extends CodexTurn {
             // plan's limits are read between turns (Codex pushes updates only inside them). Not again just after open.
             if (this.accountReadFor !== run) await this.readAccount();
             // Cavvy's skills go to Codex as a skills root of its own, so it lists them to its model and runs them itself.
-            if (!run.skillsRead) {
+            if (run.skillsOn !== this) {
                 run.skills = await this.nativeSkills(t);
-                run.skillsRead = true;
+                run.skillsOn = this;
             }
             if (t.signal.aborted) throw new PromptRefused("Stopped before sending the prompt.");
             // /goal goes to Codex's own thread goal: answered here, or the text of the goal's first turn (made active once it has started).
@@ -1866,7 +1867,7 @@ export class CodexLive {
                 }
             } else {
                 const settings: LiveSettings = { model: t.model, mode: t.mode, effort: t.effort, fastMode: t.fastMode };
-                r = await s.runTurn({ text: run.next.text, images: run.next.images }, t.sink, t.signal, { spawn: t, settings, host: t.session });
+                r = await s.runTurn({ text: run.next.text, images: run.next.images }, t.sink, t.signal, { spawn: t, settings, host: t.session, held: t.held });
                 // Never sent (stopped first): the messages it carried go to the next turn.
                 if (!run.next.started && run.next.queued) run.conn?.keepUnsent(run.next.queued);
                 if (first && r.refused) refused = true;

@@ -377,11 +377,12 @@ const HIDDEN_FLUSH_MS = 500;
 
 /**
  * How soon an op must be out: text can wait a little (more where no window shows it), anything else hardly, and what
- * the person waits for (a question for them, a turn starting or ending, one stopped by Esc) not at all, going with what
- * else the same task sends.
+ * the person waits for (a question for them, a turn starting or ending, one stopped by Esc, a reply's first words where
+ * they're shown) not at all, going with what else the same task sends.
  */
 export function opDelay(o: SessionOp, shown: () => boolean): number {
     if ((o.op === "state" && ("interactions" in o.patch || "status" in o.patch)) || (o.op === "turn.patch" && "status" in o.patch) || o.op === "turn") return 0;
+    if (o.op === "block" && o.block.t === "text" && shown()) return 0;
     if (o.op === "append" || o.op === "agent.append") return shown() ? FLUSH_MS : HIDDEN_FLUSH_MS;
     return FLUSH_MS;
 }

@@ -82,7 +82,7 @@ async function until(ok: () => boolean, what: string, ms = 5000) {
     }
 }
 
-async function makeAgent(o: { session?: Session; settings?: Record<string, unknown>; queue?: string[]; mode?: import("../src/permissions/modes").PermissionMode; ask?: (req: PermissionRequest) => Promise<PermissionResponse> } = {}) {
+async function makeAgent(o: { session?: Session; settings?: Record<string, unknown>; queue?: string[]; mode?: import("../src/permissions/modes").PermissionMode; trusted?: boolean; ask?: (req: PermissionRequest) => Promise<PermissionResponse> } = {}) {
     const settings = { agentCli: { liveSessions: true }, ...o.settings } as any;
     const session = o.session ?? Session.create(cwd, { persist: false });
     const wakes: BackendWake[] = [];
@@ -97,6 +97,7 @@ async function makeAgent(o: { session?: Session; settings?: Record<string, unkno
         client: await clientFor("codex"),
         settings: () => settings,
         checker: new PermissionChecker(() => settings, cwd),
+        ...(o.trusted ? { trusted: () => true } : {}),
         tools: BUILTIN_TOOLS,
         mode: { get: () => mode, set: (m) => (mode = m) },
         toolState: { cwd, projectRoot: cwd, fileState: new Map(), todos: [], shells: new Map(), background },
@@ -404,6 +405,26 @@ describe("one app-server per session", () => {
         expect(turnTexts()).toHaveLength(2);
         expect(turnTexts().at(-1)).toMatch(/Treat interrupted requests as context only.*second.*Request interrupted by user.*<\/conversation-so-far>.*third/s);
         expect(pids()).toHaveLength(1);
+    });
+
+    test("an app-server restarted while the prompt is held is given Cavvy's skills too", async () => {
+        Bun.spawnSync(["git", "init", "-q", cwd]);
+        const a = await makeAgent({ session: Session.create(cwd), trusted: true });
+        const snapshots = a.agent.turnSnapshots!;
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => (release = resolve));
+        snapshots.begin = async () => waiting;
+        const running = a.run("one");
+        await until(() => calls("skills/list").length === 1 && calls("thread/start").length === 1, "the first app-server");
+        await Bun.sleep(50);
+        expect(calls("turn/start")).toHaveLength(0);
+        process.kill(pids()[0]!, "SIGKILL");
+        await Bun.sleep(100);
+        release();
+        expect(await running).toBe("done");
+        expect(pids()).toHaveLength(2);
+        expect(calls("skills/extraRoots/set")).toHaveLength(2);
+        expect(calls("turn/start")).toHaveLength(1);
     });
 
     test("checks the billing method without requesting a token or waiting on a full profile, every turn", async () => {
