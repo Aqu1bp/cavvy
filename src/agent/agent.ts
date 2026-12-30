@@ -926,7 +926,9 @@ export class Agent {
         const { signal } = opts;
         const settings = this.hookSettings();
         const promptText = promptTextOf(content);
-        const checkpoint = await this.checkpoint(opts.display ?? promptText);
+        const { id: checkpoint, taken } = this.startCheckpoint(opts.display ?? promptText);
+        const held = taken && this.startsAhead(settings, opts) ? taken : undefined;
+        if (!held) await taken;
         if (this.cutOff) return "aborted";
 
         // A wake isn't something the user typed. One whose hooks went when it was queued to steer: what they added.
@@ -980,7 +982,14 @@ export class Agent {
         if (unadopted) return this.cannotAdopt(unadopted);
 
         // Claude Code, Codex: the backend runs the whole turn with its own tools (the prompt as stored: redacted).
-        if (isAgentBackend(this.client)) return this.runBackend(this.client, prompt.content, signal, opts.kind === "wake", opts.adopt);
+        if (isAgentBackend(this.client)) {
+            try {
+                return await this.runBackend(this.client, prompt.content, signal, opts.kind === "wake", opts.adopt, held);
+            } finally {
+                // Ended with the snapshot still being taken (its CLI couldn't start): a hook on that can write in the folder. A stop waits for nothing.
+                if (!signal.aborted) await held?.catch(() => {});
+            }
+        }
 
         let turns = 0;
         let maxTokenStrikes = 0;
@@ -1363,13 +1372,33 @@ export class Agent {
     }
 
     private async checkpoint(prompt: string, snapshotOnly = false, record?: (checkpoint: number | undefined) => void): Promise<number | undefined> {
+        const { id, taken } = this.startCheckpoint(prompt, snapshotOnly, record);
+        await taken;
+        return id;
+    }
+
+    /**
+     * Whether an agent CLI's process starts while the folder's snapshot is taken, and is sent the prompt only then: on a
+     * live process, with no hook that could write in the folder meanwhile (the prompt's, or one the CLI starts with).
+     */
+    private startsAhead(settings: Settings, opts: RunOptions): boolean {
+        if (!isAgentBackend(this.client) || opts.adopt || !this.liveSessions || !this.o.host.wake) return false;
+        const all = this.o.settings().hooks;
+        if (settings.hooks?.UserPromptSubmit?.length || all?.SessionStart?.length || all?.InstructionsLoaded?.length) return false;
+        return Boolean(this.client.holdsPrompt?.(this.state.cwd, this.session.accountId(this.model.provider)));
+    }
+
+    /** `taken`: once the folder's snapshot is in, for a prompt that waits for it alongside something else. */
+    private startCheckpoint(prompt: string, snapshotOnly = false, record?: (checkpoint: number | undefined) => void): { id: number | undefined; taken?: Promise<void> } {
         // Steering inside tool results isn't a /rewind target: keep its edit copies with the original prompt.
         const history = this.o.isSubagent ? undefined : this.state.fileHistory;
-        const cp = snapshotOnly ? history?.nextId() : history?.begin();
+        const id = snapshotOnly ? history?.nextId() : history?.begin();
         // Once drained, queued text must be on disk before a capture can yield to session shutdown.
-        record?.(cp);
-        if (cp !== undefined && this.o.trusted?.()) await this.turnSnapshots?.begin(cp, redact(prompt));
-        return cp;
+        record?.(id);
+        const taken = id !== undefined && this.o.trusted?.() ? this.turnSnapshots?.begin(id, redact(prompt)) : undefined;
+        // Its failure is whoever waits for it's: a turn stopped before that has no one waiting.
+        taken?.catch(() => {});
+        return { id, taken };
     }
 
     /**
@@ -2584,13 +2613,13 @@ export class Agent {
     }
 
     /** `woken`: the turn is for wakes, so its prompt carries others' words (see BackendTurn.synthetic). */
-    private async runBackend(backend: AgentBackendClient, parts: UserContent[], signal: AbortSignal, woken = false, adopt?: BackendWake): Promise<TurnEndReason> {
+    private async runBackend(backend: AgentBackendClient, parts: UserContent[], signal: AbortSignal, woken = false, adopt?: BackendWake, held?: Promise<void>): Promise<TurnEndReason> {
         // A wake while the backend works is offered to it as a message the user queued is (Codex steers with it at once).
         const stopWaking = this.o.isSubagent ? undefined : this.state.wakes?.onReady(() => this.tellQueued());
         // A message of the user's own: what it runs into is pointed out afresh, whatever was pointed out or put off before.
         if (!woken) this.signInPointed.clear();
         try {
-            return await this.runBackendTurn(backend, parts, signal, woken, adopt?.ref);
+            return await this.runBackendTurn(backend, parts, signal, woken, adopt?.ref, held);
         } finally {
             stopWaking?.();
             this.delegateCalls = [];
@@ -2711,7 +2740,7 @@ export class Agent {
     }
 
     /** `adopt`: the turn the CLI started by itself to take (BackendTurn.adopt), sending nothing. */
-    private async runBackendTurn(backend: AgentBackendClient, parts: UserContent[], signal: AbortSignal, woken: boolean, adopt?: string): Promise<TurnEndReason> {
+    private async runBackendTurn(backend: AgentBackendClient, parts: UserContent[], signal: AbortSignal, woken: boolean, adopt?: string, held?: Promise<void>): Promise<TurnEndReason> {
         this.backendsUsed.add(backend);
         // Its first request goes with the prompt.
         this.backendRequestAt = Date.now();
@@ -3046,7 +3075,7 @@ export class Agent {
         };
         // A secret variable another Cavvy saved since this one read them (a CLI is started synchronously).
         await loadAgentSecrets(this.model.provider);
-        const base = this.backendTurn(AbortSignal.any([signal, stopper.signal]), session, sink);
+        const base = { ...this.backendTurn(AbortSignal.any([signal, stopper.signal]), session, sink), held };
         this.runningIn = base.cwd;
         let stopRounds = 0;
         // The user's own message, for the skills it names: its first part, not the files and notes after it.

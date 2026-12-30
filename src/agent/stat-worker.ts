@@ -4,7 +4,7 @@
 // It's sent a root and the lists of paths to look at (the tracked ones once per version of Git's index, kept here
 // by id), and answers with each path's kind and stamp, in arrays handed over rather than copied.
 
-import { closeSync, constants, lstatSync, openSync, readdirSync, unlinkSync, watch, type FSWatcher, type Stats } from "fs";
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, unlinkSync, watch, type FSWatcher, type Stats } from "fs";
 import { randomBytes } from "crypto";
 import { join, relative } from "path";
 import { KIND, SHARED_AT, type StatRequest, type StatReply, type IndexRequest, type PathsRequest, type SharedIndexBytes } from "./stat-files";
@@ -101,13 +101,34 @@ const MARK_LIMIT_MS = 2000;
 /**
  * On a Mac a watch's stream comes alive a moment after it's made, and what changes before then is never told: not
  * late, gone (measured on Bun 1.4.4: a write just after the watch is made is never reported in about one start in ten,
- * though the watch reports what comes after). A watch is ready once a marker's event shows it's live, or, with nowhere
- * to put one, this long after it's made.
+ * though the watch reports what comes after). A watch is ready once an event shows it's live: a marker's or, in a linked
+ * worktree, its .git file's (touchLink). With neither to be had (a plain folder), this long after it's made.
  */
 const LIVE_WAIT_MS = 250;
 /** A marker written before the stream was live may never be told either: another this often until one is. */
 const LIVE_RETRY_MS = 50;
-type Watch = { watchers: FSWatcher[]; seen: (string | null)[]; markDir?: string; marks: Map<string, () => void> };
+/** The same for a linked worktree's .git file: most are live within 15 ms, and a session's first prompt waits for it. */
+const LINK_RETRY_MS = 10;
+type Watch = { watchers: FSWatcher[]; seen: (string | null)[]; markDir?: string; marks: Map<string, () => void>; linkSeen?: () => void };
+/**
+ * A linked worktree's .git is a file, with no folder in the watched one to put a marker in: given the mode it has
+ * already, which a watch reports (measured on Bun 1.4.4), and which changes neither what's in it nor its time. Through
+ * the file itself, opened as no link: what runs in the folder could put one there. False when it can't be.
+ */
+function touchLink(path: string): boolean {
+    let fd: number | undefined;
+    try {
+        fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+        const st = fstatSync(fd);
+        if (!st.isFile()) return false;
+        fchmodSync(fd, st.mode & 0o7777);
+        return true;
+    } catch {
+        return false;
+    } finally {
+        if (fd !== undefined) try { closeSync(fd); } catch {}
+    }
+}
 const watches = new Map<number, Watch>();
 let flushing: ReturnType<typeof setTimeout> | undefined;
 
@@ -166,6 +187,7 @@ function onWatch(r: WatchRequest) {
     watches.set(r.wid, w);
     const saw = (file: string | null) => {
         if (!watches.has(r.wid)) return;
+        if (file === ".git") w.linkSeen?.();
         const mark = file?.startsWith(`.git/${MARK}`) ? file.slice(5) : undefined;
         if (mark !== undefined) {
             // Everything before it has been seen: the sync waiting on it is answered (its removal is let pass).
@@ -195,7 +217,21 @@ function onWatch(r: WatchRequest) {
         if (watches.has(r.wid)) self.postMessage({ wid: r.wid, ready: true });
     };
     if (process.platform !== "darwin") return ready();
-    if (!w.markDir) return void setTimeout(ready, LIVE_WAIT_MS);
+    if (!w.markDir) {
+        // Whatever says so, a touch or the time it takes at most, once.
+        const waited = setTimeout(() => w.linkSeen?.(), LIVE_WAIT_MS);
+        let retry: ReturnType<typeof setTimeout> | undefined;
+        w.linkSeen = () => {
+            w.linkSeen = undefined;
+            clearTimeout(waited);
+            clearTimeout(retry);
+            ready();
+        };
+        const touch = () => {
+            if (w.linkSeen && watches.has(r.wid) && touchLink(join(r.root, ".git"))) retry = setTimeout(touch, LINK_RETRY_MS);
+        };
+        return touch();
+    }
     const started = Date.now(), names: string[] = [];
     let done = false;
     const finish = (then: () => void) => {
