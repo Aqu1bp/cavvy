@@ -72,6 +72,18 @@ test("Claude Code isn't started ahead of the snapshot where its own settings hav
     expect(claude.holdsPrompt(cwd)).toBe(true);
     writeFileSync(file, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] } }));
     expect(claude.holdsPrompt(cwd)).toBe(false);
+    writeFileSync(file, JSON.stringify({ hooks: { InstructionsLoaded: [{ hooks: [{ type: "command", command: "true" }] }] } }));
+    expect(claude.holdsPrompt(cwd)).toBe(false);
     writeFileSync(file, "{ \"hooks\": { \"SessionStart\": [ // not JSON");
     expect(claude.holdsPrompt(cwd)).toBe(false);
+});
+
+test("nor in a worktree of a checkout whose local settings have them", async () => {
+    const claude = new ClaudeCodeBackend(getProvider("claude-code")!);
+    const main = repo("local hooks");
+    const chat = await enterSessionWorktree({ cwd: main, like: "chat", detached: true });
+    expect(claude.holdsPrompt(chat.path)).toBe(true);
+    mkdirSync(join(main, ".claude"), { recursive: true });
+    writeFileSync(join(main, ".claude", "settings.local.json"), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] } }));
+    expect(claude.holdsPrompt(chat.path)).toBe(false);
 });

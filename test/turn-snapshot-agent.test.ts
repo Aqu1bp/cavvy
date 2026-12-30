@@ -139,6 +139,30 @@ test("a CLI that can't start ends the turn only once the snapshot is in, so a St
     session.release();
 });
 
+test("a stop while the prompt is held doesn't wait for the snapshot; an untrusted folder's CLI settings aren't read", async () => {
+    let asked = 0;
+    const stop = new AbortController();
+    const backend = {
+        agentBackend: true as const,
+        holdsPrompt: () => (asked++, true),
+        setMode() {},
+        listModels: async () => [],
+        stream: async () => answer(),
+        compact: async () => ({ reason: "done" as const, text: "", actions: [] }),
+        runTurn: async () => (stop.abort(), { reason: "aborted" as const, text: "", actions: [], refused: true }),
+    };
+    const { agent, session } = setup(backend, { wake() {} });
+    agent.turnSnapshots!.begin = () => new Promise(() => {});
+    agent.turnSnapshots!.end = async () => {};
+    expect(await agent.run([{ type: "text", text: "first" }], { signal: stop.signal })).toBe("aborted");
+    expect(asked).toBe(1);
+    session.release();
+    const untrusted = setup(backend, { trusted: false, wake() {} });
+    await untrusted.run();
+    expect(asked).toBe(1);
+    untrusted.session.release();
+});
+
 test("tool-result steering gets a snapshot id while edit copies stay with the original rewind target", async () => {
     const events: string[] = [];
     let requests = 0;

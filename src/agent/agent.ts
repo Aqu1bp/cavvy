@@ -927,7 +927,7 @@ export class Agent {
         const settings = this.hookSettings();
         const promptText = promptTextOf(content);
         const { id: checkpoint, taken } = this.startCheckpoint(opts.display ?? promptText);
-        const held = this.startsAhead(settings, opts) ? taken : undefined;
+        const held = taken && this.startsAhead(settings, opts) ? taken : undefined;
         if (!held) await taken;
         if (this.cutOff) return "aborted";
 
@@ -986,8 +986,8 @@ export class Agent {
             try {
                 return await this.runBackend(this.client, prompt.content, signal, opts.kind === "wake", opts.adopt, held);
             } finally {
-                // Ended with the snapshot still being taken (its CLI couldn't start): what follows a turn, a hook say, can write in the folder.
-                await held?.catch(() => {});
+                // Ended with the snapshot still being taken (its CLI couldn't start): a hook on that can write in the folder. A stop waits for nothing.
+                if (!signal.aborted) await held?.catch(() => {});
             }
         }
 
@@ -1383,7 +1383,8 @@ export class Agent {
      */
     private startsAhead(settings: Settings, opts: RunOptions): boolean {
         if (!isAgentBackend(this.client) || opts.adopt || !this.liveSessions || !this.o.host.wake) return false;
-        if (settings.hooks?.UserPromptSubmit?.length || this.o.settings().hooks?.SessionStart?.length) return false;
+        const all = this.o.settings().hooks;
+        if (settings.hooks?.UserPromptSubmit?.length || all?.SessionStart?.length || all?.InstructionsLoaded?.length) return false;
         return Boolean(this.client.holdsPrompt?.(this.state.cwd, this.session.accountId(this.model.provider)));
     }
 

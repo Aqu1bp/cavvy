@@ -44,7 +44,7 @@ import { cliEnv } from "../providers/agent-env";
 import { claudeCodeWindow } from "../providers/anthropic-models";
 import { signInAdvice } from "./account-login";
 import { accountProtectionFolders } from "./account-permissions";
-import { claudeMemoryDirectory } from "./claude-memory";
+import { claudeMemoryDirectory, claudeMemoryRoot } from "./claude-memory";
 import type { PermissionMode } from "../permissions/modes";
 import { isShellTool, type ToolDisplay } from "../tools/types";
 import { diffLines, diffStats } from "../util/diff";
@@ -412,15 +412,18 @@ export function claudePromptHooks(hooks: BackendTurn["hooks"]): { hooks?: Record
 let requestSeq = 0;
 export const requestId = () => `cavvy-${Date.now().toString(36)}-${(++requestSeq).toString(36)}`;
 
+/** The hooks Claude Code runs before it has a prompt. */
+const START_HOOKS = ["SessionStart", "InstructionsLoaded"];
+
 /** Whether a Claude Code settings file has hooks for as it starts; one that can't be read as JSON, if it names any. */
 function hasStartHook(file: string): boolean {
     let text = "";
     try {
         text = readFileSync(file, "utf8");
-        const hooks = JSON.parse(text)?.hooks?.SessionStart;
-        return Array.isArray(hooks) && hooks.length > 0;
+        const hooks = JSON.parse(text)?.hooks;
+        return START_HOOKS.some((e) => Array.isArray(hooks?.[e]) && hooks[e].length > 0);
     } catch {
-        return text.includes("SessionStart");
+        return START_HOOKS.some((e) => text.includes(e));
     }
 }
 
@@ -547,7 +550,10 @@ export class ClaudeCodeBackend implements AgentBackendClient {
 
     holdsPrompt(cwd: string, accountId?: string): boolean {
         const own = claudeConfigDir(this.def.id, { cwd, accountId }) ?? join(process.env.HOME || homedir(), ".claude");
-        return ![join(own, "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")].some(hasStartHook);
+        // A worktree's or subfolder's local settings can be the main checkout's.
+        const root = claudeMemoryRoot(cwd);
+        const projects = [...new Set([cwd, ...(root ? [root] : [])])];
+        return ![join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])].some(hasStartHook);
     }
 
     /** Stop every live process (Cavvy is quitting). */
