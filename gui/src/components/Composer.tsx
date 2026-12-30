@@ -297,7 +297,22 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     // Back from Settings, which keeps this mounted under it, or shown again after being kept out of sight (Panes.tsx):
     // focused as when it opened.
     createEffect(on(settingsTab, (tab, was) => { if (was && !tab) focusSoon(); }, { defer: true }));
-    createEffect(on(pane.parked, (parked, was) => { if (was && !parked) focusSoon(); }, { defer: true }));
+    // Chromium can keep ticking a focus fade under content-visibility: hidden, even one marked finished.
+    // A switch can park the pane on either side of transitionrun. Keep the fade until transitionend so
+    // switching never has to ask the page for its animations.
+    let focusFade: Animation | undefined;
+    const onFade = (e: TransitionEvent & { animation?: Animation }) => {
+        if (e.target !== box || e.propertyName !== "box-shadow") return;
+        if (e.type === "transitionend") focusFade = undefined;
+        else if (pane.parked()) e.animation?.cancel();
+        else focusFade = e.animation;
+    };
+    createEffect(on(pane.parked, (parked, was) => {
+        if (parked) {
+            focusFade?.cancel();
+            focusFade = undefined;
+        } else if (was) focusSoon();
+    }, { defer: true }));
     createEffect(() => {
         const selected = menuSel();
         const items = menu();
@@ -784,7 +799,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     }}
                 </For>
             </div>
-            <div class="composer-box card-surface" classList={{ composer: true, "composer-attached": attached() }} data-dropping={dragging() || undefined} ref={box}>
+            <div class="composer-box card-surface" classList={{ composer: true, "composer-attached": attached() }} data-dropping={dragging() || undefined} ref={box}
+                onTransitionRun={onFade} onTransitionEnd={onFade}>
                 {p.lead}
                 <Show when={p.sessionId ? st()?.goal : undefined}>
                     {(goal) => <GoalTab sessionId={p.sessionId!} goal={goal()} />}
