@@ -50,12 +50,12 @@ test("these are the sizes registered as not inherited", () => {
     expect(new Set(sizes)).toEqual(new Set(["--rail-w", "--insp-w", "--insp-col", "--insp-bottom", "--dock-h", "--jump-room"]));
 });
 
-test("--jump-room is set on the conversation's scroller, the one box that reads it, while Latest shows", () => {
-    // Not from a component: a class Transcript.tsx puts on the scroller with the pill (stage.css), which its mask reads.
+test("the fade and the scene mask both rise with Latest without passing a size down through the turns", () => {
+    // Transcript.tsx puts a class on the scroller with the pill. Each box that reads the size sets it itself.
     const stage = parseRules(read("styles/stage.css"));
     const setting = stage.filter((r) => r.decls.has("--jump-room") && !r.selectors.some((sel) => sel.startsWith("@")));
-    expect(setting.map((r) => r.selectors.join())).toEqual([".stage .transcript.jump-shown"]);
-    expect(readers("--jump-room").map((r) => r.selector)).toEqual([".stage .transcript"]);
+    expect(setting.flatMap((r) => r.selectors)).toEqual([".stage .transcript.jump-shown", ".stage .transcript.jump-shown + .transcript-fade"]);
+    expect(readers("--jump-room").map((r) => r.selector)).toEqual([".stage .transcript", ':root:not([data-themed="scene"]) .transcript-fade']);
     expect(read("components/Transcript.tsx")).toContain('classList={{ "jump-shown": !stick() && !scrolledDown() }}');
 });
 
@@ -122,13 +122,14 @@ test("the composer dock's measured height reaches the transcript (SessionView, r
     expect({ code: result.exitCode, output: result.stderr.toString() }).toMatchObject({ code: 0 });
 });
 
-test("the transcript, its end and the Latest pill have the composer dock's height set on them", () => {
+test("the transcript, fade, end and Latest pill have the composer dock's height set on them", () => {
     const transcript = read("components/Transcript.tsx");
     expect(transcript).toMatch(/<div class="transcript-end" style=\{\{ "--dock-h": dock\(\) \}\} \/>/);
     // The pill, for itself; it also has the width a floating panel covers.
     expect(transcript).toMatch(/<button class="jump glass" style=\{\{ "--dock-h": dock\(\), "--over": floatOver\(\) \}\}/);
-    // The scroller, which fades the conversation out where the dock starts (stage.css): there is no fade laid over it.
+    // A scene needs the mask on the scroller. The opaque sheet has a fade beside it.
     expect(transcript).toMatch(/<div class="transcript convo" ref=\{scroller\} style=\{\{ "--dock-h": dock\(\) \}\}/);
+    expect(transcript).toMatch(/<div class="transcript-fade"[^>]*style=\{\{ "--dock-h": dock\(\) \}\}/);
     expect(transcript).not.toContain("jump-shelf");
     const agents = read("components/Agents.tsx");
     expect(agents).toMatch(/<div class="transcript-end" style=\{\{ "--dock-h": `\$\{dockH\(\)\}px` \}\} \/>/);
