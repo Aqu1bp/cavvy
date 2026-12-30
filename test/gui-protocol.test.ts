@@ -150,6 +150,18 @@ test("a reopened backend sub-agent's long report comes back without the actions 
 });
 
 describe("timeline ops", () => {
+    test("the final history counts leave a gap and the turns on screen in place", () => {
+        const v = { ...view(), earlier: 2, gap: { after: "old", count: 10 }, agentsMore: { count: 1, failed: 0 } };
+        applyOp(v, { op: "turn", turn: { id: "old", blocks: [], status: "done" } });
+        applyOp(v, { op: "turn", turn: { id: "live", blocks: [], status: "running" } });
+        applyOp(v, { op: "agent", agent: agent("listed") });
+        applyOp(v, { op: "history.counts", turns: 100, agents: 1, failed: 0 });
+        expect(v.earlier).toBe(88);
+        expect(v.gap).toEqual({ after: "old", count: 10 });
+        expect(v.turns.map((t) => t.id)).toEqual(["old", "live"]);
+        expect(v.agentsMore).toBeUndefined();
+    });
+
     test("live calls include unfinished arguments, pending results start with a complete call", () => {
         const cases = {
             streaming: [true, false], queued: [true, true], running: [true, true], awaiting: [true, true],

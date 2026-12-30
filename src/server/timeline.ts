@@ -178,6 +178,17 @@ export function applyOp(view: SessionView, op: SessionOp): void {
             if (op.agents) view.agents = op.agents;
             if (op.agents && (view.agentsMore || op.agentsMore)) view.agentsMore = op.agentsMore;
             return;
+        case "history.counts": {
+            if (!view.earlier) return;
+            view.earlier = Math.max(0, op.turns - view.turns.length - (view.gap?.count ?? 0));
+            const count = op.agents - view.agents.length;
+            if (count > 0) {
+                let failed = op.failed;
+                for (const a of view.agents) if (a.status === "failed") failed--;
+                view.agentsMore = { count, failed: Math.max(0, failed) };
+            } else if (view.agentsMore) view.agentsMore = undefined;
+            return;
+        }
         case "agent": {
             const i = view.agents.findIndex((a) => a.id === op.agent.id);
             if (i >= 0) view.agents[i] = op.agent;
@@ -224,6 +235,7 @@ export function applyOp(view: SessionView, op: SessionOp): void {
 function blocksTouched(op: SessionOp): string[] | "all" {
     switch (op.op) {
         case "state":
+        case "history.counts":
         case "agent":
         case "agent.patch":
         case "agent.block":

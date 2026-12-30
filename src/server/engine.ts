@@ -321,7 +321,7 @@ const OPEN_MODEL_WAIT_MS = 2_000;
 function openingSnapshot(rt: Runtime, client: EngineClient, p: Record<string, unknown>) {
     const last = typeof p.last === "number" && Number.isInteger(p.last) && p.last >= 0 ? p.last : undefined;
     const budget = typeof p.budget === "number" && p.budget > 0 ? (client.phone ? { maximum: p.budget } : p.budget) : undefined;
-    return rt.snapshotSoon(last, budget, p.fold === true);
+    return rt.snapshotSoon(last, budget, p.fold === true, p.historyCounts === true);
 }
 
 /** Sessions of one server that may each have a session here they're lent tools through (Engine.lend), since this Cavvy started. */
@@ -5982,7 +5982,7 @@ export class Engine {
                 }
                 const rt = await this.forkSession(original, p.index, text, turn);
                 this.watch(client, rt.id);
-                return await rt.snapshotSoon(last, budget, p.fold === true);
+                return await rt.snapshotSoon(last, budget, p.fold === true, p.historyCounts === true);
             }
             case "session.changes":
                 return this.runtime(p.id).changes();

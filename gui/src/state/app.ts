@@ -915,7 +915,7 @@ export const onScreen: { beside: () => readonly string[] } = { beside: () => [] 
  */
 // The phone lays out every turn it receives. Start with a few screens and leave
 // the rest to Show earlier. Keep the usual larger allowance for offline reading.
-const firstPage = () => ({ last: OPEN_TURNS, budget: isPhone ? 16 * 1024 : OPEN_BYTES, fold: !prefs.expandActivity });
+const firstPage = () => ({ last: OPEN_TURNS, budget: isPhone ? 16 * 1024 : OPEN_BYTES, fold: !prefs.expandActivity, historyCounts: true });
 const opening = (id: string) => ({ id, ...firstPage() });
 /** Opened afresh: its snapshot (asked without `since`, that's what comes). */
 const openFresh = (id: string) => rpc.call("session.open", opening(id)) as Promise<SessionSnapshot>;

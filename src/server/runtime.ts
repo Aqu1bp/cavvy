@@ -696,6 +696,10 @@ export class Runtime {
     private agentChanged = new WeakSet<AgentRun>();
     /** A first open's turns before its latest segment's, while they're built (buildEarlier), and how many there are at least. */
     private earlierBuilt?: Promise<void>;
+    /** The next group of earlier turns, for a window still waiting for its first page. */
+    private earlierPage?: Promise<void>;
+    /** A window got a page with just a lower bound on what's before it. */
+    private historyCountsDue = false;
     private earlierAtLeast = 0;
     /**
      * Opened from its store: its turns before those here, and their sub-agents, not read from it yet (readStored), and
@@ -993,7 +997,8 @@ export class Runtime {
             } else if (tailFirst) {
                 // At least each later segment's compaction (a turn of its own) comes before these.
                 this.earlierAtLeast = segs.length - 1;
-                this.storedFirst = segs.slice(0, -1).map((x) => firstPromptIn(x.messages)).find((x) => x !== undefined);
+                // Reading a segment's messages parses them. Stop as soon as we have the title.
+                for (let i = 0; i < segs.length - 1 && this.storedFirst === undefined; i++) this.storedFirst = firstPromptIn(segs[i]!.messages);
                 this.earlierBuilt = this.buildEarlier(segs);
             }
             // After the window is sent them, a slice at a time: put in the store before, they held its first open back
@@ -1921,12 +1926,12 @@ export class Runtime {
      */
     private async buildEarlier(segs: Segment[]) {
         const last = segs.length - 1;
-        const earlier: Turn[] = [];
         // Built anew meanwhile (other turns): these are no longer theirs.
         const turns = this.view.turns;
-        try {
-            await turnBuilding.held;
-            for (let a = 0; a < last; a++) {
+        const prepend = async (from: number, end: number) => {
+            if (end === last) await turnBuilding.held;
+            const earlier: Turn[] = [];
+            for (let a = from; a < end; a++) {
                 await nextSlice();
                 if (this.closed || this.view.turns !== turns) return;
                 // Segment `a`, and the next one's compaction, as building them all would (its own turn: archived when
@@ -1942,9 +1947,25 @@ export class Runtime {
             const agents = agentsFromTurns(earlier, this.session.model, this.ui.agents);
             const had = new Set(this.view.agents.map((a) => a.id));
             this.view.agents.splice(0, 0, ...agents.filter((a) => !had.has(a.id)));
-            this.earlierAtLeast = 0;
+            this.earlierAtLeast = from;
+        };
+        try {
+            // A short last segment may not fill the window's first page. Give it the preceding
+            // segment next. Double each group so we don't shift the whole array for every segment.
+            for (let end = last, count = 1; end > 0; count *= 2) {
+                const from = Math.max(0, end - count);
+                this.earlierPage = prepend(from, end);
+                await this.earlierPage;
+                if (this.closed || this.view.turns !== turns) return;
+                end = from;
+            }
+            if (this.historyCountsDue) {
+                const agents = this.view.agents;
+                this.op({ op: "history.counts", turns: turns.length, agents: agents.length, failed: agents.filter((a) => a.status === "failed").length });
+            }
             if (turns.length > KEEP_BUILT) this.storeOlderSoon(TurnStore.of(this.session.path, this.id, [this.session.path, this.ui.path]));
         } finally {
+            this.earlierPage = undefined;
             this.earlierBuilt = undefined;
             this.earlierAtLeast = 0;
             // Its turns name it now (those built here, or those a rebuild made meanwhile).
@@ -2010,14 +2031,21 @@ export class Runtime {
      * As snapshot, waiting for the turns before the latest segment's (buildEarlier) only if what's asked for reaches
      * them: one asking for the last turns that fit 64 KB is answered at once.
      */
-    async snapshotSoon(last?: number, budget?: number | { maximum: number }, fold = false): Promise<SessionSnapshot> {
+    async snapshotSoon(last?: number, budget?: number | { maximum: number }, fold = false, historyCounts = false): Promise<SessionSnapshot> {
         // More asked for than an open from the store read: as many more read.
         if (this.unread && (last === undefined || last > this.view.turns.length)) this.readStored(last === undefined ? Infinity : last - this.view.turns.length);
-        if (this.earlierBuilt) {
+        while (this.earlierBuilt && (last !== undefined || budget !== undefined)) {
+            // Older windows ignore history.counts. Without the totals in the snapshot they can
+            // show an empty task list even after all the finished sub-agents have been read.
+            if (this.earlierPage && !historyCounts) break;
             const snap = this.snapshot(last, budget, fold);
-            if ((snap.earlier ?? 0) > this.earlierAtLeast) return snap;
-            await this.allTurns();
+            if ((snap.earlier ?? 0) > this.earlierAtLeast || (this.earlierPage && snap.turns.length === last)) {
+                if (this.earlierPage) this.historyCountsDue = true;
+                return snap;
+            }
+            await (this.earlierPage ?? this.earlierBuilt);
         }
+        if (this.earlierBuilt) await this.allTurns();
         return this.snapshot(last, budget, fold);
     }
 

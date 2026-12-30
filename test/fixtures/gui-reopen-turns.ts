@@ -20,7 +20,7 @@ const sessions = new Map<string, number>([["long", 130]]);
 let numbering = 2;
 const turnsOf = (id: string) => Array.from({ length: sessions.get(id) ?? 0 }, (_, i) => ({ id: `${id}-${i + numbering}`, status: "done", blocks: [], prompt: { text: `prompt ${i}` }, pos: { seg: 0, index: 2 * i }, startedAt: 1000 + i }));
 /** What each session.open, and each session.turns, asked for. */
-const opens: { id: string; last?: number; budget?: number; fold?: boolean }[] = [];
+const opens: { id: string; last?: number; budget?: number; fold?: boolean; historyCounts?: boolean }[] = [];
 const pages: Record<string, unknown>[] = [];
 let server: ServerSocket | undefined;
 
@@ -31,7 +31,7 @@ class ServerSocket extends Socket {
         const { id, method, params } = JSON.parse(raw);
         const reply = (result: unknown) => queueMicrotask(() => this.message({ id, result }));
         if (method === "session.open") {
-            opens.push({ id: params.id, last: params.last, budget: params.budget, fold: params.fold });
+            opens.push({ id: params.id, last: params.last, budget: params.budget, fold: params.fold, historyCounts: params.historyCounts });
             const all = turnsOf(params.id);
             const from = Math.max(0, all.length - (params.last ?? all.length));
             reply({ seq: 0, state: { id: params.id, cwd: "/project", busy: false, interactions: [] }, turns: all.slice(from), agents: [], ...(from ? { earlier: from } : {}) });
@@ -111,7 +111,7 @@ try {
     Socket.instances.at(-1)!.open();
     await settle();
     assert.equal(opens.filter((o) => o.id === "long").length, 2, "opened again on the reconnect");
-    assert.deepEqual(lastOpen(), { id: "long", last: OPEN_TURNS, budget: OPEN_BYTES, fold: true });
+    assert.deepEqual(lastOpen(), { id: "long", last: OPEN_TURNS, budget: OPEN_BYTES, fold: true, historyCounts: true });
     assert.equal(h.view.turns.length, 100);
     assert.equal(h.view.earlier, 30);
 
@@ -130,7 +130,7 @@ try {
     assert.equal(revealed, "long-17", "the earlier match returns under its new id");
     assert.equal(found.cur(), 15);
     end();
-    assert.deepEqual(lastOpen(), { id: "long", last: OPEN_TURNS, budget: OPEN_BYTES, fold: true });
+    assert.deepEqual(lastOpen(), { id: "long", last: OPEN_TURNS, budget: OPEN_BYTES, fold: true, historyCounts: true });
 
     // Read back up to its first again ("Show earlier"), and the place read is up there.
     assert.ok(await loadEarlier(h, { count: 40 }));
@@ -148,7 +148,7 @@ try {
     sessions.set("long", 133);
     numbering = 0;
     const again = await openSession("long");
-    assert.deepEqual(lastOpen(), { id: "long", last: OPEN_TURNS, budget: OPEN_BYTES, fold: true });
+    assert.deepEqual(lastOpen(), { id: "long", last: OPEN_TURNS, budget: OPEN_BYTES, fold: true, historyCounts: true });
     assert.equal(again.view.turns.length, 100);
     // The place read was in a turn the new ones pushed out: brought back first, in one request, and no more than it.
     assert.equal(keyedTurn(again.view.turns, read), undefined);
