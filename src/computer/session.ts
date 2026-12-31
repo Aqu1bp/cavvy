@@ -71,7 +71,7 @@ function inMenus(nodes: OutlineNode[], from: Map<string, OutlineNode>): OutlineN
         if (n.depth <= box) box = Infinity;
         if (from.has(n.ref)) continue;
         // A list's options come as plain text.
-        if (n.label && (n.role === "AXMenuItem" || (box !== Infinity && (CHOOSABLE.has(n.role) || (list && n.role === "AXStaticText"))))) out.push(n);
+        if (n.label && (n.role === "AXMenuItem" || (box !== Infinity && (CHOOSABLE.has(n.role) || n.opens || (list && n.role === "AXStaticText"))))) out.push(n);
         if (box === Infinity && (n.role === "AXMenu" || n.role === "AXList")) [box, list] = [n.depth, n.role === "AXList"];
     }
     return out;
@@ -408,7 +408,8 @@ export class ComputerSession {
         if (!last || (window && this.windowOf(app, window) !== last.window)) await this.look(app, { window, between: true, aim: true }, signal);
         const seen = this.seen.get(app.pid);
         let from = seen?.nodes ?? new Map<string, OutlineNode>();
-        await this.act(app, { action: "click", ref }, window, signal);
+        // The window is the one just read: its title can have changed since.
+        await this.act(app, { action: "click", ref }, undefined, signal);
         const plain = (t: string | undefined) => (t ?? "").toLowerCase().replaceAll("…", "...").replace(/\s+/g, " ").trim();
         for (const name of path) {
             const until = Date.now() + 1500;
@@ -416,7 +417,9 @@ export class ComputerSession {
             // Not shown to the model, so the user's own use of the window meanwhile still stops the next click.
             const { now } = await this.watch(app, { aim: true }, signal, (now) => {
                 news = inMenus(now.look.nodes, from);
-                item = news.find((n) => plain(n.label) === plain(name));
+                const called = news.filter((n) => plain(n.label) === plain(name));
+                // A list's heading can be called the same as something to click in it.
+                item = called.find((n) => n.role !== "AXStaticText") ?? called[0];
                 return Boolean(item) || Date.now() >= until;
             });
             // What was opened stays open, and the model is shown it.

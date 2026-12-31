@@ -560,6 +560,24 @@ describe("a session's work in an app", () => {
         expect(no.content).toContain('menu item "Pay now" [e7]');
     });
 
+    test("in a list a page opens, a button is chosen before text of its name, and a menu in it opens", async () => {
+        const more = { ref: "e5", role: "AXPopUpButton", label: "More", depth: 0, opens: true };
+        const list = [{ ref: "e6", role: "AXList", label: "", depth: 0 }, { ref: "e7", role: "AXStaticText", label: "Archive", depth: 1 }, { ref: "e8", role: "AXButton", label: "Archive", depth: 1 }, { ref: "e9", role: "AXPopUpButton", label: "Export", depth: 1, opens: true }];
+        for (const [menu, ref] of [["Archive", "e8"], ["Export", "e9"]] as const) {
+            plan({ snapshot: { ...LOOK, nodes: [...NODES, more] } });
+            await use(ComputerSnapshotTool, { app: "Notes" });
+            plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...list] } });
+            await use(ComputerActTool, { app: "Notes", action: "click", ref: "e5", menu });
+            expect(acts().at(-1).ref).toBe(ref);
+        }
+    });
+
+    test("an empty ref is none: what's typed is shown on the card", async () => {
+        const preview = await ComputerActTool.preview!({ app: "Notes", action: "type", ref: "", text: "I accept", submit: true }, ctx);
+        expect(preview.summary).toContain("I accept");
+        expect(await ComputerActTool.validate!({ app: "Notes", action: "click", ref: "" }, ctx)).toBe("click needs a ref, or both x and y");
+    });
+
     test("a menu that was closed only after its action was answered is told of with the read after it", async () => {
         await use(ComputerSnapshotTool, { app: "Notes" });
         plan({ snapshot: { ...LOOK, shut: true } });

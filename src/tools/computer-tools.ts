@@ -239,7 +239,7 @@ function describe(i: ActInput, name: string | undefined, done: boolean): string 
 }
 
 /** A password field's text isn't said again, in a card or a result: nor what's for a field that isn't known, as it can be one. */
-const isSecret = (i: ActInput, name: string | undefined) => (name ? name.startsWith("password field") : i.ref !== undefined);
+const isSecret = (i: ActInput, name: string | undefined) => (name ? name.startsWith("password field") : Boolean(i.ref));
 
 export const ComputerActTool: Tool<ActInput> = {
     name: "ComputerAct",
@@ -283,7 +283,7 @@ Returns what changed in the window once it's done, a page it loads included: don
     enabled: ({ settings }) => computerAvailable(settings),
     validate(input, ctx) {
         if (!ACTIONS.includes(input.action)) return `Unknown action "${String(input.action)}"`;
-        const at = input.ref !== undefined || (has(input.x) && has(input.y));
+        const at = Boolean(input.ref) || (has(input.x) && has(input.y));
         const needs = (): string | undefined => {
             switch (input.action) {
                 case "click":
