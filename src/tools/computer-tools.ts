@@ -50,8 +50,13 @@ async function guarded(ctx: ToolContext, fn: (s: ComputerSession) => Promise<Too
         // each use, which can be a long one, and from its end.
         keepAwake.screen();
         const s = computerOf(ctx);
-        const result = await fn(s);
-        s.gave(result.content);
+        // Several calls sent at once go one after another, as each goes by what the one before did.
+        const result = await s.inTurn(async () => {
+            if (ctx.signal.aborted) throw new ComputerError("Interrupted by user.");
+            const r = await fn(s);
+            s.gave(r.content);
+            return r;
+        });
         keepAwake.screen();
         return result;
     } catch (e) {
@@ -246,8 +251,8 @@ export const ComputerActTool: Tool<ActInput> = {
 - select: the option called text in the dropdown at ref. A menu button is clicked.
 - menu: an item of the app's menus, like File > Save. A menu's name alone lists its items.
 - scroll: direction, by pages (default 0.8), at ref or x and y. drag: from ref or x and y to toX and toY. On an iPhone's screen, scroll in iPhone Mirroring; in Device Hub, drag to swipe, as scroll doesn't reach it.
-- wait: until text shows (timeoutMs, default 10000), or without text, for timeoutMs.
-Returns what changed in the window. Refs stay good while their element is there.`,
+- wait: until text shows, or without text, until the window changes and is still; timeoutMs (default 10000) is the longest.
+Returns what changed in the window once it's done, a page it loads included: don't add a wait to it, or a screenshot unless how it looks matters. Refs stay good while their element is there. Steps you already know (fill in a form's fields, then submit it) go in one reply, as several calls: they run in order.`,
     parameters: {
         type: "object",
         properties: {
@@ -325,23 +330,15 @@ Returns what changed in the window. Refs stay good while their element is there.
             const name = input.ref ? s.nameOf(app.pid, input.ref) : undefined;
             const done = `${describe(isPassword(name) && input.text ? { ...input, text: "•••" } : input, name, true)}${input.ref && name ? ` [${input.ref}]` : ""}`;
             if (input.action === "wait") {
-                const until = Date.now() + Math.min(Math.max(input.timeoutMs ?? 10_000, 0), 60_000);
-                const before = s.last(app);
-                for (;;) {
-                    await s.snapshot(app, { window: input.window, between: true, find: input.text }, signal);
-                    const shows = input.text !== undefined && s.shows(app, input.text);
-                    const away = shows || !input.text ? undefined : s.whereIs(app);
-                    if (shows || away || Date.now() >= until) {
-                        const missed = Boolean(input.text) && !shows && !away;
-                        const text = await s.since(app, before, input.window, signal);
-                        const result: ToolResult = { content: `${missed ? `${JSON.stringify(input.text)} didn't show in time.` : `${done}${away ? `: it's there, ${away}.` : ""}`}\n\n${text}`, ...(missed ? { isError: true } : { display: { summary: done } }) };
-                        return input.screenshot ? await pictured(s, app, result, ctx) : result;
-                    }
-                    do {
-                        await Bun.sleep(Math.min(400, Math.max(0, until - Date.now())));
-                        if (signal.aborted) throw new ComputerError("Interrupted by user.");
-                    } while (!input.text && Date.now() < until);
-                }
+                const ms = Math.min(Math.max(input.timeoutMs ?? 10_000, 0), 60_000);
+                const w = await s.wait(app, { window: input.window, text: input.text, ms }, signal);
+                const said = w.missed ? `${JSON.stringify(input.text)} didn't show in time.` : `${done}${w.away ? `: it's there, ${w.away}.` : w.early ? ": the window was done, so not the whole time." : ""}`;
+                const result: ToolResult = { content: `${said}\n\n${w.text}`, ...(w.missed ? { isError: true } : { display: { summary: done } }) };
+                return input.screenshot ? await pictured(s, app, result, ctx) : result;
+            }
+            if (input.action === "click" && input.ref && input.menu && s.opensOwn(app, input.ref)) {
+                const r = await s.actInDrawn(app, input.ref, menuPath(input.menu), input.window, signal);
+                return await after(s, app, input, r.note ? `Clicked ${name ?? input.ref} [${input.ref}]\n${r.note}` : done, ctx);
             }
             const combo = input.action === "press" ? parseKey(input.key!)! : undefined;
             const pages = Math.min(Math.max(input.pages ?? 0.8, 0.05), 20) * 500;
@@ -367,9 +364,9 @@ Returns what changed in the window. Refs stay good while their element is there.
         }),
 };
 
-/** What the action changed, once the window is still: read until two reads agree, for two seconds at most. */
+/** What the action changed, once the window is done with it. */
 async function after(s: ComputerSession, app: OpenApp, input: ActInput, done: string, ctx: ToolContext): Promise<ToolResult> {
-    const first = await s.settled(app, input.action === "open" ? 4000 : 2000, ctx.signal, input.action === "open" && !input.file ? input.window : undefined).catch((e: Error) => {
+    const first = await s.settled(app, { atOnce: input.action === "scroll" || (input.action === "type" && !input.submit), ...(input.action === "open" ? { opened: input.file ? {} : { window: input.window } } : {}) }, ctx.signal).catch((e: Error) => {
         if (ctx.signal.aborted) throw e;
         // What was done is done: a window that's gone since (closed, the app quit) says so.
         return `The window couldn't be read after: ${e.message}`;

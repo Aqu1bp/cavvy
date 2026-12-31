@@ -446,13 +446,65 @@ describe("a session's work in an app", () => {
         expect(r.content).toEndWith("No screenshot: The window can't be captured.");
     });
 
-    test("a wait without text is a pause, and gives a picture where one's asked for", async () => {
-        const from = Date.now();
-        const r = await use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs: 300, screenshot: true });
-        expect(Date.now() - from).toBeGreaterThanOrEqual(290);
+    test("a wait without text ends once the window has changed and is still; with no change it's as long as it says", async () => {
+        const wait = (timeoutMs: number) => use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs, screenshot: true });
+        const from = Date.now(), r = await wait(400);
+        expect(Date.now() - from).toBeGreaterThanOrEqual(390);
         expect(r.isError).toBeUndefined();
         expect(r.content).toContain("Screenshot, 1400×500");
         expect((r as any).images).toHaveLength(1);
+        setTimeout(() => plan({ snapshot: { ...LOOK, nodes: [...NODES, { ref: "e4", role: "AXStaticText", label: "Saved", depth: 0 }] } }), 200);
+        const t = Date.now();
+        expect((await wait(20_000)).content).toContain('text "Saved" [e4]');
+        expect(Date.now() - t).toBeLessThan(5000);
+    });
+
+    test("a pause sent along with an action that has shown its change ends soon; one after an action that showed nothing doesn't", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, { ref: "e4", role: "AXStaticText", label: "Saved", depth: 0 }] } });
+        await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" });
+        const t = Date.now();
+        const r = await use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs: 20_000 });
+        expect(Date.now() - t).toBeLessThan(6000);
+        expect(r.content).toStartWith("Waited: the window was done, so not the whole time.");
+        const from = Date.now();
+        await use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs: 1500 });
+        expect(Date.now() - from).toBeGreaterThanOrEqual(1490);
+    });
+
+    test("calls sent at once run one after another", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        const click = (ref: string) => use(ComputerActTool, { app: "Notes", action: "click", ref });
+        await Promise.all([click("e1"), click("e2"), click("e1")]);
+        const done = asked().filter((c) => c.cmd === "act" || c.cmd === "snapshot").map((c) => c.ref ?? "read");
+        expect(done.filter((d) => d !== "read")).toEqual(["e1", "e2", "e1"]);
+        // Each was read after before the next was done.
+        expect(done.join(" ")).toMatch(/^read e1 read.* e2 read.* e1 read/);
+    });
+
+    test("menu on a page's own menu button clicks the button, and the item in what opens", async () => {
+        const more = { ref: "e5", role: "AXPopUpButton", label: "More", depth: 0, opens: true }, menu = [{ ref: "e6", role: "AXMenu", label: "Pay", depth: 0 }, { ref: "e7", role: "AXMenuItem", label: "Pay now", depth: 1 }];
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more] } });
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...menu] } });
+        const r = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e5", menu: "pay now" });
+        expect(r.content).toStartWith('Chose pay now in the menu of menu button "More" [e5]');
+        expect(acts().map((c) => [c.ref, c.menu])).toEqual([["e5", undefined], ["e7", undefined]]);
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more] } });
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...menu] } });
+        const no = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e5", menu: "Delete" });
+        expect(no.content).toStartWith('Clicked menu button "More" [e5]\nNothing called "Delete" opened, so nothing was chosen');
+        expect(no.content).toContain('menu item "Pay now" [e7]');
+    });
+
+    test("a menu that was closed only after its action was answered is told of with the read after it", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, shut: true } });
+        const r = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" });
+        expect(r.content).toContain("A menu opened and was closed again.");
+        plan();
+        expect((await use(ComputerSnapshotTool, { app: "Notes" })).content).not.toContain("A menu opened");
     });
 
     test("a wait looks for the text in the window alone, and ends with the turn", async () => {
