@@ -221,6 +221,8 @@ export interface EngineOptions {
     unloadAfterMs?: number;
     /** How long a session made for a message being typed waits for it (tests). */
     readyKeepMs?: number;
+        /** The machine is short of memory (memoryShort by default): no session is made ahead. */
+        memoryShort?: () => boolean;
     /** For tests: TASK_VERDICT_MAX_MS. */
     taskVerdictMaxMs?: number;
     /** For tests: GUEST_IDLE_MS. */
@@ -2035,7 +2037,7 @@ export class Engine {
      */
     private async readySession(cwd: string, opts: { mode?: PermissionModeId }, start?: string): Promise<void> {
         const from = resolve(expandHome(cwd));
-        if (this.stopping || !isDir(from) || memoryShort() || withoutCommits(from) || !this.mayReady(from)) return;
+        if (this.stopping || !isDir(from) || (this.o.memoryShort ?? memoryShort)() || withoutCommits(from) || !this.mayReady(from)) return;
         this.checkTrust(from);
         const now = this.readyKey(cwd, opts.mode, start);
         if (!now || this.stopping) return;

@@ -43,7 +43,8 @@ async function until(fn: () => boolean, ms = 10_000) {
     return fn();
 }
 async function withEngine(run: (e: any, ask: (m: string, p: object) => Promise<any>, sent: any[]) => Promise<void>, o: object = {}) {
-    const engine = new Engine(o) as any, sent: any[] = [];
+    // Whatever this machine's memory is like as it runs.
+    const engine = new Engine({ memoryShort: () => false, ...o }) as any, sent: any[] = [];
     const c = { subs: new Set<string>(), send: (m: unknown) => sent.push(m) };
     engine.clients.add(c);
     try {
@@ -139,6 +140,18 @@ test("none is made where the user's hooks run as a session starts", () =>
         expect(engine.runtimes.size).toBe(0);
         expect(made(main)).toEqual([]);
     }));
+
+test("none is made with memory short", () =>
+    withEngine(
+        async (engine, ask) => {
+            const main = repo("short");
+            await ask("session.ready", { cwd: main });
+            expect([engine.readied, engine.runtimes.size, made(main)]).toEqual([undefined, 0, []]);
+            await ask("session.create", create(main));
+            expect(made(main)).toHaveLength(1);
+        },
+        { memoryShort: () => true },
+    ));
 
 test("quitting leaves none behind, and one a crash left goes at the next start", async () => {
     const main = repo("quit");
