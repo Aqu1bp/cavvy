@@ -1436,6 +1436,30 @@ describe("fork, rewind and compaction across a wake", () => {
         }
     });
 
+    test("a turn cut by a steer isn't over: where it compacts isn't asked before its answer, nor right after", async () => {
+        process.env.FAKE_SCENARIO = "steer-live";
+        process.env.FAKE_LIVE_FIRST_MS = "3000";
+        process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+        try {
+            const { run, agent, queued, events } = await makeAgent();
+            const done = run("count slowly");
+            await until(() => received().some((m) => m.type === "user"), 5000, "the prompt");
+            await Bun.sleep(300);
+            queued.push(["stop counting"]);
+            agent.queueChanged();
+            expect(await done).toBe("done");
+            await Bun.sleep(100);
+            expect(texts(events).join("\n")).toContain("Took: stop counting");
+            expect(controls("get_context_usage")).toEqual([]);
+            // The next one's end: asked then.
+            expect(await run("thanks")).toBe("done");
+            await until(() => controls("get_context_usage").length === 1, 2000, "the question");
+        } finally {
+            delete process.env.FAKE_CONTEXT_USAGE;
+            delete process.env.FAKE_LIVE_FIRST_MS;
+        }
+    });
+
     test("a fork while the original's background work runs gets a session of its own; the original's work goes on", async () => {
         process.env.FAKE_SCENARIO = "two-shells";
         process.env.FAKE_SHELL_MS = "60000";
