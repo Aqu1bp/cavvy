@@ -68,7 +68,7 @@ Cavvy gives the CLI some tools of its own: the browser, the simulator, apps on y
 Reading an app on your Mac counts as acting, since it can be any app. What Cavvy adds is only what you set, by either name of a tool (`MergePullRequest` or `mcp__cavvy__merge_pull_request`):
 
 - A deny rule refuses, in every mode. An ask rule asks, but in Bypass. An allow rule, or **Always allow** on a card, lets the tool through without the CLI's reviewer. In a running Codex session that takes effect with your next message, once no background work is left.
-- Your hooks run once for each call: before the card where there is one, else before the call. One that allows spares you the card, and one that changes the call shows you the changed one.
+- Your hooks run once for each call: before the card where there is one, else before the call. One that allows spares you the card. One that changes the call shows you the changed one; in Auto, where the CLI's reviewer saw the old one, Cavvy's reviewer decides on it, or you do.
 - Creating a server shows you its price first, in every mode. Adding or removing one asks as [Servers](servers.md) says.
 
 The reviewer costs time in Auto: about 0.7 seconds a call on Claude Code and 2 to 5 on Codex (measured with clicks in the browser, December 2026). An allow rule for `BrowserAct` spares it.
