@@ -134,5 +134,5 @@ export class ApprovedCalls {
 /** By the tool's own arguments: one it doesn't have changes nothing, and can be in the call and not in the question. */
 function keyOf(name: string, args: Record<string, unknown>): string {
     const own = TOOLS.get(name)?.parameters.properties as Record<string, unknown> | undefined;
-    return JSON.stringify(Object.entries(args).filter(([k, v]) => v !== undefined && v !== null && (!own || k in own)).sort(([a], [b]) => (a < b ? -1 : 1)));
+    return JSON.stringify(Object.entries(args).filter(([k, v]) => v !== undefined && v !== null && (!own || Object.hasOwn(own, k))).sort(([a], [b]) => (a < b ? -1 : 1)));
 }

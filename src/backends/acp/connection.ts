@@ -374,7 +374,7 @@ export class AcpConnection implements CliConnection {
             });
             if (typeof r?.sessionId !== "string" || !r.sessionId) throw new Error(`${this.def.name} didn't start a session`);
             this.sessionId = r.sessionId;
-            if (this.agent.readsInstructionsLate) uninstructed.add(r.sessionId);
+            if (this.agent.readsInstructionsLate && this.orchestrator()) uninstructed.add(r.sessionId);
             this.costSoFar = 0;
             this.noteSession(r);
         }

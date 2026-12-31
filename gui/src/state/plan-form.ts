@@ -32,7 +32,9 @@ export function createPlanForm(id: string, toolId?: string) {
     // Its new session is on this one's model.
     const provider = () => handleFor(id)?.view.state.model?.provider;
     const modes = () => IMPLEMENT_MODES.filter((m) => modesFor(provider()).includes(m));
-    const mode = () => { const m = choice() ?? info()?.mode; return m && (modeOn(m, provider()) as ImplementMode); };
+    // Sent as it was, not as shown: Auto is kept for a model that has it (modeOn).
+    const picked = () => choice() ?? info()?.mode;
+    const mode = () => { const m = picked(); return m && (modeOn(m, provider()) as ImplementMode); };
     const filename = () => basename(path().trim()) || basename(info()!.savePath);
     const inProject = () => inFolder(`${info()!.cwd.replace(/\/+$/, "")}/plans`);
     const inFolder = (folder: string) => `${folder.replace(/\/+$/, "")}/${filename()}`;
@@ -106,7 +108,7 @@ export function createPlanForm(id: string, toolId?: string) {
             setError({ field: "branch", message: "Enter a branch name." });
             return;
         }
-        const params = { id, toolId: i.id, branch: b, base: base().trim() || undefined, mode: mode()!, resume: before?.path };
+        const params = { id, toolId: i.id, branch: b, base: base().trim() || undefined, mode: picked()!, resume: before?.path };
         setBusy(true);
         setError(undefined);
         try {
