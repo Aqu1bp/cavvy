@@ -4795,7 +4795,8 @@ export class Agent {
             sessionMode: backend && def.readOnly ? (this.o.sessionMode ?? (() => parentMode.get())) : undefined,
             // A read-only agent on Claude Code or Codex runs in a mode where they ask before changing anything (and Cavvy refuses).
             // In auto, Codex's is its read-only auto mode: reads run in its read-only sandbox without asking. Claude Code's
-            // stays in default, where every command comes to Cavvy, which runs read-only ones without asking.
+            // stays in default, where every command comes to Cavvy, which runs read-only ones without asking. Antigravity's
+            // is the session's.
             // One whose definition sets a mode runs in it, unless the session's is bypass, auto or plan (childMode).
             mode: backend && def.readOnly
                 ? { get: () => readOnlyBackendMode(parentMode.get(), model.provider), set: () => {} }
@@ -5030,10 +5031,15 @@ function nestedAgentLabel(parent: string, label: string): string {
     return `${parent} › ${label}`;
 }
 
-/** The mode a read-only agent on Claude Code or Codex runs in, under the session's mode. */
+/**
+ * The mode a read-only agent on an agent CLI runs in, under the session's mode. Antigravity has no read-only mode, and
+ * its plan mode asks before every command: there it's the session's, and the agent is told to only read.
+ */
 export function readOnlyBackendMode(mode: PermissionMode, provider: string): PermissionMode {
+    const cli = baseCli(provider);
+    if (cli === "antigravity" && mode !== "acceptEdits") return mode;
     if (mode === "plan") return "plan";
-    return mode === "auto" && baseCli(provider) === "codex" ? "auto" : "default";
+    return mode === "auto" && cli === "codex" ? "auto" : "default";
 }
 
 /** A call that only reads (Read, Grep, a read-only command, as the permission check takes them): it can't have changed a worktree it names. */

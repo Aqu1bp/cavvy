@@ -90,7 +90,6 @@ interface ReplayOptions {
     answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer>;
     orchestrator?: { name: string; url: string; authorization: string; tools: string[]; checksItself?: string[]; inputKeys?: Record<string, string[]> };
     files?: AttachedFiles;
-    readOnly?: boolean;
     model?: string;
     /** The recording's agy version (agy-<version>-acp-<name>.jsonl). */
     version?: string;
@@ -131,7 +130,6 @@ async function replay(name: string, o: ReplayOptions = {}) {
         "/tmp/acp-agy",
         () => o.steer,
         () => o.orchestrator as any,
-        () => Boolean(o.readOnly),
         () => o.files,
     );
     await conn.initialize();
@@ -215,16 +213,10 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         expect(r.conn.takePlan(second.ref)).toBeUndefined();
     });
 
-    test("a read-only agent of Cavvy's runs in its plan mode, whatever the session's", async () => {
-        const r = await replay("mode-plan", { mode: "acceptEdits", readOnly: true });
-        expect(r.rec.sent.filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)).toEqual(["plan"]);
-    });
-
     test("Bypass: its own flag, so it asks nothing; and an ask that comes anyway (before its restart) is let go", async () => {
         const g = acpAgent("antigravity");
         expect(g.spawn({ cwd: "/w", mode: "bypassPermissions" } as any).args).toEqual(["--dangerously-skip-permissions"]);
         expect(g.spawn({ cwd: "/w", mode: "default" } as any).args).toEqual([]);
-        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions", readOnly: true } as any).args).toEqual([]);
         expect(g.spawn({ cwd: "/w", mode: "auto", additionalDirectories: ["/a", "../b", "/a"] } as any).args).toEqual(["--add-dir", "/a", "--add-dir", "/b"]);
         const r = await replay("mode-bypass", { mode: "bypassPermissions" });
         await r.turn("Do these three steps");

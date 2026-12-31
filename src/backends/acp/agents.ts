@@ -787,7 +787,7 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
  */
 const ANTIGRAVITY: AcpAgent = {
     spawn: (cfg) => ({
-        args: [...ANTIGRAVITY.modeArgs!(cfg.readOnly ? "plan" : cfg.mode), ...[...new Set((cfg.additionalDirectories ?? []).map((d) => expandPath(d, cfg.cwd)))].flatMap((d) => ["--add-dir", d])],
+        args: [...ANTIGRAVITY.modeArgs!(cfg.mode), ...[...new Set((cfg.additionalDirectories ?? []).map((d) => expandPath(d, cfg.cwd)))].flatMap((d) => ["--add-dir", d])],
         env: {},
     }),
     modeArgs: (mode) => (mode === "bypassPermissions" ? ["--dangerously-skip-permissions"] : []),

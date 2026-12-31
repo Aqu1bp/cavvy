@@ -279,8 +279,6 @@ export class AcpConnection implements CliConnection {
         private steering: () => SteerSource | undefined = () => undefined,
         /** Cavvy's MCP server for the session's turns (its worktree tools), if it has one. */
         private orchestrator: () => OrchestratorServer | undefined = () => undefined,
-        /** The turn running is a read-only agent's: it runs in the agent's plan mode (AcpAgent.sessionModes). */
-        private readOnly: () => boolean = () => false,
         /** The session's attachments as files (AcpAgent.pdfAsLink): the backend's, kept with the session. */
         private files: () => AttachedFiles | undefined = () => undefined,
     ) {
@@ -775,15 +773,14 @@ export class AcpConnection implements CliConnection {
     }
 
     /**
-     * Its own mode for Cavvy's (AcpAgent.sessionModes), from its next prompt: a read-only agent's its plan mode. One its
-     * session doesn't list runs as Manual's, and the user is told with the next turn.
+     * Its own mode for Cavvy's (AcpAgent.sessionModes), from its next prompt. One its session doesn't list
+     * runs as Manual's, and the user is told with the next turn.
      */
     private async setOwnMode(mode: PermissionMode) {
         const own = this.agent.sessionModes!;
-        const as: PermissionMode = this.readOnly() ? "plan" : mode;
-        let want = own[as];
+        let want = own[mode];
         if (this.modesListed && !this.modesListed.includes(want)) {
-            this.noticeNext = `${this.def.name} has no ${MODE_INFO[as].label} here. Using ${MODE_INFO.default.label}.`;
+            this.noticeNext = `${this.def.name} has no ${MODE_INFO[mode].label} here. Using ${MODE_INFO.default.label}.`;
             want = own.default;
         }
         if (this.modeId === want) return;

@@ -91,7 +91,6 @@ class AcpAdapter implements AgentCliAdapter {
             this.current?.cwd ?? homedir(),
             () => this.steering,
             () => (this.current?.readOnly ? undefined : this.current?.orchestrator),
-            () => Boolean(this.current?.readOnly),
             () => this.attached(),
         );
         this.conn = conn;

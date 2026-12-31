@@ -3067,7 +3067,7 @@ describe("secrets in Claude Code and Codex sessions (request_secret, run_with_se
     });
 });
 
-describe("a read-only agent on Claude Code or Codex", () => {
+describe("the mode a read-only agent runs in on an agent CLI", () => {
     test("in auto runs in Codex's own (read-only) auto mode; Claude Code's stays in default, where Cavvy runs read-only commands", () => {
         expect(readOnlyBackendMode("auto", "codex")).toBe("auto");
         expect(readOnlyBackendMode("auto", "claude-code")).toBe("default");
@@ -3077,6 +3077,11 @@ describe("a read-only agent on Claude Code or Codex", () => {
             expect(readOnlyBackendMode("acceptEdits", p)).toBe("default");
             expect(readOnlyBackendMode("bypassPermissions", p)).toBe("default");
         }
+    });
+
+    test("on Antigravity it's the session's, whose plan mode asks before every command; Accept edits is Manual's", () => {
+        for (const m of ["default", "auto", "plan", "bypassPermissions"] as const) expect(readOnlyBackendMode(m, "antigravity")).toBe(m);
+        expect(readOnlyBackendMode("acceptEdits", "antigravity")).toBe("default");
     });
 });
 
