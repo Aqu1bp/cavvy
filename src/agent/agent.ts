@@ -951,8 +951,7 @@ export class Agent {
         // Its images fitted to what providers take, before they're stored (and resent every turn). Claude Code and Codex take them as they came.
         const parts: UserContent[] = [...(isAgentBackend(this.client) ? content : await fitContent(content))];
         // A /goal to Claude Code or Codex is their own command, sent as typed: Cavvy's notes wait for the next prompt.
-        // A sub-agent on an ACP agent has no next one, and its instructions are such a note (runSubagent): they go after its text.
-        const goalCommand = isAgentBackend(this.client) && GOAL_COMMAND.test(promptText) && !(this.o.isSubagent && agentCli(this.model.provider)?.protocol === "acp");
+        const goalCommand = isAgentBackend(this.client) && GOAL_COMMAND.test(promptText);
         const keepNotes = goalCommand || adopting;
         // Reports of delegated tasks the agent hasn't been given go with this prompt.
         if (!keepNotes) {
@@ -4777,7 +4776,8 @@ export class Agent {
             }
         });
         const instructions = backend ? [BACKEND_SUBAGENT, own, checkout, def.readOnly ? BACKEND_READ_ONLY : ""].filter(Boolean).join("\n\n") : undefined;
-        // An ACP agent takes no system prompt of ours: it's told with its task.
+        // An ACP agent takes no system prompt of ours: it's told with its task. Before it, so one that starts with a slash
+        // isn't run as the agent's own command: Antigravity's /goal keeps its first line alone.
         const toldWithTask = agentCli(model.provider)?.protocol === "acp";
         const child = new Agent({
             ...this.o,
@@ -4860,7 +4860,6 @@ export class Agent {
         let reason: TurnEndReason;
         this.children.add(child);
         for (const n of notes) parentHost.emit({ type: "subagent", parentId: callId, label, event: { type: "notice", level: "warn", message: n } });
-        if (toldWithTask && instructions) child.addReminder(instructions);
         try {
             const starting = await this.hooks("SubagentStart", { agent_id: session.meta.id, agent_type: type, description: req.description }, signal);
             if (starting?.additionalContext) child.addReminder(`Context from a SubagentStart hook:\n${starting.additionalContext}`);
@@ -4868,7 +4867,7 @@ export class Agent {
             if (starting?.stop) {
                 lastError = `Stopped by SubagentStart hook: ${starting.stop}`;
                 reason = "blocked";
-            } else reason = await child.run([{ type: "text", text: req.prompt }], { signal });
+            } else reason = await child.run([{ type: "text", text: toldWithTask && instructions ? `${reminder(instructions).text}\n\n${req.prompt}` : req.prompt }], { signal });
         } catch (e) {
             reason = signal.aborted ? "aborted" : "error";
             lastError ??= redact((e as Error).message ?? String(e));

@@ -253,10 +253,9 @@ describe("a read-only sub-agent on Antigravity", () => {
         expect(prompts[0]).toContain("This task is read-only");
         expect(prompts[0]).toContain("reply with a final report");
         expect(prompts[0]).toContain("hello there");
-        // One that starts as its own /goal is still that, and is told too.
+        // Told before the task: agy's own /goal would keep its first line alone.
         await a.explore("/goal look around");
-        expect(sent().at(-1)).toStartWith("auto: /goal look around");
-        expect(sent().at(-1)).toContain("This task is read-only");
+        expect(sent().at(-1)).toMatch(/^auto: <system-reminder>[\s\S]*This task is read-only[\s\S]*\n\/goal look around$/);
     });
 
     test("a stricter mode takes back the question of the turn it stops", async () => {
