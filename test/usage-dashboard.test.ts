@@ -655,6 +655,7 @@ test("the records let go come back from disk the same, and nothing else keeps th
         expect(first.files).toHaveLength(3);
         const was = JSON.stringify(first.files);
         await flushUsageCacheWrites();
+        await Bun.sleep(0);
         await reader.letUsageGo();
         expect(reader.cache.size).toBe(0);
         const again = await reader.scanUsage(now - 86400000);
@@ -680,6 +681,36 @@ test("records not saved yet stay: a scan that stopped part way goes on from ther
         await reader.letUsageGo();
         expect(reader.cache.size).toBe(had);
     } finally { reader.clearUsageCache(); }
+});
+
+test("records the disk doesn't have stay: those over its cap, and all of them when it can't be written", async () => {
+    const { saveUsageCache } = await import("../src/server/usage-cache");
+    const file = (i: number) => join(iso.home, `projects/p/${i}.jsonl`);
+    for (let i = 0; i < 3; i++) write(file(i), cavvyLine());
+    // The cap leaves one out.
+    const capped = await readerWith({ saveUsageCache: (f: string, key: string, cache: Map<string, never>, ok: () => boolean) => saveUsageCache(f, key, new Map([...cache].filter(([p]) => !p.endsWith("/1.jsonl"))), ok) });
+    try {
+        const was = await capped.scanUsage(now - 86400000);
+        await flushUsageCacheWrites();
+        await Bun.sleep(0);
+        for (let round = 0; round < 2; round++) {
+            await capped.letUsageGo();
+            expect([...capped.cache.keys()].map((p) => (p as string).slice(-8))).toEqual(["/1.jsonl"]);
+            const again = await capped.scanUsage(now - 86400000);
+            expect(again.bytesRead).toBe(0);
+            expect(again.files).toHaveLength(was.files.length);
+        }
+    } finally { capped.clearUsageCache(); }
+    const blocked = write(join(iso.home, "not-a-folder"), "");
+    const failing = await readerWith({ paths: { ...paths, usageCache: () => join(blocked, "usage.json") } });
+    try {
+        await failing.scanUsage(now - 86400000);
+        await failing.letUsageGo();
+        await flushUsageCacheWrites();
+        await Bun.sleep(0);
+        await failing.letUsageGo();
+        expect(failing.cache.size).toBe(3);
+    } finally { failing.clearUsageCache(); }
 });
 
 test("discovery reserves reading time, resumes across refreshes and keeps cached results", async () => {

@@ -39,6 +39,8 @@ let cacheKey: string | undefined;
 let diskPath: string | undefined;
 let cacheGen = 0;
 let cacheDirty = false;
+/** The cached transcripts whose records the disk has too, as they are here (unless cacheDirty). */
+let onDisk = new Set<string>();
 let lastUnread = new Set<string>();
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const n = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
@@ -341,9 +343,11 @@ async function scan(since: number, deferFiles = false) {
     const cacheFile = typeof paths.usageCache === "function" ? paths.usageCache() : undefined;
     if (cacheFile && diskPath !== cacheFile) {
         diskPath = cacheFile;
-        if (!cache.size && typeof loadUsageCache === "function") {
+        if (typeof loadUsageCache === "function") {
             const loaded = await loadUsageCache(cacheFile, key, Math.max(0, usageBounds.maxFiles));
-            if (loaded) for (const [p, e] of loaded) cache.set(p, e);
+            // Beside those letUsageGo kept.
+            onDisk = new Set();
+            for (const [p, e] of loaded ?? []) if (!cache.has(p)) { cache.set(p, e); onDisk.add(p); }
         }
     }
     if (!discovery || discovery.key !== key || since !== discovery.since) {
@@ -611,7 +615,8 @@ async function scan(since: number, deferFiles = false) {
     if (cacheDirty && !more && cacheFile && typeof saveUsageCache === "function") {
         cacheDirty = false;
         const gen = cacheGen;
-        void saveUsageCache(cacheFile, key, cache, () => gen === cacheGen);
+        const writing = onDisk = new Set();
+        void saveUsageCache(cacheFile, key, cache, () => gen === cacheGen).then((written) => { if (onDisk === writing) onDisk = written; });
     }
     return { files: deferFiles && more ? [] : attribute(since, unread), truncated, note, more, bytesRead: bytes };
 }
@@ -673,11 +678,19 @@ function attribute(since: number, unread: Set<string>) {
     return [...files, ...copies];
 }
 /**
- * Lets the records in memory go, once a scan under way is done: the next one reads them back from disk (about 50 ms
- * more for 150,000 of them). Kept while some aren't saved, as after a scan that stopped part way.
+ * Lets go of the records in memory that the disk has too, once a scan under way is done: the next one reads them back
+ * (about 50 ms more for 150,000 of them). The rest stay: over the disk's cap, or not saved (a scan that stopped part
+ * way, a full disk), they'd be read from the transcripts again.
  */
 export function letUsageGo(): Promise<void> {
-    return pending = pending.then(() => { if (!cacheDirty) resetUsageMemoryCache(); });
+    return pending = pending.then(() => {
+        if (cacheDirty || !onDisk.size) return;
+        for (const file of onDisk) cache.delete(file);
+        // Read again by the next scan.
+        diskPath = undefined;
+        if (discovery) void discovery.walker.return(undefined);
+        discovery = undefined;
+    });
 }
 /** Clears only the in-memory cache (simulates a restart while keeping the persisted disk cache). */
 export function resetUsageMemoryCache() {
@@ -685,6 +698,7 @@ export function resetUsageMemoryCache() {
     cacheKey = undefined;
     diskPath = undefined;
     cacheDirty = false;
+    onDisk = new Set();
     lastUnread = new Set();
     if (discovery) void discovery.walker.return(undefined);
     discovery = undefined;
