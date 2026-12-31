@@ -2,6 +2,7 @@
 // a reviewer in Auto, and those decide on Cavvy's tools as on any other of theirs: the CLI asks the user (Cavvy shows
 // its question), has its reviewer judge the call, or lets it through. Cavvy has no say of its own on top, but for what
 // the user set: their rules and hooks, and Plan mode.
+import { randomUUID } from "node:crypto";
 import { MCP_SERVER_NAME } from "../config/name";
 import type { PermissionChecker } from "../permissions/checker";
 import { BROWSER_TOOLS, servedBrowserName } from "../tools/browser-tools";
@@ -45,36 +46,82 @@ export const cliDecidedName = (tool: string): string | undefined => {
  * all of them leaves some out (ruleMatches).
  */
 export function leftToCli(served: string[], checker: PermissionChecker): string[] {
-    return served.filter((name) => {
-        const tool = TOOLS.get(name);
-        if (!tool) return name === "run_with_secrets";
-        return isComputerTool(tool.name) || !checker.allowsTool(tool.name, `mcp__${MCP_SERVER_NAME}__${name}`);
-    });
+    return served.filter((name) => name === "run_with_secrets" || (TOOLS.has(name) && !allowedAhead(name, checker)));
 }
 
-/** A served call that got a yes when the CLI asked: as the user saw it (`input`), so the call that follows is that one. */
-interface Approved {
-    name: string;
-    key: string;
+/** Whether a rule of the user's allows every call of this tool. */
+export function allowedAhead(name: string, checker: PermissionChecker): boolean {
+    const tool = TOOLS.get(name);
+    return Boolean(tool && !isComputerTool(tool.name) && checker.allowsTool(tool.name, `mcp__${MCP_SERVER_NAME}__${name}`));
+}
+
+/** An agent CLI Cavvy's server was given to, and which of the tools its mode decides on were approved ahead for it by a rule. */
+export interface Caller {
+    cli: string;
+    ahead: ReadonlySet<string>;
+}
+
+/**
+ * The CLIs a session's server was given to, each by an id of its own in the server's address. Who calls, and under
+ * which rules it was let through, is known from that: a CLI can't say it's another one.
+ */
+export class Callers {
+    private ids = new Map<string, string>();
+    private callers = new Map<string, Caller>();
+
+    /** The same for the same CLI and rules: a new address has the CLI connect again. */
+    id(cli: string, ahead: string[]): string {
+        const key = JSON.stringify([cli, ...ahead]);
+        let id = this.ids.get(key);
+        if (!id) {
+            this.ids.set(key, (id = randomUUID()));
+            this.callers.set(id, { cli, ahead: new Set(ahead) });
+        }
+        return id;
+    }
+
+    get(id: string | undefined): Caller | undefined {
+        return id === undefined ? undefined : this.callers.get(id);
+    }
+}
+
+/** The id Cavvy gives a served call whose CLI sends none. */
+export const UNNAMED_CALL = "served_";
+
+/** A served call that got a yes when the CLI asked: the input the user saw, and the id its card and hooks had, so the call that follows is that one. */
+export interface ApprovedCall {
     input: Record<string, unknown>;
+    callId: string;
+    /** A background agent's: its call can come after the turn it was asked in. */
+    background?: boolean;
 }
 
-/** The yeses whose calls haven't come yet. Each is good for one call with the same arguments. */
+/** The yeses whose calls haven't come yet. Each is good for one call with the same arguments (and id, where the CLI sends it). */
 export class ApprovedCalls {
-    private list: Approved[] = [];
+    private list: { name: string; key: string; call: ApprovedCall }[] = [];
 
-    add(name: string, args: Record<string, unknown>, input: Record<string, unknown>) {
-        this.list.push({ name, key: keyOf(args), input });
+    add(name: string, args: Record<string, unknown>, call: ApprovedCall) {
+        this.list.push({ name, key: keyOf(args), call });
     }
 
-    take(name: string, args: Record<string, unknown>): Record<string, unknown> | undefined {
+    /** The newest: an older one was for a call that never came. */
+    private find(name: string, args: Record<string, unknown>, callId?: string): number {
         const key = keyOf(args);
-        const i = this.list.findIndex((a) => a.name === name && a.key === key);
-        return i < 0 ? undefined : this.list.splice(i, 1)[0]!.input;
+        return this.list.findLastIndex((a) => a.name === name && a.key === key && (callId === undefined || a.call.callId === callId || a.call.callId.startsWith(UNNAMED_CALL)));
     }
 
-    clear() {
-        this.list = [];
+    has(name: string, args: Record<string, unknown>, callId: string): boolean {
+        return this.find(name, args, callId) >= 0;
+    }
+
+    take(name: string, args: Record<string, unknown>, callId?: string): ApprovedCall | undefined {
+        const i = this.find(name, args, callId);
+        return i < 0 ? undefined : this.list.splice(i, 1)[0]!.call;
+    }
+
+    /** A new turn: a yes to a call that never came (its turn was stopped) isn't one to a later call. */
+    newTurn() {
+        this.list = this.list.filter((a) => a.call.background);
     }
 }
 

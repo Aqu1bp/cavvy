@@ -775,7 +775,7 @@ describe("Claude Code as the main agent", () => {
         // The server went over stdin, before the prompt, with its tools allowed and a timeout past the longest wait.
         const set = setServers()[0].request.servers.cavvy;
         expect(set).toMatchObject({ type: "http", alwaysLoad: false, timeout: TOOL_TIMEOUT_SEC * 1000 });
-        expect(set.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\?cli=claude-code&tools=\w+$/);
+        expect(set.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\?cli=[0-9a-f-]{36}&tools=\w+$/);
         expect(set.tools).toEqual(TOOLS.map((name) => ({ name, permission_policy: "always_allow" })));
         const order = received().flatMap((m) => (m.type === "user" ? ["prompt"] : m.type === "control_request" ? [m.request.subtype] : []));
         expect(order.indexOf("mcp_set_servers")).toBeLessThan(order.indexOf("prompt"));
@@ -1609,7 +1609,7 @@ describe("Codex as the main agent", () => {
         const thread = received().find((m) => m.method === "thread/start")!.params;
         const cfg = thread.config.mcp_servers.cavvy;
         expect(cfg).toMatchObject({ tool_timeout_sec: TOOL_TIMEOUT_SEC, startup_timeout_sec: 30, default_tools_approval_mode: "approve", supports_parallel_tool_calls: true });
-        expect(cfg.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\?cli=codex$/);
+        expect(cfg.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\?cli=[0-9a-f-]{36}$/);
         const token = String(cfg.http_headers.Authorization).replace(/^Bearer /, "");
         expect(JSON.stringify(starts())).not.toContain(token);
         expect(thread.developerInstructions).toContain("For OpenAI models, keep using your own sub-agents.");
@@ -1961,6 +1961,16 @@ describe("Monitor for Codex (it has none of its own)", () => {
         expect(steered()).toContain("Denied by permission rule Bash(rm:*)");
         expect(denied.asked).toHaveLength(0);
         expect(monitors(denied.agent)).toHaveLength(0);
+    });
+
+    test("a deny rule by its served name holds, though a rule allows all of Cavvy's tools", async () => {
+        process.env.FAKE_SCENARIO = "mcp";
+        calls([{ tool: "monitor", args: { command: "touch started; sleep 30", description: "x" } }]);
+        const { run, agent, asked } = await makeAgent({ provider: "codex", wakes: true, settings: { permissions: { allow: ["mcp__cavvy__*"], deny: ["mcp__cavvy__monitor"] } } });
+        await run("watch");
+        expect(mcpResults()[0].text).toContain("Denied by permission rule mcp__cavvy__monitor");
+        expect(monitors(agent)).toHaveLength(0);
+        expect(asked).toHaveLength(0);
     });
 
     test("a call cancelled while its checks run starts nothing", async () => {

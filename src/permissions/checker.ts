@@ -472,6 +472,11 @@ export class PermissionChecker {
      */
     usersOwn(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string): Decision {
         if (mode === "bypassPermissions") return this.check(tool, input, mode, cwd);
+        // A command (Monitor's) is run by Cavvy, not in the CLI's sandbox: it keeps Auto's, and a catastrophic one asks.
+        if (mode === "auto" && isShellTool(tool.name)) {
+            const a = this.check(tool, input, mode, cwd);
+            return a.behavior === "ask" && !a.rule && !a.dangerous ? { ...a, behavior: "allow", needsClassifier: undefined } : a;
+        }
         const d = this.check(tool, input, mode === "plan" ? "plan" : "default", cwd);
         return d.behavior === "deny" || (d.behavior === "ask" && d.rule) ? d : { behavior: "allow" };
     }
