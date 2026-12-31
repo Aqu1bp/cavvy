@@ -1460,6 +1460,27 @@ describe("fork, rewind and compaction across a wake", () => {
         }
     });
 
+    test("a turn stopped as the question waits: it's asked once it's quiet again", async () => {
+        const { compactAskMs } = liveTiming;
+        process.env.FAKE_SCENARIO = "steer-live";
+        process.env.FAKE_TOOL_MS = "5000";
+        process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+        try {
+            liveTiming.compactAskMs = 300;
+            const { run, events } = await makeAgent();
+            const ac = new AbortController();
+            const going = run("start", ac.signal);
+            await until(() => events.some((e) => e.type === "tool_start"), 5000, "the call");
+            ac.abort();
+            expect(await going).toBe("aborted");
+            expect(controls("get_context_usage")).toEqual([]);
+            await until(() => controls("get_context_usage").length === 1, 2000, "the question");
+        } finally {
+            liveTiming.compactAskMs = compactAskMs;
+            delete process.env.FAKE_CONTEXT_USAGE;
+        }
+    });
+
     test("a fork while the original's background work runs gets a session of its own; the original's work goes on", async () => {
         process.env.FAKE_SCENARIO = "two-shells";
         process.env.FAKE_SHELL_MS = "60000";

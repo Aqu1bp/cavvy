@@ -1331,7 +1331,7 @@ export class ClaudeConnection implements CliConnection {
         this.answeredBy.delete(ref);
         this.stopping.delete(ref);
         for (const [id, p] of this.prompts) if (p.ref === ref && (p.state === "done" || p.state === "cancelled" || p.state === "started")) this.prompts.delete(id);
-        if (reason === "done") this.askCompactAtSoon();
+        this.askCompactAtSoon(reason === "done");
         liveDebug("claude", "turn: ended", { ref, reason, ...(error === undefined ? {} : { error: redact(error) }) });
         this.events({ t: "turn_ended", ref, answers: answers.length ? answers : [ref], reason, ...(error ? { error } : {}), ...(limit ? { limit } : {}), ...(refused ? { refused } : {}) });
         this.stillDue();
@@ -1396,13 +1396,14 @@ export class ClaudeConnection implements CliConnection {
 
     /**
      * Claude Code counts its context for the answer with some 30 requests (130 KB sent, 2.1.354): on a slow connection
-     * the next message would wait behind them. So once it's been quiet a moment; at the next turn's end, if it wasn't.
+     * the next message would wait behind them. So once it's been quiet a moment; at the next turn's end, if it wasn't
+     * (`finished`: not one stopped, which another message often follows at once).
      */
-    private askCompactAtSoon() {
+    private askCompactAtSoon(finished: boolean) {
         if (this.ended || this.compactAsked.has(this.cliOn.model) || !this.host.compactsAt) return;
         clearTimeout(this.compactTimer);
         // `outstanding`: a prompt written that Claude Code hasn't started yet, here and below.
-        if (this.compactHeld && !this.outstanding.size) {
+        if (finished && this.compactHeld && !this.outstanding.size) {
             this.compactHeld = false;
             return void this.askCompactAt();
         }
