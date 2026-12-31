@@ -1331,7 +1331,7 @@ export class ClaudeConnection implements CliConnection {
         this.answeredBy.delete(ref);
         this.stopping.delete(ref);
         for (const [id, p] of this.prompts) if (p.ref === ref && (p.state === "done" || p.state === "cancelled" || p.state === "started")) this.prompts.delete(id);
-        this.askCompactAtSoon();
+        if (reason === "done") this.askCompactAtSoon();
         liveDebug("claude", "turn: ended", { ref, reason, ...(error === undefined ? {} : { error: redact(error) }) });
         this.events({ t: "turn_ended", ref, answers: answers.length ? answers : [ref], reason, ...(error ? { error } : {}), ...(limit ? { limit } : {}), ...(refused ? { refused } : {}) });
         this.stillDue();
@@ -1401,13 +1401,13 @@ export class ClaudeConnection implements CliConnection {
     private askCompactAtSoon() {
         if (this.ended || this.compactAsked.has(this.cliOn.model) || !this.host.compactsAt) return;
         clearTimeout(this.compactTimer);
-        if (this.compactHeld) {
+        // `outstanding`: a prompt written that Claude Code hasn't started yet, here and below.
+        if (this.compactHeld && !this.outstanding.size) {
             this.compactHeld = false;
             return void this.askCompactAt();
         }
         this.compactHeld = true;
         this.compactTimer = setTimeout(() => {
-            // `outstanding`: a prompt written that Claude Code hasn't started yet.
             if (this.cur || this.outstanding.size || this.ended || !this.host.compactsAt) return;
             this.compactHeld = false;
             void this.askCompactAt();
