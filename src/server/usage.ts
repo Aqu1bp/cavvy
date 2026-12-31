@@ -13,7 +13,7 @@ import { USAGE_DAYS, type UsageDays, type UsageSummary, type UsageTotals, type U
 import { RpcError } from "./rpc-error";
 import { attributeUsage, scanUsage, usageBounds, type UsageRecord } from "./usage-reader";
 import { baseCli } from "../backends/defs";
-export { usageBounds, clearUsageCache } from "./usage-reader";
+export { usageBounds, clearUsageCache, letUsageGo } from "./usage-reader";
 
 export function usageDays(v: unknown): UsageDays {
     if (!USAGE_DAYS.includes(v as UsageDays)) throw new RpcError(`days must be one of ${USAGE_DAYS.join(", ")}`, "bad_request");

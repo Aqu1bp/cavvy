@@ -318,10 +318,11 @@ async function* discover(roots: Root[], budget: DiscoveryBudget): AsyncGenerator
 }
 
 /** Scans are serialized: two refreshes cannot mutate one file's reducer at once. */
-let pending: Promise<unknown> = Promise.resolve();
+let pending: Promise<void> = Promise.resolve();
 export function scanUsage(since = 0, opts?: { deferFiles?: boolean }) {
     const next = pending.then(() => scan(since, opts?.deferFiles === true));
-    pending = next.catch(() => undefined);
+    // Not what it read: that would stay until the next scan.
+    pending = next.then(() => undefined, () => undefined);
     return next;
 }
 async function scan(since: number, deferFiles = false) {
@@ -670,6 +671,13 @@ function attribute(since: number, unread: Set<string>) {
         for (const g of split.values()) (g.copy ? copies : files).push({ source: f.source, account: g.account, scope, records: g.records });
     }
     return [...files, ...copies];
+}
+/**
+ * Lets the records in memory go, once a scan under way is done: the next one reads them back from disk (about 50 ms
+ * more for 150,000 of them). Kept while some aren't saved, as after a scan that stopped part way.
+ */
+export function letUsageGo(): Promise<void> {
+    return pending = pending.then(() => { if (!cacheDirty) resetUsageMemoryCache(); });
 }
 /** Clears only the in-memory cache (simulates a restart while keeping the persisted disk cache). */
 export function resetUsageMemoryCache() {

@@ -1,6 +1,6 @@
 // The server hands memory back once no turn has run for a while (Engine.idleNow): once, after the last turn ends or a
 // session with one running is let go, and not while any turn runs. And a while after a session closes with none running
-// (Engine.closedNow).
+// (Engine.closedNow), or after Usage was last read (Engine.readUsage).
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
@@ -86,4 +86,31 @@ test("a session closing with no turn running hands memory back after a while, on
     await wait(IDLE * 10);
     expect(shrinks).toBe(before + 2);
     await engine.stop();
+});
+
+test("memory is handed back a while after Usage was last read, its records let go", async () => {
+    const was = { claude: process.env.CLAUDE_CONFIG_DIR, codex: process.env.CODEX_HOME };
+    process.env.CLAUDE_CONFIG_DIR = join(home, "claude");
+    process.env.CODEX_HOME = join(home, "codex");
+    const engine = new Engine({ listModels: async () => [], shrinkClosedMs: IDLE, usageKeepMs: IDLE * 4 });
+    const read = () => engine.handle({} as never, "usage.summary", { days: 1, alone: true } as never);
+    try {
+        const before = shrinks;
+        await read();
+        await wait(IDLE * 2);
+        // Read again meanwhile: the wait starts over.
+        await read();
+        await wait(IDLE * 3);
+        expect(shrinks).toBe(before);
+        for (let i = 0; shrinks === before && i < 100; i++) await wait(IDLE);
+        expect(shrinks).toBe(before + 1);
+        // A stopping server leaves it.
+        await read();
+        await engine.stop();
+        await wait(IDLE * 8);
+        expect(shrinks).toBe(before + 1);
+    } finally {
+        for (const [k, v] of [["CLAUDE_CONFIG_DIR", was.claude], ["CODEX_HOME", was.codex]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+        await engine.stop();
+    }
 });
