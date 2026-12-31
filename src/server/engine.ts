@@ -82,7 +82,7 @@ import { forgetCachedKeys, getKey } from "../auth/credentials";
 import { addProviderKey, ProviderKeyError, removeProviderAccess } from "../auth/provider-key";
 import { FileIndex } from "../agent/mentions";
 import { gitRoot, gitBranch, mainOfWorktree, withoutCommits } from "../util/git";
-import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, startCommit, stillAt, markLeft, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
+import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, startCommit, stillAt, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { gitChanges, readRegular, replyLines } from "./git-changes";
@@ -2103,7 +2103,7 @@ export class Engine {
 
     /**
      * Its worktree isn't listed while nobody has asked for it. It's in the store from before it's made, so one a crash
-     * leaves behind goes at the next start (dropLeftReadied).
+     * leaves behind goes at the next start (dropLeftReadied; not one Git was still checking out, which nothing marks as Cavvy's).
      */
     private noteReadied(path: string, on: boolean) {
         if (on) this.readiedPaths.add(path);
@@ -2120,7 +2120,6 @@ export class Engine {
         for (const path of readStore().readied ?? []) {
             // Opened since, here or in a terminal, or worked in before: it's someone's.
             const found = isDir(path) ? managedWorktreeOf(path) : undefined;
-            if (found) markLeft(found.worktree.path);
             const used = listAllSessions(1, { match: (s) => within(path)(s.cwd) }).length > 0;
             if (found && !used) await removeIfPristine({ main: found.main, path: found.worktree.path, inUse: (dir) => this.openIn(dir) }, this.o.log).catch(() => undefined);
             this.noteReadied(path, false);

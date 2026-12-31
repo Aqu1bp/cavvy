@@ -925,13 +925,6 @@ export function startCommit(cwd: string, from: string | undefined, baseRef: Base
     return runGit(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])?.trim();
 }
 
-/** Marks a worktree Cavvy was making as it stopped, before it could (dropLeftReadied): on no branch, at the commit it has. */
-export function markLeft(path: string) {
-    if (readMarker(path)) return;
-    const base = runGit(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim();
-    if (base) writeMarker(path, { name: basename(path), base, createdAt: Date.now(), ownBranch: true });
-}
-
 /** Whether a worktree made on no branch is still on the commit it was made at. */
 export function stillAt(cwd: string, commit: string): boolean {
     return runGit(cwd, ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])?.trim() === `${commit}\nHEAD`;

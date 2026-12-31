@@ -9,7 +9,7 @@ import { RpcError, type Rpc } from "../lib/rpc";
 import { UNDO_DELETE_MS } from "../lib/toasts";
 import { copyText, isPhone, machine } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
-import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, homeOwnWorktree, machineFor, machineOf, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
+import { activate, agentReady, app, awayMachine, awayUnopened, createSession, homeAt, type HomeAt, homeShownMode, homeCwdAfter, homeKey, asksOwnWorktree, clearHomeChoice, setHomeDirect, startGone, startPicked, setHomeMaking, homeHere, homeOn, homeOnMachine, machineFor, machineOf, rpcFor, setHomeAwayMode, updateHomeSettings, revealBackground, dropHandle, forkMakingOf, forkSession, handleFor, importCliSession, markSeen, refreshProjects, refreshProviders, refreshSessions, reportError, requestTrust, rowOf, rpc, serversUi, setApp, toast, unmadeWorktree } from "./app";
 import type { ReviewScope } from "./changes";
 import type { OpenOptions } from "./file-panel";
 import { basename, plural } from "../lib/format";
@@ -348,7 +348,6 @@ export async function send(text: string, attachments: Attachment[] = [], opts: {
             const command = literal ? undefined : slashName(text);
             const home = at ?? {};
             if (command) await (home.there?.link ?? rpc).call("commands.list", { cwd, command });
-            readied = undefined;
             const h = await createIn(cwd, home, own ? { about: text, from: start } : undefined);
             if (!h) return false;
             id = h.id;
@@ -405,25 +404,6 @@ function agentTrustReason(message: string): string {
  * pages, once it has one (BrowserPane). Done when they're there, or it has waited long enough for them.
  */
 export const handOver: { pages?: (sessionId: string, cwd: string, on?: string) => Promise<unknown> } = {};
-
-/** What the server was last told is being typed on Home, and when. */
-let readied: { key: string; at: number } | undefined;
-const READY_AGAIN_MS = 30_000;
-
-/**
- * A first message is being typed on Home: its session, in a worktree of its own, can be made and its agent started by
- * the time it's sent (session.ready). Said again now and then while they type, and when where it would go changes.
- */
-export function readyHome(text: string) {
-    const cwd = app.homeCwd;
-    if (app.activeId !== undefined || !cwd || !text.trim() || /^[/!]/.test(text) || !homeOwnWorktree()) return;
-    const { there } = homeAt(), mode = homeShownMode(), from = startPicked(cwd, there?.on);
-    const key = JSON.stringify([cwd, there?.on, mode, from]), now = Date.now();
-    if (readied?.key === key && now - readied.at < READY_AGAIN_MS) return;
-    readied = { key, at: now };
-    // Only a head start: a server that can't (an older one) makes the session when it's sent.
-    void (there?.link ?? rpc).call("session.ready", { cwd, mode, from }).catch(() => undefined);
-}
 
 async function createIn(cwd: string, at: HomeAt, own?: { about: string; from?: string }) {
     const link = at.there?.link ?? rpc;

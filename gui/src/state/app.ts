@@ -1920,8 +1920,9 @@ export async function refreshSessions() {
         setApp("sessionsError", true);
         throw e;
     });
-    // With rows to check against the session on screen, the check that they agree starts (lib/row-check.ts: once, as it loads).
-    void import("../lib/row-check");
+    // With rows to check against the session on screen, the check that they agree starts (lib/row-check.ts), and Home's
+    // box is listened to (ready-home.ts): once, as they load.
+    void import("../lib/after-lists");
     // What changed after the lists were made, each session as it was last heard of: in their place. (One removed
     // meanwhile is out already: it's in `deleted`.)
     const newer = new Map<string, SessionSummary>();
