@@ -56,28 +56,21 @@ Cavvy never reads, copies or stores OpenCode's sign-in. It starts your installed
 ### How it works
 
 - Each Cavvy session gets one `grok agent --no-leader stdio` process in the session's folder, kept between turns. Your next prompt continues the same Grok session (`session/resume`), also after a restart. If that session is gone, a new one starts with the conversation so far as context.
-- **Cavvy's gate.** Grok reads your Claude Code and Grok permission settings (`defaultMode` and the allow rules in `~/.claude/settings.json` and the like), and nothing over ACP overrides them. So Cavvy doesn't rely on Grok asking. Each time it opens a Grok session (a new one, or one resumed after a restart), Cavvy registers a `PreToolUse` hook with it (`_meta["x.ai/hooks"]`). Grok then holds every tool call until Cavvy answers: edits, commands, reads, searches, web fetches, and its subagents' calls too. Cavvy decides each one by its rules and the mode it's in at that moment:
+- **Modes.** Each of Cavvy's modes is one of Grok's own, and Grok starts in it (`--permission-mode`):
 
-  | Cavvy mode | At the gate | Grok |
-  |---|---|---|
-  | Manual | What Cavvy would ask you about for its own models, it asks: an edit, a delete, a command that isn't read-only. Reads, searches, listings and read-only commands inside the workspace go without asking. Deny rules refuse, allow rules approve. | Grok's default mode. |
-  | Accept edits | As Manual, and an edit inside the workspace goes without asking. | Grok's default mode. |
-  | Plan | Edits and commands that aren't read-only are refused, except Grok's own plan file (unless a deny rule covers it). | Grok's own plan mode (`session/set_mode plan`), which also refuses edits except its plan file. The plan it presents comes up as a plan to approve, as Claude Code's does: approve it and Grok goes on in the mode you picked, say what should change and it presents the plan again, or keep planning and the turn stops. Leaving Plan sets it back to `default`. |
-  | Auto | Everything goes on to Grok's own reviewer, which decides what runs. What it sends for approval goes through Cavvy's rules, and asks you if no rule decides. | Grok's auto mode. |
-  | Bypass | Only Cavvy's deny rules refuse, and a catastrophic command (`rm -rf ~`, `mkfs`) asks. Grok's own always-approve (`yoloMode`) is never used. | Grok's default mode. |
+  | Cavvy mode | Grok |
+  |---|---|
+  | Manual | Its `default` mode: it asks before edits, commands, subagents and MCP tools. |
+  | Accept edits | Its `acceptEdits` mode: edits go without asking. |
+  | Plan | Its plan mode, in a process that asks. |
+  | Auto | Its `auto` mode: Grok decides what runs. |
+  | Bypass | Its `bypassPermissions` mode: it asks nothing. |
 
-  - A command is checked as `Bash`, a file write as a `Write` of its content (a yes covers that content only), an edit as an `Edit` of the file it names, a read as `Read`, a listing as `LS`, a search as `Grep`, a fetch as `WebFetch`, a subagent as `Task`, and an MCP tool by its `mcp__server__tool` name. Grok's own bookkeeping (its to-do list, a look at a command it started) goes without asking, in Plan too, unless a deny rule names it. Any other tool of Grok's is checked as a tool named `Grok Build`: asked about in Manual, refused in Plan.
-  - A question of Grok's comes up as a question to answer. Skip it and Grok goes on without an answer.
-  - You see the same permission prompt as for any other agent, with the diff where Grok says the file's content. A subagent's call says which subagent asks.
-  - A yes lets the call go on. In its default mode Grok then asks about it itself, and Cavvy answers that yes without asking you again, unless the mode changed in between: then the ask is checked again. A no refuses the call, and Grok's model reads why (Cavvy's reason, or what you said). A no without a word also stops the turn.
-  - **Your own allow rules don't skip Cavvy.** An allow rule in your Claude Code or Grok settings, like `Bash(git push *)`, no longer lets Grok run that command unasked in Manual. To keep one unasked, add the same rule to Cavvy (`/permissions`, or `permissions.allow` in Cavvy's settings).
-  - Grok goes on without an answer when its wait runs out (Cavvy asks for its longest, 10 minutes), or when the answer is one it can't read. Cavvy always answers in time: a prompt you haven't answered 15 seconds before that is withdrawn, and the call refused. A call Cavvy can't check (a command Grok cut because it's too long, say) is refused, and so is anything Cavvy fails to decide. When you stop the turn, a call waiting at the gate is refused.
-- **The tripwire.** If Grok edits a file or runs a command that isn't read-only that neither the gate nor an ask let through, in Manual, Accept edits or Plan, Cavvy stops the turn and says which call it was. Something got past the gate then: an older Grok without client hooks, say. A call the gate let through that Grok ran without asking (your settings let it) is fine.
-- Grok takes auto mode only when a session is opened. Switching into or out of Auto starts a new Grok process that resumes the same session, so the conversation is kept, and registers the gate again. That takes a few seconds. Other mode changes apply to the running process, and the gate goes by the mode at each call.
-- Changing the mode during a turn: Grok can't leave auto mode mid-turn, so switching from Auto to a stricter mode stops its turn and resumes it under the new one. A looser mode applies from the next turn.
-- What Grok asks about itself (`session/request_permission`) goes through the same rules. A yes is "allow once": "don't ask again" saves a Cavvy rule, never one of Grok's. A request Cavvy can't check is refused. When such an ask is refused, Grok ends its turn there, so say what to do instead in your next message.
-- Not covered: a search or listing of a folder is checked by its folder, so `Read` deny rules don't stop Grok's own searches or listings of the files inside a folder you allow. A project's `.grok/` and `.claude/` settings follow Grok's own folder trust, not Cavvy's, and Grok's own hooks run as they're set up. A subagent Grok runs in the background can't run anything once the turn has ended: Cavvy refuses its calls then.
-- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, [the apps on your Mac](computer-use.md), delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions, your servers, and EnterWorktree and ExitWorktree (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)). Cavvy checks each call by your rules and mode, as it checks its own. A call that only looks like one of these by name (a command called `cavvy_browser_navigate`) is checked as what it is.
+  Switching modes starts a new Grok process that resumes the same session, so the conversation is kept. That takes a few seconds. A looser mode takes effect from your next message. A stricter one while it works stops the turn, and it goes on under the new mode. A sub-agent runs in the session's mode too, also [a read-only one](sub-agents.md).
+- **Permission prompts** are Grok's own: you see its question with **Allow once**, its lasting choice in its own words ("Don't ask again for bash commands") and **Deny**, and Cavvy's rules decide none of it, except on Cavvy's tools (below). A lasting choice is Grok's to keep and to apply. Your Grok settings and rules apply as they do in a terminal, and so do the Claude Code settings Grok reads. A Deny with a note sends the note to Grok, and it goes on with it. A Deny without one stops the turn. A subagent's question says which subagent asks, and a Deny there stops that subagent only.
+- **Plans.** The plan Grok presents in Plan mode comes up as a plan to approve, as Claude Code's does: approve it and Grok goes on in the mode you picked (in a new process, unless that's Manual), say what should change and it presents the plan again, or keep planning and the turn stops.
+- **Questions.** A question of Grok's comes up as a question to answer. Skip it and Grok goes on without an answer.
+- **Cavvy's tools.** The agent gets the tools Claude Code and Codex get from Cavvy, on Cavvy's MCP server: the browser, the simulator, [the apps on your Mac](computer-use.md), delegation to other models, secrets, sign-ins, schedules, pull request watches, themes, your other sessions, your servers, and EnterWorktree and ExitWorktree (see [An agent working in another worktree](git.md#an-agent-working-in-another-worktree)). Grok's mode decides on them, as [Claude Code's and Codex's](subscriptions.md#cavvys-tools) do: in Auto what you asked for runs without a card, and in Manual the ones that act ask. Tools that only read run without asking. Your rules and hooks for these tools apply.
 
 ### Other details
 
@@ -93,7 +86,8 @@ Cavvy never reads, copies or stores Grok's sign-in (`~/.grok/auth.json`). It sta
 ### What isn't available
 
 - Several accounts, or plan limits: Grok runs with its own default sign-in.
-- Cavvy's hooks on the agent's own tool calls (they run on calls of Cavvy's tools).
+- Cavvy's permission rules and hooks on the agent's own tool calls (they run on calls of Cavvy's tools).
+- A Grok without `--permission-mode`: run `grok update` if a turn fails with that option unknown. Tested with Grok 2.0.31.
 - `/compact` (Grok keeps its own context, and Cavvy doesn't auto-compact it), forking its session (a fork starts its own with the conversation), importing Grok's sessions, and its usage logs.
 - Grok's own slash commands, an ACP agent registry, and running another ACP command of your choice.
 - One-off requests (titles, goal checks, summaries): set `smallModel` to another provider's model.

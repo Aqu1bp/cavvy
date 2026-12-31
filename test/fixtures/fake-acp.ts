@@ -11,8 +11,7 @@
 // Both flavors take MCP servers over HTTP (mcpCapabilities.http), as session/new, resume or load's mcpServers ({mcp}
 // logged: each one's type, name and url). [[mcp:TOOL JSON]] calls TOOL of the first with JSON's arguments: OpenCode's
 // call is named for it (<server>_<tool>, kind other, asked about), Grok's goes through use_tool ({tool_name:
-// <server>__<tool>, tool_input}: held by the hook, which names <server>__<tool> with that input, then asked about); its
-// answer's text is the tool's ({mcpResult}).
+// <server>__<tool>, tool_input}, asked about); its answer's text is the tool's ({mcpResult}).
 // OpenCode's then asks about FAKE_ACP_AFTER_MCP's command, if set, in the same turn.
 //
 // FAKE_ACP_FOLDERS: a file where it keeps the folder each session was made in, as OpenCode 1.19.4 does: then it has
@@ -53,36 +52,24 @@
 // FAKE_ACP_FLAVOR=grok: speaks as `grok agent --no-leader stdio` does (test/fixtures/protocol/grok-1.0.70-*.jsonl):
 // `models` prints `grok models`' text (FAKE_GROK_SIGNED_OUT=1: "You are not authenticated.", and session/new answers
 // -32000). Its own _x.ai/* notifications all along; every update carries _meta; no `modes`; set_mode "plan" and
-// "default" only; config values as bare strings. A session opened with _meta.autoMode runs writes unasked. A tool's
-// first tool_call has no kind or status (those come in _meta and an update); a reject ends the turn cancelled. Its
-// answer has no usage: tokens are in its _meta. After its answer: a title and a summary. stdin's end: exits after
-// FAKE_GROK_EXIT_MS (logs {exit}).
-// A client's PreToolUse hook (grok-1.0.70-hook-*.jsonl): registered by session/new, resume or load's
-// _meta["x.ai/hooks"] ({PreToolUse: [{hookCallbackIds: [id], timeout}]}: `timeout` seconds, 30 by default; timeoutS
-// ignored), for that open only. Then every tool's bare tool_call is followed by _x.ai/hooks/run (its request ids
-// shared with session/request_permission, from 0), and the tool waits for its answer (logged {hookAnswer}): `{}`
-// goes on; {decision: "deny", reason} fails it ("Hook denied: REASON", after a hook_annotation) and the turn goes on;
-// anything else, or no answer in time ({hookTimeout}), fails open ({hookFailOpen}). Its directives:
+// "default" only; config values as bare strings. A tool's first tool_call has no kind or status (those come in _meta
+// and an update), and nothing says it's in progress. Its answer has no usage: tokens are in its _meta. After its answer:
+// a title and a summary. stdin's end: exits after FAKE_GROK_EXIT_MS (logs {exit}).
+// What it asks about is its process's mode (`--permission-mode`, measured with 2.0.31): default asks about edits,
+// commands, MCP tools and subagents, acceptEdits not about edits, auto and bypassPermissions about nothing. A yes with
+// "allow_always" lasts for that kind of call; a reject ends the prompt cancelled (a subagent's: that subagent). Its directives:
 //   (none)            thinks, says "Hello there"
-//   [[run:CMD]]       a command: asked about, unless it's read-only (ls, sleep, cat) or the session is auto
-//   [[write:PATH]]    a write: asked about, unless the session is auto; refused unasked in plan mode, but for a
-//                     plan.md
+//   [[run:CMD]]       a command: asked about, unless it's read-only (ls, sleep, cat)
+//   [[write:PATH]]    a write: refused unasked in plan mode, but for a plan.md
 //   [[read:PATH]]     read_file {target_file: PATH}, read-only: never asked about
-//   [[noask:PATH]]    writes PATH without asking, as a user's own allow rule lets it (the hook still runs)
-//   [[nogate:PATH]]   writes PATH with neither the hook nor an ask
-//   [[cut:CMD]]       a command whose input it cut (toolInputTruncated, "CMD... [truncated]"): asked about
-//   [[cutwrite:PATH]] a write whose content it cut (toolInputTruncated, "x... [truncated]"): asked about
-//   [[changed:JSON]]  {name, hook, ask, cut?} (URI-encoded): tool `name` (kind edit) held at the gate with input `hook` (cut:
-//                     toolInputTruncated), then asked about with input `ask`; runs nothing ("done")
-//   [[todo]]          todo_write, its own bookkeeping: never asked about
+//   [[noask:PATH]]    writes PATH without asking, as a user's own allow rule lets it
 //   [[plan]]          exit_plan_mode, as grok 1.0.112: _x.ai/exit_plan_mode {planContent} waits for the user (logs
 //                     {userAnswer}). approved: out of plan mode, "Building"; rejected with feedback: the plan again
 //                     with it; rejected without: "What should change?"; refused (an error): the turn ends cancelled.
 //                     [[plan:CMD]] runs CMD once approved
 //   [[ask]]           ask_user_question, as grok 1.0.112: _x.ai/ask_user_question {questions} waits for the user
 //                     (logs {userAnswer}); says what it was answered
-//   [[subagent:PATH]] spawn_subagent, whose subagent (its own session, subagent_spawned first) writes PATH: asked
-//                     about, unless the session is auto
+//   [[subagent:PATH]] spawn_subagent, whose subagent (its own session, subagent_spawned first) writes PATH
 //   [[slow]]          `sleep 20`, unasked, until session/cancel: answers cancelled, the tool never ends
 //   [[fail:KIND]]     as OpenCode's (a refused one says _meta.toolNotRun)
 //   [[image]]         drops an image (image_dropped), then answers
@@ -470,30 +457,10 @@ function handle(msg: any) {
 // ---------- Grok ----------
 
 const grok = { model: "grok-4.7", effort: "high" };
-/** Per session: opened with _meta.autoMode, its mode (set_mode), and the hook it was opened with. Plan lasts across resume, auto and the hook don't. */
-const grokSessions = new Map<string, { auto: boolean; mode: string; hook?: { id: string; timeoutS: number } }>();
-/** The PreToolUse hook an open registers (_meta["x.ai/hooks"]). */
-function grokHook(meta: any): { id: string; timeoutS: number } | undefined {
-    const g = meta?.["x.ai/hooks"]?.PreToolUse?.[0];
-    const id = g?.hookCallbackIds?.[0];
-    if (typeof id !== "string") return undefined;
-    return { id, timeoutS: typeof g.timeout === "number" ? g.timeout : 30 };
-}
-/** A request of ours that may go unanswered: undefined after `ms` (a late answer is dropped). */
-function askFor(method: string, params: unknown, ms: number): Promise<any> {
-    const id = seq++;
-    out({ id, method, params });
-    return new Promise((resolve) => {
-        const t = setTimeout(() => {
-            waiting.delete(id);
-            resolve(undefined);
-        }, ms);
-        waiting.set(id, (m) => {
-            clearTimeout(t);
-            resolve(m);
-        });
-    });
-}
+/** What its process was started to ask about. */
+const grokMode = process.argv[process.argv.indexOf("--permission-mode") + 1] ?? "default";
+/** Per session, its own mode (set_mode), and the kinds of calls it was told not to ask about again. Plan lasts across resume. */
+const grokSessions = new Map<string, { mode: string; always: Set<string> }>();
 const GROK_MODELS = ["grok-4.7", "grok-4.6"];
 let grokEvent = 0;
 /** The prompt under way: its updates and its answer carry its id (_meta.promptId), as Grok's do. */
@@ -583,44 +550,33 @@ async function grokPrompt(id: number, p: any) {
         if (stopReason === "cancelled" && process.env.FAKE_GROK_EXIT_AFTER_CANCEL_MS) setTimeout(() => process.exit(0), Number(process.env.FAKE_GROK_EXIT_AFTER_CANCEL_MS));
     };
     /**
-     * A tool as Grok sends it: a bare tool_call; held by the hook (when one's registered, unless `nogate`); its kind;
-     * asked about (unless `unasked`); run or refused. `at`: a subagent's session (its updates, hook and asks), of `type`.
+     * A tool as Grok sends it: a bare tool_call; its kind; asked about (unless `unasked`); run or refused. `at`: a
+     * subagent's session (its updates and asks).
      */
-    const tool = async (callId: string, name: string, kind: string, title: string, rawInput: Record<string, unknown>, o: { unasked?: boolean; nogate?: boolean; readOnly?: boolean; cut?: boolean; hookName?: string; hookInput?: Record<string, unknown>; refuse?: string; run: () => string | Promise<string>; options: unknown[]; at?: { sid: string; type: string } }) => {
-        const here = o.at?.sid ?? sid;
+    const tool = async (callId: string, name: string, kind: string, title: string, rawInput: Record<string, unknown>, o: { unasked?: boolean; readOnly?: boolean; refuse?: string; run: () => string | Promise<string>; options: unknown[]; at?: string }) => {
+        const here = o.at ?? sid;
         xai("session_notification", { sessionId: here, update: { sessionUpdate: "tool_call_delta_chunk", tool_call_id: callId, name } });
         const { variant: _, ...first } = rawInput;
         const meta = { "x.ai/tool": { version: 1, name, kind: kind === "edit" ? "write" : kind, read_only: Boolean(o.readOnly) } };
         gUpdate(here, { sessionUpdate: "tool_call", toolCallId: callId, title: name, rawInput: first, _meta: meta });
-        if (s.hook && !o.nogate) {
-            const params = { hookCallbackId: s.hook.id, hookEventName: "pre_tool_use", sessionId: here, cwd, workspaceRoot: cwd, permissionMode: s.auto ? "auto" : s.mode, toolName: o.hookName ?? name, toolUseId: callId, toolInput: o.hookInput ?? first, toolInputTruncated: Boolean(o.cut), ...(o.at ? { subagentType: o.at.type } : {}) };
-            const answer = await askFor("_x.ai/hooks/run", params, s.hook.timeoutS * 1000);
-            if (!answer) log({ hookTimeout: callId });
-            else log({ hookAnswer: answer.result ?? answer.error });
-            const r = answer?.result;
-            if (r && r.decision === "deny" && typeof r.reason === "string") {
-                xai("session_notification", { sessionId: here, update: { sessionUpdate: "hook_annotation", kind: "tool_outcome" } });
-                gUpdate(here, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed", content: [{ type: "content", content: { type: "text", text: `Hook denied: ${r.reason}` } }] });
-                return true;
-            }
-            if (!r || typeof r !== "object" || Object.keys(r).length) log({ hookFailOpen: callId });
-        }
         gUpdate(here, { sessionUpdate: "tool_call_update", toolCallId: callId, kind, title, rawInput, _meta: meta });
         if (o.refuse) {
             gUpdate(here, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed", content: [{ type: "content", content: { type: "text", text: o.refuse } }] });
             return true;
         }
-        if (!o.unasked) {
+        const free = grokMode === "auto" || grokMode === "bypassPermissions" || (grokMode === "acceptEdits" && kind === "edit") || s.always.has(kind);
+        if (!o.unasked && !free) {
             xai("session_notification", { sessionId: here, update: { sessionUpdate: "pending_interaction", tool_call_id: callId, kind: "permission" } });
             const answer = await ask("session/request_permission", { sessionId: here, toolCall: { toolCallId: callId, kind, title, rawInput, _meta: { "x.ai/tool": { name, kind, read_only: false }, "x.ai/requestingSessionId": here } }, options: o.options });
             log({ permissionAnswer: answer.result ?? answer.error });
-            if (answer.result?.outcome?.optionId !== "allow-once") {
+            const picked = (o.options as { optionId: string; kind: string }[]).find((x) => x.optionId === answer.result?.outcome?.optionId)?.kind;
+            if (picked === "allow_always") s.always.add(kind);
+            if (!picked?.startsWith("allow")) {
                 gUpdate(here, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed", content: [{ type: "content", content: { type: "text", text: `User rejected the execution for tool \`${name}\`` } }], _meta: { toolNotRun: "rejected" } });
-                end("cancelled", { cancellationCategory: "PermissionRejected" });
+                if (!o.at) end("cancelled", { cancellationCategory: "PermissionRejected" });
                 return false;
             }
         }
-        gUpdate(here, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "in_progress", content: [{ type: "content", content: { type: "text", text: "" } }] });
         const said = await o.run();
         gUpdate(here, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", content: [{ type: "content", content: { type: "text", text: said } }] });
         return true;
@@ -633,41 +589,22 @@ async function grokPrompt(id: number, p: any) {
     switch (what) {
         case "run": {
             const readOnly = /^(ls|cat|sleep)\b/.test(arg);
-            if (!(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: readOnly || s.auto, run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
+            if (!(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: readOnly, run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
             break;
         }
         case "write": {
             const file = path(arg);
             const refuse = s.mode === "plan" && !file.endsWith("/plan.md") ? "Plan mode only allows edits to the plan file." : undefined;
-            if (!(await tool("call-write", "write", "edit", `Write \`${file}\``, { variant: "Write", file_path: file, content: "x" }, { unasked: s.auto, refuse, run: write(file), options: GROK_EDIT_OPTIONS }))) return;
+            if (!(await tool("call-write", "write", "edit", `Write \`${file}\``, { variant: "Write", file_path: file, content: "x" }, { refuse, run: write(file), options: GROK_EDIT_OPTIONS }))) return;
             break;
         }
-        case "noask":
-        case "nogate": {
+        case "noask": {
             const file = path(arg);
-            await tool(`call-${what}`, "write", "edit", `Write \`${file}\``, { variant: "Write", file_path: file, content: "x" }, { unasked: true, nogate: what === "nogate", run: write(file), options: GROK_EDIT_OPTIONS });
+            await tool("call-noask", "write", "edit", `Write \`${file}\``, { variant: "Write", file_path: file, content: "x" }, { unasked: true, run: write(file), options: GROK_EDIT_OPTIONS });
             break;
         }
         case "read":
             await tool("call-read", "read_file", "read", `Read \`${arg}\``, { variant: "ReadFile", target_file: arg }, { unasked: true, readOnly: true, run: () => "contents", options: [] });
-            break;
-        case "cut": {
-            const command = `${arg}... [truncated]`;
-            if (!(await tool("call-cut", "run_terminal_command", "execute", `Execute \`${command}\``, { variant: "Bash", command }, { unasked: s.auto, cut: true, run: () => "ran it", options: GROK_BASH_OPTIONS }))) return;
-            break;
-        }
-        case "cutwrite": {
-            const file = path(arg);
-            if (!(await tool("call-cutwrite", "write", "edit", `Write \`${file}\``, { variant: "Write", file_path: file, content: "x... [truncated]" }, { unasked: s.auto, cut: true, run: write(file), options: GROK_EDIT_OPTIONS }))) return;
-            break;
-        }
-        case "changed": {
-            const c = JSON.parse(decodeURIComponent(arg));
-            if (!(await tool("call-changed", c.name, "edit", c.name, c.ask, { hookInput: c.hook, cut: c.cut, unasked: s.auto, run: () => "done", options: GROK_EDIT_OPTIONS }))) return;
-            break;
-        }
-        case "todo":
-            await tool("call-todo", "todo_write", "other", "Update to-dos", { todos: [{ content: "x", status: "pending" }] }, { unasked: true, run: () => "Updated", options: [] });
             break;
         case "plan":
         case "ask": {
@@ -705,7 +642,7 @@ async function grokPrompt(id: number, p: any) {
                 }
                 // Told to stop (a no without a word), it does.
                 if (await untilCancel(50)) return end("cancelled");
-                if (r.outcome === "approved" && arg && !(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: s.auto || /^(ls|cat|sleep)\b/.test(arg), run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
+                if (r.outcome === "approved" && arg && !(await tool("call-run", "run_terminal_command", "execute", `Execute \`${arg}\``, { variant: "Bash", command: arg, description: "x", is_background: false }, { unasked: /^(ls|cat|sleep)\b/.test(arg), run: () => `ran ${arg}`, options: GROK_BASH_OPTIONS }))) return;
                 gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.outcome === "approved" ? "Building" : "What should change?" } });
                 return end("end_turn");
             }
@@ -713,8 +650,7 @@ async function grokPrompt(id: number, p: any) {
         case "mcp": {
             const c = mcpCall(arg);
             const name = `${c.server}__${c.tool}`;
-            // Its hook names the MCP tool itself, with use_tool's input around the tool's own (grok 1.0.70).
-            if (!(await tool("call-mcp", "use_tool", "other", name, { variant: "UseTool", tool_name: name, tool_input: c.args }, { unasked: s.auto, hookName: name, run: c.run, options: GROK_EDIT_OPTIONS }))) return;
+            if (!(await tool("call-mcp", "use_tool", "other", name, { variant: "UseTool", tool_name: name, tool_input: c.args }, { run: c.run, options: GROK_EDIT_OPTIONS }))) return;
             break;
         }
         case "subagent": {
@@ -723,17 +659,16 @@ async function grokPrompt(id: number, p: any) {
             const run = async () => {
                 xai("session_notification", { sessionId: sid, update: { sessionUpdate: "subagent_spawned", parent_session_id: sid, child_session_id: child, subagent_type: "general-purpose", description: "Write a note" } });
                 let wrote = false;
-                await tool("call-child-write", "write", "edit", `Write \`${file}\``, { variant: "Write", file_path: file, content: "x" }, { unasked: s.auto, at: { sid: child, type: "general-purpose" }, run: () => ((wrote = true), write(file)()), options: GROK_EDIT_OPTIONS });
+                await tool("call-child-write", "write", "edit", `Write \`${file}\``, { variant: "Write", file_path: file, content: "x" }, { at: child, run: () => ((wrote = true), write(file)()), options: GROK_EDIT_OPTIONS });
                 return wrote ? "The subagent wrote it." : "The subagent couldn't write it.";
             };
-            await tool("call-spawn", "spawn_subagent", "other", "Write a note", { prompt: `Write ${arg}`, description: "Write a note", background: false }, { unasked: true, run, options: [] });
+            if (!(await tool("call-spawn", "spawn_subagent", "other", "Write a note", { prompt: `Write ${arg}`, description: "Write a note", background: false }, { run, options: GROK_EDIT_OPTIONS.slice(1) }))) return;
             break;
         }
         case "slow":
             gUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } });
             gUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call-slow", title: "run_terminal_command", rawInput: { command: "sleep 20" }, _meta: { "x.ai/tool": { name: "run_terminal_command", kind: "execute", read_only: false } } });
             gUpdate(sid, { sessionUpdate: "tool_call_update", toolCallId: "call-slow", kind: "execute", title: "Execute `sleep 20`", rawInput: { variant: "Bash", command: "sleep 20" } });
-            gUpdate(sid, { sessionUpdate: "tool_call_update", toolCallId: "call-slow", status: "in_progress", content: [{ type: "content", content: { type: "text", text: "" } }] });
             // Cancelled, it answers at once, and says nothing more of the command.
             if (await untilCancel(10_000)) return end("cancelled");
             break;
@@ -833,7 +768,7 @@ function grokHandle(msg: any) {
             noteMcp(p);
             const sid = `0000000${++sessions}-fake-${process.pid}`;
             if (process.env.GROK_HOME) mkdirSync(recordDir(sid), { recursive: true });
-            grokSessions.set(sid, { auto: p._meta?.autoMode === true, mode: "default", hook: grokHook(p._meta) });
+            grokSessions.set(sid, { mode: "default", always: new Set() });
             out({ id, result: { sessionId: sid, models: grokModels(), configOptions: grokConfig(), _meta: { currentWorkingDirectory: cwd } } });
             xai("sessions/changed", { upserted: [{ sessionId: sid, yolo: false, activity: "idle" }], removed: [] });
             return gUpdate(sid, { sessionUpdate: "available_commands_update", availableCommands: [] });
@@ -847,7 +782,7 @@ function grokHandle(msg: any) {
             noteMcp(p);
             // Its mode was kept with the session; auto only as this open says.
             const was = grokSessions.get(p.sessionId);
-            grokSessions.set(p.sessionId, { auto: p._meta?.autoMode === true, mode: was?.mode ?? (process.env.FAKE_GROK_RESUMED_MODE ?? "default"), hook: grokHook(p._meta) });
+            grokSessions.set(p.sessionId, { mode: was?.mode ?? (process.env.FAKE_GROK_RESUMED_MODE ?? "default"), always: new Set() });
             if (method === "session/load") gUpdate(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "earlier answer" }, _meta: { isReplay: true } });
             return out({ id, result: { models: grokModels(), configOptions: grokConfig(), _meta: {} } });
         }

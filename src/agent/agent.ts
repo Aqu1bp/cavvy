@@ -205,6 +205,8 @@ export interface PermissionRequest {
     signal?: AbortSignal;
     /** A background sub-agent's (BackendPermission.background): not the turn's, so its end or Esc leaves it. */
     background?: boolean;
+    /** An agent CLI's own choice that lasts, in its words (BackendPermission.always): offered beside Allow once. */
+    always?: string;
     /** run_with_secrets: the secrets the command gets in its environment, by name. Prompts show them. */
     secrets?: string[];
 }
@@ -218,6 +220,8 @@ export interface PermissionResponse {
     feedback?: string;
     /** "Yes, and allow this for the session": the request's decision.grant takes effect. */
     grant?: boolean;
+    /** The request's own `always`. */
+    always?: boolean;
     /** Nobody said no: the prompt closed by itself (its turn was stopped or ended). */
     unanswered?: boolean;
 }
@@ -3825,7 +3829,7 @@ export class Agent {
     }
 
     /**
-     * A CLI's own ask (BackendPermission.native: Antigravity's): the user answers it, with Allow and Deny, and Cavvy's
+     * A CLI's own ask (BackendPermission.native: Antigravity's, Grok's): the user answers it, with its choices, and Cavvy's
      * rules, mode and hooks decide none of it. Only a read-only agent of Cavvy's stays read-only, as it was asked to.
      */
     private async nativePermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
@@ -3856,12 +3860,13 @@ export class Agent {
             title,
             decision: { behavior: "ask", ...(req.reason ? { reason: req.reason } : {}) },
             preview: oneLineSummary(preview),
+            ...(req.always ? { always: redact(req.always) } : {}),
             ...(req.agentLabel ? { agentLabel: req.agentLabel } : {}),
             ...(req.callId ? { callId: req.callId } : {}),
             ...(req.background ? { background: true, signal } : req.signal ? { signal } : {}),
         });
         if (signal.aborted) return { allow: false, message: "Interrupted by user", stop: true };
-        if (answer.allow) return { allow: true };
+        if (answer.allow) return { allow: true, ...(answer.always ? { always: true } : {}) };
         const fb = answer.feedback?.trim();
         if (!answer.unanswered) declined?.(declinedCall(tool.name, title, input), fb, req.reason);
         if (fb) return { allow: false, message: toolRefusal(redact(fb)), stop: false, fromUser: true };
@@ -3911,18 +3916,8 @@ export class Agent {
         // calls are, in another folder or over the network too (the session itself runs anything there unasked).
         const bypass = Boolean(this.o.readOnly) && this.o.sessionMode?.() === "bypassPermissions";
         const input = req.input;
-        const mode = bypass ? "bypassPermissions" : childMode(req.asMode ?? this.o.mode.get(), own?.permissionMode);
-        // In Bypass, where a command the backend runs in another folder isn't asked about, it's checked as run from that folder.
-        const cwd = mode === "bypassPermissions" && req.elsewhere ? req.elsewhere : (this.runningIn ?? this.state.cwd);
-        // One the mode doesn't decide: deny rules and Cavvy's protections only, as bypass checks them.
-        if (req.exempt) {
-            const d = this.o.checker.check(tool, input, "bypassPermissions", cwd, { memoryDir: this.o.memoryDir });
-            if (d.behavior === "deny") return { allow: false, message: d.reason ?? "Denied by a permission rule.", stop: false };
-            // Its own plan file is under its home, which configures it, but is no configuration itself.
-            const plan = req.planFile !== undefined && req.planFile === input.file_path;
-            const config = tool.category === "edit" && !plan && this.o.checker.check(tool, input, "default", cwd, { memoryDir: this.o.memoryDir }).config;
-            if (d.behavior === "allow" && !config) return { allow: true };
-        }
+        const mode = bypass ? "bypassPermissions" : childMode(this.o.mode.get(), own?.permissionMode);
+        const cwd = this.runningIn ?? this.state.cwd;
         // A read-only agent (explore) on a backend: reads, searches and read-only commands only.
         if (this.o.readOnly) {
             const reads = !req.widens && (tool.category === "read" || tool.category === "network" || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? ""))));
@@ -3981,7 +3976,7 @@ export class Agent {
         }
         // Bypass: whatever an agent CLI (or its sub-agent) still asks about runs (above), as in the CLI's own bypass mode,
         // where it asks about nothing. Deny rules and Cavvy's credential store refused it above (extra sandbox access too).
-        // Codex and Grok told to ask only so PreToolUse hooks see the call (hooksOnly): the mode decides, as it would have.
+        // Codex and OpenCode told to ask only so PreToolUse hooks see the call (hooksOnly): the mode decides, as it would have.
         if (req.hooksOnly && decision.behavior === "allow") ruled = true;
         // But what an agent CLI asks about in Bypass that is catastrophic (rm -rf ~, mkfs; on a server, a push to the
         // default branch) reaches the user, whatever else allowed it.
@@ -3990,9 +3985,8 @@ export class Agent {
             decision = guarded;
             ruled = false;
         }
-        // A PreToolUse hook that asks wants the user, whatever the rules say. So does a command in another folder
-        // (Grok), but for a read-only agent in a session in Bypass.
-        if (req.hookDecision === "ask" || (req.elsewhere && mode !== "bypassPermissions")) ruled = false;
+        // A PreToolUse hook that asks wants the user, whatever the rules say.
+        if (req.hookDecision === "ask") ruled = false;
         if (ruled) return { allow: true };
         // A PreToolUse hook approved it: as for Cavvy's own tools, past everything but deny rules and dangerous commands.
         if (req.hookDecision === "allow" && !decision.dangerous) return { allow: true };
@@ -4084,11 +4078,10 @@ export class Agent {
         }
         preview = oneLineSummary(preview);
         const ask = {
-            // A call the backend gave only part of: nothing to allow for the session, or always.
-            ...(req.incomplete ? { ...decision, grant: undefined, offerAcceptEdits: false } : this.o.checker.withGrant(tool, input, decision, cwd)),
+            ...this.o.checker.withGrant(tool, input, decision, cwd),
             behavior: "ask" as const,
             reason: decision.behavior === "ask" ? (decision.reason ?? req.reason) : req.reason,
-            suggestions: req.incomplete ? [] : (decision.suggestions ?? (command ? workingBashRules(command) : tool.category === "mcp" ? [tool.name] : undefined)),
+            suggestions: decision.suggestions ?? (command ? workingBashRules(command) : tool.category === "mcp" ? [tool.name] : undefined),
             sandbox: undefined,
             needsClassifier: undefined,
         };
@@ -4101,9 +4094,8 @@ export class Agent {
         }
         if (answer.allow) {
             const grant = answer.grant ? ask.grant : undefined;
-            // "Allow once" covers this call; with a grant, so does the rest of the session. A yes to part of a call
-            // isn't one to the next call that looks the same, even for the session.
-            if (!req.incomplete) this.o.checker.approve(tool, input, cwd, { sandbox: decision.sandbox, grant });
+            // "Allow once" covers this call; with a grant, so does the rest of the session.
+            this.o.checker.approve(tool, input, cwd, { sandbox: decision.sandbox, grant });
             if (grant) this.o.checker.applyGrant(grant);
             return { allow: true, mode: answer.setMode };
         }
@@ -5039,11 +5031,12 @@ function nestedAgentLabel(parent: string, label: string): string {
 
 /**
  * The mode a read-only agent on an agent CLI runs in, under the session's mode. Antigravity has no read-only mode, and
- * its plan mode asks before every command: there it's the session's, and the agent is told to only read.
+ * its plan mode asks before every command; Grok's (ask) runs no command at all: there it's the session's, and the agent
+ * is told to only read.
  */
 export function readOnlyBackendMode(mode: PermissionMode, provider: string): PermissionMode {
     const cli = baseCli(provider);
-    if (cli === "antigravity" && mode !== "acceptEdits") return mode;
+    if ((cli === "antigravity" || cli === "grok") && mode !== "acceptEdits") return mode;
     if (mode === "plan") return "plan";
     return mode === "auto" && cli === "codex" ? "auto" : "default";
 }

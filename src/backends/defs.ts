@@ -335,7 +335,7 @@ const GROK: AgentCliDef = {
     stopGraceMs: 5000,
     // No projectConfig: a project's .grok/ and .claude/settings*.json are behind its own folder trust, not Cavvy's.
     preferredModels: [/^grok-4\.7$/],
-    // Auto mode is its own reviewer (session _meta.autoMode). It steers with text only (_x.ai/interject takes no
+    // Auto mode is its own reviewer. It steers with text only (_x.ai/interject takes no
     // images): one with an image waits for its own turn. Stopped (1.0.112), it goes on with the next message queued.
     caps: { ...ACP_CAPS, autoReviewer: true, afterStop: "next" },
 };
