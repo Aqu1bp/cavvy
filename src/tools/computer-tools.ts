@@ -88,7 +88,7 @@ async function runningApp(s: ComputerSession, input: { app?: string }): Promise<
     const now = await s.find(id.bundleId);
     const refused = now.bundleId === id.bundleId ? neverUsed(now) : `${id.name} can't be found any more.`;
     if (refused) throw new ComputerError(refused);
-    if (now.pid === undefined) throw new ComputerError(`${id.name} isn't open. Open it with ComputerAct action=open.`);
+    if (now.pid === undefined) throw new ComputerError(`${id.name} isn't open. Open it with action open.`);
     return { name: id.name, bundleId: id.bundleId, pid: now.pid };
 }
 
@@ -103,7 +103,7 @@ async function picture(s: ComputerSession, app: OpenApp, window: string | undefi
     const shot = await s.screenshot(app, window, ctx.signal);
     const image = { type: "image" as const, mediaType: "image/png", data: shot.png };
     const file = await saveScreenshot({ ...image, width: shot.width / shot.scale });
-    return { image, text: `Screenshot, ${shot.width}×${shot.height}: ComputerAct's x and y are its pixels.${file ? ` Saved as ${file}: to show it to the user, put ${imageMarkdown(file)} in your last message.` : ""}` };
+    return { image, text: `Screenshot, ${shot.width}×${shot.height}: x and y are its pixels.${file ? ` Saved as ${file}: to show it to the user, put ${imageMarkdown(file)} in your last message.` : ""}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -120,13 +120,13 @@ export const ComputerSnapshotTool: Tool<SnapshotInput> = {
     // Not "read": another app's content is the user's to give, so it goes by the app's permission, as acting does.
     category: "execute",
     readOnly: true,
-    description: `Reads a window of an app on the user's Mac as a text outline (buttons, fields, text, rows), with a ref like [e12] on each element for ComputerAct. With no app, lists the apps that are open; ComputerAct opens any other by its name. The window stays where it is, behind others too. ref: all the text of that element, when the outline cuts it. screenshot: also a picture, for how it looks or for content the outline lacks (drawings, games).`,
+    description: `Reads a window of an app on the user's Mac as a text outline (buttons, fields, text, rows), with a ref like [e12] on each element for ComputerAct. With no app, lists the apps that are open; ComputerAct opens any other by its name. The window stays where it is, behind others too. ref: only that part, whole: what the outline cuts, and what's scrolled out of view, with refs to act on. screenshot: also a picture, for how it looks or for content the outline lacks (drawings, games).`,
     parameters: {
         type: "object",
         properties: {
             app: { type: "string", description: "Name or bundle id, like Notes" },
             window: { type: "string", description: "Part of a window's title, to choose another of its windows" },
-            ref: { type: "string", description: "Only this element's text, in full" },
+            ref: { type: "string", description: "Only this part, whole" },
             screenshot: { type: "boolean", description: "Also return a picture of the window" },
         },
     },
@@ -243,7 +243,7 @@ export const ComputerActTool: Tool<ActInput> = {
 - click, double_click, right_click: at ref (preferred), or x and y in the last screenshot's pixels. A menu that opens is closed again and its items are returned: with menu, its item is chosen in the same step.
 - type: text at the end of the field at ref, or without ref where the keyboard's cursor is; clear replaces what's there; submit presses Return after.
 - press: a key or shortcut, like Return, Escape or cmd+s.
-- select: the option called text in the dropdown at ref.
+- select: the option called text in the dropdown at ref. A menu button is clicked.
 - menu: an item of the app's menus, like File > Save. A menu's name alone lists its items.
 - scroll: direction, by pages (default 0.8), at ref or x and y. drag: from ref or x and y to toX and toY. On an iPhone's screen, scroll in iPhone Mirroring; in Device Hub, drag to swipe, as scroll doesn't reach it.
 - wait: until text shows (timeoutMs, default 10000), or without text, for timeoutMs.
@@ -326,12 +326,15 @@ Returns what changed in the window. Refs stay good while their element is there.
             const done = `${describe(isPassword(name) && input.text ? { ...input, text: "•••" } : input, name, true)}${input.ref && name ? ` [${input.ref}]` : ""}`;
             if (input.action === "wait") {
                 const until = Date.now() + Math.min(Math.max(input.timeoutMs ?? 10_000, 0), 60_000);
+                const before = s.last(app);
                 for (;;) {
-                    const text = await s.snapshot(app, { window: input.window }, signal);
-                    const found = input.text !== undefined && s.shows(app, input.text);
-                    if (found || Date.now() >= until) {
-                        const missed = Boolean(input.text) && !found;
-                        const result: ToolResult = { content: `${missed ? `${JSON.stringify(input.text)} didn't show in time.` : done}\n\n${text}`, ...(missed ? { isError: true } : { display: { summary: done } }) };
+                    await s.snapshot(app, { window: input.window, between: true, find: input.text }, signal);
+                    const shows = input.text !== undefined && s.shows(app, input.text);
+                    const away = shows || !input.text ? undefined : s.whereIs(app);
+                    if (shows || away || Date.now() >= until) {
+                        const missed = Boolean(input.text) && !shows && !away;
+                        const text = await s.since(app, before, input.window, signal);
+                        const result: ToolResult = { content: `${missed ? `${JSON.stringify(input.text)} didn't show in time.` : `${done}${away ? `: it's there, ${away}.` : ""}`}\n\n${text}`, ...(missed ? { isError: true } : { display: { summary: done } }) };
                         return input.screenshot ? await pictured(s, app, result, ctx) : result;
                     }
                     do {

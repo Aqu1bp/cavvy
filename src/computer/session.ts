@@ -28,6 +28,8 @@ interface Seen {
     run: number;
     /** The model was given it, so what changes can be told against it. */
     told: boolean;
+    /** Where text looked for is, when it's scrolled out of view: the ref it's in ("" for the window), and which way. */
+    found?: { in: string; side: string };
 }
 
 /** Who is using an app, so two sessions don't work against each other in it. A session's own sub-agents aren't others. */
@@ -41,7 +43,20 @@ const SHOT_PIXELS = 1_150_000;
 
 const CAVVY_PAGE = "That window shows Cavvy's own page, where the user answers agents: agents can't use it.";
 
-const GONE = "That window has been closed, so nothing was done. Take a new ComputerSnapshot, without window.";
+const GONE = "That window has been closed, so nothing was done. Take a new snapshot, without window.";
+
+interface Off {
+    ref: string;
+    sides: string[];
+}
+
+/** Which parts have more out of view, and which way: one with a ref can be read whole by it. */
+function outOfView(off: Off[], nodes: Map<string, OutlineNode>): string {
+    const parts = off.filter((o) => nodes.has(o.ref)).slice(0, 5);
+    const rest = off.find((o) => !o.ref);
+    const said = [...(rest ? [`the window ${rest.sides.join(" and ")}`] : []), ...parts.map((o) => `${nodeName(nodes.get(o.ref)!)} [${o.ref}] ${o.sides.join(" and ")}`)];
+    return `(More is scrolled out of view${said.length ? `: ${said.join("; ")}` : ""}.${parts.length ? " A part's ref gives all of it." : ""})`;
+}
 
 let counter = 0;
 
@@ -154,8 +169,8 @@ export class ComputerSession {
         return w.id;
     }
 
-    private async read(app: OpenApp, window: number | undefined, o: { window?: string; aim?: boolean }, signal: AbortSignal): Promise<Reply> {
-        const go = (id?: number) => this.withAccess(signal, () => this.call({ cmd: "snapshot", pid: app.pid, ...(id ? { window: id } : {}), ...(o.aim ? { aim: true } : {}) }, signal));
+    private async read(app: OpenApp, window: number | undefined, o: { window?: string; aim?: boolean; find?: string }, signal: AbortSignal): Promise<Reply> {
+        const go = (id?: number) => this.withAccess(signal, () => this.call({ cmd: "snapshot", pid: app.pid, ...(id ? { window: id } : {}), ...(o.aim ? { aim: true } : {}), ...(o.find ? { find: o.find } : {}) }, signal));
         try {
             return await go(window);
         } catch (e) {
@@ -163,13 +178,13 @@ export class ComputerSession {
             if ((e as Error).message === "That window is gone." && !o.window) return go();
             if ((e as Error).message === "That window is gone.") throw new ComputerError(GONE);
             if ((e as Error).message === "CAVVY_PAGE") throw new ComputerError(CAVVY_PAGE);
-            if ((e as Error).message === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with ComputerAct action=open, or from its menus.`);
+            if ((e as Error).message === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with action open, or from its menus.`);
             throw e;
         }
     }
 
-    /** The app's window as text. `diff`: only what changed since the last one, where that's shorter. `between`: a read the model doesn't get; `aim`: one made only to act in that window. */
-    async snapshot(app: OpenApp, o: { window?: string; diff?: boolean; between?: boolean; aim?: boolean } = {}, signal: AbortSignal): Promise<string> {
+    /** The app's window as text. `diff`: only what changed since the last one, where that's shorter. `between`: a read the model doesn't get; `aim`: one made only to act in that window; `find`: text to look for out of view too (whereIs). */
+    async snapshot(app: OpenApp, o: { window?: string; diff?: boolean; between?: boolean; aim?: boolean; find?: string } = {}, signal: AbortSignal): Promise<string> {
         this.claim(app);
         // Its windows aren't known yet: a first look says which there are.
         if (o.window && !this.seen.has(app.pid)) await this.snapshot(app, { between: true, aim: o.aim }, signal);
@@ -177,7 +192,7 @@ export class ComputerSession {
         const r = await this.read(app, this.windowOf(app, o.window), o, signal);
         const { text, left } = outlineText(r.nodes as OutlineNode[]);
         const windows = r.windows as WindowInfo[];
-        const now: Seen = { window: Number(r.window), text, nodes: new Map((r.nodes as OutlineNode[]).map((n) => [n.ref, n])), windows, run: helperRun(), told: !o.between };
+        const now: Seen = { window: Number(r.window), text, nodes: new Map((r.nodes as OutlineNode[]).map((n) => [n.ref, n])), windows, run: helperRun(), told: !o.between, ...((r.found as Reply | undefined)?.side ? { found: r.found as Seen["found"] } : {}) };
         this.seen.set(app.pid, now);
         const same = before && before.window === now.window;
         if (r.used) this.touched.add(now.window);
@@ -188,14 +203,14 @@ export class ComputerSession {
             this.telling = now.window;
         }
         if (r.under) head.push("Another window of the app covers it whole, so a page in it may be missing or old here.");
-        if (r.minimized) head.push("It's minimized: ComputerAct action=open brings it back.");
+        if (r.minimized) head.push("It's minimized: open brings it back.");
         const others = windows.filter((w) => w.id !== now.window && w.title);
         if (others.length) head.push(`Its other windows: ${others.map((w) => JSON.stringify(w.title)).join(", ")}.`);
         const changed = o.diff && same ? outlineDiff(before.text, text) : undefined;
         if (!changed && (r.menus as string[]).length) head.push(`Menus: ${(r.menus as string[]).join(", ")}.`);
         const tail: string[] = [];
         if (!changed && (left || r.cut)) tail.push("… There's more than fits here: scroll, or read one part with its ref.");
-        else if (!changed && Number(r.hidden)) tail.push(`(${r.hidden} more elements are scrolled out of view.)`);
+        else if (!changed && Number(r.hidden)) tail.push(outOfView((r.off as Off[]) ?? [], now.nodes));
         const body = changed?.replace("The page's outline", "The outline") ?? (text || "(The window's content can't be read as text. Take a screenshot, and act at x and y.)");
         return redact([...head, "", body, ...tail].join("\n"));
     }
@@ -229,6 +244,12 @@ export class ComputerSession {
     async textOf(app: OpenApp, ref: string, signal: AbortSignal): Promise<string> {
         this.claim(app);
         const r = await this.command(app, { cmd: "snapshot", ref }, signal);
+        if (Array.isArray(r.nodes)) {
+            const nodes = r.nodes as OutlineNode[], { text, left } = outlineText(nodes);
+            // Its refs are good to act on, out of view or not.
+            for (const n of nodes) this.seen.get(app.pid)?.nodes.set(n.ref, n);
+            return redact(`${text}${left || r.cut ? "\n… There's more than fits here: read a smaller part with its ref." : ""}`);
+        }
         const text = String(r.text);
         return redact(`${nodeName({ role: String(r.role), label: String(r.label) })}${Number(r.length) > text.length ? `, its first ${text.length} of ${String(r.length)} characters` : ""}:\n${text || "(no text)"}`);
     }
@@ -249,14 +270,14 @@ export class ComputerSession {
         this.claim(app);
         const last = this.seen.get(app.pid);
         // A new helper can't tell what the user has done there since.
-        if (last && last.run !== helperRun()) throw new ComputerError(`It's been a while since you looked at ${app.name}, so nothing was done. Take a new ComputerSnapshot first.`);
+        if (last && last.run !== helperRun()) throw new ComputerError(`It's been a while since you looked at ${app.name}, so nothing was done. Take a new snapshot first.`);
         // A ref from before this (a resumed session's) could be another element's now.
-        if (command.ref && !(this.given.run === helperRun() && this.given.refs.has(command.ref))) throw new ComputerError(`${command.ref} isn't from an outline you have, so nothing was done. Take a ComputerSnapshot first.`);
+        if (command.ref && !(this.given.run === helperRun() && this.given.refs.has(command.ref))) throw new ComputerError(`${command.ref} isn't from an outline you have, so nothing was done. Take a snapshot first.`);
         // Never looked at, or another window than the last: a place or "the window" would be a guess.
         if (!last || (window && this.windowOf(app, window) !== last.window)) await this.snapshot(app, { window, between: true, aim: true }, signal);
         const places = (["x", "y", "toX", "toY"] as const).filter((n) => typeof command[n] === "number");
         const k = this.shots.get(this.seen.get(app.pid)!.window);
-        if (places.length && !k) throw new ComputerError("x and y are a screenshot's pixels, and you have none of this window yet, so nothing was done. Take a ComputerSnapshot with screenshot first.");
+        if (places.length && !k) throw new ComputerError("x and y are a screenshot's pixels, and you have none of this window yet, so nothing was done. Take a snapshot with screenshot first.");
         const at = Object.fromEntries(places.map((n) => [n, command[n]! / k!]));
         const r = await this.command(app, { ...command, ...at, cmd: "act" }, signal);
         this.claim(app);
@@ -269,13 +290,13 @@ export class ComputerSession {
             return await this.withAccess(signal, () => this.call({ ...command, pid: app.pid, ...(window ? { window } : {}) }, signal));
         } catch (e) {
             const why = (e as Error).message;
-            if (why === "STALE") throw new ComputerError(`${String(command.ref)} isn't there any more: nothing was done. Take a new ComputerSnapshot.`);
+            if (why === "STALE") throw new ComputerError(`${String(command.ref)} isn't there any more: nothing was done. Take a new snapshot.`);
             if (why === "USER_BUSY") throw new ComputerError(`The user is typing or clicking in ${app.name}, so nothing was done: it would have got in their way. Wait a little and try again, or do it by an element's ref (a click or typing by ref mostly works beside them).`);
-            if (why === "USER_USED") throw new ComputerError(`The user has used this window since you last looked, so nothing was done. Take a new ComputerSnapshot and go on from what it shows. If they keep using it, leave it to them and say so.`);
-            if (why === "USER_STOPPED") throw new ComputerError(`The user started using this window, so it stopped partway. Take a new ComputerSnapshot to see how far it got. If they keep using it, leave it to them and say so.`);
+            if (why === "USER_USED") throw new ComputerError(`The user has used this window since you last looked, so nothing was done. Take a new snapshot and go on from what it shows. If they keep using it, leave it to them and say so.`);
+            if (why === "USER_STOPPED") throw new ComputerError(`The user started using this window, so it stopped partway. Take a new snapshot to see how far it got. If they keep using it, leave it to them and say so.`);
             if (why === "CAVVY_PAGE") throw new ComputerError(CAVVY_PAGE);
             if (why === "That window is gone.") throw new ComputerError(GONE);
-            if (why === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with ComputerAct action=open, or from its menus.`);
+            if (why === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with action open, or from its menus.`);
             if (why === "CANCELLED") throw new ComputerError("Interrupted by user.");
             throw e;
         }
@@ -291,6 +312,26 @@ export class ComputerSession {
     /** Whether the window it last read shows this text. */
     shows(app: OpenApp, text: string): boolean {
         return Boolean(this.seen.get(app.pid)?.text.toLowerCase().includes(text.toLowerCase()));
+    }
+
+    /** Where text the last read looked for is, when it's there but scrolled out of view. */
+    whereIs(app: OpenApp): string | undefined {
+        const seen = this.seen.get(app.pid);
+        if (!seen?.found) return undefined;
+        const { in: ref, side } = seen.found, box = seen.nodes.get(ref);
+        return redact(`scrolled out of view, further ${side}${box ? ` in ${nodeName(box)} [${ref}]` : ""}`);
+    }
+
+    /** Tells what changed since the model's last outline of the window, after reads in between (`before`: that outline). */
+    async since(app: OpenApp, before: Seen | undefined, window: string | undefined, signal: AbortSignal): Promise<string> {
+        if (!before?.told) return this.snapshot(app, { window }, signal);
+        this.seen.set(app.pid, before);
+        return this.snapshot(app, { window, diff: true }, signal);
+    }
+
+    /** What it last read of an app, for `since`. */
+    last(app: OpenApp): Seen | undefined {
+        return this.seen.get(app.pid);
     }
 
     /** What a ref was called in the last outline, for the approval card and the result. */

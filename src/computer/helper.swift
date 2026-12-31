@@ -190,6 +190,8 @@ final class App {
     /// A browser on Chrome's engine, which gives its pages only to a screen reader; whether it's been told there is one.
     var chrome = false
     var told = false
+    /// Its pages are drawn by Chrome's engine: a browser, or an Electron app.
+    var blink: Bool { web || chrome }
     var used = Date()
     /// Any browser: Cavvy's own page can be open in it.
     var browser = false
@@ -244,6 +246,8 @@ final class Helper {
     struct Place: Hashable { let session: String; let pid: pid_t }
     var refs: [Place: [String: Known]] = [:]
     var names: [Place: [Same: String]] = [:]
+    /// Those of parts read by their ref, out of view too: good until the element is gone.
+    var parts: [Place: [String: Known]] = [:]
     var nextRef = 0
     /// The app that has been told its window is active, though it isn't in front.
     var told: (pid: pid_t, window: CGWindowID)?
@@ -432,9 +436,34 @@ final class Helper {
         let until: Date
         let origin: CGPoint
         let limit: Int
+        /// Chrome's engine: its own dropdowns are told from a page's menu buttons another way than WebKit's.
+        let web: Bool
+        /// Text looked for in what's scrolled out of view too, and where the first of it is.
+        var find = ""
+        var found: [String: Any]?
+        var looks = 1500
+        /// What has more out of view (a ref, or "" for the window), and which way.
+        var off: [String: Set<String>] = [:]
     }
 
-    func read(_ e: AXUIElement, _ out: inout Read, depth: Int, clip: CGRect, parentLabel: String, level: Int = 0) {
+    /// Whether a page's button opens something the page draws itself: a menu, a list. Its own dropdown (a select) has the
+    /// chosen item in it on Chrome's engine, and a value on WebKit, where the other has neither.
+    func opensOwn(_ e: AXUIElement, web: Bool) -> Bool {
+        guard attr(e, "AXDOMClassList") != nil else { return false }
+        return web ? !elements(e, "AXChildren").contains { str($0, "AXRole") == "AXMenuItem" } : (str(e, "AXValue") ?? "").isEmpty
+    }
+
+    /// The first text in an element that has what's looked for.
+    func seek(_ e: AXUIElement, _ out: inout Read, _ level: Int = 0) -> String? {
+        if level > 40 || out.looks <= 0 || Date() > out.until { return nil }
+        out.looks -= 1
+        if str(e, "AXSubrole") != "AXSecureTextField" { for a in ["AXTitle", "AXDescription", "AXValue"] { if let t = str(e, a), t.range(of: out.find, options: .caseInsensitive) != nil { return t } } }
+        for k in elements(e, "AXChildren") { if let t = seek(k, &out, level + 1) { return t } }
+        return nil
+    }
+
+    /// `within`: the nearest thing around it with a ref that isn't a row or cell.
+    func read(_ e: AXUIElement, _ out: inout Read, depth: Int, clip: CGRect, parentLabel: String, within: String = "", level: Int = 0) {
         if out.cut || level > 80 { return }
         if out.nodes.count >= out.limit || Date() > out.until { out.cut = true; return }
         var raw: CFArray?
@@ -456,15 +485,22 @@ final class Helper {
         if let rect, rect.width > 0, rect.height > 0 {
             let seen = rect.intersection(clip)
             // A menu opens outside its window.
-            if (seen.isNull || seen.width < 1 || seen.height < 1), role != "AXMenu", role != "AXMenuItem" { out.hidden += 1; return }
-            if role == "AXScrollArea" || role == "AXWebArea" || role == "AXWindow" || role == "AXSheet" { inner = seen }
+            if (seen.isNull || seen.width < 1 || seen.height < 1), role != "AXMenu", role != "AXMenuItem" {
+                out.hidden += 1
+                let side = rect.minY >= clip.maxY ? "down" : rect.maxY <= clip.minY ? "up" : rect.minX >= clip.maxX ? "right" : "left"
+                // A pixel or none: text for screen readers alone.
+                if rect.width > 1, rect.height > 1 { out.off[within, default: []].insert(side) }
+                if !out.find.isEmpty, out.found == nil, let t = seek(e, &out) { out.found = ["in": within, "side": side, "text": String(t.prefix(200))] }
+                return
+            }
+            if !clip.isInfinite, role == "AXScrollArea" || role == "AXWebArea" || role == "AXWindow" || role == "AXSheet" { inner = seen }
             if role == "AXMenu" { inner = .infinite }
         }
         let enabled = v[6] as? Bool ?? true, focused = v[7] as? Bool ?? false
         let wrapper = WRAPPERS.contains(role) && label.isEmpty
         let repeats = role == "AXStaticText" && (label.isEmpty || label == parentLabel)
         let unnamed = (role == "AXImage" || role == "AXHeading") && label.isEmpty
-        var next = depth
+        var next = depth, within = within
         if !wrapper && !repeats && !unnamed && role != "AXWebArea" {
             let same = Same(e: e)
             var ref = out.before[same] ?? ""
@@ -482,16 +518,19 @@ final class Helper {
             if focused { n["focused"] = true }
             if v[8] as? Bool == true { n["selected"] = true }
             if let x = v[11] as? Bool { n["expanded"] = x }
-            if secure { n["secure"] = true }
+            // Chrome says a password it filled in itself isn't there, until something on the page has been clicked.
+            if secure { n["secure"] = true; if !value.isEmpty { n["filled"] = true } else if out.web, attr(e, "AXDOMClassList") != nil { n["unsure"] = true } }
+            if role == "AXPopUpButton", opensOwn(e, web: out.web) { n["opens"] = true }
             if let rect { n["x"] = Int(rect.midX - out.origin.x); n["y"] = Int(rect.midY - out.origin.y) }
             out.nodes.append(n)
             next += 1
+            if role != "AXRow", role != "AXCell" { within = ref }
         }
         // Only the rows that show, of a list that says which they are.
         var kids: [AXUIElement] = []
-        if role == "AXTable" || role == "AXOutline" { kids = elements(e, "AXVisibleRows") } else if role == "AXList" || role == "AXBrowser" { kids = elements(e, "AXVisibleChildren") }
+        if clip.isInfinite { if role == "AXTable" || role == "AXOutline" { kids = elements(e, "AXRows") } } else if role == "AXTable" || role == "AXOutline" { kids = elements(e, "AXVisibleRows") } else if role == "AXList" || role == "AXBrowser" { kids = elements(e, "AXVisibleChildren") }
         if kids.isEmpty, !isText || role == "AXComboBox" { kids = elements(e, "AXChildren") }
-        for k in kids { read(k, &out, depth: next, clip: inner, parentLabel: label, level: level + 1) }
+        for k in kids { read(k, &out, depth: next, clip: inner, parentLabel: label, within: within, level: level + 1) }
     }
 
     func snapshot(_ c: [String: Any]) throws -> [String: Any] {
@@ -502,29 +541,44 @@ final class Helper {
         showPages(a, w)
         let under = uncover(session, a, w)
         guard let f = frame(w) else { throw Failure("The window can't be read.") }
-        // One part, in full.
+        let place = Place(session: session, pid: a.pid)
+        // One part, in full: what's scrolled out of view too.
         if let ref = c["ref"] as? String {
             let k = try known(session, a, ref)
-            let text = str(k.element, "AXSubrole") == "AXSecureTextField" ? "" : str(k.element, "AXValue") ?? ""
+            let secure = str(k.element, "AXSubrole") == "AXSecureTextField"
+            if !secure, !TEXT_ROLES.contains(k.role), k.role != "AXStaticText" {
+                var out = Read(before: names[place] ?? [:], until: Date().addingTimeInterval(5), origin: f.origin, limit: 700, web: a.blink)
+                read(k.element, &out, depth: 0, clip: .infinite, parentLabel: "")
+                if out.nodes.count > 1 {
+                    if parts[place, default: [:]].count > 3000 { parts[place] = [:] }
+                    parts[place, default: [:]].merge(out.known) { $1 }
+                    names[place, default: [:]].merge(out.names) { $1 }
+                    return ["nodes": out.nodes, "cut": out.cut]
+                }
+            }
+            let value = secure ? "" : str(k.element, "AXValue") ?? ""
+            let text = value.isEmpty ? k.label : value
             return ["text": String(text.prefix(30_000)), "length": text.count, "role": k.role, "label": k.label]
         }
         // From here on, what the user does there is news to the agent.
         // `aim`: read only to act in, the agent isn't shown it.
-        let n = uses(a, w), before = looked[session]?[windowId(w)], place = Place(session: session, pid: a.pid)
+        let n = uses(a, w), before = looked[session]?[windowId(w)]
         if before == nil || c["aim"] as? Bool != true { looked[session, default: [:]][windowId(w)] = n }
-        var out = Read(before: names[place] ?? [:], until: Date().addingTimeInterval(5), origin: f.origin, limit: 700)
+        var out = Read(before: names[place] ?? [:], until: Date().addingTimeInterval(5), origin: f.origin, limit: 700, web: a.blink)
+        out.find = c["find"] as? String ?? ""
         for k in elements(w, "AXChildren") { read(k, &out, depth: 0, clip: f, parentLabel: "") }
         refs[place] = out.known
         names[place] = out.names
         let menus = element(a.ax, "AXMenuBar").map { elements($0, "AXChildren").dropFirst().compactMap { str($0, "AXTitle") } } ?? []
-        return ["nodes": out.nodes, "hidden": out.hidden, "cut": out.cut, "menus": Array(menus), "windows": windowList(a), "window": Int(windowId(w)), "title": str(w, "AXTitle") ?? "", "width": Int(f.width), "height": Int(f.height),
+        return ["nodes": out.nodes, "hidden": out.hidden, "off": out.off.map { ["ref": $0.key, "sides": $0.value.sorted()] }, "found": out.found ?? [:], "cut": out.cut, "menus": Array(menus), "windows": windowList(a), "window": Int(windowId(w)), "title": str(w, "AXTitle") ?? "", "width": Int(f.width), "height": Int(f.height),
                 "minimized": attr(w, "AXMinimized") as? Bool ?? false, "front": Sky.frontPid() == a.pid,
                 "used": before != nil && before != n, "under": under]
     }
 
     /// The element a ref stands for, if it's still that.
     func known(_ session: String, _ a: App, _ ref: String) throws -> Known {
-        guard let k = refs[Place(session: session, pid: a.pid)]?[ref] else { throw Failure("STALE") }
+        let place = Place(session: session, pid: a.pid)
+        guard let k = refs[place]?[ref] ?? parts[place]?[ref] else { throw Failure("STALE") }
         guard let role = str(k.element, "AXRole"), role == k.role else { throw Failure("STALE") }
         if !TEXT_ROLES.contains(role), !k.label.isEmpty {
             let now = [str(k.element, "AXTitle"), str(k.element, "AXDescription"), str(k.element, "AXValue")].compactMap { $0 }
@@ -828,7 +882,7 @@ final class Helper {
         if action != "restore" { try stillMine() }
         let chosen = action == "menu" ? [] : c["menu"] as? [String] ?? []
         func said(_ r: (chose: Bool, items: [String])?) throws -> String {
-            guard let r else { if chosen.isEmpty { return "" }; throw Failure("No menu of the app's opened there. If the window draws its own, it's in a new ComputerSnapshot.") }
+            guard let r else { if chosen.isEmpty { return "" }; throw Failure("No menu of the app's opened there. If the window draws its own, it's in a new snapshot.") }
             if r.chose { return "" }
             let has = r.items.prefix(60).joined(separator: ", ")
             if !chosen.isEmpty { throw Failure("There's no \"\(chosen.joined(separator: " > "))\" to choose in its menu. It has: \(has)") }
@@ -1032,7 +1086,7 @@ final class Helper {
             pause(30)
             return attr(k.element, "AXFocused") as? Bool == true
         }
-        if k.role == "AXPopUpButton" { throw Failure("It's a dropdown: use select with the option's text.") }
+        if k.role == "AXPopUpButton", !opensOwn(k.element, web: a.blink) { throw Failure("It's a dropdown: use select with the option's text.") }
         if k.role == "AXRow" || k.role == "AXCell" {
             guard let row = k.role == "AXRow" ? k.element : element(k.element, "AXParent"), str(row, "AXRole") == "AXRow", settable(row, "AXSelected"), let list = element(row, "AXParent") else { return false }
             set(list, "AXSelectedRows", [row] as CFArray)
@@ -1059,6 +1113,7 @@ final class Helper {
     func select(_ a: App, _ w: AXUIElement, _ k: Known, _ want: String) throws {
         // Anything else would be pressed.
         if !["AXPopUpButton", "AXMenuButton", "AXComboBox"].contains(k.role) { throw Failure("It isn't a dropdown, so nothing was done.") }
+        if k.role == "AXPopUpButton", opensOwn(k.element, web: a.blink) { throw Failure("It opens a menu the page draws itself, so nothing was done: click it, then click the item.") }
         // Opening a page's dropdown brings its window in front of the user's: typing chooses without opening it.
         if a.web, k.role == "AXPopUpButton" {
             func now() -> String { str(k.element, "AXValue") ?? "" }
@@ -1370,7 +1425,7 @@ final class Helper {
             let s = c["session"] as? String ?? ""
             DispatchQueue.main.async { Marks.shared.off(s) }
             unshift(s)
-            if cmd == "release" { release(); refs = refs.filter { $0.key.session != s }; names = names.filter { $0.key.session != s }; looked[s] = nil }
+            if cmd == "release" { release(); refs = refs.filter { $0.key.session != s }; names = names.filter { $0.key.session != s }; parts = parts.filter { $0.key.session != s }; looked[s] = nil }
             return [:]
         default: throw Failure("Unknown command")
         }
