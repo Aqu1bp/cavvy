@@ -718,7 +718,7 @@ describe("Grok through the Agent loop", () => {
         await ((await clientFor("grok")) as any).shutdown?.();
     });
 
-    async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse; plan?: NonNullable<import("../src/tools/types").ToolUI["approvePlan"]> } = {}) {
+    async function makeAgent(o: { mode?: PermissionMode; settings?: any; ask?: (r: PermissionRequest) => PermissionResponse; plan?: NonNullable<import("../src/tools/types").ToolUI["approvePlan"]>; question?: import("../src/agent/question").AskQuestion } = {}) {
         const settings = o.settings ?? {};
         const events: AgentEvent[] = [];
         const asked: PermissionRequest[] = [];
@@ -737,7 +737,7 @@ describe("Grok through the Agent loop", () => {
             host: {
                 drainQueued: () => [],
                 emit: (e) => events.push(e),
-                ui: o.plan ? { approvePlan: o.plan } : {},
+                ui: { ...(o.plan ? { approvePlan: o.plan } : {}), ...(o.question ? { askQuestion: o.question } : {}) },
                 askPermission: o.ask
                     ? async (req) => {
                           asked.push(req);
@@ -781,6 +781,19 @@ describe("Grok through the Agent loop", () => {
         expect(existsSync(join(cwd, "note.txt"))).toBe(false);
         expect(received().filter((m) => m.method === "session/prompt").at(-1).params.prompt[0].text).toContain("Use notes/ instead.");
         expect(picks()).toEqual(["always-allow", "reject-once", "reject-once"]);
+    });
+
+    test("a question withdrawn by a stricter mode isn't kept as one the user didn't answer; one they answered before it is", async () => {
+        let withdrawn: AbortSignal | undefined;
+        const a = await makeAgent({ question: async (q, _options, _multi, _form, w) => (q === "Tea or coffee?" ? ["Tea"] : ((withdrawn = w), new Promise((r) => w!.addEventListener("abort", () => r(undefined))))) });
+        const done = a.run("[[ask]]");
+        while (!withdrawn) await Bun.sleep(5);
+        a.setMode("plan");
+        ((await clientFor("grok")) as InstanceType<typeof AcpBackend>).setMode();
+        expect(await done).toBe("done");
+        const kept = JSON.stringify(a.agent.session.messages);
+        expect(kept).toContain("Tea or coffee?");
+        expect(kept).not.toContain("Which snacks?");
     });
 
     test("out of auto mid-turn, then a Stop hook's continuation: it goes on in the process started in the mode picked", async () => {

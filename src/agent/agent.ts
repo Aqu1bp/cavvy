@@ -2838,7 +2838,8 @@ export class Agent {
                     return out;
                 } finally {
                     // Withdrawn as the turn goes on: nobody dismissed it.
-                    if (told.length && (!withdrawn?.aborted || sessionSignal().aborted || answered.length)) this.noteAsked(askedQuestions(asker(), told), inTurn);
+                    const noted = withdrawn?.aborted && !sessionSignal().aborted ? told.filter((q) => q.answers) : told;
+                    if (noted.length) this.noteAsked(askedQuestions(asker(), noted), inTurn);
                 }
             },
             approvePlan: async (plan) => {
