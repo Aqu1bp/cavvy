@@ -62,15 +62,17 @@ function outOfView(off: Off[], nodes: Map<string, OutlineNode>): string {
 
 let counter = 0;
 
-/** What's in the menus and lists among what's new in a window: an item is chosen there, never something else of that name. */
+const CHOOSABLE = new Set(["AXMenuItem", "AXButton", "AXLink", "AXCheckBox", "AXRadioButton"]);
+/** What can be chosen in the menus and lists among what's new in a window: never a heading there, or something else of that name. */
 function inMenus(nodes: OutlineNode[], from: Map<string, OutlineNode>): OutlineNode[] {
     const out: OutlineNode[] = [];
-    let box = Infinity;
+    let box = Infinity, list = false;
     for (const n of nodes) {
         if (n.depth <= box) box = Infinity;
         if (from.has(n.ref)) continue;
-        if (n.label && (n.role === "AXMenuItem" || box !== Infinity)) out.push(n);
-        if (box === Infinity && (n.role === "AXMenu" || n.role === "AXList")) box = n.depth;
+        // A list's options come as plain text.
+        if (n.label && (n.role === "AXMenuItem" || (box !== Infinity && (CHOOSABLE.has(n.role) || (list && n.role === "AXStaticText"))))) out.push(n);
+        if (box === Infinity && (n.role === "AXMenu" || n.role === "AXList")) [box, list] = [n.depth, n.role === "AXList"];
     }
     return out;
 }
@@ -401,6 +403,9 @@ export class ComputerSession {
 
     /** Clicks a page's menu button, and the item in what opens: its own menu isn't one of the app's, so it's found in the window. */
     async actInDrawn(app: OpenApp, ref: string, path: string[], window: string | undefined, signal: AbortSignal): Promise<{ note?: string }> {
+        // What's new is told from what that window had.
+        const last = this.seen.get(app.pid);
+        if (!last || (window && this.windowOf(app, window) !== last.window)) await this.look(app, { window, between: true, aim: true }, signal);
         const seen = this.seen.get(app.pid);
         let from = seen?.nodes ?? new Map<string, OutlineNode>();
         await this.act(app, { action: "click", ref }, window, signal);
@@ -411,9 +416,7 @@ export class ComputerSession {
             // Not shown to the model, so the user's own use of the window meanwhile still stops the next click.
             const { now } = await this.watch(app, { aim: true }, signal, (now) => {
                 news = inMenus(now.look.nodes, from);
-                const named = news.filter((n) => plain(n.label) === plain(name));
-                // A heading of the same name isn't one to choose.
-                item = named.find((n) => n.role !== "AXStaticText") ?? named[0];
+                item = news.find((n) => plain(n.label) === plain(name));
                 return Boolean(item) || Date.now() >= until;
             });
             // What was opened stays open, and the model is shown it.

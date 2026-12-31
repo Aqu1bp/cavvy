@@ -518,6 +518,8 @@ describe("a session's work in an app", () => {
         const r = await use(ComputerActTool, input);
         expect(r.content).toStartWith('Typed "•••" into password field "Code"');
         expect(r.content).not.toContain("hunter2");
+        // Nor for a field that isn't known any more, as after the helper has started anew.
+        expect(JSON.stringify(await ComputerActTool.preview!({ ...input, ref: "e99" }, ctx))).not.toContain("hunter2");
         plan({ snapshot: { text: "", length: 0, role: "AXTextField", label: "Code", secure: true, filled: true } });
         expect((await use(ComputerSnapshotTool, { app: "Notes", ref: "e41" })).content).toBe(`password field "Code" (filled in; what's in it isn't shown)`);
     });
@@ -542,6 +544,8 @@ describe("a session's work in an app", () => {
         plan({ snapshot: { ...LOOK, nodes: [...NODES, more] } });
         await use(ComputerSnapshotTool, { app: "Notes" });
         plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...menu] } });
+        // A heading of the same name isn't chosen.
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, menu[0], { ref: "e9", role: "AXHeading", label: "Pay now", depth: 1 }, menu[1]] } });
         const r = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e5", menu: "pay now" });
         expect(r.content).toStartWith('Chose pay now in the menu of menu button "More" [e5]');
         expect(acts().map((c) => [c.ref, c.menu])).toEqual([["e5", undefined], ["e7", undefined]]);

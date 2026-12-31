@@ -238,8 +238,8 @@ function describe(i: ActInput, name: string | undefined, done: boolean): string 
     }
 }
 
-/** A password field's text isn't said again, in a card or a result. */
-const isPassword = (name: string | undefined) => Boolean(name?.startsWith("password field"));
+/** A password field's text isn't said again, in a card or a result: nor what's for a field that isn't known, as it can be one. */
+const isSecret = (i: ActInput, name: string | undefined) => (name ? name.startsWith("password field") : i.ref !== undefined);
 
 export const ComputerActTool: Tool<ActInput> = {
     name: "ComputerAct",
@@ -315,10 +315,10 @@ Returns what changed in the window once it's done, a page it loads included: don
     },
     async preview(input, ctx) {
         const name = input.ref ? ctx.state.computer?.nameOf(undefined, input.ref) : undefined;
-        const said = isPassword(name) && input.text ? { ...input, text: "•••" } : input;
+        const said = isSecret(input, name) && input.text ? { ...input, text: "•••" } : input;
         const what = describe(said, name, false);
         // Text too long for the heading is shown whole below it.
-        const body = input.action === "type" && !isPassword(name) && (input.text ?? "").length > 90 ? input.text : undefined;
+        const body = input.action === "type" && !isSecret(input, name) && (input.text ?? "").length > 90 ? input.text : undefined;
         return { summary: input.action === "open" ? what : `${what} in ${appName(input)}`, ...(body ? { body } : {}) };
     },
     run: (input, ctx) =>
@@ -330,7 +330,7 @@ Returns what changed in the window once it's done, a page it loads included: don
             }
             const app = await runningApp(s, input);
             const name = input.ref ? s.nameOf(app.pid, input.ref) : undefined;
-            const done = `${describe(isPassword(name) && input.text ? { ...input, text: "•••" } : input, name, true)}${input.ref && name ? ` [${input.ref}]` : ""}`;
+            const done = `${describe(isSecret(input, name) && input.text ? { ...input, text: "•••" } : input, name, true)}${input.ref && name ? ` [${input.ref}]` : ""}`;
             if (input.action === "wait") {
                 const ms = Math.min(Math.max(input.timeoutMs ?? 10_000, 0), 60_000);
                 const w = await s.wait(app, { window: input.window, text: input.text, ms }, signal);
