@@ -15,7 +15,7 @@ const TOKEN = "perf-gui-token-0123456789";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Counted in the page from its first script: each glide of the conversation moves its end's room, once, as a new
+ * Counted in the page from its first script: each compositor glide moves the conversation's end once, as a new
  * animation or as one already running taken up again from where it is (Transcript.tsx's pin).
  */
 const COUNT_GLIDES = `(() => {
@@ -170,6 +170,17 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
         })()`);
         const finished = () => js(`!document.querySelector(".md.streaming") && !document.querySelector('[aria-busy="true"]')`);
 
+        // A finished answer rests against the normal composer inset. Check where it actually landed:
+        // being at scrollHeight alone wouldn't catch extra blank space left below the last turn.
+        const checkEnd = async () => {
+            const gap = await js(`(() => {
+                const scroller = document.querySelector(".transcript:not([data-parked] *)");
+                const inset = scroller.querySelector(".transcript-end");
+                return scroller.getBoundingClientRect().bottom - inset.getBoundingClientRect().bottom;
+            })()`);
+            expect(Math.abs(gap)).toBeLessThanOrEqual(1);
+        };
+
         // A long reply (the demo's: headings, lists, code, a table) at a model's pace, on screen.
         await send("perfstream text 6 80");
         await js(`window.__glides = 0`);
@@ -182,12 +193,13 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
         })()`);
         const screens = replyHeight / viewHeight;
         expect(screens).toBeGreaterThan(5);
-        // Following in room kept under the reply (lib/follow.ts): a glide every few lines, not one a line.
+        // Only larger jumps should use a compositor glide. Small changes follow on the text clock.
         withinBudget("glidesPerScreenOfReply", Math.round((glides / screens) * 10) / 10, { room: true });
 
         // Keep watching through the fold and the last glide, then leave the page alone to measure idle work.
         await sleep(2000);
         expect(await js(`window.__watch = false; window.__down`)).toEqual([]);
+        await checkEnd();
         const metric = async () => Object.fromEntries(((await page("Performance.getMetrics")).metrics as { name: string; value: number }[]).map((m) => [m.name, m.value]));
         const before = await metric();
         await sleep(4000);
@@ -239,6 +251,7 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
         await js(`window.__watch = false`);
         expect(await js(`window.__down`)).toEqual([]);
         expect(await js(`window.__bright`)).toEqual([]);
+        await checkEnd();
 
         // A long session opened cold (the window loaded again, another session on screen): every frame drawn shows
         // the session that was there, or the long one at its end. None at its top, none blank. Read just before each
