@@ -15,7 +15,7 @@ import { defaultRef, listedModel } from "../lib/model-catalog";
 import { ModelPicker } from "./ModelPicker";
 import { startRun } from "./RunSheetSlot";
 import { ModePicker } from "./ModePicker";
-import { nextMode } from "../lib/permission-modes";
+import { modeOn, nextMode } from "../lib/permission-modes";
 import { keysHere, usePane } from "../state/split";
 import { InteractionTab } from "./InteractionDock";
 import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
@@ -128,8 +128,15 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const busy = () => Boolean(st()?.busy);
     // Home's are its machine's (another's, in a folder of its).
     const settings = () => (p.sessionId ? app.settings : homeSettings());
+    /**
+     * The model a new session starts on: the saved default, or what's picked with none (Automatic) when there's none or
+     * it names a provider that was removed or turned off. A session's own comes from it.
+     */
+    const savedRef = () => defaultRef(settings(), modelsFor(p.sessionId));
+    /** Whose modes it offers: its model's, or every one for a comparison of several. */
+    const provider = () => (!p.sessionId && p.compare && comparison.picks() ? undefined : (st()?.model?.provider ?? savedRef()?.split(":")[0]));
     // Home's: the one picked there, else what its server says a session in that folder starts in (an older one: the default).
-    const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeShownMode()) ?? settings().defaultMode ?? "default";
+    const mode = (): PermissionModeId => st()?.mode ?? modeOn((p.sessionId ? undefined : homeShownMode()) ?? settings().defaultMode ?? "default", provider());
     // An open session reports its own machine's policy, which can differ from this window's.
     const bypassAllowed = () => Boolean(p.sessionId ? st()?.bypassAllowed : settings().allowBypass);
     // A side chat runs no shell lines: what's written is what's asked.
@@ -530,7 +537,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 e.preventDefault();
                 // A side chat not opened yet has no mode to change.
                 if (p.aside && !p.sessionId) return;
-                void setMode(nextMode(mode(), bypassAllowed()), p.sessionId);
+                void setMode(nextMode(mode(), bypassAllowed(), provider()), p.sessionId);
                 return;
             case "chat:submit":
                 e.preventDefault();
@@ -628,11 +635,6 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         requestAnimationFrame(() => (resize(), ta?.focus()));
     }));
     /** The model this message goes to: the session's, or (Home) the one a new session starts with. */
-    /**
-     * The model a new session starts on: the saved default, or what's picked with none (Automatic) when there's none or
-     * it names a provider that was removed or turned off. A session's own comes from it.
-     */
-    const savedRef = () => defaultRef(settings(), modelsFor(p.sessionId));
     const model = createMemo(() => st()?.model ?? listedModel(savedRef(), modelsFor(p.sessionId)));
     // A comparison checks the selected models instead of the default.
     const readsPdf = () => Boolean(runPicks()) || takesPdf(model(), answering());
@@ -710,7 +712,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 sessionId={p.sessionId} ownOnly={Boolean(p.aside)} current={st()?.model} currentRef={savedRef()} open={modelOpen()} setOpen={setModelPickerOpen} placement={menuSide()} compare={p.sessionId ? undefined : p.compare}
                 effort={st() ? st()!.effort : settings().effort} fast={st() ? st()!.fastMode : settings().fastMode} busy={st()?.busy && !st()?.activity?.idle}
             />
-            <ModePicker sessionId={p.sessionId} mode={mode()} bypassAllowed={bypassAllowed()} open={modeOpen()} setOpen={setModePickerOpen} placement={menuSide()} />
+            <ModePicker sessionId={p.sessionId} mode={mode()} bypassAllowed={bypassAllowed()} provider={provider()} open={modeOpen()} setOpen={setModePickerOpen} placement={menuSide()} />
         </Show>
     );
     // The model a turn would use: listed, else the configured reference's id (a model not in the list yet).

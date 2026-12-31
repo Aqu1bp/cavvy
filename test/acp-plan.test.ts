@@ -45,17 +45,19 @@ afterEach(async () => {
 });
 
 const received = (method: string): any[] => fakeLog(LOG).flatMap((l: any) => (l.received?.method === method ? [l.received.params] : []));
+/** Those of Cavvy's tools, with a session's first prompt (test/agy-decides.test.ts). */
+const INSTRUCTIONS = /^<system-reminder>\n# [\s\S]*?<\/system-reminder>\n\n/;
 /** What the CLI was sent, and the mode it was in for each. */
 const sent = () => {
     let mode = "default";
     return fakeLog(LOG).flatMap((l: any) => {
         if (l.received?.method === "session/set_mode") mode = l.received.params.modeId;
-        return l.received?.method === "session/prompt" ? [`${mode}: ${l.received.params.prompt[0].text}`] : [];
+        return l.received?.method === "session/prompt" ? [`${mode}: ${l.received.params.prompt[0].text.replace(INSTRUCTIONS, "")}`] : [];
     });
 };
 
 /** An agent on it whose user answers each plan with the next of `answers` (`shown`: the plans they saw). `alone`: nobody can answer. */
-async function makeAgent(o: { mode?: PermissionMode; answers?: (PlanAnswer | (() => PlanAnswer | Promise<PlanAnswer>))[]; alone?: boolean } = {}) {
+async function makeAgent(o: { ask?: (r: any) => Promise<any>; mode?: PermissionMode; answers?: (PlanAnswer | (() => PlanAnswer | Promise<PlanAnswer>))[]; alone?: boolean } = {}) {
     const events: AgentEvent[] = [];
     const shown: string[] = [];
     const queue: string[] = [];
@@ -74,6 +76,7 @@ async function makeAgent(o: { mode?: PermissionMode; answers?: (PlanAnswer | (()
         host: {
             drainQueued: () => queue.splice(0),
             emit: (e) => events.push(e),
+            ...(o.ask ? { askPermission: o.ask } : {}),
             ui: {
                 approvePlan: async (plan) => {
                     shown.push(plan);
@@ -92,7 +95,13 @@ async function makeAgent(o: { mode?: PermissionMode; answers?: (PlanAnswer | (()
     const rows = () => events.flatMap((e) => (e.type === "tool_end" && e.call.name === "ExitPlanMode" ? [{ plan: (e.call.input as any).plan as string, isError: e.result.isError, content: e.result.content }] : []));
     /** What the history has for another model: its replies, and what it asked the user and was told (asked.ts). */
     const history = () => session.messages.flatMap((m) => (m.role === "assistant" || (m.role === "user" && m.meta?.asked) ? m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])) : [])).join("\n");
-    return { run, steer, events, shown, rows, history, session, mode: () => mode, setMode: (m: PermissionMode) => (mode = m) };
+    const explore = (prompt: string) => (agent as any).runSubagent("call-1", { description: "Look", prompt, agentType: "explore" }, new AbortController().signal) as Promise<{ report: string; isError?: boolean }>;
+    const choose = (m: PermissionMode) => {
+        const from = mode;
+        mode = m;
+        agent.noteModeChange(from, m);
+    };
+    return { explore, choose, run, steer, events, shown, rows, history, session, mode: () => mode, setMode: (m: PermissionMode) => (mode = m) };
 }
 const PLAN = "# Add z.txt\n\nWrite z.txt.";
 
@@ -232,5 +241,43 @@ describe("a plan Antigravity leaves for review", () => {
         expect(await a.run("hello")).toBe("done");
         expect(a.rows()).toEqual([]);
         expect(received("session/prompt")).toHaveLength(1);
+    });
+});
+
+describe("a read-only sub-agent on Antigravity", () => {
+    test("runs in the session's mode, and is told with its task to only read and to report", async () => {
+        const a = await makeAgent({ mode: "auto" });
+        const r = await a.explore("hello there");
+        expect(r.isError).toBeFalsy();
+        const prompts = sent();
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toStartWith("auto: ");
+        expect(prompts[0]).toContain("This task is read-only");
+        expect(prompts[0]).toContain("reply with a final report");
+        expect(prompts[0]).toContain("hello there");
+        // Told before the task: agy's own /goal would keep its first line alone.
+        await a.explore("/goal look around");
+        expect(sent().at(-1)).toMatch(/^auto: <system-reminder>[\s\S]*This task is read-only[\s\S]*\n\/goal look around$/);
+    });
+
+    test("a stricter mode takes back the question of the turn it stops", async () => {
+        const cards: { title: string; gone: boolean }[] = [];
+        let asked!: () => void;
+        const card = new Promise<void>((r) => (asked = r));
+        const a = await makeAgent({
+            mode: "auto",
+            ask: (r) => {
+                const c = { title: r.title as string, gone: false };
+                cards.push(c);
+                asked();
+                return new Promise((done) => r.signal.addEventListener("abort", () => ((c.gone = true), done({ allow: false })), { once: true }));
+            },
+        });
+        const report = a.explore("ask ls");
+        await card;
+        a.choose("default");
+        expect((await report).isError).toBeFalsy();
+        expect(cards).toEqual([{ title: expect.stringContaining("ls"), gone: true }]);
+        expect(sent().at(-1)).toStartWith("default: ");
     });
 });

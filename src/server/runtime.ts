@@ -43,7 +43,7 @@ import { INIT_PROMPT, reviewPrompt, sessionCommand } from "../agent/commands";
 import { asWords, slashCommand } from "../agent/command-text";
 import { expandCommand, pluginCommandFor } from "../agent/custom-commands";
 import { loadScopeChecked, notifyAfterMs, saveSignInRecipe, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
-import { MODE_INFO, modeAllowed, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
+import { MODE_INFO, modeAllowed, modeMoved, modeOn, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
 import { onServer } from "../servers/role";
 import { getServer } from "../servers/store";
 import { signInRecipes } from "../agent/sign-in-recipes";
@@ -612,7 +612,14 @@ export class Runtime {
     /** The model an agent CLI served for the model asked for ("claude-opus-5-5" for "opus"), from its usage. */
     private servedModel?: string;
     client?: ProviderClient;
-    mode: PermissionMode;
+    /** The mode it was put in, and the one it runs in on its model (modeOn): Auto comes back on a model that has it. */
+    private pickedMode: PermissionMode = "default";
+    get mode(): PermissionMode {
+        return modeOn(this.pickedMode, this.model?.provider);
+    }
+    set mode(m: PermissionMode) {
+        this.pickedMode = m;
+    }
     /** The mode it was in before it last entered plan mode (unknown when it started in plan mode). */
     modeBeforePlan?: PermissionMode;
     effort?: Effort;
@@ -1642,7 +1649,7 @@ export class Runtime {
     private recordState(opts: { force?: boolean } = {}) {
         if (!opts.force && !existsSync(this.session.path)) return;
         const s = this.ui.state;
-        const state = { mode: this.mode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount, at: promptPlace(this.segment, this.session) };
+        const state = { mode: this.pickedMode, effort: this.effort, contextTokens: this.view.state.contextTokens, messages: this.session.messageCount, at: promptPlace(this.segment, this.session) };
         if (s.mode === state.mode && s.effort === state.effort && s.contextTokens === state.contextTokens && s.messages === state.messages && s.at === state.at) return;
         this.ui.write({ t: "state", ...state });
     }
@@ -2419,6 +2426,7 @@ export class Runtime {
 
     /** Switch models. Returns false when the provider can't be used. */
     async setModel(ref: string, opts: { quiet?: boolean; persist?: boolean } = {}): Promise<boolean> {
+        const mode = this.mode;
         const result = await this.models.select(ref, this.engine.listings);
         if (!result) return false;
         if (result.error) {
@@ -2427,7 +2435,7 @@ export class Runtime {
         }
         const { model: info, provider: def } = result;
         if (this.ws.absent) {
-            this.setState({ model: modelSummary(info), effort: this.settings().effort });
+            this.setState({ model: modelSummary(info), mode: this.mode, effort: this.settings().effort });
             return true;
         }
         if (opts.persist) {
@@ -2438,7 +2446,8 @@ export class Runtime {
                 this.notice(`Switched for this session only. ${redact((e as Error).message)}`, "warn");
             }
         }
-        this.setState({ model: modelSummary(info), effort: this.settings().effort, fastMode: this.fastModeEnabled() });
+        this.setState({ model: modelSummary(info), mode: this.mode, effort: this.settings().effort, fastMode: this.fastModeEnabled() });
+        if (this.mode !== mode && !opts.quiet && this.session.messageCount) this.notice(modeMoved(def.name, this.mode));
         const held = this.queued.filter((q) => q.account);
         const next = heldAfterChoice(this.session, info, def.name, held.length, opts.quiet);
         if (next?.hold) {
@@ -2633,8 +2642,8 @@ export class Runtime {
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
                     askQuestion: this.askQuestion.bind(this),
-                    askWhileWorking: (q, options, work) => this.askQuestion(q, options, false, undefined, work),
-                    askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, { as }),
+                    askWhileWorking: async (q, options, work) => (await this.askQuestionAttaching(q, options, false, { work }))?.answers,
+                    askQuestionAttaching: (q, options, multi, as, withdrawn) => this.askQuestionAttaching(q, options, multi, { as, withdrawn }),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
                     requestSignIn: (req, signal) => this.requestSignIn(req, signal),
@@ -2672,13 +2681,13 @@ export class Runtime {
 
     /** Returns false when the change was refused. */
     setMode(m: PermissionMode, opts: { fromAgent?: boolean } = {}): boolean {
-        const from = this.mode;
+        const from = this.mode, picked = this.pickedMode;
         if (!setSessionMode(this, m, opts.fromAgent)) {
             this.notice("Bypass mode is off. Start the GUI with --dangerously-skip-permissions, or set permissions.allowBypass in your user settings, to enable it.", "error");
             return false;
         }
-        if (m === "plan" && from !== "plan") this.modeBeforePlan = from;
-        this.setState({ mode: m, bypassAllowed: this.bypassAllowed() });
+        if (m === "plan" && from !== "plan") this.modeBeforePlan = picked;
+        this.setState({ mode: this.mode, bypassAllowed: this.bypassAllowed() });
         this.recordState();
         return true;
     }
@@ -4037,13 +4046,13 @@ export class Runtime {
         return sessionAsker(this, this.askQuestion.bind(this));
     }
 
-    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, formText?: boolean, work?: AbortSignal): Promise<string[] | undefined> {
-        const r = await this.askQuestionAttaching(question, options, multi, { work, formText });
+    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, formText?: boolean, withdrawn?: AbortSignal): Promise<string[] | undefined> {
+        const r = await this.askQuestionAttaching(question, options, multi, { formText, withdrawn });
         return r?.answers.length ? r.answers : undefined;
     }
 
     /** `as`: what's attached to the answer comes with it, so; without it, nothing can be. */
-    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, { as, work, formText }: { as?: AnswerAttach; work?: AbortSignal; formText?: boolean }): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
+    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, { as, work, formText, withdrawn }: { as?: AnswerAttach; work?: AbortSignal; formText?: boolean; withdrawn?: AbortSignal }): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
         const id = this.newId();
         const waiting = () => {
             const p = this.pending.get(id);
@@ -4056,12 +4065,15 @@ export class Runtime {
         const toolId = work ? undefined : this.runningTool("AskUserQuestion");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         let attached: AttachedPart[] = [];
+        const withdraw = () => this.settle(id, undefined);
+        withdrawn?.addEventListener("abort", withdraw, { once: true });
         const r = await this.interact(
             { kind: "question", id, ...(work && !work.aborted ? { nonblocking: true } : {}), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(formText ? { formText: true } : {}), ...(as ? { attach: true } : {}) },
             as,
             (parts) => (attached = parts),
         );
         work?.removeEventListener("abort", waiting);
+        withdrawn?.removeEventListener("abort", withdraw);
         if (toolId) this.patchBlock(toolId, { status: "running" });
         const answers = r?.kind === "question" && Array.isArray(r.answers) ? r.answers.filter((a): a is string => typeof a === "string") : [];
         return answers.length || attached.length ? { answers, attached } : undefined;
@@ -4816,7 +4828,7 @@ export class Runtime {
         this.ui.write({ t: "turn", ...this.uiTurn });
         this.engine.turnRunning(this, true);
         // The mode and effort it's sent with, once the session is going to be on disk.
-        if (this.ui.state.mode !== this.mode || this.ui.state.effort !== this.effort) this.recordState({ force: true });
+        if (this.ui.state.mode !== this.pickedMode || this.ui.state.effort !== this.effort) this.recordState({ force: true });
         this.setState({ busy: true, status: "running", activity: { label: "Thinking", since: this.turnStartedAt } });
         this.engine.sessionChanged(this);
         // The prompt's bubble goes out now, not with the next batch: the user is waiting to see it.

@@ -110,7 +110,7 @@
 // FAKE_STEER_WAKES=1  turn/steer is refused unless its expectedTurnId is the turn running now; in the "slow"
 //                     scenario a steer ends the first turn's wait, and its answer repeats what was steered
 // FAKE_MCP_CALLS      the "mcp" scenario's calls to servers from the thread's config: [{ server?, tool, args }]
-//                     A tool whose approval_mode is "auto" goes by the policy, as 0.177 does it: "never" runs it, its
+//                     A tool whose approval_mode is "prompt" goes by the policy, as 0.177 does it: "never" runs it, its
 //                     reviewer (auto_review) approves it or, with FAKE_REVIEW_DENY=1, denies it, and otherwise it asks.
 // FAKE_RATE_LIMITS    a JSON file: account/rateLimits/read's result (without it, the method is unknown, as to an
 //                     older Codex); FAKE_LIMIT_UPDATE a JSON file: an account/rateLimits/updated's params, sent as a
@@ -397,7 +397,7 @@ const mcpServers = new Map<string, McpServerRef & { decides?: Set<string> }>();
 async function startMcp(config: any) {
     for (const [name, cfg] of Object.entries<any>(config?.mcp_servers ?? {})) {
         if (!cfg?.url) continue;
-        const decides = new Set(Object.entries<any>(cfg.tools ?? {}).flatMap(([tool, t]) => (t.approval_mode === "auto" ? [tool] : [])));
+        const decides = new Set(Object.entries<any>(cfg.tools ?? {}).flatMap(([tool, t]) => (t.approval_mode === "prompt" ? [tool] : [])));
         const s = { url: cfg.url, headers: cfg.http_headers ?? {}, decides };
         try {
             const c = await connect(s);
@@ -770,6 +770,7 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
                     log({ elicitation: e });
                     if (e?.action !== "accept") {
                         refused("user rejected MCP tool call");
+                        if (t.interrupted) return finish("interrupted");
                         continue;
                     }
                 }

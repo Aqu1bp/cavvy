@@ -504,11 +504,11 @@ describe("permissions", () => {
         return new PermissionChecker(() => ({}) as any, cwd).check(tool(name), input, mode, cwd);
     };
 
-    test("committing, pushing and opening a pull request ask, offer 'don't ask again', and are refused in plan mode; in auto a commit goes to the reviewer, publishing asks the user", () => {
+    test("committing, pushing and opening a pull request ask, offer 'don't ask again', and are refused in plan mode; in auto a push asks the user, the others go to the reviewer", () => {
         for (const name of ["GitCommit", "GitPush", "CreatePullRequest"]) {
             expect(decide(name, "default")).toMatchObject({ behavior: "ask", suggestions: [name] });
             expect(decide(name, "acceptEdits")).toMatchObject({ behavior: "ask" });
-            if (name === "GitCommit") expect(decide(name, "auto")).toMatchObject({ behavior: "ask", needsClassifier: true });
+            if (name !== "GitPush") expect(decide(name, "auto")).toMatchObject({ behavior: "ask", needsClassifier: true });
             else {
                 expect(decide(name, "auto")).toMatchObject({ behavior: "ask", suggestions: [name] });
                 expect(decide(name, "auto").needsClassifier).toBeUndefined();

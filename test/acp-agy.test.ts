@@ -88,9 +88,8 @@ interface ReplayOptions {
     held?: boolean;
     mode?: PermissionMode;
     answer?: (r: BackendPermission) => PermissionAnswer | Promise<PermissionAnswer>;
-    orchestrator?: { name: string; url: string; authorization: string; tools: string[]; checksItself?: string[]; inputKeys?: Record<string, string[]> };
+    orchestrator?: { name: string; url: string; authorization: string; tools: string[]; checksItself?: string[]; cliDecides?: string[]; instructions?: string; inputKeys?: Record<string, string[]> };
     files?: AttachedFiles;
-    readOnly?: boolean;
     model?: string;
     /** The recording's agy version (agy-<version>-acp-<name>.jsonl). */
     version?: string;
@@ -131,7 +130,6 @@ async function replay(name: string, o: ReplayOptions = {}) {
         "/tmp/acp-agy",
         () => o.steer,
         () => o.orchestrator as any,
-        () => Boolean(o.readOnly),
         () => o.files,
     );
     await conn.initialize();
@@ -215,16 +213,10 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         expect(r.conn.takePlan(second.ref)).toBeUndefined();
     });
 
-    test("a read-only agent of Cavvy's runs in its plan mode, whatever the session's", async () => {
-        const r = await replay("mode-plan", { mode: "acceptEdits", readOnly: true });
-        expect(r.rec.sent.filter((m) => m.method === "session/set_mode").map((m) => m.params.modeId)).toEqual(["plan"]);
-    });
-
     test("Bypass: its own flag, so it asks nothing; and an ask that comes anyway (before its restart) is let go", async () => {
         const g = acpAgent("antigravity");
         expect(g.spawn({ cwd: "/w", mode: "bypassPermissions" } as any).args).toEqual(["--dangerously-skip-permissions"]);
         expect(g.spawn({ cwd: "/w", mode: "default" } as any).args).toEqual([]);
-        expect(g.spawn({ cwd: "/w", mode: "bypassPermissions", readOnly: true } as any).args).toEqual([]);
         expect(g.spawn({ cwd: "/w", mode: "auto", additionalDirectories: ["/a", "../b", "/a"] } as any).args).toEqual(["--add-dir", "/a", "--add-dir", "/b"]);
         const r = await replay("mode-bypass", { mode: "bypassPermissions" });
         await r.turn("Do these three steps");
@@ -344,7 +336,7 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         expect(end.reason).not.toBe("error");
     });
 
-    for (const version of ["1.5.17", "1.6.4"]) test(`${version}: Cavvy's MCP server over HTTP with its header; asks about a tool of it that checks its calls itself are let go`, async () => {
+    for (const version of ["1.5.17", "1.6.4"]) test(`${version}: Cavvy's MCP server over HTTP with its header; what isn't left to its mode is let go, what is goes to the user as Cavvy's`, async () => {
         const o = { name: "probe", url: "http://127.0.0.1:1/mcp", authorization: "Bearer probe-token", tools: ["probe_echo"], checksItself: ["probe_echo"], inputKeys: { probe_echo: ["word"] } };
         const r = await replay("mcp-http", { version, orchestrator: o });
         expect(r.rec.sent.find((m) => m.method === "session/new")?.params.mcpServers).toEqual([{ type: "http", name: "probe", url: o.url, headers: [{ name: "Authorization", value: o.authorization }] }]);
@@ -356,11 +348,39 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         // so a session tool's call is known to be the main agent's (servedSessionCaller).
         const starts = r.agentEvents().filter((e): e is Extract<AgentEvent, { type: "tool_start" }> => e.type === "tool_start");
         expect(starts.map((e) => [e.call.name, e.call.input]).filter(([name]) => name !== "Read")).toEqual([["mcp__probe__probe_echo", { word: "kiwi" }]]);
-        // One that doesn't (delegate, schedules): its ask is the user's, named as Cavvy's tool, with its arguments.
-        const asks = await replay("mcp-http", { version, orchestrator: { ...o, checksItself: [] } });
+        // One left to its mode (cliDecides): its ask is the user's, named as Cavvy's tool, with its arguments.
+        const asks = await replay("mcp-http", { version, orchestrator: { ...o, cliDecides: ["probe_echo"] } });
         await asks.turn("Call the probe_echo tool");
-        expect(asks.asked).toEqual([expect.objectContaining({ native: true, toolName: "mcp__probe__probe_echo", input: { word: "kiwi" } })]);
+        expect(asks.asked).toEqual([expect.objectContaining({ toolName: "mcp__probe__probe_echo", input: { word: "kiwi" } })]);
         expect(asks.asked[0]!.title).toBeUndefined();
+        expect(asks.asked[0]!.native).toBeUndefined();
+    });
+
+    test("a command with a secret goes by what its mode does with commands: unasked in Auto", async () => {
+        const o = { name: "probe", url: "http://127.0.0.1:1/mcp", authorization: "Bearer probe-token", tools: ["run_with_secrets"], cliDecides: ["run_with_secrets"], inputKeys: { run_with_secrets: ["command", "secrets"] } };
+        const options = [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
+        const call = { name: "call_mcp_tool", kind: "execute", rawInput: { ServerName: "probe", ToolName: "run_with_secrets", Arguments: { command: "npm publish", secrets: ["NPM_TOKEN"] } } };
+        for (const [mode, asked] of [["default", 1], ["acceptEdits", 1], ["auto", 0]] as const) {
+            const r = await replay("mcp-http", { mode, orchestrator: o });
+            expect(await (r.conn as any).ownAsk({ tools: new Map(), waiting: new Set() }, call, options, "")).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+            expect(r.asked).toHaveLength(asked);
+        }
+    });
+
+    test("the instructions of Cavvy's tools wait for a prompt that isn't a command of its own, a steer too", async () => {
+        const o = { name: "probe", url: "http://127.0.0.1:1/mcp", authorization: "Bearer probe-token", tools: ["probe_echo"], instructions: "Use probe_echo to echo." };
+        const told = (text: string) => `<system-reminder>\nUse probe_echo to echo.\n</system-reminder>\n\n${text}`;
+        const sent = (r: { rec: { sent: any[] } }) => r.rec.sent.filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text);
+        const r = await replay("compact", { orchestrator: o });
+        await r.turn("/usage");
+        await r.turn("/tmp/report.txt needs review");
+        await r.turn("Again");
+        expect(sent(r)).toEqual(["/usage", told("/tmp/report.txt needs review"), "Again"]);
+        const steered = await replay("steer", { orchestrator: o });
+        const { ref } = await steered.conn.prompt({ text: "/skill", images: [] });
+        while (!steered.agentEvents().some((e) => e.type === "tool_start")) await Bun.sleep(5);
+        await steered.conn.steer(ref, { text: "Also, end your final reply with the word banana.", images: [] });
+        expect(sent(steered)).toEqual(["/skill", told("Also, end your final reply with the word banana.")]);
     });
 
     test("another MCP server's tool is never taken for one of Cavvy's", async () => {

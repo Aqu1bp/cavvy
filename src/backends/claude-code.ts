@@ -375,7 +375,7 @@ export function servedToolPolicies(o: OrchestratorServer): { name: string; permi
 /**
  * Cavvy's server as Claude Code is given it: its address says which tools it has. Claude Code reads a server's tools
  * again only when its address changes, not when `tools` does (2.1.354): one offered in the middle of a session never
- * reached the model.
+ * reached the model. The rules they're approved ahead by are in it already (Callers).
  */
 export function servedUrl(o: OrchestratorServer): string {
     return `${o.url}${o.url.includes("?") ? "&" : "?"}tools=${Bun.hash(o.tools.join()).toString(36)}`;

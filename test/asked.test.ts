@@ -235,19 +235,25 @@ test("stopped while such a call waits for an answer: nobody declined it", async 
     }, { env: MONITOR });
 }, 30_000);
 
-test("while another CLI's background work runs, such a call may be that one's: not put down to this one", async () => {
-    await withApp("claude-code", true, async (h) => {
-        await h.rt.send("map it");
-        await until(() => h.turns().at(-1)?.status === "done");
-        await switchTo(h, "codex:default");
-        h.rt.setMode("default");
-        await h.rt.send("watch it");
-        await until(() => asks(h).length > 0);
-        h.rt.respond(asks(h)[0].id, { kind: "permission", choice: "no", feedback: "Read the log instead" } as never);
-        await until(() => h.lastAnswer().includes("monitor (MCP)"));
-        expect(h.rt.session.messages.filter((m) => askedText(m) !== undefined)).toEqual([]);
-    }, { env: { ...MONITOR, FAKE_SCENARIO: "agent-background", FAKE_BACKGROUND_MS: "20000" } });
-}, 30_000);
+for (const [what, mode, settings, told] of [
+    // Codex asks, over its own connection: it's Codex's.
+    ["a call Codex asks about is put down to it", "default", {}, 1],
+    // Codex's mode let it through and a rule asks: the call that came may be the other CLI's.
+    ["a call that came may be that one's: not put down to this one", "auto", { permissions: { allowBypass: true, ask: ["mcp__cavvy__monitor"] } }, 0],
+] as const)
+    test(`while another CLI's background work runs, ${what}`, async () => {
+        await withApp("claude-code", true, async (h) => {
+            await h.rt.send("map it");
+            await until(() => h.turns().at(-1)?.status === "done");
+            await switchTo(h, "codex:default");
+            h.rt.setMode(mode);
+            await h.rt.send("watch it");
+            await until(() => asks(h).length > 0);
+            h.rt.respond(asks(h)[0].id, { kind: "permission", choice: "no", feedback: "Read the log instead" } as never);
+            await until(() => h.turns().at(-1)?.status === "done");
+            expect(h.rt.session.messages.map((m) => askedText(m)).filter(Boolean)).toHaveLength(told);
+        }, { env: { ...MONITOR, FAKE_SCENARIO: "agent-background", FAKE_BACKGROUND_MS: "20000" }, settings });
+    }, 30_000);
 
 test("such a call a hook changed: what the user was shown is what they declined", async () => {
     const hook = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", updatedInput: { command: "touch started; tail -f b.log", description: "b's errors" } } };

@@ -26,7 +26,7 @@ import { basename, dirname, join, resolve } from "path";
 import type { HiddenReason, Tool } from "../tools/types";
 import type { PermissionMode } from "./modes";
 import { sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
-import { bashGrantLabel, domainGrantLabel, findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type RuleTarget } from "./rules";
+import { bashGrantLabel, domainGrantLabel, EDIT_TOOLS, findMatch, parseRule, READ_TOOLS, toolPath, type RuleTarget, workingBashRules } from "./rules";
 import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
@@ -465,6 +465,28 @@ export class PermissionChecker {
         return { behavior: "ask", suggestions: [`Computer(${app.bundleId})`] };
     }
 
+    /**
+     * What the user set for a call an agent CLI's own mode has let through (Agent.prepare): their deny and ask rules, and
+     * Plan mode. The mode itself has been applied by the CLI. What's refused in every mode but Bypass (a terminal's
+     * window, whose commands no rule or reviewer would see) stays refused.
+     */
+    usersOwn(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string): Decision {
+        if (mode === "bypassPermissions") return this.check(tool, input, mode, cwd);
+        // A command (Monitor's) is run by Cavvy, not in the CLI's sandbox: it keeps Auto's, and a catastrophic one asks.
+        if (mode === "auto" && isShellTool(tool.name)) {
+            const a = this.check(tool, input, mode, cwd);
+            return a.behavior === "ask" && !a.rule && !a.dangerous ? { ...a, behavior: "allow", needsClassifier: undefined } : a;
+        }
+        const d = this.check(tool, input, mode === "plan" ? "plan" : "default", cwd);
+        return d.behavior === "deny" || (d.behavior === "ask" && d.rule) ? d : { behavior: "allow" };
+    }
+
+    /** Whether a rule allows every call of this tool, by any of its names (one with a specifier covers only some). */
+    allowsTool(...names: string[]): boolean {
+        const rules = [...(this.settings().permissions?.allow ?? []), ...this.sessionAllow];
+        return names.some((toolName) => findMatch(rules.filter((r) => !parseRule(r).spec), { toolName }, this.root, "allow") !== undefined);
+    }
+
     /** Does a user-scope exclusion cover the whole call? Every command in a chain must match. */
     private excluded(cmd: string): boolean {
         const rules = sandboxExcludedCommands(this.settings()).map((r) => (/^Bash(\(|$)/.test(r.trim()) ? r.trim() : `Bash(${r.trim()})`));
@@ -656,13 +678,12 @@ export class PermissionChecker {
                     const d = this.forApp(t.app, input);
                     return d.behavior === "ask" && asks ? { ...d, reason: asks } : d;
                 }
-                // A merge can't be taken back and each one is its own decision: asked every time. Only a rule someone wrote themselves (above) allows it.
-                if (tool.name === "MergePullRequest") return { behavior: "ask", everyTime: true, ...(mode === "auto" ? { reason: "Merging always asks in auto mode." } : {}) };
+                // A merge can't be taken back and each one is its own decision: no "don't ask again". Only a rule someone wrote themselves (above) allows it.
+                if (tool.name === "MergePullRequest") return { behavior: "ask", everyTime: true, ...(mode === "auto" ? { needsClassifier: true } : {}) };
                 // GitCommit, GitPush, CreatePullRequest and the like: "don't ask again" allows the tool in this project.
                 const suggestions = [tool.name === "SimulatorControl" ? `SimulatorControl(${t.action})` : tool.name];
-                // Publishing reaches other people and can't be taken back: auto mode's reviewer doesn't decide it, the user does.
-                if (tool.name === "GitPush" || tool.name === "CreatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Pushing to the remote always asks in auto mode." } : {}) };
-                if (tool.name === "CommentOnPullRequest" || tool.name === "UpdatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Changing a pull request always asks in auto mode." } : {}) };
+                // Which branch a push goes to isn't in the call, so the reviewer can't tell main from another: the user decides.
+                if (tool.name === "GitPush") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Pushing to the remote always asks in auto mode." } : {}) };
                 return mode === "auto" ? { behavior: "ask", needsClassifier: true, suggestions } : { behavior: "ask", suggestions };
             }
             case "network": {

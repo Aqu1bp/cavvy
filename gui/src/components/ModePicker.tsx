@@ -22,7 +22,7 @@ export function ModeIcon(p: { mode: PermissionModeId; size?: number }) {
 }
 
 /** Words alone, on the button and in its menu. Plan, in the accent, and Bypass, in red, on the button: the two worth noticing. */
-export function ModePicker(p: ComposerMenu & { /** The session it's for (default: the one shown). */ sessionId?: string; mode: PermissionModeId; bypassAllowed: boolean }) {
+export function ModePicker(p: ComposerMenu & { /** The session it's for (default: the one shown). */ sessionId?: string; mode: PermissionModeId; bypassAllowed: boolean; provider?: string }) {
     let anchor: HTMLButtonElement | undefined;
     return (
         <>
@@ -40,7 +40,7 @@ export function ModePicker(p: ComposerMenu & { /** The session it's for (default
             </button>
             <Menu label="Permission mode" open={p.open} anchor={() => anchor} onClose={() => p.setOpen(false)} placement={p.placement ?? "top"} align="start" offset={8} width={336} class="menu menu-wide menu-choice">
                 <div class="menu-label">Permission mode</div>
-                <For each={permissionModes(p.bypassAllowed)}>
+                <For each={permissionModes(p.bypassAllowed, p.provider)}>
                     {(m) => (
                         <button
                             class="menu-item menu-item-two"

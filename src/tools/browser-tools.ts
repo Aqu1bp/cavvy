@@ -17,7 +17,7 @@ import { pageReport } from "../browser/report";
 import { BrowserSession } from "../browser/session";
 import { checkUrl, displayUrl } from "../browser/url-policy";
 import { lent } from "./lent";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool } from "../mcp/server";
 import { PermissionChecker } from "../permissions/checker";
 import { fitImage } from "../providers/images";
 import type { ImagePart } from "../providers/types";
@@ -762,7 +762,7 @@ const SERVED_TITLES = ["Open a page", "Read the page", "Act on the page", "Scree
  * The browser tools for Claude Code and Codex, which have no browser of their own here. `run` takes a call through
  * Cavvy's checks (rules, mode, hooks, the user), as the same tool called by a model Cavvy runs.
  */
-export function browserServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>): ServerTool[] {
+export function browserServerTools(run: ServedRun): ServerTool[] {
     return BROWSER_SERVER_TOOLS.map((name, i) => {
         const tool = SERVED_NAMES[name]!;
         const reads = tool.readOnly === true;
@@ -773,7 +773,7 @@ export function browserServerTools(run: (tool: Tool<any>, input: Record<string, 
             inputSchema: tool.parameters,
             annotations: { readOnlyHint: reads, destructiveHint: false, openWorldHint: !reads },
             // Codex sends its call's id: the permission prompt goes with that call.
-            call: (args, { signal, meta }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined),
+            call: (args, { signal, meta, cli }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli),
         };
     });
 }

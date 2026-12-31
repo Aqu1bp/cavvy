@@ -55,7 +55,7 @@ import type { Effort, Settings } from "../config/settings";
 import { loadSettings, loadScope, onConfigWarning, saveSignInRecipe } from "../config/settings";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import { modeStyle } from "./mode-style";
-import { nextMode, type PermissionMode } from "../permissions/modes";
+import { modeMoved, modeOn, nextMode, type PermissionMode } from "../permissions/modes";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
 import { PLAN_APPROVALS, type PlanMode } from "../permissions/plan";
@@ -156,7 +156,14 @@ export class App {
     screen = new Screen();
     editor = new Editor();
     settings: Settings;
-    mode: PermissionMode;
+    /** The mode it was put in, and the one it runs in on its model (modeOn): Auto comes back on a model that has it. */
+    private pickedMode: PermissionMode = "default";
+    get mode(): PermissionMode {
+        return modeOn(this.pickedMode, this.model?.provider);
+    }
+    set mode(m: PermissionMode) {
+        this.pickedMode = m;
+    }
     allowBypass: boolean;
     checker: PermissionChecker;
     classifier: AutoClassifier;
@@ -755,6 +762,7 @@ export class App {
 
     // Startup tracks the whole selection, including any fallbacks.
     private async applyModel(ref: string, opts: { quiet?: boolean; persist?: boolean }): Promise<boolean> {
+        const mode = this.mode;
         const result = await this.models.select(ref, this.listings);
         if (!result) return false;
         if (result.error) {
@@ -776,6 +784,7 @@ export class App {
             }
         }
         if (!opts.quiet) this.screen.print(["", `${theme.success("✔")} Model set to ${bold(info.name ?? info.id)} ${theme.muted(`(${ref})`)}`]);
+        if (this.mode !== mode && !opts.quiet) this.notice(modeMoved(def.name, this.mode));
         const held = this.heldForAccount;
         const next = heldAfterChoice(this.session, info, def.name, held?.drafts.length ?? 0, opts.quiet);
         if (next?.hold) {
@@ -830,7 +839,7 @@ export class App {
                 emit: (e) => this.onAgentEvent(e),
                 askPermission: (req) => this.askPermission(req),
                 ui: {
-                    askQuestion: (q, opts, multi) => this.askQuestion(q, opts, multi),
+                    askQuestion: (q, opts, multi, _, withdrawn) => this.askQuestion(q, opts, multi, withdrawn),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
                     requestSignIn: (req, signal) => this.requestSignIn(req, signal),
@@ -1708,7 +1717,12 @@ export class App {
         return sessionAsker(this, (q, opts, multi) => this.askQuestion(q, opts, multi));
     }
 
-    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
+    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, withdrawn?: AbortSignal): Promise<string[] | undefined> {
+        const show = <T>(d: Dialog & { done: Promise<T>; cancel(): void }): Promise<T> => {
+            const withdraw = () => d.cancel();
+            withdrawn?.addEventListener("abort", withdraw, { once: true });
+            return this.showDialog(d).finally(() => withdrawn?.removeEventListener("abort", withdraw));
+        };
         const OTHER = "\u0000other";
         // A title is one line: the rest (an MCP server's form puts its message and the field on separate lines) goes under it.
         const [title = "", ...more] = redact(question).split("\n");
@@ -1716,17 +1730,17 @@ export class App {
         void this.notifier.notify("question");
         if (!options.length) {
             // Nothing to pick from: straight to typing the answer.
-            const text = await this.showDialog(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
+            const text = await show(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
             return text === undefined ? undefined : questionAnswers([], text);
         }
         const items: SelectItem<string>[] = options.map((o) => ({ label: redact(o.label), value: o.label, description: o.description && redact(o.description) }));
         items.push({ label: theme.muted("Type something else…"), value: OTHER });
         const d = new SelectDialog<string>({ title, header, items, multi, numbers: true, color: theme.info });
-        const r = await this.showDialog(d);
+        const r = await show(d);
         if (r === undefined) return undefined;
         const arr = Array.isArray(r) ? r : [r];
         if (arr.includes(OTHER)) {
-            const text = await this.showDialog(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
+            const text = await show(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
             if (text === undefined) return undefined;
             return questionAnswers(arr.filter((x) => x !== OTHER), text);
         }
@@ -2071,7 +2085,7 @@ export class App {
     }
 
     cycleMode() {
-        this.setMode(nextMode(this.mode, this.bypassAllowed()));
+        this.setMode(nextMode(this.mode, this.bypassAllowed(), this.model?.provider));
     }
 
     private async externalEditor() {

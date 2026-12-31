@@ -79,7 +79,8 @@ import { attachedAsText, forBackend, pastedTexts, readsPdf } from "../providers/
 import { fitContent, fitToolImages, hasImages, imagesFor } from "../providers/images";
 import { cachedListings, type ProviderListing } from "../providers/models";
 import { loadAgentSecrets } from "../providers/agent-env";
-import { registerTools, type Registration, type ServerTool, type ServerToolResult } from "../mcp/server";
+import { registerTools, type Registration, type ServedRun, type ServerTool, type ServerToolResult } from "../mcp/server";
+import { allowedAhead, ApprovedCalls, Callers, cliDecidedName, cliDecidedTool, decidesItself, leftToCli, UNNAMED_CALL } from "./cli-decides";
 import { inputKeysOf } from "../backends/served-tools";
 import { CRON_TOOL_NAMES, SCHEDULE_INSTRUCTIONS, scheduleServerTools } from "./schedule-tools";
 import { THEME_INSTRUCTIONS, THEME_TOOL_NAMES, servedThemeName, themeServerTools } from "../themes/tools";
@@ -204,6 +205,8 @@ export interface PermissionRequest {
     signal?: AbortSignal;
     /** A background sub-agent's (BackendPermission.background): not the turn's, so its end or Esc leaves it. */
     background?: boolean;
+    /** An agent CLI's own choice that lasts, in its words (BackendPermission.always): offered beside Allow once. */
+    always?: string;
     /** run_with_secrets: the secrets the command gets in its environment, by name. Prompts show them. */
     secrets?: string[];
 }
@@ -217,6 +220,8 @@ export interface PermissionResponse {
     feedback?: string;
     /** "Yes, and allow this for the session": the request's decision.grant takes effect. */
     grant?: boolean;
+    /** The request's own `always`. */
+    always?: boolean;
     /** Nobody said no: the prompt closed by itself (its turn was stopped or ended). */
     unanswered?: boolean;
 }
@@ -491,9 +496,6 @@ export function isImageRejection(e: unknown): boolean {
     if (/\b(tool|function)s?\b[^\n]{0,40}\b(schema|parameters)\b|\b(schema|parameters)\b[^\n]{0,40}\b(tool|function)s?\b|input_schema|\btools\.\d/i.test(msg)) return false;
     return /many-image|(?<![\w-])images?(?![\w-])[^.\n]{0,80}\b(exceeds?|too (large|big|many)|dimensions?|invalid|could not|couldn't|unable to|not supported|unsupported|does not match|not (a )?valid)|\b(invalid|unsupported|could not process|cannot process|can't process)\b[^.\n]{0,30}(?<![\w-])images?(?![\w-])|image_url|image input|image_parse_error/i.test(msg);
 }
-
-/** Whether this CLI's own mode decides on a run_with_secrets call before it comes (OrchestratorServer.cliDecides): seen on Claude Code 2.1.311 to 2.1.358 and Codex 0.177. */
-const decidesOnSecrets = (cli: string | undefined) => cli === "claude-code" || cli === "codex";
 
 /**
  * What a read-only agent hears when it tries to change something. For a
@@ -1996,6 +1998,7 @@ export class Agent {
         /** Tools whose calls run Cavvy's checks themselves (runServed, authorizeServedTool). */
         const checksItself = new Set<string>();
         const selfChecked = (added: ServerTool[]) => (added.forEach((t) => checksItself.add(t.name)), added);
+        const run: ServedRun = (tool, input, signal, callId, cli) => this.runServed(tool, input, signal, { callId, cli });
         if (delegating) {
             tools.push(
                 ...orchestratorTools({
@@ -2026,51 +2029,51 @@ export class Agent {
         }
         if (watching) {
             tools.push(...watchServerTools((signal) => this.toolContext("", signal)));
-            tools.push(...selfChecked(githubServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            tools.push(...selfChecked(githubServerTools(run)));
             instructions.push(WATCH_INSTRUCTIONS);
         }
         if (monitoring) {
-            tools.push(...selfChecked(monitorServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), () => this.state)));
+            tools.push(...selfChecked(monitorServerTools(run, () => this.state)));
             instructions.push(MONITOR_INSTRUCTIONS);
         }
         if (browsing) {
-            tools.push(...selfChecked(browserServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            tools.push(...selfChecked(browserServerTools(run)));
             instructions.push(BROWSER_INSTRUCTIONS);
         }
         if (simulating) {
-            tools.push(...selfChecked(simulatorServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            tools.push(...selfChecked(simulatorServerTools(run)));
             instructions.push(SIMULATOR_INSTRUCTIONS);
         }
         if (computing) {
-            tools.push(...selfChecked(computerServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            tools.push(...selfChecked(computerServerTools(run)));
             instructions.push(COMPUTER_INSTRUCTIONS);
         }
         if (worktrees) {
-            tools.push(...selfChecked(worktreeServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), () => this.state)));
+            tools.push(...selfChecked(worktreeServerTools(run, () => this.state)));
             instructions.push(WORKTREE_INSTRUCTIONS);
         }
         if (servers) {
-            tools.push(...selfChecked(serverServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            tools.push(...selfChecked(serverServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, { callId }))));
             instructions.push(SERVER_INSTRUCTIONS);
         }
         // First, where it's sure to be read by an agent that keeps only the start of a server's instructions.
         else if (!this.oneShot && onServer()) instructions.unshift(SERVERS_ELSEWHERE_INSTRUCTIONS);
         if (theming) {
-            tools.push(...selfChecked(themeServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            tools.push(...selfChecked(themeServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, { callId }))));
             instructions.push(THEME_INSTRUCTIONS);
         }
         if (peers) {
             const drives = canDriveSessions(peers);
-            tools.push(...selfChecked(sessionServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), drives)));
+            tools.push(...selfChecked(sessionServerTools(run, drives)));
             instructions.push(sessionInstructions(drives));
         }
         if (suggesting) {
-            tools.push(...selfChecked(suggestServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+            tools.push(...selfChecked(suggestServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, { callId }))));
             // Claude Code lists the tool by name alone, and keeps only the start of a server's instructions, which the
             // sections above fill: it gets these in its system prompt instead (suggestNote, claude-code.ts).
             if (caller !== "claude-code") instructions.push(SUGGEST_INSTRUCTIONS);
         }
-        if (noting) tools.push(...selfChecked(noteServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
+        if (noting) tools.push(...selfChecked(noteServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, { callId }))));
         this.serverTools = tools;
         this.serverInstructions = instructions.join("\n\n");
         // Codex gets them as developer instructions, and Claude Code in its appended system prompt: it keeps only about
@@ -2081,14 +2084,14 @@ export class Agent {
         );
         return {
             name: MCP_SERVER_NAME,
-            // Which CLI calls, for what that one decides (runWithSecrets): its background work can go on after a switch to another.
-            url: decidesOnSecrets(baseCli(caller)) ? `${this.registration.url}?cli=${baseCli(caller)}` : this.registration.url,
+            // Which CLI calls, for what that one decides (runServed, runWithSecrets): its background work can go on after a switch to another.
+            url: decidesItself(baseCli(caller)) ? `${this.registration.url}?cli=${this.callers.id(baseCli(caller)!, tools.map((t) => t.name).filter((name) => allowedAhead(name, this.o.checker)))}` : this.registration.url,
             authorization: this.registration.authorization,
             tools: tools.map((t) => t.name),
             inputKeys: Object.fromEntries(tools.map((t) => [t.name, inputKeysOf(t.inputSchema)])),
             checksItself: [...checksItself],
             readOnly: tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name),
-            cliDecides: decidesOnSecrets(baseCli(caller)) ? tools.filter((t) => t.name === "run_with_secrets").map((t) => t.name) : [],
+            cliDecides: decidesItself(baseCli(caller)) ? leftToCli(tools.map((t) => t.name), this.o.checker) : [],
             instructions: this.serverInstructions,
             // Above the longest wait, so Cavvy's own timeout is what ends a long call.
             toolTimeoutSec: DELEGATION_LIMITS.maxWaitMs / 1000 + 5 * 60,
@@ -2802,7 +2805,7 @@ export class Agent {
                 return a;
             },
             canAsk: () => Boolean(this.o.host.ui.askQuestion) && !this.o.host.ui.unattended,
-            askQuestions: async (qs, shown) => {
+            askQuestions: async (qs, shown, withdrawn) => {
                 const ask = this.o.host.ui.askQuestion;
                 if (!ask) return undefined;
                 const out: string[][] = [];
@@ -2812,11 +2815,12 @@ export class Agent {
                 const told: AskedQuestion[] = [];
                 try {
                     for (const q of qs) {
+                        if (withdrawn?.aborted) return undefined;
                         const kept: AskedQuestion = { question: q.question, options: q.options };
                         if (q.attach) told.push(kept);
                         // The CLI's answer is text: what's attached goes in it, framed in or where it's saved.
                         if (q.attach && ui.askQuestionAttaching) {
-                            const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths");
+                            const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths", withdrawn);
                             if (!r || (!r.answers.length && !r.attached.length)) return undefined;
                             kept.answers = r.answers.map(redact);
                             kept.files = r.attached.filter((p) => p.type === "file");
@@ -2824,7 +2828,7 @@ export class Agent {
                             answered.push(answeredQuestion(q.question, r.answers, r.attached));
                             continue;
                         }
-                        const a = await ask(q.question, q.options, Boolean(q.multiSelect), q.formText);
+                        const a = await ask(q.question, q.options, Boolean(q.multiSelect), q.formText, withdrawn);
                         if (!a) return undefined;
                         kept.answers = a.map(redact);
                         out.push(a.map(redact));
@@ -2833,7 +2837,9 @@ export class Agent {
                     shown?.(answered);
                     return out;
                 } finally {
-                    if (told.length) this.noteAsked(askedQuestions(asker(), told), inTurn);
+                    // Withdrawn as the turn goes on: nobody dismissed it.
+                    const noted = withdrawn?.aborted && !sessionSignal().aborted ? told.filter((q) => q.answers) : told;
+                    if (noted.length) this.noteAsked(askedQuestions(asker(), noted), inTurn);
                 }
             },
             approvePlan: async (plan) => {
@@ -3075,6 +3081,7 @@ export class Agent {
         };
         // A secret variable another Cavvy saved since this one read them (a CLI is started synchronously).
         await loadAgentSecrets(this.model.provider);
+        this.approvedCalls.newTurn();
         const base = { ...this.backendTurn(AbortSignal.any([signal, stopper.signal]), session, sink), held };
         this.runningIn = base.cwd;
         let stopRounds = 0;
@@ -3163,12 +3170,13 @@ export class Agent {
             this.stopUnanswered = Boolean(result.unanswered);
             // Whether the CLI had this prompt: not one it refused, or that was stopped before it went (refused too).
             const delivered = adoptedRound || !result.refused;
+            // Also one that spoke as the CLI asked: the turn's end is the hook's, not the user's no.
+            if (this.hookStop && !signal.aborted && (declined || result.reason === "aborted")) {
+                this.endNotice("warn", `Stopped by a hook: ${this.hookStop}`);
+                this.hookStop = undefined;
+                return this.endBackendTurn(provider, "blocked", delivered);
+            }
             if (result.reason === "aborted" || signal.aborted) {
-                if (this.hookStop && !signal.aborted) {
-                    this.endNotice("warn", `Stopped by a hook: ${this.hookStop}`);
-                    this.hookStop = undefined;
-                    return this.endBackendTurn(provider, "blocked", delivered);
-                }
                 const r = declined ? this.endBackendTurn(provider, "denied", delivered) : this.interrupted(false);
                 // Only past a prompt the CLI had: one stopped before it went goes again with the next.
                 if (delivered) this.syncBackend(provider);
@@ -3515,8 +3523,11 @@ export class Agent {
         this.emit({ type: "usage", usage, cost, contextTokens: this.contextTokens });
     }
 
-    /** The CLI auto-approves our MCP tools, so their explicit rules (mcp__cavvy__*, mcp__cavvy__browser_act) must be enforced here. */
-    private async authorizeServedTool(name: string, title: string | undefined, input: Record<string, unknown>, signal: AbortSignal, refusal?: () => Promise<string | undefined>, lent = false): Promise<ServerToolResult | undefined> {
+    /**
+     * The user's rules that name one of Cavvy's tools as it's served (mcp__cavvy__*, mcp__cavvy__browser_act): the CLI
+     * knows its own rules only. `answered`: nobody is asked here.
+     */
+    private async authorizeServedTool(name: string, title: string | undefined, input: Record<string, unknown>, signal: AbortSignal, refusal?: () => Promise<string | undefined>, answered = false): Promise<ServerToolResult | undefined> {
         const refuse = (text: string): ServerToolResult => ({ text, isError: true });
         const tool = backendTool(`mcp__${MCP_SERVER_NAME}__${name}`, title);
         // Checked as in the default mode, for its deny rules and the ask rules that name it.
@@ -3527,7 +3538,7 @@ export class Agent {
         if (invalid) return refuse(invalid);
         if (signal.aborted) return refuse("Interrupted by user");
         // Nor is one asked about in Bypass.
-        if (lent || decision.behavior !== "ask" || !decision.rule || this.inBypass()) return undefined;
+        if (answered || decision.behavior !== "ask" || !decision.rule || this.inBypass()) return undefined;
         if (!this.o.host.askPermission) return refuse(`Permission to use ${tool.name} was not granted (non-interactive session).`);
         const answer = await this.o.host.askPermission({ tool, input, title: tool.title(input), decision: { ...decision, suggestions: [] }, signal });
         if (signal.aborted) return refuse("Interrupted by user");
@@ -3648,21 +3659,29 @@ export class Agent {
     }
 
     /**
-     * One of Cavvy's own tools, called by a backend through Cavvy MCP server (Monitor for Codex). The CLI
-     * approves Cavvy's tools without asking, so it goes through the same checks as the tool's call from a model
-     * Cavvy runs: validation, read-only agents, PreToolUse hooks, rules and mode, the reviewer, the user, the
-     * sandbox, PostToolUse hooks. The backend's own event for the call is what the transcript shows.
-     */
-    /**
      * A call of one of this machine's tools that another of the user's machines asked for (Engine.lend). It was
      * checked there, under the mode of the session that made it, and its user answered any question in that
      * session: this machine doesn't ask again. Its deny rules and hooks still hold.
      */
     runLent(tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal): Promise<ServerToolResult> {
-        return this.runServed(tool, input, signal, undefined, true);
+        return this.runServed(tool, input, signal, { lent: true });
     }
 
-    private async runServed(tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string, lent = false): Promise<ServerToolResult> {
+    /** What got a yes when Claude Code or Codex asked about a call of one of Cavvy's tools (servedPermission), until the call comes. */
+    private approvedCalls = new ApprovedCalls();
+    /** The agent CLIs this session's server was given to, as `cli` in a call's address names them. */
+    private callers = new Callers();
+
+    /**
+     * One of Cavvy's own tools, called by a backend through Cavvy MCP server. Where the CLI's own mode decides on it
+     * (`cli`, cliDecidedName), a call that comes was let through: what's left is what the user set (rules, hooks, Plan
+     * mode). Any other CLI's call goes through the same checks as the tool's call from a model Cavvy runs: validation,
+     * read-only agents, PreToolUse hooks, rules and mode, the reviewer, the user, the sandbox, PostToolUse hooks. The
+     * backend's own event for the call is what the transcript shows.
+     */
+    private async runServed(tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, from: { callId?: string; cli?: string; lent?: boolean } = {}): Promise<ServerToolResult> {
+        const lent = from.lent === true;
+        let callId = from.callId;
         // Only the main agent can be woken, so a sub-agent gets no Monitor (Cavvy's sub-agents don't either). Nor can its stop end the main turn.
         if (tool.name === "Monitor" && callId && (await this.fromBackendSubagent(callId))) return { text: "Monitor isn't available to sub-agents: only the main agent can be woken by one.", isError: true };
         // Nor the user's other sessions: a message is from this session, and an answer to it wakes the main agent. Sending
@@ -3679,21 +3698,34 @@ export class Agent {
             // Not matched to the backend's call: an id of its own, never one an earlier card has.
             callId = c.id ?? `suggest-${randomUUID()}`;
         }
-        // The CLI approves Cavvy's tools without asking: a rule naming the tool as served is enforced here, before the checks its own name gets.
-        const served = servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedComputerName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedNoteName(tool.name) ?? servedServerName(tool.name) ?? servedGithubName(tool.name) ?? servedThemeName(tool.name);
+        const caller = lent ? undefined : this.callers.get(from.cli);
+        let decided = caller ? cliDecidedName(tool.name) : undefined;
+        const approved = decided ? this.approvedCalls.take(decided, input, callId) : undefined;
+        const yes = approved === "late" ? undefined : approved;
+        // Let through by a rule that's gone since (a CLI with background work keeps what it was started with), or by a yes from a while ago: checked here.
+        if (approved === "late" || (decided && !yes && caller!.ahead.has(decided) && !allowedAhead(decided, this.o.checker))) decided = undefined;
+        // Under the id its card and hooks had.
+        callId = yes?.callId ?? callId;
+        let asks: Decision | undefined;
+        // A rule naming the tool as served is enforced here, before the checks its own name gets.
+        const served = cliDecidedName(tool.name) ?? servedBrowserName(tool.name) ?? servedSimulatorName(tool.name) ?? servedComputerName(tool.name) ?? servedWorktreeFor(tool.name) ?? servedSessionName(tool.name) ?? servedSuggestName(tool.name) ?? servedNoteName(tool.name) ?? servedServerName(tool.name) ?? servedGithubName(tool.name) ?? servedThemeName(tool.name);
         if (served) {
             // A rule's deny first; then a call that can't run is refused before a rule asks the user about it (prepare
             // checks it again, cheaply).
-            const refused = await this.authorizeServedTool(served, tool.title(input), input, signal, () => this.inputRefusal(tool, coerceInput(tool, input), this.toolContext(callId ?? "", signal)), lent);
+            const refused = await this.authorizeServedTool(served, tool.title(input), input, signal, yes ? undefined : () => this.inputRefusal(tool, coerceInput(tool, input), this.toolContext(callId ?? "", signal)), lent || caller !== undefined);
             if (refused) return refused;
+            // Claude Code's or Codex's, and a rule by this name asks: on the tool's own card, which shows what it does (prepare).
+            const named = caller && !yes && !this.inBypass() ? this.o.checker.check(backendTool(`mcp__${MCP_SERVER_NAME}__${served}`), input, "default", this.state.cwd) : undefined;
+            if (named?.behavior === "ask" && named.rule) asks = { ...named, suggestions: [] };
         }
         // Under the backend's own id for the call, so its steps show on that call's row. Waited for only where steps are worth it (a server being set up takes minutes).
         const servedAs = servedServerName(tool.name);
         if (!callId && servedAs) callId = await this.servedCallId(`mcp__${MCP_SERVER_NAME}__${servedAs}`, input, true);
-        const call: ToolCallPart = { type: "tool_call", id: callId ?? `served_${++this.servedCalls}`, name: tool.name, input };
-        const prep = await this.prepare(call, signal, tool, lent);
+        const call: ToolCallPart = { type: "tool_call", id: callId ?? `${UNNAMED_CALL}${++this.servedCalls}`, name: tool.name, input };
+        const prep = await this.prepare(call, signal, tool, { lent, cli: decided !== undefined, recheck: caller !== undefined && decided === undefined && cliDecidedName(tool.name) !== undefined, yes: yes?.input, asks });
         if ("result" in prep) {
-            if (prep.stop || this.hookStop) this.stopServedTurn?.();
+            // A no to what a rule by the served name asked about is a no to that call: it can be a background agent's.
+            if ((prep.stop && !asks) || this.hookStop) this.stopServedTurn?.();
             return { text: prep.result.content, isError: true };
         }
         // Cancelled while its checks ran (a hook, the reviewer): it doesn't start.
@@ -3780,7 +3812,7 @@ export class Agent {
         const rule = () => this.secretsRule({ ...input, secrets: o.names });
         const r = rule();
         if (r.refused) return refuse(r.refused);
-        if (r.asks || (!r.runs && !decidesOnSecrets(o.cli) && this.o.mode.get() !== "auto")) {
+        if (r.asks || (!r.runs && !this.callers.get(o.cli) && this.o.mode.get() !== "auto")) {
             // The signal withdraws the prompt if the CLI cancels the call.
             const no = await this.askSecrets(input, o.names, r.decision, signal, this.servedDeclined, { signal });
             if (no) return refuse(no.message);
@@ -3800,7 +3832,7 @@ export class Agent {
     }
 
     /**
-     * A CLI's own ask (BackendPermission.native: Antigravity's): the user answers it, with Allow and Deny, and Cavvy's
+     * A CLI's own ask (BackendPermission.native: Antigravity's, Grok's): the user answers it, with its choices, and Cavvy's
      * rules, mode and hooks decide none of it. Only a read-only agent of Cavvy's stays read-only, as it was asked to.
      */
     private async nativePermission(req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
@@ -3831,12 +3863,13 @@ export class Agent {
             title,
             decision: { behavior: "ask", ...(req.reason ? { reason: req.reason } : {}) },
             preview: oneLineSummary(preview),
+            ...(req.always ? { always: redact(req.always) } : {}),
             ...(req.agentLabel ? { agentLabel: req.agentLabel } : {}),
             ...(req.callId ? { callId: req.callId } : {}),
             ...(req.background ? { background: true, signal } : req.signal ? { signal } : {}),
         });
         if (signal.aborted) return { allow: false, message: "Interrupted by user", stop: true };
-        if (answer.allow) return { allow: true };
+        if (answer.allow) return { allow: true, ...(answer.always ? { always: true } : {}) };
         const fb = answer.feedback?.trim();
         if (!answer.unanswered) declined?.(declinedCall(tool.name, title, input), fb, req.reason);
         if (fb) return { allow: false, message: toolRefusal(redact(fb)), stop: false, fromUser: true };
@@ -3876,6 +3909,9 @@ export class Agent {
         if (req.native) return this.nativePermission(req, signal, declined);
         // Cavvy's, not a server of the user's by that name (a sub-agent gets none of Cavvy's).
         if (req.toolName === `mcp__${MCP_SERVER_NAME}__run_with_secrets` && this.serverTools.some((t) => t.name === "run_with_secrets")) return this.secretsPermission(req, signal, declined);
+        const served = req.toolName.startsWith(`mcp__${MCP_SERVER_NAME}__`) ? req.toolName.slice(`mcp__${MCP_SERVER_NAME}__`.length) : "";
+        const ours = this.serverTools.some((t) => t.name === served) ? cliDecidedTool(served) : undefined;
+        if (ours) return this.servedPermission(served, ours, req, signal, declined);
         const tool = this.findTool(req.toolName) ?? backendTool(req.toolName, req.title, req.readOnly);
         // One of Cavvy's agents Claude Code runs: its own permissionMode, as when Cavvy runs it.
         const own = req.agentType ? this.nativeDefs.get(req.agentType) : undefined;
@@ -3883,18 +3919,8 @@ export class Agent {
         // calls are, in another folder or over the network too (the session itself runs anything there unasked).
         const bypass = Boolean(this.o.readOnly) && this.o.sessionMode?.() === "bypassPermissions";
         const input = req.input;
-        const mode = bypass ? "bypassPermissions" : childMode(req.asMode ?? this.o.mode.get(), own?.permissionMode);
-        // In Bypass, where a command the backend runs in another folder isn't asked about, it's checked as run from that folder.
-        const cwd = mode === "bypassPermissions" && req.elsewhere ? req.elsewhere : (this.runningIn ?? this.state.cwd);
-        // One the mode doesn't decide: deny rules and Cavvy's protections only, as bypass checks them.
-        if (req.exempt) {
-            const d = this.o.checker.check(tool, input, "bypassPermissions", cwd, { memoryDir: this.o.memoryDir });
-            if (d.behavior === "deny") return { allow: false, message: d.reason ?? "Denied by a permission rule.", stop: false };
-            // Its own plan file is under its home, which configures it, but is no configuration itself.
-            const plan = req.planFile !== undefined && req.planFile === input.file_path;
-            const config = tool.category === "edit" && !plan && this.o.checker.check(tool, input, "default", cwd, { memoryDir: this.o.memoryDir }).config;
-            if (d.behavior === "allow" && !config) return { allow: true };
-        }
+        const mode = bypass ? "bypassPermissions" : childMode(this.o.mode.get(), own?.permissionMode);
+        const cwd = this.runningIn ?? this.state.cwd;
         // A read-only agent (explore) on a backend: reads, searches and read-only commands only.
         if (this.o.readOnly) {
             const reads = !req.widens && (tool.category === "read" || tool.category === "network" || (tool.name === "Bash" && isReadOnlyCommand(String(input.command ?? ""))));
@@ -3953,7 +3979,7 @@ export class Agent {
         }
         // Bypass: whatever an agent CLI (or its sub-agent) still asks about runs (above), as in the CLI's own bypass mode,
         // where it asks about nothing. Deny rules and Cavvy's credential store refused it above (extra sandbox access too).
-        // Codex and Grok told to ask only so PreToolUse hooks see the call (hooksOnly): the mode decides, as it would have.
+        // Codex and OpenCode told to ask only so PreToolUse hooks see the call (hooksOnly): the mode decides, as it would have.
         if (req.hooksOnly && decision.behavior === "allow") ruled = true;
         // But what an agent CLI asks about in Bypass that is catastrophic (rm -rf ~, mkfs; on a server, a push to the
         // default branch) reaches the user, whatever else allowed it.
@@ -3962,12 +3988,79 @@ export class Agent {
             decision = guarded;
             ruled = false;
         }
-        // A PreToolUse hook that asks wants the user, whatever the rules say. So does a command in another folder
-        // (Grok), but for a read-only agent in a session in Bypass.
-        if (req.hookDecision === "ask" || (req.elsewhere && mode !== "bypassPermissions")) ruled = false;
+        // A PreToolUse hook that asks wants the user, whatever the rules say.
+        if (req.hookDecision === "ask") ruled = false;
         if (ruled) return { allow: true };
         // A PreToolUse hook approved it: as for Cavvy's own tools, past everything but deny rules and dangerous commands.
         if (req.hookDecision === "allow" && !decision.dangerous) return { allow: true };
+        return this.askForBackend(req, { tool, input, title, decision, mode, cwd }, signal, declined);
+    }
+
+    /**
+     * Claude Code or Codex asks about a call of one of Cavvy's tools: its mode wants the user for it. They see it as the
+     * same tool called by a model Cavvy runs, and the call that follows is the one they saw (approvedCalls).
+     */
+    private async servedPermission(name: string, tool: Tool<any>, req: BackendPermission, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
+        const refuse = (message: string): PermissionAnswer => ({ allow: false, message, stop: false });
+        const cwd = this.state.cwd;
+        const mode = this.o.mode.get();
+        // Refused when it comes too (runServed): nobody is asked about it.
+        if ((req.asker || req.agentLabel || req.agentType) && (tool.name === "Monitor" || SESSION_TOOL_NAMES.includes(tool.name))) return refuse("That isn't available to sub-agents: only the main agent can do it.");
+        let input = coerceInput(tool, req.input);
+        // By either of its names.
+        const named = this.o.checker.check(backendTool(req.toolName), input, "default", cwd);
+        if (named.behavior === "deny") return refuse(named.reason ?? "Denied by a permission rule.");
+        // Settled already, as a hook the CLI ran itself asked about it.
+        if (req.callId && this.approvedCalls.has(name, req.input, req.callId)) return { allow: true };
+        const callId = req.callId ?? `${UNNAMED_CALL}${++this.servedCalls}`;
+        // One that can't run isn't asked about (and an app's rules go by what this finds it to be).
+        const invalid = await this.inputRefusal(tool, input, this.toolContext(callId, signal));
+        if (invalid) return refuse(invalid);
+        // Their hooks speak before the card, as before any of the CLI's own, and not again when the call comes (`yes` in prepare).
+        let hooked = req.hookDecision;
+        if (this.o.settings().hooks?.PreToolUse?.length) {
+            const h = await this.hooks("PreToolUse", { tool_name: tool.name, tool_input: input, tool_use_id: callId }, signal);
+            if (h?.stop) return { allow: false, message: `Stopped by PreToolUse hook: ${h.stop}`, stop: true };
+            if (h?.blocked) return refuse(`Blocked by PreToolUse hook: ${h.blocked}`);
+            if (h?.decision === "deny") return refuse(`Denied by PreToolUse hook${h.reason ? `: ${h.reason}` : ""}`);
+            hooked = h?.decision ?? hooked;
+            if (h?.updatedInput) {
+                input = coerceInput(tool, h.updatedInput);
+                const err = await this.inputRefusal(tool, input, this.toolContext(callId, signal));
+                if (err) return refuse(`A PreToolUse hook changed the input to something invalid: ${err}`);
+            }
+        }
+        const own = this.o.checker.check(tool, input, mode === "plan" ? "plan" : "default", cwd);
+        if (own.behavior === "deny") return refuse(own.reason ?? "Denied by a permission rule.");
+        // The call that follows is this one, whatever a hook made of it.
+        const approve = (as: Record<string, unknown>, mode?: PermissionMode): PermissionAnswer => {
+            this.approvedCalls.add(name, req.input, { input: as, callId, background: req.background });
+            return { allow: true, mode };
+        };
+        // A rule or a hook of the user's that says ask is theirs to answer, in Bypass too (usersOwnAsk).
+        const asks = hooked === "ask" || req.ownBypassAsk === true || [named, own].some((d) => d.behavior === "ask" && d.rule);
+        if (!asks && (mode === "bypassPermissions" || named.behavior === "allow" || own.behavior === "allow" || (hooked === "allow" && !own.dangerous))) return approve(input);
+        const decision: Decision = named.behavior === "ask" && named.rule ? { ...named, suggestions: [] } : own;
+        let title = tool.name;
+        try {
+            title = tool.title(input);
+        } catch {
+            // keep its name
+        }
+        // Why the CLI asks says nothing in the modes that ask about every call.
+        const a = await this.askForBackend({ ...req, reason: mode === "auto" ? req.reason : undefined }, { tool, input, title, decision, mode, cwd, callId }, signal, declined);
+        if (!a.allow || !a.updatedInput) return a.allow ? approve(input, a.mode) : a;
+        // A PermissionRequest hook's: checked as the call it now is (an app's rules go by what this finds it to be).
+        const err = await this.inputRefusal(tool, a.updatedInput, this.toolContext(callId, signal));
+        if (err) return refuse(`A PermissionRequest hook changed the input to something invalid: ${err}`);
+        const again = this.o.checker.check(tool, a.updatedInput, "default", cwd);
+        return again.behavior === "deny" ? refuse(again.reason ?? "Denied by a permission rule.") : approve(a.updatedInput, a.mode);
+    }
+
+    /** What a backend asks about, past what decides it without the user: a PermissionRequest hook, then the user. */
+    private async askForBackend(req: BackendPermission, o: { tool: Tool<any>; input: Record<string, unknown>; title: string; decision: Decision; mode: PermissionMode; cwd: string; callId?: string }, signal: AbortSignal, declined?: Declined): Promise<PermissionAnswer> {
+        const { tool, input, title, decision, mode, cwd } = o;
+        const command = tool.name === "Bash" ? String(input.command ?? "") : "";
         if (this.o.settings().hooks?.PermissionRequest?.length) {
             const h = await this.hooks("PermissionRequest", { tool_name: tool.name, tool_input: input, ...(tool.category === "mcp" ? { mcp_server: mcpServerOf(tool.name) } : {}) }, signal);
             // continue: false ends the turn whatever the hook decided, as on every event.
@@ -3981,18 +4074,17 @@ export class Agent {
         let preview = req.preview;
         if (!preview) {
             try {
-                preview = await tool.preview?.(input, this.toolContext("", signal));
+                preview = await tool.preview?.(input, this.toolContext(o.callId ?? "", signal));
             } catch {
                 // preview is optional
             }
         }
         preview = oneLineSummary(preview);
         const ask = {
-            // A call the backend gave only part of: nothing to allow for the session, or always.
-            ...(req.incomplete ? { ...decision, grant: undefined, offerAcceptEdits: false } : this.o.checker.withGrant(tool, input, decision, cwd)),
+            ...this.o.checker.withGrant(tool, input, decision, cwd),
             behavior: "ask" as const,
             reason: decision.behavior === "ask" ? (decision.reason ?? req.reason) : req.reason,
-            suggestions: req.incomplete ? [] : (decision.suggestions ?? (command ? workingBashRules(command) : tool.category === "mcp" ? [tool.name] : undefined)),
+            suggestions: decision.suggestions ?? (command ? workingBashRules(command) : tool.category === "mcp" ? [tool.name] : undefined),
             sandbox: undefined,
             needsClassifier: undefined,
         };
@@ -4005,9 +4097,8 @@ export class Agent {
         }
         if (answer.allow) {
             const grant = answer.grant ? ask.grant : undefined;
-            // "Allow once" covers this call; with a grant, so does the rest of the session. A yes to part of a call
-            // isn't one to the next call that looks the same, even for the session.
-            if (!req.incomplete) this.o.checker.approve(tool, input, cwd, { sandbox: decision.sandbox, grant });
+            // "Allow once" covers this call; with a grant, so does the rest of the session.
+            this.o.checker.approve(tool, input, cwd, { sandbox: decision.sandbox, grant });
             if (grant) this.o.checker.applyGrant(grant);
             return { allow: true, mode: answer.setMode };
         }
@@ -4032,6 +4123,9 @@ export class Agent {
 
     /** The lender's mode each call of a lent tool was decided under (prepare), for as long as the call is. */
     private lentDecided = new WeakMap<ToolCallPart, PermissionMode>();
+
+    /** The calls an agent CLI's own mode decided on (prepare): what they do says so (ToolContext.cliDecided). */
+    private cliDecidedCalls = new WeakSet<ToolCallPart>();
 
     private toolContext(callId: string, signal: AbortSignal, sandbox?: Sandbox): ToolContext {
         return {
@@ -4133,12 +4227,14 @@ export class Agent {
     /**
      * Validate and get permission. Either an approved job or a ready result.
      * `served`: the tool, for a call a backend made through Cavvy MCP server (it shows as the backend's own tool call).
+     * `by.cli`: that CLI's own mode let the call through; `by.yes`: it asked, and this input got the yes; `by.asks`: a
+     * rule that names the tool as it's served asks.
      */
     private async prepare(
         call: ToolCallPart,
         signal: AbortSignal,
         served?: Tool<any>,
-        lent = false,
+        by: { lent?: boolean; cli?: boolean; recheck?: boolean; yes?: Record<string, unknown>; asks?: Decision } = {},
     ): Promise<{ tool: Tool<any>; input: any; auto?: string; sandbox?: boolean } | { result: ToolResultPart; stop?: boolean }> {
         const quiet = Boolean(served);
         const tool = served ?? this.findTool(call.name);
@@ -4146,7 +4242,12 @@ export class Agent {
             if (!quiet) this.emit({ type: "tool_start", call, title: call.name });
             return { result: this.errorResult(call, `No such tool: ${call.name}. Available tools: ${this.tools.map((t) => t.name).join(", ")}`, undefined, quiet) };
         }
-        let input: any = coerceInput(tool, call.input ?? {});
+        // What was said yes to as the CLI asked, as it is: the card's details (a merge's commit) are kept by it.
+        const yes = by.yes !== undefined;
+        let cliDecided = by.cli === true;
+        // The CLI's mode decided on another call than this, or not at all: Cavvy's does, its reviewer included.
+        let recheck = by.recheck === true;
+        let input: any = by.yes ?? coerceInput(tool, call.input ?? {});
         const titled = () => {
             try {
                 return tool.title(input);
@@ -4158,7 +4259,8 @@ export class Agent {
         if (!quiet) this.emit({ type: "tool_start", call, title, tool });
 
         const ctx = this.toolContext(call.id, signal);
-        const invalid = await this.inputRefusal(tool, input, ctx);
+        // Not one that got a yes: it was checked then, and its app is the one on the card, whatever its name means by now.
+        const invalid = yes ? undefined : await this.inputRefusal(tool, input, ctx);
         if (invalid) return { result: this.errorResult(call, invalid, undefined, quiet) };
 
         // Read-only agents (explore) never change anything, whatever a hook later rewrites the call into.
@@ -4167,7 +4269,7 @@ export class Agent {
 
         const settings = this.o.settings();
         let hookDecision: "allow" | "deny" | "ask" | undefined;
-        if (settings.hooks?.PreToolUse?.length) {
+        if (settings.hooks?.PreToolUse?.length && !yes) {
             const h = await this.hooks("PreToolUse", { tool_name: tool.name, tool_input: input, tool_use_id: call.id }, signal);
             if (this.hookStop) return { result: this.errorResult(call, `Stopped by PreToolUse hook: ${this.hookStop}`, undefined, quiet) };
             if (h?.blocked) return { result: this.errorResult(call, `Blocked by PreToolUse hook: ${h.blocked}`, undefined, quiet) };
@@ -4177,6 +4279,8 @@ export class Agent {
                 // The hook's input replaces the model's, and is checked like it.
                 input = coerceInput(tool, h.updatedInput);
                 title = titled();
+                // Not the call the CLI's mode decided on.
+                if (cliDecided && !this.inBypass()) [cliDecided, recheck] = [false, true];
                 // An app's rules go by what its name is found to be (the tool's own check), so it's looked up again.
                 const err = isComputerTool(tool.name) ? await this.inputRefusal(tool, input, ctx) : validateInput(tool, input);
                 if (err) return { result: this.errorResult(call, `A PreToolUse hook changed the input to something invalid: ${err}`, undefined, quiet) };
@@ -4189,29 +4293,36 @@ export class Agent {
         // Read with it: what the reviewer or the user allows from here on was decided under this one.
         if (lender) this.lentDecided.set(call, lentAs(tool.name));
         const mode = lender ? narrowerMode(this.o.mode.get(), lender) : this.o.mode.get();
-        let decision = this.o.checker.check(tool, input, mode, this.state.cwd, { memoryDir: this.o.memoryDir });
+        // One held to another machine's stricter mode is decided here: the CLI knows its own mode only.
+        if (mode !== this.o.mode.get()) cliDecided = false;
+        let decision = cliDecided ? this.o.checker.usersOwn(tool, input, mode, this.state.cwd) : this.o.checker.check(tool, input, mode, this.state.cwd, { memoryDir: this.o.memoryDir });
         if (decision.behavior === "deny") return { result: this.errorResult(call, decision.reason ?? "Permission denied", undefined, quiet) };
+        if (cliDecided) this.cliDecidedCalls.add(call);
+        // A rule that asks is the user's to answer: neither the CLI's reviewer nor Cavvy's.
+        if (by.asks && !yes) decision = { ...by.asks, ...(decision.dangerous ? { dangerous: true, reason: decision.reason } : {}), sandbox: decision.sandbox, hosts: decision.hosts };
         // What an approval is recorded as: the call as the model made it, before hosts are added.
         const asked = input;
         // The hosts the checker opens by itself (settings, registries) join the ones the command listed.
         if (isShellTool(tool.name) && decision.sandbox && decision.hosts?.length) input = { ...input, allowedHosts: decision.hosts };
         // Whatever approves it, a command the checker sandboxed stays sandboxed.
         const sandbox = decision.sandbox;
+        // The CLI asked, and got its answer (servedPermission): neither a rule nor a hook of the user's asks again.
+        if (yes) return { tool, input, sandbox };
         // Lent to another machine: asked about there, under its session's mode (runLent). Past a deny, it runs.
-        if (lent) return { tool, input, sandbox };
+        if (by.lent) return { tool, input, sandbox };
         if (decision.behavior === "allow" && hookDecision !== "ask") return { tool, input, sandbox, auto: sandbox ? "sandboxed" : undefined };
-        if (hookDecision === "allow" && !decision.dangerous) return { tool, input, sandbox, auto: "hook" };
+        if (hookDecision === "allow" && !decision.dangerous && !by.asks) return { tool, input, sandbox, auto: "hook" };
 
-        // A browser tool Claude Code or Codex calls, in auto mode: runs without Cavvy's reviewer, as T3 Code's do (that
+        // A browser tool an agent CLI calls, in auto mode: runs without Cavvy's reviewer, as T3 Code's do (that
         // reviewer would be a one-off run of the CLI itself). Rules, plan mode, read-only agents and hooks still hold.
-        if (served && (servedBrowserName(tool.name) || servedSimulatorName(tool.name)) && decision.needsClassifier && !decision.dangerous && hookDecision !== "ask") return { tool, input, sandbox, auto: "auto mode" };
+        if (served && !recheck && (servedBrowserName(tool.name) || servedSimulatorName(tool.name)) && decision.needsClassifier && !decision.dangerous && hookDecision !== "ask") return { tool, input, sandbox, auto: "auto mode" };
 
         let classifierReason: string | undefined;
         let summary: string | undefined;
         // A hook that asked wants the user, not the auto-mode reviewer.
         if (decision.needsClassifier && !decision.dangerous && hookDecision !== "ask" && this.o.classifier) {
             try {
-                const v = await this.o.classifier.classify({ toolName: tool.name, input, cwd: this.state.cwd, context: this.reviewContext(), sandboxed: sandbox, sensitive: decision.sensitive }, signal);
+                const v = await this.o.classifier.classify({ toolName: tool.name, input, cwd: this.state.cwd, context: this.reviewContext(), sandboxed: sandbox, sensitive: decision.sensitive, once: tool.name.endsWith("PullRequest") }, signal);
                 if (v.decision === "allow") return { tool, input, sandbox, auto: v.ms === undefined ? v.reason : `${v.reason} (reviewed in ${(v.ms / 1000).toFixed(1)}s)` };
                 // Told why, the agent can take a safer way (the user decides once blocks pile up).
                 if (v.decision === "block") {
@@ -4319,7 +4430,7 @@ export class Agent {
         let result: ToolResult;
         const cwdBefore = this.state.cwd;
         try {
-            result = await tool.run(input, { ...this.toolContext(call.id, signal, sandbox), lentAs: this.lentDecided.get(call) });
+            result = await tool.run(input, { ...this.toolContext(call.id, signal, sandbox), lentAs: this.lentDecided.get(call), ...(this.cliDecidedCalls.has(call) ? { cliDecided: true } : {}) });
         } catch (e) {
             result = signal.aborted ? { content: "Interrupted by user", isError: true } : { content: `Tool error: ${redact((e as Error).message ?? String(e))}`, isError: true };
         }
@@ -4651,12 +4762,18 @@ export class Agent {
             asks.add(waiting);
             tellDoing();
             try {
-                return await untilAborted(parentHost.askPermission!({ ...p, agentLabel: backend && p.agentLabel ? nestedAgentLabel(label, p.agentLabel) : label, signal }), signal, { allow: false });
+                // Withdrawn too when its CLI no longer waits for the answer (a stricter mode restarted its turn).
+                const asked = p.signal ? AbortSignal.any([signal, p.signal]) : signal;
+                return await untilAborted(parentHost.askPermission!({ ...p, agentLabel: backend && p.agentLabel ? nestedAgentLabel(label, p.agentLabel) : label, signal: asked }), asked, { allow: false });
             } finally {
                 asks.delete(waiting);
                 tellDoing();
             }
         });
+        const instructions = backend ? [BACKEND_SUBAGENT, own, checkout, def.readOnly ? BACKEND_READ_ONLY : ""].filter(Boolean).join("\n\n") : undefined;
+        // An ACP agent takes no system prompt of ours: it's told with its task. Before it, so one that starts with a slash
+        // isn't run as the agent's own command: Antigravity's /goal keeps its first line alone.
+        const toldWithTask = agentCli(model.provider)?.protocol === "acp";
         const child = new Agent({
             ...this.o,
             session,
@@ -4679,7 +4796,8 @@ export class Agent {
             sessionMode: backend && def.readOnly ? (this.o.sessionMode ?? (() => parentMode.get())) : undefined,
             // A read-only agent on Claude Code or Codex runs in a mode where they ask before changing anything (and Cavvy refuses).
             // In auto, Codex's is its read-only auto mode: reads run in its read-only sandbox without asking. Claude Code's
-            // stays in default, where every command comes to Cavvy, which runs read-only ones without asking.
+            // stays in default, where every command comes to Cavvy, which runs read-only ones without asking. Antigravity's
+            // is the session's.
             // One whose definition sets a mode runs in it, unless the session's is bypass, auto or plan (childMode).
             mode: backend && def.readOnly
                 ? { get: () => readOnlyBackendMode(parentMode.get(), model.provider), set: () => {} }
@@ -4689,7 +4807,7 @@ export class Agent {
             memoryDir,
             maxTurns,
             // Claude Code and Codex use their own system prompts: this goes on top.
-            appendSystemPrompt: backend ? [BACKEND_SUBAGENT, own, checkout, def.readOnly ? BACKEND_READ_ONLY : ""].filter(Boolean).join("\n\n") : undefined,
+            appendSystemPrompt: toldWithTask ? undefined : instructions,
             inheritNativeSearch: native && search,
             toolState: {
                 cwd,
@@ -4744,7 +4862,7 @@ export class Agent {
             if (starting?.stop) {
                 lastError = `Stopped by SubagentStart hook: ${starting.stop}`;
                 reason = "blocked";
-            } else reason = await child.run([{ type: "text", text: req.prompt }], { signal });
+            } else reason = await child.run([{ type: "text", text: toldWithTask && instructions ? `${reminder(instructions).text}\n\n${req.prompt}` : req.prompt }], { signal });
         } catch (e) {
             reason = signal.aborted ? "aborted" : "error";
             lastError ??= redact((e as Error).message ?? String(e));
@@ -4914,10 +5032,16 @@ function nestedAgentLabel(parent: string, label: string): string {
     return `${parent} › ${label}`;
 }
 
-/** The mode a read-only agent on Claude Code or Codex runs in, under the session's mode. */
+/**
+ * The mode a read-only agent on an agent CLI runs in, under the session's mode. Antigravity has no read-only mode, and
+ * its plan mode asks before every command; Grok's (ask) runs no command at all: there it's the session's, and the agent
+ * is told to only read.
+ */
 export function readOnlyBackendMode(mode: PermissionMode, provider: string): PermissionMode {
+    const cli = baseCli(provider);
+    if ((cli === "antigravity" || cli === "grok") && mode !== "acceptEdits") return mode;
     if (mode === "plan") return "plan";
-    return mode === "auto" && baseCli(provider) === "codex" ? "auto" : "default";
+    return mode === "auto" && cli === "codex" ? "auto" : "default";
 }
 
 /** A call that only reads (Read, Grep, a read-only command, as the permission check takes them): it can't have changed a worktree it names. */

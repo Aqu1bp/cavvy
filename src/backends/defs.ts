@@ -77,7 +77,7 @@ export interface CliCapabilities {
     cliCommandsAreSkills: boolean;
     pdfs: boolean;
     images: boolean;
-    /** It has a reviewer of its own for auto mode, so a read-only agent keeps auto. */
+    /** It has a reviewer of its own, so Auto (modesFor, src/permissions/mode-list.ts). */
     autoReviewer: boolean;
     /** It resolves a /command Cavvy doesn't know (its own skills and built-ins). */
     resolvesUnknownCommands: boolean;
@@ -182,7 +182,7 @@ const CLAUDE_CODE: AgentCliDef = {
         cliCommandsAreSkills: false,
         pdfs: true,
         images: true,
-        autoReviewer: false,
+        autoReviewer: true,
         resolvesUnknownCommands: true,
         importSessions: true,
         usageLogs: true,
@@ -335,7 +335,7 @@ const GROK: AgentCliDef = {
     stopGraceMs: 5000,
     // No projectConfig: a project's .grok/ and .claude/settings*.json are behind its own folder trust, not Cavvy's.
     preferredModels: [/^grok-4\.7$/],
-    // Auto mode is its own reviewer (session _meta.autoMode). It steers with text only (_x.ai/interject takes no
+    // Auto mode is its own reviewer. It steers with text only (_x.ai/interject takes no
     // images): one with an image waits for its own turn. Stopped (1.0.112), it goes on with the next message queued.
     caps: { ...ACP_CAPS, autoReviewer: true, afterStop: "next" },
 };

@@ -11,6 +11,10 @@ test("the picker explains a disabled bypass, and neither Settings nor Shift-Tab 
         expect(Boolean(menu.at(-1)!.off)).toBe(!bypass);
         expect(menu.at(-1)!.detail.includes("Settings")).toBe(!bypass);
         expect(permissionModes(bypass)).toBe(menu);
+        // A model whose CLI has no Auto: without it, and the same list each time too.
+        const without = permissionModes(bypass, "opencode");
+        expect(without).toEqual(menu.filter((m) => m.id !== "auto"));
+        expect(permissionModes(bypass, "opencode")).toBe(without);
         const cycle = enabledModes(bypass).map((m) => m.id);
         expect(cycle.includes("bypassPermissions")).toBe(bypass);
         expect(cycle.map((m) => nextMode(m, bypass))).toEqual([...cycle.slice(1), "default"]);
@@ -19,7 +23,7 @@ test("the picker explains a disabled bypass, and neither Settings nor Shift-Tab 
 });
 
 type Machine = Awaited<ReturnType<typeof startMachine>>;
-type Check = (p: ReturnType<typeof startPhone>, machine: Machine, update: (interactions: Interaction[], bypassAllowed?: boolean) => void) => Promise<void>;
+type Check = (p: ReturnType<typeof startPhone>, machine: Machine, update: (interactions: Interaction[], bypassAllowed?: boolean, more?: object) => void) => Promise<void>;
 
 async function onPhone(check: Check) {
     const machine = await startMachine();
@@ -32,8 +36,8 @@ async function onPhone(check: Check) {
         await until(() => session()?.turns?.length && !session().busy);
         const socket = [...p.sockets].find(([, w]) => w.opens.includes(id))![0];
         let seq = 10_000;
-        const update = (interactions: Interaction[], bypassAllowed = false) => {
-            const ops = [{ op: "state", patch: { interactions, bypassAllowed } }];
+        const update = (interactions: Interaction[], bypassAllowed = false, more: object = {}) => {
+            const ops = [{ op: "state", patch: { interactions, bypassAllowed, ...more } }];
             p.tell("socket", socket, "message", JSON.stringify({ event: { type: "session.ops", sessionId: id, ops, seq: ++seq } }));
         };
         await check(p, machine, update);
@@ -42,6 +46,16 @@ async function onPhone(check: Check) {
         await machine.stop();
     }
 }
+
+test("on OpenCode the phone offers every mode but Auto, and offers it again after", () =>
+    onPhone(async (p, _machine, update) => {
+        const listed = () => p.views.get("session")?.mode.all.map((m: any) => m.name).join();
+        const on = (provider: string) => ({ model: { ref: `${provider}:a`, id: "a", provider, providerName: provider } });
+        update([], true, on("opencode"));
+        await until(() => listed() === "Manual,Accept edits,Plan,Bypass");
+        update([], true, on("claude-code"));
+        await until(() => listed() === "Manual,Accept edits,Plan,Auto,Bypass");
+    }), 40_000);
 
 test("the phone updates the same request and shows each new permission and plan with its own choices", () =>
     onPhone(async (p, _machine, update) => {

@@ -176,7 +176,7 @@ export interface UiBridge {
      * for the model (`content`), or, for an answer that's text only, saved and named (`paths`: each a text or saved
      * file). Missing where nothing can be attached: askQuestion then.
      */
-    askQuestionAttaching?(question: string, options: { label: string; description?: string }[], multi: boolean, as: "content" | "paths"): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined>;
+    askQuestionAttaching?(question: string, options: { label: string; description?: string }[], multi: boolean, as: "content" | "paths", withdrawn?: AbortSignal): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined>;
     /**
      * Present a plan for approval (ExitPlanMode). Returns the chosen next mode or undefined if rejected.
      * `handoff`: not approved here because the user is carrying it out in another session; `feedback` says where.
@@ -218,6 +218,8 @@ export interface ToolContext {
     callId?: string;
     /** For a call of a tool another machine lends: that machine's mode it was decided under here (Agent.prepare), sent with it. */
     lentAs?: PermissionMode;
+    /** An agent CLI's own mode decided on this call (Claude Code's, Codex's): Cavvy puts no limit of its own on top. */
+    cliDecided?: boolean;
     onProgress?: (text: string) => void;
     ui: UiBridge;
     /** Runs a sub-agent (Task tool), on `model` (provider:model) when given. */

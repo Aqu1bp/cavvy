@@ -1,6 +1,7 @@
 // Render the actual Solid components with client reactivity, without a browser or sockets.
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
+import { modeOn, modesFor } from "../src/permissions/mode-list";
 import { errorOf, removalChoice, sameRemoval } from "../gui/src/lib/worktree-form";
 import { defaultFolder, worktreeParent } from "../src/util/worktree-path";
 import { RpcError } from "../gui/src/lib/rpc";
@@ -41,7 +42,7 @@ const archiveSource = readFileSync(new URL("../gui/src/components/ArchiveDialog.
 const planForm = readFileSync(new URL("../gui/src/state/plan-form.ts", import.meta.url), "utf8");
 function planComponent(source: string, name: string, deps: Record<string, any>) {
     return component(planForm.slice(planForm.indexOf("function createPlanForm(")) + "\n" + source, name, {
-        app: { activeId: "source" }, machineOf: () => undefined, rpcFor: () => deps.rpc, errorOf, defaultFolder, worktreeParent, ...deps,
+        app: { activeId: "source" }, machineOf: () => undefined, rpcFor: () => deps.rpc, errorOf, defaultFolder, worktreeParent, handleFor: () => undefined, modeOn, modesFor, IMPLEMENT_MODES: ["acceptEdits", "default", "auto"], ...deps,
     });
 }
 
@@ -276,4 +277,21 @@ test("a stale archive confirmation cannot stand in for trust and leaving while t
     await settle();
     expect(calls).toHaveLength(2);
     expect(d.results).toHaveLength(0);
+});
+
+test("on OpenCode the new session's modes leave out Auto, and one inherited is shown as Accept edits but kept", async () => {
+    const sent: any[] = [];
+    const info = { id: "plan", git: { main: "/repo", branch: "implementation", base: "main" }, mode: "auto" };
+    const c = planComponent("", "createPlanForm", {
+        createResource: () => [() => info], sameMachine() {}, toast() {}, reportError() {},
+        rpc: { async call(_method: string, params: any) { sent.push(params); return { path: "/repo/x", branch: "implementation", failed: { message: "no" } }; } },
+        handleFor: () => ({ view: { state: { model: { provider: "opencode" } } } }),
+    });
+    await solid.createRoot(async (dispose: () => void) => {
+        const form = c.render("source");
+        expect([form.mode(), form.modes()]).toEqual(["acceptEdits", ["acceptEdits", "default"]]);
+        await form.start();
+        expect(sent[0].mode).toBe("auto");
+        dispose();
+    });
 });

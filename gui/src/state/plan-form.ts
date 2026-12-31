@@ -3,9 +3,10 @@
 import { createResource, createSignal, onCleanup } from "solid-js";
 import { IMPLEMENT_MODES, type ImplementMode, type ImplementPlanResult } from "@shared/protocol";
 import { defaultFolder, worktreeParent } from "../../../src/util/worktree-path";
+import { modeOn, modesFor } from "../../../src/permissions/mode-list";
 import { basename } from "../lib/format";
 import { errorOf, type FormError } from "../lib/worktree-form";
-import { app, machineOf, reportError, rpcFor, sameMachine, toast } from "./app";
+import { app, handleFor, machineOf, reportError, rpcFor, sameMachine, toast } from "./app";
 
 export function createPlanForm(id: string, toolId?: string) {
     const link = rpcFor(id);
@@ -28,7 +29,12 @@ export function createPlanForm(id: string, toolId?: string) {
     const path = () => file() ?? info()?.savePath ?? "";
     const branch = () => name() ?? info()?.git?.branch ?? "";
     const base = () => from() ?? info()?.git?.base ?? "";
-    const mode = () => choice() ?? info()?.mode;
+    // Its new session is on this one's model.
+    const provider = () => handleFor(id)?.view.state.model?.provider;
+    const modes = () => IMPLEMENT_MODES.filter((m) => modesFor(provider()).includes(m));
+    // Sent as it was, not as shown: Auto is kept for a model that has it (modeOn).
+    const picked = () => choice() ?? info()?.mode;
+    const mode = () => { const m = picked(); return m && (modeOn(m, provider()) as ImplementMode); };
     const filename = () => basename(path().trim()) || basename(info()!.savePath);
     const inProject = () => inFolder(`${info()!.cwd.replace(/\/+$/, "")}/plans`);
     const inFolder = (folder: string) => `${folder.replace(/\/+$/, "")}/${filename()}`;
@@ -102,7 +108,7 @@ export function createPlanForm(id: string, toolId?: string) {
             setError({ field: "branch", message: "Enter a branch name." });
             return;
         }
-        const params = { id, toolId: i.id, branch: b, base: base().trim() || undefined, mode: mode()!, resume: before?.path };
+        const params = { id, toolId: i.id, branch: b, base: base().trim() || undefined, mode: picked()!, resume: before?.path };
         setBusy(true);
         setError(undefined);
         try {
@@ -130,7 +136,7 @@ export function createPlanForm(id: string, toolId?: string) {
         info, loadError: () => request.error && errorOf(request.error).message,
         busy, error, current, made, trust, trustNote, target, saveLabel, startLabel,
         path, setPath, inHome, inProject, inFolder, replace: exists, save,
-        branch, setBranch, base, setBase, mode, setMode, start,
+        branch, setBranch, base, setBase, mode, modes, setMode, start,
         session: () => check() ? made()?.sessionId : undefined,
     };
 }
