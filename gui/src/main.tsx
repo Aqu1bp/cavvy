@@ -31,6 +31,7 @@ import "./styles/theme.css";
 import "./state/prefs";
 import { start } from "./state/app";
 import { alignAnimations } from "./lib/stream-clock";
+import { restCaret } from "./lib/caret";
 import { gateLoops } from "./lib/loops";
 import { RenderBoundary } from "./components/ui/ErrorBoundary";
 import { Tooltips } from "./components/ui/Tooltip";
@@ -38,5 +39,6 @@ import { App } from "./App";
 
 alignAnimations();
 gateLoops();
+restCaret();
 start();
 render(() => <RenderBoundary app><Tooltips /><App /></RenderBoundary>, document.getElementById("root")!);
