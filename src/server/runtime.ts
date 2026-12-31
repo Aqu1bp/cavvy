@@ -2642,8 +2642,8 @@ export class Runtime {
                 ui: {
                     onScreen: () => this.engine.sessionShown(this.id),
                     askQuestion: this.askQuestion.bind(this),
-                    askWhileWorking: (q, options, work) => this.askQuestion(q, options, false, undefined, work),
-                    askQuestionAttaching: (q, options, multi, as) => this.askQuestionAttaching(q, options, multi, { as }),
+                    askWhileWorking: async (q, options, work) => (await this.askQuestionAttaching(q, options, false, { work }))?.answers,
+                    askQuestionAttaching: (q, options, multi, as, withdrawn) => this.askQuestionAttaching(q, options, multi, { as, withdrawn }),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
                     requestSignIn: (req, signal) => this.requestSignIn(req, signal),
@@ -4046,13 +4046,13 @@ export class Runtime {
         return sessionAsker(this, this.askQuestion.bind(this));
     }
 
-    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, formText?: boolean, work?: AbortSignal): Promise<string[] | undefined> {
-        const r = await this.askQuestionAttaching(question, options, multi, { work, formText });
+    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, formText?: boolean, withdrawn?: AbortSignal): Promise<string[] | undefined> {
+        const r = await this.askQuestionAttaching(question, options, multi, { formText, withdrawn });
         return r?.answers.length ? r.answers : undefined;
     }
 
     /** `as`: what's attached to the answer comes with it, so; without it, nothing can be. */
-    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, { as, work, formText }: { as?: AnswerAttach; work?: AbortSignal; formText?: boolean }): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
+    private async askQuestionAttaching(question: string, options: { label: string; description?: string }[], multi: boolean, { as, work, formText, withdrawn }: { as?: AnswerAttach; work?: AbortSignal; formText?: boolean; withdrawn?: AbortSignal }): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined> {
         const id = this.newId();
         const waiting = () => {
             const p = this.pending.get(id);
@@ -4065,12 +4065,15 @@ export class Runtime {
         const toolId = work ? undefined : this.runningTool("AskUserQuestion");
         if (toolId) this.patchBlock(toolId, { status: "awaiting" });
         let attached: AttachedPart[] = [];
+        const withdraw = () => this.settle(id, undefined);
+        withdrawn?.addEventListener("abort", withdraw, { once: true });
         const r = await this.interact(
             { kind: "question", id, ...(work && !work.aborted ? { nonblocking: true } : {}), toolId, question: redact(question), options: options.map((o) => ({ label: redact(o.label), description: o.description && redact(o.description) })), multi, ...(formText ? { formText: true } : {}), ...(as ? { attach: true } : {}) },
             as,
             (parts) => (attached = parts),
         );
         work?.removeEventListener("abort", waiting);
+        withdrawn?.removeEventListener("abort", withdraw);
         if (toolId) this.patchBlock(toolId, { status: "running" });
         const answers = r?.kind === "question" && Array.isArray(r.answers) ? r.answers.filter((a): a is string => typeof a === "string") : [];
         return answers.length || attached.length ? { answers, attached } : undefined;

@@ -138,6 +138,7 @@ export function permissionPrompt(req: PermissionRequest, root: string, cwd: stri
         if (Object.keys(input).length) it.json = redact(JSON.stringify(redactValues(input), null, 2)).slice(0, 6000);
         if (suggestions.length) it.options.push(inProject());
     }
+    if (req.always) it.options.push({ id: "always", label: req.always });
     it.options.push({ id: "no", label: "Deny" });
 
     // Keep the path and rule that were asked about, even if the user has since changed folders.
@@ -151,6 +152,7 @@ export function permissionPrompt(req: PermissionRequest, root: string, cwd: stri
             case "session":
                 return { allow: true, grant: true };
             case "always":
+                if (req.always) return { allow: true, always: true };
                 return { allow: true, rules: suggestions, scope: tool.category === "read" || tool.category === "edit" ? "session" : "local" };
             case "session-edits":
                 return { allow: true, setMode: "acceptEdits" };

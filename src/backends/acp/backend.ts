@@ -49,6 +49,8 @@ class AcpAdapter implements AgentCliAdapter {
     current?: Pick<BackendTurn, "cwd" | "orchestrator" | "readOnly">;
     /** Where the turn under way takes messages to steer it with. */
     steering?: SteerSource;
+    /** The user approved the plan the turn under way waits with. */
+    planApproved?: () => void;
     conn?: AcpConnection;
     /** The session's attachments as files (AcpAgent.pdfAsLink): kept while the session is, gone with it. */
     private files?: AttachedFiles;
@@ -72,7 +74,7 @@ class AcpAdapter implements AgentCliAdapter {
     spawn(cfg: SpawnConfig): SpawnSpec {
         const bin = requireCli(this.def.id, this.def.cli);
         const own = this.agent.spawn(cfg);
-        const all = (log: string[]) => [...extraArgs(this.def.id), ...(this.def.acpArgs ?? []), ...log, ...own.args];
+        const all = (log: string[]) => [...extraArgs(this.def.id), ...(own.first ?? []), ...(this.def.acpArgs ?? []), ...log, ...own.args];
         const { bin: run, args } = (this.agent.logToStderr && stderrByName(bin, all(this.agent.logToStderr))) || { bin, args: all([]) };
         // The user's variables for it (agent-env.ts), then what Cavvy sets for it (its permission config).
         const env = { ...cliEnv(this.def.id), ...own.env };
@@ -92,6 +94,7 @@ class AcpAdapter implements AgentCliAdapter {
             () => this.steering,
             () => (this.current?.readOnly ? undefined : this.current?.orchestrator),
             () => this.attached(),
+            () => this.planApproved?.(),
         );
         this.conn = conn;
         liveDebug("acp", "spawned", { agent: this.def.id, pid: proc.pid });
@@ -181,7 +184,7 @@ export async function acpModels(providerId: string, signal?: AbortSignal): Promi
     );
 }
 
-/** What an agent is told when the user approves the plan it left for them (AcpAgent.planForReview). */
+/** What an agent is told when the user approves its plan, where that goes on as a prompt of its own. */
 const PLAN_APPROVED = "I approve the plan. Implement it now.";
 /** A plan's file larger than this isn't read: it isn't a plan. */
 const MAX_PLAN_BYTES = 512 * 1024;
@@ -206,6 +209,8 @@ interface AcpRun {
     part: AbortController;
     /** It's being stopped to go on under this mode. */
     restartFor?: PermissionMode;
+    /** Its plan was approved: it's told so as it goes on. */
+    approved?: boolean;
 }
 
 export class AcpBackend implements AgentBackendClient {
@@ -273,6 +278,7 @@ export class AcpBackend implements AgentBackendClient {
                 steersRead: (messages) => rec.sink.steersRead?.(messages),
             };
             adapter.steering = steering;
+            adapter.planApproved = () => this.planApproved(run);
             stopSteering = t.sink.onQueued?.(() => (adapter.steering === steering ? adapter.conn?.steerQueued() : undefined));
             let input: TurnInput = { text: t.prompt, images: t.images, ...(t.documents?.length ? { documents: t.documents } : {}) };
             let sent = false;
@@ -296,14 +302,15 @@ export class AcpBackend implements AgentBackendClient {
                 }
                 // Stopped for the mode, not by the user: it goes on under it (its prompt again, if it never got there).
                 liveDebug("acp", "mode restart", { key, mode: restart });
-                if (!r.refused) input = { text: modeSwitched(restart), images: [] };
+                if (!r.refused) input = { text: run.approved && restart !== "plan" ? PLAN_APPROVED : modeSwitched(restart), images: [] };
+                run.approved = undefined;
                 run.mode = restart;
                 run.part = new AbortController();
             }
         } finally {
             stopSteering?.();
             const adapter = run.live?.adapter as AcpAdapter | undefined;
-            if (adapter?.current === current) adapter.steering = undefined;
+            if (adapter?.current === current) adapter.steering = adapter.planApproved = undefined;
             this.runs.delete(run);
             t.signal.removeEventListener("abort", onAbort);
         }
@@ -371,30 +378,48 @@ export class AcpBackend implements AgentBackendClient {
 
     /**
      * Asks are decided by the mode when they come; its own plan mode follows at the next turn (apply). A mode its
-     * session must be opened with (Grok's auto), or that its own mode takes only from its next prompt (Antigravity's),
+     * process must start in (Grok's), or that its own mode takes only from its next prompt (Antigravity's),
      * can't change mid-turn: a stricter one stops the turn, which goes on under it (in a process that resumed the
-     * session, where the process must start so); a looser one waits for the next turn.
+     * session, where the process must start so); a looser one waits for the next turn, but for one a plan is
+     * approved into (planApproved).
      */
     setMode() {
         for (const run of this.runs) {
             const m = run.t.session.mode();
-            if (!run.restartFor && !this.stale(run.mode, m)) continue;
-            run.restartFor = m;
-            // The prompt's turn, held to the deadline: unanswered, it ends with why, and the process goes.
-            void run.live?.interrupt(undefined, { error: `${this.cli.name} didn't stop a turn running under the permission mode from before, so it was stopped. Send your message again to go on under the new mode.` });
-            run.part.abort();
+            if (run.restartFor || this.stale(run.mode, m)) this.restartIn(run, m);
         }
     }
 
+    private restartIn(run: AcpRun, m: PermissionMode) {
+        run.restartFor = m;
+        // The prompt's turn, held to the deadline: unanswered, it ends with why, and the process goes.
+        void run.live?.interrupt(undefined, { error: `${this.cli.name} didn't stop a turn running under the permission mode from before, so it was stopped. Send your message again to go on under the new mode.` });
+        run.part.abort();
+    }
+
+    /** The user approved the plan `run` waited with, and picked the mode it's carried out in. */
+    private planApproved(run: AcpRun) {
+        const m = run.t.session.mode();
+        // The process it's in does: it leaves its plan mode itself.
+        if (this.starts(run.mode, m)) return void (run.mode = m);
+        run.approved = true;
+        this.restartIn(run, m);
+    }
+
     /**
-     * A turn readied in mode `was` can't go on in `now`: `now` is stricter, and its session was opened for another, or
-     * the agent's own mode for it is another (set from its next prompt), or its process starts otherwise.
+     * A turn readied in mode `was` can't go on in `now`: `now` is stricter, and the agent's own mode for it is another
+     * (set from its next prompt), or its process starts otherwise.
      */
     private stale(was: PermissionMode, now: PermissionMode): boolean {
         if (STRICTNESS[now] <= STRICTNESS[was]) return false;
-        const same = (f: ((m: PermissionMode) => unknown) | undefined) => !f || JSON.stringify(f(was) ?? null) === JSON.stringify(f(now) ?? null);
         const own = this.agent.sessionModes;
-        return !same(this.agent.sessionMeta) || !same(this.agent.modeArgs) || !same(own && ((m) => own[m]));
+        // An agent that decides what it asks about has to be in its plan mode for Plan.
+        return !this.starts(was, now) || Boolean(own && own[was] !== own[now]) || Boolean(this.agent.ownAsks && this.agent.planMode && now === "plan");
+    }
+
+    /** Whether a process started in mode `was` is as one started in `now`. */
+    private starts(was: PermissionMode, now: PermissionMode): boolean {
+        return JSON.stringify(this.agent.modeArgs?.(was)) === JSON.stringify(this.agent.modeArgs?.(now));
     }
 
     async restart(key: string): Promise<void> {
