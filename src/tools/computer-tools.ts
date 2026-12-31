@@ -41,8 +41,7 @@ function computerOf(ctx: ToolContext): ComputerSession {
 
 const OFF = "The user has turned Computer use off.";
 
-/** `act`: it does something in an app. */
-async function guarded(ctx: ToolContext, act: boolean, fn: (s: ComputerSession) => Promise<ToolResult>): Promise<ToolResult> {
+async function guarded(ctx: ToolContext, fn: (s: ComputerSession) => Promise<ToolResult>): Promise<ToolResult> {
     try {
         if (ctx.signal.aborted) throw new ComputerError("Interrupted by user.");
         // An agent CLI has its tools for a whole turn, and the user can turn this off within it.
@@ -52,12 +51,11 @@ async function guarded(ctx: ToolContext, act: boolean, fn: (s: ComputerSession) 
         keepAwake.screen();
         const s = computerOf(ctx);
         // Several calls sent at once go one after another, as each goes by what the one before did.
-        const result = await s.inTurn(act, async () => {
+        const result = await s.inTurn(async () => {
             if (ctx.signal.aborted) throw new ComputerError("Interrupted by user.");
             // Turned off while it waited for its turn.
             if (!computerUseEnabled(ctx.settingsNow?.() ?? ctx.settings)) throw new ComputerError(OFF);
             const r = await fn(s);
-            if (r.isError) s.halt();
             s.gave(r.content);
             return r;
         });
@@ -144,7 +142,7 @@ export const ComputerSnapshotTool: Tool<SnapshotInput> = {
     validate: (input, ctx) => (input.app === undefined ? undefined : checkApp(input, ctx)),
     preview: async (input) => ({ summary: input.app ? `Read ${appName(input)}` : "List the apps that are open" }),
     run: (input, ctx) =>
-        guarded(ctx, false, async (s) => {
+        guarded(ctx, async (s) => {
             if (!input.app) return { content: await s.apps() };
             const app = await runningApp(s, input);
             if (input.ref) return { content: await s.textOf(app, input.ref, ctx.signal) };
@@ -256,7 +254,7 @@ export const ComputerActTool: Tool<ActInput> = {
 - menu: an item of the app's menus, like File > Save. A menu's name alone lists its items.
 - scroll: direction, by pages (default 0.8), at ref or x and y. drag: from ref or x and y to toX and toY. On an iPhone's screen, scroll in iPhone Mirroring; in Device Hub, drag to swipe, as scroll doesn't reach it.
 - wait: until text shows, or without text, until the window changes and is still; timeoutMs (default 10000) is the longest.
-Returns what changed in the window once it's done, a page it loads included: don't add a wait to it, or a screenshot unless how it looks matters. Refs stay good while their element is there. Steps you already know (fill in a form's fields, then submit it) go in one reply, as several calls: they run in order, and stop at one that fails.`,
+Returns what changed in the window once it's done, a page it loads included: don't add a wait to it, or a screenshot unless how it looks matters. Refs stay good while their element is there.`,
     parameters: {
         type: "object",
         properties: {
@@ -324,7 +322,7 @@ Returns what changed in the window once it's done, a page it loads included: don
         return { summary: input.action === "open" ? what : `${what} in ${appName(input)}`, ...(body ? { body } : {}) };
     },
     run: (input, ctx) =>
-        guarded(ctx, input.action !== "wait", async (s) => {
+        guarded(ctx, async (s) => {
             const { signal } = ctx;
             if (input.action === "open") {
                 const app = await s.open(allowedApp(input), { window: input.window, ...(input.file ? { file: isAbsolute(input.file) ? input.file : resolve(ctx.state.cwd, input.file) } : {}) }, signal);

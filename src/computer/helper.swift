@@ -138,7 +138,7 @@ let TEXT_ROLES: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSea
 let WRAPPERS: Set<String> = ["AXGroup", "AXUnknown", "AXLayoutArea", "AXLayoutItem", "AXSplitGroup", "AXGenericElement", "AXSection", "AXScrollArea", "AXHostingView"]
 
 /// What a ref stands for: the element, and what it was, to tell when it has become something else.
-struct Known { let element: AXUIElement; let role: String; let label: String }
+struct Known { let element: AXUIElement; let role: String; let label: String; var window: CGWindowID = 0 }
 
 /// An element as a dictionary's key: the same one keeps its ref from one outline to the next.
 struct Same: Hashable {
@@ -248,8 +248,6 @@ final class Helper {
     var names: [Place: [Same: String]] = [:]
     /// Those of parts read by their ref, out of view too: good until the element is gone.
     var parts: [Place: [String: Known]] = [:]
-    /// The window each of those was read in: with another one looked at, they're gone.
-    var partsIn: [Place: CGWindowID] = [:]
     var nextRef = 0
     /// The app that has been told its window is active, though it isn't in front.
     var told: (pid: pid_t, window: CGWindowID)?
@@ -407,7 +405,7 @@ final class Helper {
         guard a.chrome, let f = over(a, w), let me = frame(w) else { return false }
         if Sky.frontPid() != a.pid {
             set(w, "AXMain", kCFBooleanTrue)
-            for _ in 0..<20 where over(a, w) != nil { pause(20) }
+            for _ in 0..<20 where over(a, w) != nil { rest(20) }
         } else {
             let strip: CGFloat = 36, top = NSScreen.screens.first?.frame.maxY ?? 0
             let screens = NSScreen.screens.map { CGRect(x: $0.frame.minX, y: top - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) }
@@ -494,6 +492,8 @@ final class Helper {
         var find = ""
         var found: [String: Any]?
         var looks = 1500
+        /// The window it's of.
+        var window: CGWindowID = 0
         /// The largest page in it.
         var page: (element: AXUIElement, area: CGFloat)?
         /// What has more out of view (a ref, or "" for the window), and which way.
@@ -511,6 +511,7 @@ final class Helper {
     func seek(_ e: AXUIElement, _ out: inout Read, _ level: Int = 0) -> String? {
         if level > 40 || out.looks <= 0 || Date() > out.until { return nil }
         out.looks -= 1
+        if guarding != nil { onGuard() }
         if str(e, "AXSubrole") != "AXSecureTextField" { for a in ["AXTitle", "AXDescription", "AXValue"] { if let t = str(e, a), t.range(of: out.find, options: .caseInsensitive) != nil { return t } } }
         for k in elements(e, "AXChildren") { if let t = seek(k, &out, level + 1) { return t } }
         return nil
@@ -562,7 +563,7 @@ final class Helper {
             var ref = out.before[same] ?? ""
             if ref.isEmpty || out.known[ref] != nil { nextRef += 1; ref = "e\(nextRef)" }
             out.names[same] = ref
-            out.known[ref] = Known(element: e, role: role, label: label)
+            out.known[ref] = Known(element: e, role: role, label: label, window: out.window)
             var n: [String: Any] = ["ref": ref, "role": role, "depth": depth]
             if !sub.isEmpty { n["sub"] = sub }
             if !label.isEmpty { n["label"] = String(label.prefix(400)) }
@@ -596,6 +597,10 @@ final class Helper {
                 if first > 0 { out.off[within, default: []].insert("up") }
                 if last < total - 1 { out.off[within, default: []].insert("down") }
                 if !out.find.isEmpty, out.found == nil {
+                    // Its own share of what's looked at: what comes after it is looked through all the same.
+                    let looks = out.looks
+                    defer { out.looks = looks }
+                    out.looks = 1500
                     for (i, row) in elements(e, "AXRows").enumerated() where i < first || i > last { if let t = seek(row, &out) { out.found = ["in": within, "side": i < first ? "up" : "down", "text": String(t.prefix(200))]; break } }
                 }
             }
@@ -613,13 +618,13 @@ final class Helper {
         let under = uncover(session, a, w)
         guard let f = frame(w) else { throw Failure("The window can't be read.") }
         let place = Place(session: session, pid: a.pid)
-        if partsIn[place] != windowId(w) { parts[place] = nil; partsIn[place] = windowId(w) }
         // One part, in full: what's scrolled out of view too.
         if let ref = c["ref"] as? String {
-            let k = try known(session, a, ref)
+            let k = try known(session, a, w, ref)
             let secure = str(k.element, "AXSubrole") == "AXSecureTextField"
             if !secure, !TEXT_ROLES.contains(k.role), k.role != "AXStaticText" {
                 var out = Read(before: names[place] ?? [:], until: Date().addingTimeInterval(5), origin: f.origin, limit: 700, web: a.blink)
+                out.window = windowId(w)
                 read(k.element, &out, depth: 0, clip: .infinite, parentLabel: "")
                 if out.nodes.count > 1 {
                     if parts[place, default: [:]].count > 3000 { parts[place] = [:] }
@@ -639,6 +644,7 @@ final class Helper {
         if before == nil || c["aim"] as? Bool != true { looked[session, default: [:]][windowId(w)] = n }
         var out = Read(before: names[place] ?? [:], until: Date().addingTimeInterval(5), origin: f.origin, limit: 700, web: a.blink)
         out.find = c["find"] as? String ?? ""
+        out.window = windowId(w)
         for k in elements(w, "AXChildren") { read(k, &out, depth: 0, clip: f, parentLabel: "") }
         refs[place] = out.known
         names[place] = out.names
@@ -657,9 +663,11 @@ final class Helper {
     }
 
     /// The element a ref stands for, if it's still that.
-    func known(_ session: String, _ a: App, _ ref: String) throws -> Known {
+    func known(_ session: String, _ a: App, _ w: AXUIElement, _ ref: String) throws -> Known {
         let place = Place(session: session, pid: a.pid)
         guard let k = refs[place]?[ref] ?? parts[place]?[ref] else { throw Failure("STALE") }
+        // Of the window it's used in: that's the one checked for the user's own use.
+        guard k.window == 0 || k.window == windowId(w) else { throw Failure("STALE") }
         guard let role = str(k.element, "AXRole"), role == k.role else { throw Failure("STALE") }
         if !TEXT_ROLES.contains(role), !k.label.isEmpty {
             let now = [str(k.element, "AXTitle"), str(k.element, "AXDescription"), str(k.element, "AXValue")].compactMap { $0 }
@@ -904,7 +912,7 @@ final class Helper {
     @discardableResult func endGuard(_ next: pid_t = 0) -> Guard? {
         while let g = guarding {
             if fading != nil { pause(max(1, Int(g.next.timeIntervalSinceNow * 1000))); onGuard(); continue }
-            if g.app.pid == next { guarding?.next = .distantPast } else { pause(max(1, Int(g.next.timeIntervalSinceNow * 1000))) }
+            if g.app.pid == next { guarding?.next = .distantPast; guarding?.left += 1 } else { pause(max(1, Int(g.next.timeIntervalSinceNow * 1000))) }
             onGuard()
             guard g.app.pid == next else { continue }
             // Sent back just now: until it is, it would pass for the app the user is in.
@@ -1022,7 +1030,7 @@ final class Helper {
         let session = c["session"] as? String ?? ""
         let w = try window(a, (c["window"] as? Int).map { CGWindowID($0) })
         guard let f = frame(w) else { throw Failure("The window can't be read.") }
-        let target = try (c["ref"] as? String).map { try known(session, a, $0) }
+        let target = try (c["ref"] as? String).map { try known(session, a, w, $0) }
         var at: CGPoint?
         if let x = c["x"] as? Double, let y = c["y"] as? Double { at = CGPoint(x: f.minX + x, y: f.minY + y) }
         func center(_ k: Known) throws -> CGPoint { try middle(k, in: f) }
@@ -1598,7 +1606,7 @@ final class Helper {
             let s = c["session"] as? String ?? ""
             DispatchQueue.main.async { Marks.shared.off(s) }
             unshift(s)
-            if cmd == "release" { release(); refs = refs.filter { $0.key.session != s }; names = names.filter { $0.key.session != s }; parts = parts.filter { $0.key.session != s }; partsIn = partsIn.filter { $0.key.session != s }; looked[s] = nil }
+            if cmd == "release" { release(); refs = refs.filter { $0.key.session != s }; names = names.filter { $0.key.session != s }; parts = parts.filter { $0.key.session != s }; looked[s] = nil }
             return [:]
         default: throw Failure("Unknown command")
         }

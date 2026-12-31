@@ -25,8 +25,6 @@ interface Seen {
     text: string;
     nodes: Map<string, OutlineNode>;
     look: Look;
-    /** What's in parts of the window read by their ref, out of view too: as good to act on. */
-    parts: Map<string, OutlineNode>;
     windows: WindowInfo[];
     /** The helper it came from (helperRun). */
     run: number;
@@ -65,11 +63,12 @@ function outOfView(off: Off[], nodes: Map<string, OutlineNode>): string {
 let counter = 0;
 
 /** What's in the menus and lists among what's new in a window: an item is chosen there, never something else of that name. */
-function inMenus(news: OutlineNode[]): OutlineNode[] {
+function inMenus(nodes: OutlineNode[], from: Map<string, OutlineNode>): OutlineNode[] {
     const out: OutlineNode[] = [];
     let box = Infinity;
-    for (const n of news) {
+    for (const n of nodes) {
         if (n.depth <= box) box = Infinity;
+        if (from.has(n.ref)) continue;
         if (n.label && (n.role === "AXMenuItem" || box !== Infinity)) out.push(n);
         if (box === Infinity && (n.role === "AXMenu" || n.role === "AXList")) box = n.depth;
     }
@@ -86,6 +85,7 @@ const NO_MORE_MS = 1000;
 const MENU_SHUT = "A menu opened and was closed again. To choose in it, do the same with menu, the item's name: any name lists what it has.";
 
 const USED = "The user has used this window since you last looked.";
+const USED_SINCE = "The user has used this window since you last looked, so nothing was done. Take a new snapshot and go on from what it shows. If they keep using it, leave it to them and say so.";
 
 export class ComputerSession {
     private readonly id = `s${++counter}-${process.pid}`;
@@ -95,6 +95,8 @@ export class ComputerSession {
     /** The refs the model was given, and by which helper: another one's start from e1 again. */
     private given = { run: 0, refs: new Set<string>() };
     private used = false;
+    /** What was in parts of windows read by their ref, out of view too: as good to act on. A helper gives each ref once. */
+    private parts = { run: 0, nodes: new Map<string, OutlineNode>() };
 
     /** `session`: the one this is a sub-agent's part of (fork). */
     constructor(private readonly session: object = {}) {}
@@ -112,31 +114,11 @@ export class ComputerSession {
     askAccess?: (missing: keyof ComputerAccess, signal: AbortSignal) => Promise<boolean>;
 
     private line: Promise<unknown> = Promise.resolve();
-    /** Why what was sent along with a call doesn't go on, once that call has gone wrong, and when it did. */
-    private halted?: { why: string; at: number };
-    /**
-     * Runs one call once those before it are done. `act`: one that does something. Sent before the model could know that
-     * the one before it failed, or that the user has taken the window up, it isn't done.
-     */
-    inTurn<T>(act: boolean, fn: () => Promise<T>): Promise<T> {
-        const sent = performance.now();
-        const go = async () => {
-            if (act && this.halted && sent <= this.halted.at) throw new ComputerError(this.halted.why);
-            try {
-                return await fn();
-            } catch (e) {
-                this.halt();
-                throw e;
-            }
-        };
-        const mine = this.line.then(go, go);
+    /** Runs one call once those before it are done. */
+    inTurn<T>(fn: () => Promise<T>): Promise<T> {
+        const mine = this.line.then(fn, fn);
         this.line = mine.catch(() => undefined);
         return mine;
-    }
-
-    /** A step went wrong: what was sent along with it isn't done. */
-    halt() {
-        this.halted = { why: "Not done: a step sent before this one failed.", at: performance.now() };
     }
 
     private async call(command: Reply, signal?: AbortSignal): Promise<Reply> {
@@ -247,15 +229,12 @@ export class ComputerSession {
             window: Number(r.window),
             text,
             nodes: new Map(nodes.map((n) => [n.ref, n])),
-            parts: new Map(),
             look: { nodes, ...(typeof r.reload === "string" ? { reload: r.reload } : {}), ...(typeof r.page === "number" ? { page: r.page } : {}) },
             windows: r.windows as WindowInfo[],
             run: helperRun(),
             told: !o.between,
             ...((r.found as Reply | undefined)?.side ? { found: r.found as Seen["found"] } : {}),
         };
-        const was = this.seen.get(app.pid);
-        if (was?.window === now.window && was.run === now.run) now.parts = was.parts;
         this.seen.set(app.pid, now);
         if (r.used) this.touched.add(now.window);
         if (r.shut) this.shut = true;
@@ -370,7 +349,8 @@ export class ComputerSession {
         if (Array.isArray(r.nodes)) {
             const nodes = r.nodes as OutlineNode[], { text, left } = outlineText(nodes);
             // Its refs are good to act on, out of view or not.
-            for (const n of nodes) this.seen.get(app.pid)?.parts.set(n.ref, n);
+            if (this.parts.run !== helperRun() || this.parts.nodes.size > 5000) this.parts = { run: helperRun(), nodes: new Map() };
+            for (const n of nodes) this.parts.nodes.set(n.ref, n);
             return redact(`${text}${left || r.cut ? "\n… There's more than fits here: read a smaller part with its ref." : ""}`);
         }
         if (r.secure) return `password field ${JSON.stringify(redact(String(r.label)))} (${r.filled ? "filled in" : "looks empty"}; what's in it isn't shown)`;
@@ -400,6 +380,10 @@ export class ComputerSession {
         // Never looked at, or another window than the last: a place or "the window" would be a guess.
         if (!last || (window && this.windowOf(app, window) !== last.window)) await this.look(app, { window, between: true, aim: true }, signal);
         const places = (["x", "y", "toX", "toY"] as const).filter((n) => typeof command[n] === "number");
+        // What it's called decides how it's done (a password isn't said again): one that isn't known isn't used.
+        if (command.ref && !this.nodeOf(app.pid, command.ref)) throw new ComputerError(`${command.ref} isn't there any more: nothing was done. Take a new snapshot.`);
+        // Used by the user while another window was read: the model hasn't been told.
+        if (this.touched.has(this.seen.get(app.pid)!.window)) throw new ComputerError(USED_SINCE);
         const k = this.shots.get(this.seen.get(app.pid)!.window);
         if (places.length && !k) throw new ComputerError("x and y are a screenshot's pixels, and you have none of this window yet, so nothing was done. Take a snapshot with screenshot first.");
         const at = Object.fromEntries(places.map((n) => [n, command[n]! / k!]));
@@ -411,8 +395,8 @@ export class ComputerSession {
     /** Whether a ref is a page's button for a menu the page draws itself. */
     opensOwn = (app: OpenApp, ref: string): boolean => Boolean(this.nodeOf(app.pid, ref)?.opens);
     private nodeOf(pid: number, ref: string): OutlineNode | undefined {
-        const s = this.seen.get(pid);
-        return s?.nodes.get(ref) ?? s?.parts.get(ref);
+        const s = this.seen.get(pid), run = helperRun();
+        return (s?.run === run ? s.nodes.get(ref) : undefined) ?? (this.parts.run === run ? this.parts.nodes.get(ref) : undefined);
     }
 
     /** Clicks a page's menu button, and the item in what opens: its own menu isn't one of the app's, so it's found in the window. */
@@ -426,8 +410,10 @@ export class ComputerSession {
             let item: OutlineNode | undefined, news: OutlineNode[] = [];
             // Not shown to the model, so the user's own use of the window meanwhile still stops the next click.
             const { now } = await this.watch(app, { aim: true }, signal, (now) => {
-                news = inMenus(now.look.nodes.filter((n) => !from.has(n.ref)));
-                item = news.find((n) => plain(n.label) === plain(name));
+                news = inMenus(now.look.nodes, from);
+                const named = news.filter((n) => plain(n.label) === plain(name));
+                // A heading of the same name isn't one to choose.
+                item = named.find((n) => n.role !== "AXStaticText") ?? named[0];
                 return Boolean(item) || Date.now() >= until;
             });
             // What was opened stays open, and the model is shown it.
@@ -450,7 +436,7 @@ export class ComputerSession {
             const why = (e as Error).message;
             if (why === "STALE") throw new ComputerError(`${String(command.ref)} isn't there any more: nothing was done. Take a new snapshot.`);
             if (why === "USER_BUSY") throw new ComputerError(`The user is typing or clicking in ${app.name}, so nothing was done: it would have got in their way. Wait a little and try again, or do it by an element's ref (a click or typing by ref mostly works beside them).`);
-            if (why === "USER_USED") throw new ComputerError(`The user has used this window since you last looked, so nothing was done. Take a new snapshot and go on from what it shows. If they keep using it, leave it to them and say so.`);
+            if (why === "USER_USED") throw new ComputerError(USED_SINCE);
             if (why === "USER_STOPPED") throw new ComputerError(`The user started using this window, so it stopped partway. Take a new snapshot to see how far it got. If they keep using it, leave it to them and say so.`);
             if (why === "CAVVY_PAGE") throw new ComputerError(CAVVY_PAGE);
             if (why === "That window is gone.") throw new ComputerError(GONE);
@@ -464,9 +450,8 @@ export class ComputerSession {
     gave(text: string) {
         if (this.given.run !== helperRun()) this.given = { run: helperRun(), refs: new Set() };
         for (const m of text.matchAll(/\[(e\d+)\]/g)) this.given.refs.add(m[1]!);
-        if (this.telling === undefined || !text.includes(USED)) return;
-        this.touched.delete(this.telling);
-        this.halted = { why: `Not done: ${USED.charAt(0).toLowerCase()}${USED.slice(1)} Go on from what it shows now.`, at: performance.now() };
+        if (this.telling !== undefined && text.includes(USED)) this.touched.delete(this.telling);
+        this.telling = undefined;
     }
 
     /** Where text the last read looked for is, when it's there but scrolled out of view. */

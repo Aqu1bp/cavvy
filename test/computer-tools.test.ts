@@ -482,21 +482,19 @@ describe("a session's work in an app", () => {
         expect(done.join(" ")).toMatch(/^read e1 read.* e2 read.* e1 read/);
     });
 
-    test("what was sent along with a step that failed isn't done, nor once the user has taken the window up", async () => {
+    test("a window the user used while another was read isn't acted in before the model is told", async () => {
         await use(ComputerSnapshotTool, { app: "Notes" });
-        const click = (ref: string) => use(ComputerActTool, { app: "Notes", action: "click", ref });
-        let [a, b] = await Promise.all([click("e99"), click("e1")]);
-        expect([a, b]).toMatchObject([{ isError: true }, { isError: true, content: "Not done: a step sent before this one failed." }]);
-        [a, b] = await Promise.all([use(ComputerActTool, { app: "Notes", action: "wait", text: "Never", timeoutMs: 100 }), click("e1")]);
-        expect(b.content).toStartWith("Not done");
-        expect(acts()).toEqual([]);
-        // Sent knowing of it, the next is.
-        expect((await click("e1")).isError).toBeUndefined();
-        plan({ snapshot: { ...LOOK, used: true } });
-        [a, b] = await Promise.all([click("e1"), click("e2")]);
-        expect(a.content).toContain("The user has used this window since you last looked.");
-        expect(b).toMatchObject({ isError: true, content: expect.stringMatching(/^Not done: the user has used this window/) });
-        expect(acts().map((c) => c.ref)).toEqual(["e1", "e1"]);
+        const other = { ...LOOK, window: 8, title: "Work" };
+        // Used while the action settled, and then another window is in front.
+        plan({ snapshot: { ...LOOK, used: true, nodes: [...NODES, { ref: "e4", role: "AXBusyIndicator", depth: 0 }] } });
+        setTimeout(() => plan({ snapshot: other }), 400);
+        expect((await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" })).content).toContain('window "Work"');
+        plan();
+        const n = acts().length;
+        expect(await use(ComputerActTool, { app: "Notes", action: "press", key: "Return", window: "Shopping" })).toMatchObject({ isError: true, content: expect.stringMatching(/^The user has used this window/) });
+        expect(acts()).toHaveLength(n);
+        expect((await use(ComputerSnapshotTool, { app: "Notes" })).content).toContain("The user has used this window");
+        expect((await use(ComputerActTool, { app: "Notes", action: "press", key: "Return" })).isError).toBeUndefined();
     });
 
     test("turned off while a call waited for its turn, it isn't done", async () => {
@@ -551,7 +549,7 @@ describe("a session's work in an app", () => {
         await use(ComputerSnapshotTool, { app: "Notes" });
         plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...menu] } });
         // Something else of that name that came at the same time isn't chosen.
-        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, { ref: "e8", role: "AXButton", label: "Delete", depth: 0 }, ...menu] } });
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...menu, { ref: "e1", role: "AXGroup", label: "Panel", depth: 0 }, { ref: "e8", role: "AXButton", label: "Delete", depth: 1 }] } });
         const no = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e5", menu: "Delete" });
         expect(acts().at(-1).ref).toBe("e5");
         expect(no.content).toStartWith('Clicked menu button "More" [e5]\nNothing called "Delete" opened, so nothing was chosen');
