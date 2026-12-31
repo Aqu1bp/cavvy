@@ -4767,12 +4767,18 @@ export class Agent {
             asks.add(waiting);
             tellDoing();
             try {
-                return await untilAborted(parentHost.askPermission!({ ...p, agentLabel: backend && p.agentLabel ? nestedAgentLabel(label, p.agentLabel) : label, signal }), signal, { allow: false });
+                // Withdrawn too when its CLI no longer waits for the answer (a stricter mode restarted its turn).
+                const asked = p.signal ? AbortSignal.any([signal, p.signal]) : signal;
+                return await untilAborted(parentHost.askPermission!({ ...p, agentLabel: backend && p.agentLabel ? nestedAgentLabel(label, p.agentLabel) : label, signal: asked }), asked, { allow: false });
             } finally {
                 asks.delete(waiting);
                 tellDoing();
             }
         });
+        const instructions = backend ? [BACKEND_SUBAGENT, own, checkout, def.readOnly ? BACKEND_READ_ONLY : ""].filter(Boolean).join("\n\n") : undefined;
+        // An ACP agent takes no system prompt of ours: it's told with its task. Before it, so one that starts with a slash
+        // isn't run as the agent's own command: Antigravity's /goal keeps its first line alone.
+        const toldWithTask = agentCli(model.provider)?.protocol === "acp";
         const child = new Agent({
             ...this.o,
             session,
@@ -4795,7 +4801,8 @@ export class Agent {
             sessionMode: backend && def.readOnly ? (this.o.sessionMode ?? (() => parentMode.get())) : undefined,
             // A read-only agent on Claude Code or Codex runs in a mode where they ask before changing anything (and Cavvy refuses).
             // In auto, Codex's is its read-only auto mode: reads run in its read-only sandbox without asking. Claude Code's
-            // stays in default, where every command comes to Cavvy, which runs read-only ones without asking.
+            // stays in default, where every command comes to Cavvy, which runs read-only ones without asking. Antigravity's
+            // is the session's.
             // One whose definition sets a mode runs in it, unless the session's is bypass, auto or plan (childMode).
             mode: backend && def.readOnly
                 ? { get: () => readOnlyBackendMode(parentMode.get(), model.provider), set: () => {} }
@@ -4805,7 +4812,7 @@ export class Agent {
             memoryDir,
             maxTurns,
             // Claude Code and Codex use their own system prompts: this goes on top.
-            appendSystemPrompt: backend ? [BACKEND_SUBAGENT, own, checkout, def.readOnly ? BACKEND_READ_ONLY : ""].filter(Boolean).join("\n\n") : undefined,
+            appendSystemPrompt: toldWithTask ? undefined : instructions,
             inheritNativeSearch: native && search,
             toolState: {
                 cwd,
@@ -4860,7 +4867,7 @@ export class Agent {
             if (starting?.stop) {
                 lastError = `Stopped by SubagentStart hook: ${starting.stop}`;
                 reason = "blocked";
-            } else reason = await child.run([{ type: "text", text: req.prompt }], { signal });
+            } else reason = await child.run([{ type: "text", text: toldWithTask && instructions ? `${reminder(instructions).text}\n\n${req.prompt}` : req.prompt }], { signal });
         } catch (e) {
             reason = signal.aborted ? "aborted" : "error";
             lastError ??= redact((e as Error).message ?? String(e));
@@ -5030,10 +5037,15 @@ function nestedAgentLabel(parent: string, label: string): string {
     return `${parent} › ${label}`;
 }
 
-/** The mode a read-only agent on Claude Code or Codex runs in, under the session's mode. */
+/**
+ * The mode a read-only agent on an agent CLI runs in, under the session's mode. Antigravity has no read-only mode, and
+ * its plan mode asks before every command: there it's the session's, and the agent is told to only read.
+ */
 export function readOnlyBackendMode(mode: PermissionMode, provider: string): PermissionMode {
+    const cli = baseCli(provider);
+    if (cli === "antigravity" && mode !== "acceptEdits") return mode;
     if (mode === "plan") return "plan";
-    return mode === "auto" && baseCli(provider) === "codex" ? "auto" : "default";
+    return mode === "auto" && cli === "codex" ? "auto" : "default";
 }
 
 /** A call that only reads (Read, Grep, a read-only command, as the permission check takes them): it can't have changed a worktree it names. */
