@@ -161,3 +161,89 @@ test("quitting leaves none behind, and one a crash left goes at the next start",
         expect(await until(() => made(main).length === 0)).toBe(true);
     });
 });
+
+test("a picked branch whose settings differ isn't readied: its hooks don't run before the message is sent", () =>
+    withEngine(async (engine, ask) => {
+        const main = repo("branch-hooks"), ran = join(iso.home, "hook-ran");
+        git(main, "switch", "-qc", "hooked");
+        mkdirSync(join(main, ".cavvy"));
+        writeFileSync(join(main, ".cavvy", "settings.json"), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: `touch '${ran}'` }] }] } }));
+        git(main, "add", "-A");
+        git(main, "commit", "-qm", "hooks");
+        git(main, "switch", "-q", "main");
+        await ask("session.ready", { cwd: main, from: "refs/heads/hooked" });
+        await engine.readied.rt;
+        expect([made(main), engine.runtimes.size, existsSync(ran)]).toEqual([[], 0, false]);
+        const snap = (await ask("session.create", create(main, { worktree: { about: "x", from: "refs/heads/hooked" } }))) as SessionSnapshot;
+        expect(existsSync(join(snap.state.cwd, ".cavvy", "settings.json"))).toBe(true);
+        expect(await until(() => existsSync(ran))).toBe(true);
+    }));
+
+test("one moved to another commit meanwhile isn't given to the message", () =>
+    withEngine(async (engine, ask) => {
+        const main = repo("moved");
+        git(main, "commit", "-q", "--allow-empty", "-m", "second");
+        await ask("session.ready", { cwd: main });
+        const rt = await engine.readied.rt;
+        git(rt.ws.cwd, "checkout", "-q", "HEAD~1");
+        const snap = (await ask("session.create", create(main))) as SessionSnapshot;
+        expect(snap.state.id).not.toBe(rt.id);
+        expect(git(snap.state.cwd, "rev-parse", "HEAD")).toBe(git(main, "rev-parse", "HEAD"));
+    }));
+
+test("another session's list of worktrees doesn't have it; dropped, it leaves no files", () =>
+    withEngine(async (engine, ask) => {
+        const main = repo("unlisted");
+        const other = (await ask("session.create", { cwd: main })) as SessionSnapshot;
+        await ask("session.ready", { cwd: main });
+        const rt = await engine.readied.rt;
+        await rt.startAhead();
+        expect((await ask("session.worktrees", { id: other.state.id })) as object[]).toHaveLength(1);
+        const history = join(rt.session.path, "..", "file-history", rt.id);
+        await engine.dropReadied();
+        await Bun.sleep(300);
+        expect([made(main), existsSync(history), engine.workspaces.has(rt.ws.cwd)]).toEqual([[], false, false]);
+    }));
+
+test("the folder changed while one is made: only the last one's is kept", () =>
+    withEngine(async (engine, ask) => {
+        const mains = ["quick-a", "quick-b", "quick-c"].map(repo);
+        for (const main of mains) await ask("session.ready", { cwd: main });
+        await engine.readied.rt;
+        await engine.droppingReadied;
+        expect(mains.map((m) => made(m).length)).toEqual([0, 0, 1]);
+        expect(engine.runtimes.size).toBe(1);
+    }));
+
+test("one a crash left is kept while someone is in it", async () => {
+    const main = repo("in-use");
+    let cwd = "";
+    await withEngine(async (engine, ask) => {
+        await ask("session.ready", { cwd: main });
+        cwd = (await engine.readied.rt).ws.cwd;
+        engine.readied = undefined;
+        engine.runtimes.clear();
+    });
+    // As `cavvy -w` marks itself there from its start, in another process.
+    const present = join(git(cwd, "rev-parse", "--absolute-git-dir"), "cavvy-present");
+    mkdirSync(present, { recursive: true });
+    writeFileSync(join(present, String(process.ppid)), "");
+    await withEngine((engine) => engine.dropLeftReadied());
+    expect(existsSync(cwd)).toBe(true);
+});
+
+test("quitting while one is still being checked out closes the other sessions first, and doesn't wait for it", async () => {
+    const main = repo("slow-quit");
+    let other: any, took = 0;
+    await withEngine(async (engine, ask) => {
+        other = engine.runtimes.get(((await ask("session.create", { cwd: main })) as SessionSnapshot).state.id);
+        engine.readied = { key: "", from: main, commit: "", begun: true, rt: new Promise(() => {}) };
+        const at = performance.now();
+        await engine.stop();
+        took = performance.now() - at;
+        engine.readied = undefined;
+        engine.droppingReadied = Promise.resolve();
+    });
+    expect(other.closed).toBe(true);
+    expect(took).toBeLessThan(6000);
+}, 20_000);

@@ -40,6 +40,7 @@ import { createHash, randomUUID } from "crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "fs";
 import { lstat, readdir, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
+import { isDeepStrictEqual } from "util";
 import { homedir, hostname, userInfo } from "os";
 import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
 import { LEGACY } from "../config/legacy";
@@ -81,7 +82,7 @@ import { forgetCachedKeys, getKey } from "../auth/credentials";
 import { addProviderKey, ProviderKeyError, removeProviderAccess } from "../auth/provider-key";
 import { FileIndex } from "../agent/mentions";
 import { gitRoot, gitBranch, mainOfWorktree, withoutCommits } from "../util/git";
-import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, startCommit, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
+import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, startCommit, stillAt, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { gitChanges, readRegular, replyLines } from "./git-changes";
@@ -275,12 +276,16 @@ function sortCliSession(links: CavvyLinks, source: CliSource, id: string, origin
 /** A CLI session changed this recently may still be open in a terminal. */
 const RECENT_CLI_MS = 2 * 60_000;
 
-/** How long a session made for a message being typed waits for it, from the last key. */
+/** How long a session made for a message being typed waits for it, from when a window last said it's being typed (every 30 s at most). */
 const READY_KEEP_MS = 5 * 60_000;
 interface Readied {
     key: string;
     from: string;
     commit: string;
+    /** Its worktree is being made, or is there. */
+    begun?: boolean;
+    /** Where. */
+    path?: string;
     rt: Promise<Runtime | undefined>;
     timer?: ReturnType<typeof setTimeout>;
 }
@@ -1010,8 +1015,10 @@ export class Engine {
         for (const t of this.unloadTimers.values()) clearTimeout(t);
         this.unloadTimers.clear();
         for (const closed of this.closedSideChats.values()) clearTimeout(closed.timer);
-        await this.dropReadied().catch(() => undefined);
-        await Promise.all([...this.runtimes.values()].map((r) => r.close().catch(() => undefined)).concat([...this.closing.values()]));
+        // One still being checked out is waited for only a little, once the others are closed: the next start finds it.
+        const readiedGone = this.dropReadied();
+        await Promise.all([...this.runtimes.values()].filter((r) => !r.unsent).map((r) => r.close().catch(() => undefined)).concat([...this.closing.values()]));
+        await Promise.race([readiedGone, new Promise((r) => setTimeout(r, 2000))]);
         keepAwake.releaseAll(this.runtimes.values());
         await terminalsStopped;
         await Promise.all([...this.projectBrowsers.values()].map(({ browser }) => browser.dispose()));
@@ -1709,9 +1716,7 @@ export class Engine {
      * their paths still resolve) close after.
      */
     private async removeWorktree(path: string, worktree: string, deleteIgnored?: string, check?: (plan: Removal) => Promise<void>): Promise<RemoveWorktreeResult> {
-        const open = () => [...[...this.runtimes.values()].flatMap((rt) => rt.folders), ...[...this.closingIn.values()].flat(), ...heldSessionFolders()];
-        // A terminal's `cavvy -w` is marked present there from its start, before it has a lock.
-        const inUse = (dir: string) => othersPresent(dir) || open().some(within(dir));
+        const inUse = (dir: string) => this.openIn(dir);
         const plan = planRemoval({ path, worktree, inUse });
         const reserved = realPath(plan.path);
         if ([...this.removing].some((dir) => within(dir)(reserved) || within(reserved)(dir))) throw new RpcError(`${plan.path} is already being removed.`, "busy");
@@ -1739,7 +1744,12 @@ export class Engine {
         return result;
     }
 
-    /** Close the workspace of `cwd`, whose folder is gone, unless a session has it. */
+    /** A session is open in `dir` (or still closing), here or in another process: a terminal's `cavvy -w` is marked present there from its start, before it has a lock. */
+    private openIn(dir: string): boolean {
+        return othersPresent(dir) || [...[...this.runtimes.values()].flatMap((rt) => rt.folders), ...[...this.closingIn.values()].flat(), ...heldSessionFolders()].some(within(dir));
+    }
+
+    /** Close the workspace of `cwd`, whose folder is gone (or was only made ahead), unless a session has it. */
     private forgetWorkspace(cwd: string) {
         const ws = this.workspaces.get(cwd);
         if (!ws || [...this.runtimes.values()].some((rt) => rt.ws === ws)) return;
@@ -1945,7 +1955,7 @@ export class Engine {
      * Outside a Git repository, or in one with no commits yet, in the folder itself. The folder's trust is asked first; a
      * session that then can't start leaves no worktree behind.
      */
-    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, start?: string, ahead = false): Promise<Runtime> {
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, start?: string, /** Made before its message is sent (readySession): told where, just before. */ ahead?: (path: string) => void): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
@@ -1958,7 +1968,7 @@ export class Engine {
         try {
             // Not in the folder of one removed as unused: opened again, that one's made again there (putBackWorktree).
             const removed = Object.values(readStore().unusedRemoved ?? {}).map((r) => r.path);
-            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, from: start, detached: true, reserved: removed }, this.o.log);
+            wt = await enterSessionWorktree({ cwd: from, like: sessionWorktreeName(about), branchPrefix, baseRef, from: start, detached: true, reserved: removed, making: ahead }, this.o.log);
         } catch (e) {
             // Trust is asked as for the folder itself.
             if (e instanceof RpcError && e.code === "needs_trust") throw e;
@@ -1975,7 +1985,10 @@ export class Engine {
         if (this.declined.has(from)) this.declined.add(wt.cwd);
         else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head" && !start) trustUntilExit(wt.cwd);
         try {
-            const rt = await this.createSession(wt.cwd, { ...opts, from, ...(start ? { startedOn: shortBranch(start) } : {}), ...(ahead ? { ahead } : {}) });
+            // Its commit can have other settings than the folder (another branch, a change not committed): hooks that would
+            // run now, another model than the one the message is sent to. Then it's made once the message is sent.
+            if (ahead && !isDeepStrictEqual(loadSettings(wt.cwd, { trusted: isTrusted(wt.cwd) }), loadSettings(from, { trusted: isTrusted(from) }))) throw new RpcError("Its settings aren't the folder's.");
+            const rt = await this.createSession(wt.cwd, { ...opts, from, ...(start ? { startedOn: shortBranch(start) } : {}), ...(ahead ? { ahead: true } : {}) });
             // Its own, as a worktree one of its calls made is: the header counts its branch.
             const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
             if (made) rt.addOwnWorktree(made.path, made.at);
@@ -1994,6 +2007,10 @@ export class Engine {
 
     /** The session made ahead for the message being typed on Home (readySession): one at most, for every window. */
     private readied?: Readied;
+    /** Those not wanted being closed: the next is made after them. */
+    private droppingReadied: Promise<unknown> = Promise.resolve();
+    /** The worktrees made ahead that nobody has asked for yet: no list has them. */
+    private readiedPaths = new Set<string>();
 
     /**
      * What a session made ahead was made with. Sent with anything else (another folder, branch, mode, model or account, a
@@ -2011,75 +2028,95 @@ export class Engine {
     /**
      * A message is being typed on Home, to a session in a worktree of its own: that session is made now, and its agent CLI
      * started in it, so neither is waited for once it's sent (session.create takes it: takeReadied). Never sent, it's
-     * closed READY_KEEP_MS after the last key, and its worktree goes with it. Not where a hook of the user's runs as
-     * a session starts or ends, nor with memory short.
+     * closed READY_KEEP_MS after the window last said so, and its worktree goes with it. Not where a hook of the user's
+     * runs as a session starts or ends, nor with memory short.
      */
     private async readySession(cwd: string, opts: { mode?: PermissionModeId }, start?: string): Promise<void> {
         const from = resolve(expandHome(cwd));
         if (this.stopping || !isDir(from) || memoryShort() || withoutCommits(from)) return;
-        const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
+        const settings = loadSettings(from, { trusted: isTrusted(from) });
         if (READY_HOOKS.some((h) => settings.hooks?.[h]?.length) || worktreeSettings(settings).cleanup !== "auto") return;
         this.checkTrust(from);
         const now = this.readyKey(cwd, opts.mode, start);
         if (!now || this.stopping) return;
         const had = this.readied;
         if (had?.key === now.key) return this.keepReadied(had);
-        void this.dropReadied();
-        const made = this.createInOwnWorktree(cwd, "", opts, start, true)
-            .then((rt) => {
-                // Its folder couldn't have a worktree: nothing was gained by making it ahead.
-                if (!rt.session.meta.from) return void this.unload(rt);
-                this.noteReadied(rt.ws.cwd, true);
-                void rt.startAhead();
-                return rt;
-            })
-            .catch(() => undefined);
-        const readied: Readied = { ...now, from, rt: made };
+        const before = this.dropReadied();
+        const readied: Readied = { ...now, from, rt: Promise.resolve(undefined) };
         this.readied = readied;
         this.keepReadied(readied);
+        // One at a time: another folder or branch picked while a big one is checked out doesn't start a second.
+        readied.rt = before
+            .then(async () => {
+                if (this.readied !== readied || this.stopping) return undefined;
+                readied.begun = true;
+                const rt = await this.createInOwnWorktree(cwd, "", opts, start, (path) => this.noteReadied((readied.path = path), true));
+                // Its folder couldn't have a worktree: nothing was gained by making it ahead.
+                if (!rt.session.meta.from) return void this.unload(rt);
+                if (this.readied === readied) void rt.startAhead();
+                return rt;
+            })
+            .catch(() => {
+                if (readied.path) this.noteReadied(readied.path, false);
+                return undefined;
+            });
     }
 
     /** A repository's worktrees, without one made for a message nobody has sent. */
-    private shownWorktrees(cwd: string): WorktreeInfo[] {
-        const all = listWorktrees(cwd);
-        const ahead = [...this.runtimes.values()].filter((rt) => rt.unsent).map((rt) => realPath(rt.ws.cwd));
-        return ahead.length ? all.filter((w) => !(w.managed && ahead.some(within(realPath(w.path))))) : all;
+    private withoutReadied<T extends { path: string }>(all: T[]): T[] {
+        const ahead = new Set([...this.readiedPaths].map(realPath));
+        return ahead.size ? all.filter((w) => !ahead.has(realPath(w.path))) : all;
     }
 
     private keepReadied(r: Readied) {
         clearTimeout(r.timer);
-        r.timer = setTimeout(() => this.readied === r && this.dropReadied(), this.o.readyKeepMs ?? READY_KEEP_MS);
+        r.timer = setTimeout(() => this.readied === r && void this.dropReadied(), this.o.readyKeepMs ?? READY_KEEP_MS);
         r.timer.unref?.();
     }
 
-    /** It isn't wanted (any more): closed as a session never used is, its worktree with it (removeOrphan). */
-    private async dropReadied(): Promise<void> {
+    /** It isn't wanted (any more): closed as a session never used is, its worktree with it (removeOrphan). Done once every such one is. */
+    private dropReadied(): Promise<unknown> {
         const r = this.readied;
         this.readied = undefined;
-        if (!r) return;
+        if (!r) return this.droppingReadied;
         clearTimeout(r.timer);
-        const rt = await r.rt;
-        if (!rt || this.runtimes.get(rt.id) !== rt) return;
-        await this.unload(rt).catch(() => undefined);
-        this.noteReadied(rt.ws.cwd, false);
+        return (this.droppingReadied = Promise.all([this.droppingReadied, this.closeReadied(r).catch(() => undefined)]));
     }
 
-    /** Its worktree is kept in the store while nobody has asked for it, so one a crash leaves behind goes at the next start (dropLeftReadied). */
-    private noteReadied(cwd: string, on: boolean) {
+    private async closeReadied(r: Readied): Promise<void> {
+        const rt = await r.rt;
+        if (rt && this.runtimes.get(rt.id) === rt) {
+            const dir = dirname(rt.session.path);
+            await this.unload(rt).catch(() => undefined);
+            // Kept (something was put in its worktree) or not: no session of it is left to run its MCP servers for.
+            this.forgetWorkspace(rt.ws.cwd);
+            removeUnsavedSession(dir, rt.id);
+        }
+        if (r.path) this.noteReadied(r.path, false);
+    }
+
+    /**
+     * Its worktree isn't listed while nobody has asked for it. It's in the store from before it's made, so one a crash
+     * leaves behind goes at the next start (dropLeftReadied).
+     */
+    private noteReadied(path: string, on: boolean) {
+        if (on) this.readiedPaths.add(path);
+        else this.readiedPaths.delete(path);
         updateStore((s) => {
-            const left = (s.readied ?? []).filter((p) => p !== cwd);
-            if (on) left.push(cwd);
+            const left = (s.readied ?? []).filter((p) => p !== path);
+            if (on) left.push(path);
             if (left.length) s.readied = left;
             else delete s.readied;
         });
     }
 
     private async dropLeftReadied(): Promise<void> {
-        for (const cwd of readStore().readied ?? []) {
-            const found = isDir(cwd) ? managedWorktreeOf(cwd) : undefined;
-            const used = [...this.runtimes.values()].some((rt) => rt.ws.cwd === cwd) || listAllSessions(1, { match: (s) => s.cwd === cwd }).length > 0;
-            if (found && !used) await removeIfPristine({ main: found.main, path: found.worktree.path }, this.o.log).catch(() => undefined);
-            this.noteReadied(cwd, false);
+        for (const path of readStore().readied ?? []) {
+            // Opened since, here or in a terminal, or worked in before: it's someone's.
+            const found = isDir(path) ? managedWorktreeOf(path) : undefined;
+            const used = listAllSessions(1, { match: (s) => within(path)(s.cwd) }).length > 0;
+            if (found && !used) await removeIfPristine({ main: found.main, path: found.worktree.path, inUse: (dir) => this.openIn(dir) }, this.o.log).catch(() => undefined);
+            this.noteReadied(path, false);
         }
     }
 
@@ -2087,16 +2124,19 @@ export class Engine {
     private async takeReadied(cwd: string, opts: { mode?: PermissionModeId }, start?: string): Promise<Runtime | undefined> {
         const r = this.readied;
         if (!r) return undefined;
-        const now = this.readyKey(cwd, opts.mode, start);
-        if (r.key !== now?.key) return void this.dropReadied();
+        // Not begun (the one before it is still going): the message doesn't wait for that.
+        if (!r.begun || r.key !== this.readyKey(cwd, opts.mode, start)?.key) return void this.dropReadied();
         this.readied = undefined;
         clearTimeout(r.timer);
         const rt = await r.rt;
         if (!rt || this.runtimes.get(rt.id) !== rt) return undefined;
         // Its worktree as it was made: nothing is meant to have touched it.
-        if (!isDir(rt.ws.cwd)) return void this.unload(rt);
+        if (!isDir(rt.ws.cwd) || !stillAt(rt.ws.cwd, r.commit)) {
+            this.droppingReadied = Promise.all([this.droppingReadied, this.closeReadied(r).catch(() => undefined)]);
+            return undefined;
+        }
         rt.unsent = false;
-        this.noteReadied(rt.ws.cwd, false);
+        if (r.path) this.noteReadied(r.path, false);
         rt.session.meta.createdAt = Date.now();
         this.remember(r.from);
         return rt;
@@ -3150,7 +3190,7 @@ export class Engine {
         let notGit: string | undefined;
         let worktrees: WorktreeInfo[] = [];
         try {
-            worktrees = this.shownWorktrees(cwd);
+            worktrees = this.withoutReadied(listWorktrees(cwd));
         } catch {
             notGit = `${cwd} isn't in a Git repository, so there's no worktree to make. Save the plan instead.`;
         }
@@ -6138,7 +6178,7 @@ export class Engine {
                 return this.runtime(p.id).gitLog(p.worktree);
             }
             case "session.worktrees": {
-                const list = await this.runtime(p.id).worktrees();
+                const list = this.withoutReadied(await this.runtime(p.id).worktrees());
                 // Every loaded session's sub-agents, not only this one's: what works where, whoever started it.
                 const found = agentsByWorktree(list.map((w) => w.path), [...this.runtimes.values()].flatMap((rt) => rt.agentRuns.map((agent) => ({ sessionId: rt.id, agent }))), homedir());
                 return list.map((w) => (found.has(w.path) ? { ...w, agents: found.get(w.path) } : w));
@@ -6924,7 +6964,7 @@ export class Engine {
                 return await this.gitAction(p.cwd, false, (cwd) => gitPrWorktree(cwd, pr, this.o.log));
             }
             case "projects.worktrees":
-                return this.shownWorktrees(resolve(expandHome(str(p.path, "path"))));
+                return this.withoutReadied(listWorktrees(resolve(expandHome(str(p.path, "path")))));
             case "projects.createWorktree": {
                 if (p.setup !== undefined && typeof p.setup !== "boolean") throw new RpcError("setup must be true or false", "invalid");
                 // Copy the client's accepted preview before checkout yields; never select a replacement later.

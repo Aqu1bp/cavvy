@@ -415,16 +415,16 @@ export const requestId = () => `cavvy-${Date.now().toString(36)}-${(++requestSeq
 /** The hooks Claude Code runs before it has a prompt. */
 const START_HOOKS = ["SessionStart", "InstructionsLoaded"];
 
-/** Whether a Claude Code settings file has hooks for as it starts; one that can't be read as JSON, if it names any. */
-function hasStartHook(file: string): boolean {
+/** Whether a Claude Code settings file has hooks for these events; one that can't be read as JSON, if it names any. */
+function hasHook(file: string, events: readonly string[]): boolean {
     let text = "";
     try {
         if (!statSync(file).isFile()) return false;
         text = readFileSync(file, "utf8");
         const hooks = JSON.parse(text)?.hooks;
-        return START_HOOKS.some((e) => Array.isArray(hooks?.[e]) && hooks[e].length > 0);
+        return events.some((e) => Array.isArray(hooks?.[e]) && hooks[e].length > 0);
     } catch {
-        return START_HOOKS.some((e) => text.includes(e));
+        return events.some((e) => text.includes(e));
     }
 }
 
@@ -550,15 +550,21 @@ export class ClaudeCodeBackend implements AgentBackendClient {
     }
 
     holdsPrompt(cwd: string, accountId?: string): boolean {
+        return !this.hasHooks(START_HOOKS, cwd, accountId);
+    }
+
+    private hasHooks(events: readonly string[], cwd: string, accountId?: string): boolean {
         const own = claudeConfigDir(this.def.id, { cwd, accountId }) ?? join(process.env.HOME || homedir(), ".claude");
         // A worktree's or subfolder's local settings can be the main checkout's.
         const root = claudeMemoryRoot(cwd);
         const projects = [...new Set([cwd, ...(root ? [root] : [])])];
-        return ![join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])].some(hasStartHook);
+        return [join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])].some((f) => hasHook(f, events));
     }
 
     async startAhead(t: BackendTurn): Promise<void> {
-        if (t.liveSessions !== false && !t.untilQuiet) await this.live.startAhead(t);
+        // Nor where a hook would run as it ends: the prompt may never be sent.
+        if (t.liveSessions === false || t.untilQuiet || this.hasHooks(["SessionEnd"], t.cwd, t.accountId)) return;
+        await this.live.startAhead(t);
     }
 
     /** Stop every live process (Cavvy is quitting). */

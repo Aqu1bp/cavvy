@@ -1392,6 +1392,8 @@ export class Agent {
             setMode: () => {},
             usage: () => {},
             sessionId: () => {},
+            // What it says as it starts (a version too old for something), it says once.
+            emitSession: (e) => this.sessionEvent(e, this.session.accountId(this.model.provider), this.model.provider),
         };
         const sink: TurnSink = { emit: () => {}, drainQueued: () => [] };
         await backend.startAhead({ ...this.backendTurn(this.lifetime.signal, host, sink), prompt: "", images: [] });

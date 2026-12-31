@@ -925,6 +925,11 @@ export function startCommit(cwd: string, from: string | undefined, baseRef: Base
     return runGit(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])?.trim();
 }
 
+/** Whether a worktree made on no branch is still on the commit it was made at. */
+export function stillAt(cwd: string, commit: string): boolean {
+    return runGit(cwd, ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])?.trim() === `${commit}\nHEAD`;
+}
+
 /** The top of the worktree a folder is in, its branch and its commit, asked of Git at once; undefined off a branch, or before the first commit. */
 function placeOf(cwd: string): { top: string; branch: string; commit: string } | undefined {
     const said = runGit(cwd, ["rev-parse", "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD"]) ?? "";
@@ -960,7 +965,7 @@ function sameSubfolder(cwd: string, worktree: string, top = runGit(cwd, ["rev-pa
  * own, made with `like`): on no branch, for its agent to make one named for the work. `reserved`: folders a made-up
  * name doesn't take. `from`: the branch a new one starts from (checkStart), instead of `baseRef`.
  */
-export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef; from?: string; detached?: boolean; reserved?: string[] }, log?: Log): Promise<SessionWorktree> {
+export async function enterSessionWorktree(o: { cwd: string; name?: string; like?: string; branchPrefix?: string; baseRef?: BaseRef; from?: string; detached?: boolean; reserved?: string[]; /** Told where, just before a new one is made there. */ making?: (path: string) => void }, log?: Log): Promise<SessionWorktree> {
     const started = performance.now();
     const cwd = resolve(o.cwd);
     // Only where things are, for now: creating (or reopening) checks the rest, once.
@@ -1005,6 +1010,7 @@ export async function enterSessionWorktree(o: { cwd: string; name?: string; like
     const kept = !detached && o.name !== undefined && runGit(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]) !== undefined;
     const base: ReturnType<typeof pickBase> = kept ? { label: branch } : o.from ? { ref: o.from, label: shortBranch(o.from) } : here && o.baseRef !== "fresh" ? { label: here.branch } : pickBase(cwd, o.baseRef ?? "head");
     let made: { path: string; branch?: string; commit: string };
+    o.making?.(join(main, WORKTREES_DIR, defaultFolder(name)));
     try {
         made = detached ? await createWorktree({ path: cwd, folder: defaultFolder(name), base: base.ref }, log, { detached: true, known: { repo, head: here?.commit } }) : await createWorktree({ path: cwd, branch, folder: defaultFolder(name), base: base.ref }, log, { existingBranch: kept });
     } catch (e) {
