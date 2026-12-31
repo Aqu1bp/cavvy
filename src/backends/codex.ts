@@ -2662,7 +2662,7 @@ export class CodexTurn {
             const call = meta.codex_approval_kind === "mcp_tool_call" ? this.mcpCall(server, meta.tool_params, message, from) : undefined;
             const a = await this.cliSession.permission(
                 call
-                    ? { toolName: call.name, input: call.input, title: call.title, reason: message || undefined, agentLabel, ...this.subAsk(from), ...this.ownMode() }
+                    ? { toolName: call.name, input: call.input, callId: call.id, title: call.title, reason: message || undefined, agentLabel, ...this.subAsk(from), ...this.ownMode() }
                     : { toolName: "Codex approval", input: { server, kind: meta.codex_approval_kind, message }, title: message || `Codex asks for approval (${String(meta.codex_approval_kind)})`, agentLabel, ...this.subAsk(from), ...this.ownMode() },
             );
             const d = this.decision(a, call?.id, from);
@@ -2949,7 +2949,8 @@ export function toolsRejected(e: unknown, name: string): boolean {
  * Cavvy's MCP server as Codex config for the thread (sent over the
  * app-server's stdin, never in arguments). Its tools run without Codex's
  * approval prompt: what a delegated agent does is checked when it does it. But for those its own mode decides on
- * (cliDecides): "auto" has its reviewer judge them in Auto, asks in Manual and runs them in Bypass (seen on 0.177).
+ * (cliDecides): "prompt" has its reviewer judge them in Auto, asks in Manual and runs them in Bypass (seen on 0.177).
+ * Not "auto": that runs a tool whose annotations say it destroys nothing and stays on this machine, in Manual too.
  */
 export function orchestratorConfig(o: OrchestratorServer): Record<string, unknown> {
     return {
@@ -2960,7 +2961,7 @@ export function orchestratorConfig(o: OrchestratorServer): Record<string, unknow
                 tool_timeout_sec: o.toolTimeoutSec,
                 startup_timeout_sec: 30,
                 default_tools_approval_mode: "approve",
-                ...(o.cliDecides?.length ? { tools: Object.fromEntries(o.cliDecides.map((t) => [t, { approval_mode: "auto" }])) } : {}),
+                ...(o.cliDecides?.length ? { tools: Object.fromEntries(o.cliDecides.map((t) => [t, { approval_mode: "prompt" }])) } : {}),
                 supports_parallel_tool_calls: true,
             },
         },

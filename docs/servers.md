@@ -146,7 +146,7 @@ A Linux server has no iOS simulators (a Mac server uses [its own](#a-mac-as-a-se
 
 It all shows in the session on the server: its side panel has the Simulator tab, with the device on your Mac that you can watch and use by hand.
 
-A call is asked about once, in that session, under the stricter of its own permission mode and your Mac's default mode (Plan on your Mac counts as Manual): Bypass is for what runs on the server. With your Mac in Auto, a session there in Bypass or Auto goes through its Auto check; in Manual, starting or acting on a device asks first in its chat. (A Claude Code or Codex session's Simulator calls skip the Auto check, as they do on the Mac itself: see `simulator.md`.) Your Mac doesn't ask again. What it still keeps:
+A call is asked about once, in that session, under the stricter of its own permission mode and your Mac's default mode (Plan on your Mac counts as Manual): Bypass is for what runs on the server. With your Mac in Auto, a session there in Bypass or Auto goes through its Auto check; in Manual, starting or acting on a device asks first in its chat. (A Claude Code or Codex session in Auto has its own CLI's reviewer judge them; in Bypass its Simulator calls run.) Your Mac doesn't ask again. What it still keeps:
 
 - Its deny rules apply, and `open_url` won't open a `file:` address there for a server.
 - A server running an older Cavvy can't use it until it's updated: **Update** in the app, or `cavvy servers update <name>` from the same Cavvy the app runs (a `cavvy` in your terminal that's an older checkout puts its own, older build there).

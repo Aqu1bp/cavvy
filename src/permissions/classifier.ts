@@ -51,6 +51,8 @@ export interface ClassifierInput {
     sandboxed?: boolean;
     /** The sensitive target the command names (a .env file, Cavvy credential store), when that's why it's reviewed. */
     sensitive?: string;
+    /** What it does isn't all in the input (the pull request of whichever branch is checked out): judged each time. */
+    once?: boolean;
 }
 
 export interface ClassifierVerdict {
@@ -320,7 +322,7 @@ export class AutoClassifier {
         if (!this.complete) return { decision: "ask", reason: "No reviewer model available" };
         // What the developer asked for is part of the question: "push" is fine after "push it", not after "fix the tests".
         const key = stableStringify([c.toolName, c.input, c.cwd, c.sandboxed ?? false, c.sensitive ?? "", c.context.requests.slice(-3), c.context.summary ?? "", c.context.delegatedTask ?? "", c.context.approvals ?? []]);
-        const hit = this.cache.get(key);
+        const hit = c.once ? undefined : this.cache.get(key);
         if (hit) return hit;
         const generation = this.generation;
 

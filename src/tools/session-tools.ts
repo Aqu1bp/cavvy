@@ -5,7 +5,7 @@
 // sessions another process has open.
 
 import { remotePeer } from "../agent/peer-address";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool } from "../mcp/server";
 import { checkMessage, deliveryText, farId, farListText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
 import { EFFORTS } from "../config/settings";
 import { redactedLine } from "../util/redact";
@@ -115,7 +115,7 @@ export async function readSession(peers: SessionPeers | undefined, input: Record
 
 const SENT: Record<Delivery, string> = { started: "Sent; it started working", joined: "Sent; it reads it next step", held: "Sent; waits for the user", waiting: "Sent; waits for the user", limited: "Sent; it reads it later" };
 
-export async function sendToSession(peers: SessionPeers | undefined, input: Record<string, unknown>): Promise<R> {
+export async function sendToSession(peers: SessionPeers | undefined, input: Record<string, unknown>, cliDecided = false): Promise<R> {
     if (!peers) return unreachable();
     if (!peers.send) return cannotDrive();
     const id = str(input.id).trim();
@@ -129,7 +129,7 @@ export async function sendToSession(peers: SessionPeers | undefined, input: Reco
             const sent = await reach.send(id, message);
             return { text: sent.text, summary: SENT[sent.delivery] };
         }
-        const r = await peers.send(id, message);
+        const r = await peers.send(id, message, { cliDecided });
         return { text: deliveryText(r.summary, r.delivery), summary: SENT[r.delivery] };
     } catch (e) {
         if (e instanceof PeerError) return fail(e.message);
@@ -233,7 +233,7 @@ export const SendToSessionTool: Tool<{ id: string; message: string }> = {
     readOnly: false,
     title: (i) => `SendToSession(${idOf(i)})`,
     preview: previewSend,
-    run: async (input, ctx) => asResult(await sendToSession(ctx.state.peers, input)),
+    run: async (input, ctx) => asResult(await sendToSession(ctx.state.peers, input, ctx.cliDecided)),
 };
 
 export const StartSessionTool: Tool<{ prompt: string; title?: string; model?: string; effort?: string; machine?: string; folder?: string; here?: boolean }> = {
@@ -269,9 +269,9 @@ function served(text: string): string {
 
 /**
  * The session tools for an agent CLI: the read ones always, sending and starting where the host can. `run` takes a
- * call through Cavvy's checks (rules, mode, hooks, the user), as the same tool called by a model Cavvy runs.
+ * call through what's left to check once the CLI's own mode has let it through, or all of it (Agent.runServed).
  */
-export function sessionServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>, drives: boolean): ServerTool[] {
+export function sessionServerTools(run: ServedRun, drives: boolean): ServerTool[] {
     return SESSION_SERVER_TOOLS.filter((name) => drives || SESSION_READ_TOOLS.includes(SERVED[name]!)).map((name) => {
         const tool = SERVED[name]!;
         return {
@@ -280,8 +280,8 @@ export function sessionServerTools(run: (tool: Tool<any>, input: Record<string, 
             description: served(tool.description),
             inputSchema: tool.parameters,
             annotations: tool.readOnly === true ? { readOnlyHint: true, openWorldHint: false } : { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-            call: async (args, { signal, meta }) => {
-                const r = await run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined);
+            call: async (args, { signal, meta, cli }) => {
+                const r = await run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli);
                 return { ...r, text: served(r.text) };
             },
         };

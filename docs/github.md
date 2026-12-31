@@ -54,6 +54,6 @@ Cavvy's own models have these tools, and Claude Code, Codex and the other agent 
 | `UpdatePullRequest` | Title, description, base, draft, open or closed, reviewers, labels, resolved threads, updating its branch | Yes, unless allowed |
 | `MergePullRequest` | Merges it, or turns on auto-merge | Every time, unless you wrote an allow rule for it |
 
-The prompt shows the pull request, and what you approve is done to that one: a merge is of the commit and into the branch it showed, and is refused if either changed. Merging has no **Always allow**. Auto mode's reviewer decides none of these: you're asked. Plan mode refuses all but reading, and Bypass doesn't ask, as with everything else. Agent CLIs also apply their own mode: Claude Code's auto mode can refuse a merge itself.
+The prompt shows the pull request, and what you approve is done to that one: a merge is of the commit and into the branch it showed, and is refused if either changed. Merging has no **Always allow**. In Auto the reviewer decides instead of you: what you asked for in your own words goes through, and what you didn't is refused (asking for a pull request isn't asking to merge it). Plan mode refuses all but reading, and Bypass doesn't ask, as with everything else. On Claude Code and Codex it's their own mode that decides, with their own reviewer in Auto ([Cavvy's tools](subscriptions.md#cavvys-tools)).
 
 Opening one is `CreatePullRequest`, and following one is `WatchPullRequest`: see [Changes and worktrees](git.md).

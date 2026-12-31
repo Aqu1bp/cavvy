@@ -8,7 +8,7 @@ import { appOf, neverUsed, settleApp, settledApp } from "../computer/apps";
 import { helperLikely, HELPER_NAME } from "../computer/helper";
 import { ComputerError, ComputerSession, waitForAccess, type OpenApp } from "../computer/session";
 import { computerUseEnabled, type Settings } from "../config/settings";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool } from "../mcp/server";
 import { onServer } from "../servers/role";
 import { redact } from "../util/redact";
 import { imageMarkdown, saveScreenshot } from "./browser-tools";
@@ -399,7 +399,7 @@ export const COMPUTER_TOOLS: Tool<any>[] = [ComputerSnapshotTool, ComputerActToo
 
 const SERVED: Record<string, Tool<any>> = { computer_snapshot: ComputerSnapshotTool, computer_act: ComputerActTool };
 
-export function computerServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>): ServerTool[] {
+export function computerServerTools(run: ServedRun): ServerTool[] {
     return COMPUTER_SERVER_TOOLS.map((name) => {
         const tool = SERVED[name]!;
         const reads = tool.readOnly === true;
@@ -409,7 +409,7 @@ export function computerServerTools(run: (tool: Tool<any>, input: Record<string,
             description: tool.description.replaceAll("ComputerSnapshot", "computer_snapshot").replaceAll("ComputerAct", "computer_act"),
             inputSchema: tool.parameters,
             annotations: { readOnlyHint: reads, destructiveHint: !reads, openWorldHint: true },
-            call: (args, { signal, meta }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined),
+            call: (args, { signal, meta, cli }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli),
         };
     });
 }
