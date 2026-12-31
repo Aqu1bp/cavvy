@@ -3693,9 +3693,10 @@ export class Agent {
         }
         const caller = lent ? undefined : this.callers.get(from.cli);
         let decided = caller ? cliDecidedName(tool.name) : undefined;
-        const yes = decided ? this.approvedCalls.take(decided, input, callId) : undefined;
-        // Let through by a rule that's gone since (a CLI with background work keeps what it was started with): checked here.
-        if (decided && !yes && caller!.ahead.has(decided) && !allowedAhead(decided, this.o.checker)) decided = undefined;
+        const approved = decided ? this.approvedCalls.take(decided, input, callId) : undefined;
+        const yes = approved === "late" ? undefined : approved;
+        // Let through by a rule that's gone since (a CLI with background work keeps what it was started with), or by a yes from a while ago: checked here.
+        if (approved === "late" || (decided && !yes && caller!.ahead.has(decided) && !allowedAhead(decided, this.o.checker))) decided = undefined;
         // Under the id its card and hooks had.
         callId = yes?.callId ?? callId;
         let asks: Decision | undefined;
@@ -3716,7 +3717,8 @@ export class Agent {
         const call: ToolCallPart = { type: "tool_call", id: callId ?? `${UNNAMED_CALL}${++this.servedCalls}`, name: tool.name, input };
         const prep = await this.prepare(call, signal, tool, { lent, cli: decided !== undefined, recheck: caller !== undefined && decided === undefined && cliDecidedName(tool.name) !== undefined, yes: yes?.input, asks });
         if ("result" in prep) {
-            if (prep.stop || this.hookStop) this.stopServedTurn?.();
+            // A no to what a rule by the served name asked about is a no to that call: it can be a background agent's.
+            if ((prep.stop && !asks) || this.hookStop) this.stopServedTurn?.();
             return { text: prep.result.content, isError: true };
         }
         // Cancelled while its checks ran (a hook, the reviewer): it doesn't start.

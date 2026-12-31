@@ -114,17 +114,20 @@ export class ApprovedCalls {
         return this.find(name, args, callId) >= 0;
     }
 
-    take(name: string, args: Record<string, unknown>, callId?: string): ApprovedCall | undefined {
+    /**
+     * "late": a background agent's yes from a while ago. A CLI makes the call as soon as it has the yes, so this may be
+     * another call, or things may have moved on: it's to be decided afresh.
+     */
+    take(name: string, args: Record<string, unknown>, callId?: string, now = Date.now()): ApprovedCall | "late" | undefined {
         const i = this.find(name, args, callId);
-        return i < 0 ? undefined : this.list.splice(i, 1)[0]!.call;
+        if (i < 0) return undefined;
+        const [a] = this.list.splice(i, 1);
+        return a!.call.background && now - a!.at > 30_000 ? "late" : a!.call;
     }
 
-    /**
-     * A new turn: a yes to a call that never came (its turn was stopped) isn't one to a later call. A background agent's
-     * may be on its way: a CLI makes the call as soon as it has the yes.
-     */
-    newTurn(now = Date.now()) {
-        this.list = this.list.filter((a) => a.call.background && now - a.at < 30_000);
+    /** A new turn: a yes to a call that never came (its turn was stopped) isn't one to a later call. A background agent's may be on its way. */
+    newTurn() {
+        this.list = this.list.filter((a) => a.call.background);
     }
 }
 

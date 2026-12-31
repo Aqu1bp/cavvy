@@ -374,9 +374,9 @@ describe("what is left to the CLI", () => {
         yes.newTurn();
         expect(yes.has("merge_pull_request", { pr: 7 }, "a")).toBe(false);
         expect(yes.has("merge_pull_request", { pr: 8 }, "b")).toBe(true);
-        // Nor one of its that never came.
-        yes.newTurn(Date.now() + 60_000);
-        expect(yes.has("merge_pull_request", { pr: 8 }, "b")).toBe(false);
+        // One that comes much later is decided afresh.
+        expect(yes.take("merge_pull_request", { pr: 8 }, undefined, Date.now() + 60_000)).toBe("late");
+        expect(yes.take("merge_pull_request", { pr: 8 })).toBeUndefined();
     });
 
     test("a monitor's command keeps Auto's sandbox, and a catastrophic one asks", () => {
