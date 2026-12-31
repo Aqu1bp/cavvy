@@ -951,7 +951,8 @@ export class Agent {
         // Its images fitted to what providers take, before they're stored (and resent every turn). Claude Code and Codex take them as they came.
         const parts: UserContent[] = [...(isAgentBackend(this.client) ? content : await fitContent(content))];
         // A /goal to Claude Code or Codex is their own command, sent as typed: Cavvy's notes wait for the next prompt.
-        const goalCommand = isAgentBackend(this.client) && GOAL_COMMAND.test(promptText);
+        // A sub-agent on an ACP agent has no next one, and its instructions are such a note (runSubagent): they go after its text.
+        const goalCommand = isAgentBackend(this.client) && GOAL_COMMAND.test(promptText) && !(this.o.isSubagent && agentCli(this.model.provider)?.protocol === "acp");
         const keepNotes = goalCommand || adopting;
         // Reports of delegated tasks the agent hasn't been given go with this prompt.
         if (!keepNotes) {
