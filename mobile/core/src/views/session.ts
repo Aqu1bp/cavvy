@@ -7,12 +7,13 @@ import { snoozeBlocked } from "../../../../src/server/snooze-rules";
 import { scheduleControls } from "../../../../src/agent/schedule-info";
 import { scheduleBusy } from "../../../../gui/src/state/schedules";
 import { sessionTitle } from "../../../../gui/src/state/session-row";
-import { listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
+import { defaultRef, listedModel, modelName, refLabel } from "../../../../gui/src/lib/model-catalog";
 import { needsAttention } from "../../../../gui/src/lib/mcp";
-import { permissionModes } from "../../../../gui/src/lib/permission-modes";
+import { modeOn, permissionModes } from "../../../../gui/src/lib/permission-modes";
 import { goalStatus, nextText, resumeText } from "../../../../gui/src/lib/session-progress";
 import { PLAN_APPROVALS } from "../../../../src/permissions/plan";
 import { planParts } from "../../../../src/transcript/plan";
+import { comparison } from "../../../../gui/src/state/comparison";
 import { agentProvider, agentStep } from "../../../../gui/src/lib/agent-marks";
 import { approvalContent } from "../../../../gui/src/lib/approval";
 import { agentRows, backgroundOf, commandRows, rowLive, rowMeta, rowProvider, rowTone, runnerName, stopAllOf, stopTarget, workSection, type Placed, type WorkRow } from "../../../../gui/src/lib/background";
@@ -33,7 +34,7 @@ import { shortModelRef } from "../../../../src/transcript/tool-words";
 import { prefs } from "../../../../gui/src/state/prefs";
 import { homeIn } from "../paths";
 import { whereWorks, workingBranch } from "../../../../gui/src/lib/working-in";
-import { activate, app, connFor, connOn, handleFor, loadAgent, loadAgentList, machineOf, modelsFor, openBeside, providersFor, rowOf, rpc, setApp, wasDeleted } from "../../../../gui/src/state/app";
+import { activate, app, connFor, connOn, handleFor, homeSettings, loadAgent, loadAgentList, machineOf, modelsFor, openBeside, providersFor, rowOf, rpc, setApp, wasDeleted } from "../../../../gui/src/state/app";
 import { respond } from "../../../../gui/src/state/actions";
 import { act } from "../act";
 import { boxView } from "../composer";
@@ -99,7 +100,12 @@ export function modelView(session: string | undefined, state: SessionState | und
         efforts: takesEffort(m) ? effortSteps(m).map((e) => ({ id: e.id, name: e.label })) : [], effort, step: effortStep(m, effort, prefs.effortBefore[session ?? "new"]), persistent: effortOn(m, "persistent") && { on: effort === "persistent" }, fastOk: m?.supportsFastMode || undefined, fast: state?.fastMode || undefined, effortName: takesEffort(m) ? effortOf(effort)?.label : undefined,
     };
 }
-export const modeView = (mode: SessionState["mode"], bypass: boolean) => ({ id: mode, name: MODE_LABELS[mode].label, all: permissionModes(bypass) });
+/** Whose modes a new session has: its model's, or every one for a comparison of several. */
+export const homeProvider = () => (comparison.picks() ? undefined : defaultRef(homeSettings(), modelsFor(undefined))?.split(":")[0]);
+export const modeView = (picked: SessionState["mode"], bypass: boolean, provider?: string) => {
+    const mode = modeOn(picked, provider);
+    return { id: mode, name: MODE_LABELS[mode].label, all: permissionModes(bypass, provider) };
+};
 
 const liveWork = (s: SessionState, agents: NonNullable<ReturnType<typeof handleFor>>["view"]["agents"]) => {
     const tasks = backgroundOf(s);
@@ -210,7 +216,7 @@ view<{ id: string }>("session", (p) => {
             watches: s.watches?.filter((w) => !s.interactions.some((i) => i.kind === "signin" && w.kind === "sign-in" && signInCardFor(w.id, i))).map((w) => ({ id: w.id, kind: w.kind, label: w.label, detail: w.detail, url: w.url })),
             suggested: (s.suggestions ?? []).filter((x) => x.state === "pending").map((x) => ({ id: x.id, turn: turns.find((t) => t.blocks.some((b) => b.id === x.id))?.id })),
             context: { pct: ctx.pct === undefined ? undefined : Math.round(Math.min(1, ctx.pct) * 100), line: ctx.line, tone: (ctx.pct ?? 0) >= 0.85 ? "danger" : (ctx.pct ?? 0) >= 0.7 ? "warning" : undefined },
-            model: modelView(id, s), mode: modeView(s.mode, s.bypassAllowed), forkOf: s.forkOf, sideChat: s.sideChat, secrets: s.secrets?.length ? s.secrets : undefined, accountNeeded: s.accountNeeded, trusted: s.trusted,
+            model: modelView(id, s), mode: modeView(s.mode, s.bypassAllowed, s.model?.provider), forkOf: s.forkOf, sideChat: s.sideChat, secrets: s.secrets?.length ? s.secrets : undefined, accountNeeded: s.accountNeeded, trusted: s.trusted,
             mcp: mcp(),
         };
     };

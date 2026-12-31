@@ -21,7 +21,7 @@ import { IDLE_COMPACTION, idleChoice, savedIdleCompaction } from "../config/idle
 import { WEB_SEARCH_ORDER } from "../config/web-search";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
 import { modeStyle } from "../ui/mode-style";
-import { modeAllowed, nextMode, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
+import { modeAllowed, modesFor, nextMode, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
 import { parseRule } from "../permissions/rules";
 import { sandboxEnabled, sandboxKind } from "../permissions/sandbox";
 import {
@@ -992,18 +992,22 @@ async function modeCommand(app: App, args: string) {
             app.notice(`Unknown mode "${args}". Modes: manual, acceptEdits, plan, auto, bypass.`, "error");
             return;
         }
+        if (!modesFor(app.model?.provider).includes(mode)) {
+            app.notice(`${getProvider(app.model!.provider)?.name} has no ${modeStyle[mode].label} mode.`, "error");
+            return;
+        }
     } else {
         mode = (await app.showDialog(
             new SelectDialog<PermissionMode>({
                 title: "Permission mode",
                 header: [theme.muted("shift+tab cycles through these from the prompt.")],
-                items: PERMISSION_MODES.map((m) => ({
+                items: modesFor(app.model?.provider).map((m) => ({
                     label: modeStyle[m].color(modeStyle[m].label),
                     value: m,
                     description: modeAllowed(m, allowBypass) !== m ? "start with --dangerously-skip-permissions to enable" : modeStyle[m].description,
                     disabled: modeAllowed(m, allowBypass) !== m,
                 })),
-                initial: PERMISSION_MODES.indexOf(app.mode),
+                initial: modesFor(app.model?.provider).indexOf(app.mode),
                 current: (v) => v === app.mode,
                 numbers: true,
             }),

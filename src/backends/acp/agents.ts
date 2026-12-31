@@ -99,6 +99,11 @@ export interface AcpAgent {
     sessionModes?: Record<PermissionMode, string>;
     /** What a process starts with in a mode (Antigravity's Bypass flag): another restarts it, resuming the session. */
     modeArgs?(mode: PermissionMode): string[];
+    /**
+     * Its model isn't shown an MCP server's instructions until it first uses a tool of that server (Antigravity 1.6.7
+     * keeps them in a file), too late for those that say when to use one: they go with a new session's first prompt.
+     */
+    readsInstructionsLate?: boolean;
     /** It takes Cavvy's MCP server over HTTP, though its initialize doesn't say so (Antigravity 1.5.17). */
     mcpHttp?: boolean;
     /**
@@ -805,6 +810,7 @@ const ANTIGRAVITY: AcpAgent = {
     ownAsks: true,
     tripwire: () => undefined,
     mcpHttp: true,
+    readsInstructionsLate: true,
     mcpTool(t, server) {
         const raw = t?.rawInput ?? {};
         if (t?.name === "call_mcp_tool") {

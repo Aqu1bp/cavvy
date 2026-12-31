@@ -34,7 +34,7 @@ The permissions go to that small app and not to Cavvy, because whatever Cavvy ma
 
 You allow apps one at a time, for reading and using both, in Manual, Accept edits and Auto: **Allow once**, or **Always allow** the app in this project. Plan mode allows reading what you've allowed, and no acting. Bypass doesn't ask.
 
-On Claude Code and Codex their own mode decides instead ([Cavvy's tools](subscriptions.md#cavvys-tools)): in Auto their reviewer judges each use of an app, and in Manual and Accept edits you're asked, unless you've allowed the app. What's refused below is refused there too; what asks below is for their mode to decide.
+On Claude Code, Codex and Antigravity their own mode decides instead ([Cavvy's tools](subscriptions.md#cavvys-tools)): in Auto their reviewer judges each use of an app (Antigravity's asks you), and in Manual and Accept edits you're asked, unless you've allowed the app. What's refused below is refused there too; what asks below is for their mode to decide.
 
 As rules: `Computer(Notes)` or `Computer(com.apple.Notes)` names an app, `Computer` alone every app but the ones below.
 

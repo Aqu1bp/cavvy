@@ -77,7 +77,7 @@ export interface CliCapabilities {
     cliCommandsAreSkills: boolean;
     pdfs: boolean;
     images: boolean;
-    /** It has a reviewer of its own for auto mode, so a read-only agent keeps auto. */
+    /** It has a reviewer of its own, so Auto (modesFor, src/permissions/mode-list.ts). */
     autoReviewer: boolean;
     /** It resolves a /command Cavvy doesn't know (its own skills and built-ins). */
     resolvesUnknownCommands: boolean;
@@ -182,7 +182,7 @@ const CLAUDE_CODE: AgentCliDef = {
         cliCommandsAreSkills: false,
         pdfs: true,
         images: true,
-        autoReviewer: false,
+        autoReviewer: true,
         resolvesUnknownCommands: true,
         importSessions: true,
         usageLogs: true,

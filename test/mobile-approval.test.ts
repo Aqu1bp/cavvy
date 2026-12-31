@@ -11,6 +11,10 @@ test("the picker explains a disabled bypass, and neither Settings nor Shift-Tab 
         expect(Boolean(menu.at(-1)!.off)).toBe(!bypass);
         expect(menu.at(-1)!.detail.includes("Settings")).toBe(!bypass);
         expect(permissionModes(bypass)).toBe(menu);
+        // A model whose CLI has no Auto: without it, and the same list each time too.
+        const without = permissionModes(bypass, "opencode");
+        expect(without).toEqual(menu.filter((m) => m.id !== "auto"));
+        expect(permissionModes(bypass, "opencode")).toBe(without);
         const cycle = enabledModes(bypass).map((m) => m.id);
         expect(cycle.includes("bypassPermissions")).toBe(bypass);
         expect(cycle.map((m) => nextMode(m, bypass))).toEqual([...cycle.slice(1), "default"]);

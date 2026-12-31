@@ -56,7 +56,7 @@ In the desktop app, the first new session does all of this for you: it installs 
 
 ## Cavvy's tools
 
-Cavvy gives the CLI some tools of its own: the browser, the simulator, apps on your Mac, work on pull requests, your other sessions, worktrees and monitors (Codex), and commands with secrets. Claude Code's and Codex's own mode decides on them, as on any tool of theirs:
+Cavvy gives the CLI some tools of its own: the browser, the simulator, apps on your Mac, work on pull requests, your other sessions, worktrees and monitors (Codex), and commands with secrets. Claude Code's and Codex's own mode decides on them, as on any tool of theirs ([Antigravity's](antigravity.md) too, which asks in Auto as well):
 
 | Mode | A tool that acts: a merge, a message to a session, a click | A tool that only reads |
 |---|---|---|

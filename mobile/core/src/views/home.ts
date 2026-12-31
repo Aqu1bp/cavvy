@@ -24,7 +24,7 @@ import { asked, page, type PageRow } from "../page";
 import { homeIn, short } from "../paths";
 import { view } from "../view";
 import { touched } from "./providers";
-import { modelView, modeView } from "./session";
+import { homeProvider, modelView, modeView } from "./session";
 import { machineRows, nameOn } from "./sessions";
 
 const [info, setInfo] = createSignal<{ key: string; info?: ProjectInfo; error?: string }>();
@@ -94,7 +94,7 @@ view("home", () => {
             cwd: a?.cwd, project: a && basename(homeProject() || a.cwd), folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git) || undefined, asking: !i || undefined, branch: p?.branch,
             own: homeOwnWorktree() || undefined, start: startName(p), ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
             projects: recentProjects(homeProjects()).map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === homeProject() || undefined })),
-            model: { ...modelView(undefined, undefined, defaultRef(settings, models), settings.effort), fast: settings.fastMode || undefined }, mode: homeShownMode() ? modeView(homeShownMode()!, Boolean(settings.allowBypass)) : modeView(settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass)),
+            model: { ...modelView(undefined, undefined, defaultRef(settings, models), settings.effort), fast: settings.fastMode || undefined }, mode: modeView(homeShownMode() ?? settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass), homeProvider()),
             connect: none ? providersFor(undefined).filter((x) => x.agentCli?.installed && !x.configured).map((x) => ({ id: x.id, name: x.name, plan: x.agentCli!.plan })) : undefined,
             several: picks && compareLabel(picks), compareBlocked: picks && comparison.problem(homeComparison()),
         };

@@ -124,7 +124,7 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
             );
             const st = handleFor(id())?.view.state;
             const current = st?.mode ?? app.settings.defaultMode ?? "default";
-            for (const { id: m, off } of permissionModes(st?.bypassAllowed)) {
+            for (const { id: m, off } of permissionModes(st?.bypassAllowed, st?.model?.provider)) {
                 out.push({ id: `mode-${m}`, section: "Permission mode", label: `Mode: ${MODE_LABELS[m].label}`, meta: off ? "Off in Settings" : m === current ? "Current" : undefined, keywords: MODE_LABELS[m].description, disabled: off, run: () => void setMode(m) });
             }
         }

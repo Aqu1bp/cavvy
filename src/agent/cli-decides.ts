@@ -1,5 +1,5 @@
-// Which calls of Cavvy's own tools an agent CLI decides on itself. Claude Code and Codex have modes of their own, with
-// a reviewer in Auto, and those decide on Cavvy's tools as on any other of theirs: the CLI asks the user (Cavvy shows
+// Which calls of Cavvy's own tools an agent CLI decides on itself. Claude Code, Codex and Antigravity have modes of their
+// own, with a reviewer in Auto, and those decide on Cavvy's tools as on any other of theirs: the CLI asks the user (Cavvy shows
 // its question), has its reviewer judge the call, or lets it through. Cavvy has no say of its own on top, but for what
 // the user set: their rules and hooks, and Plan mode.
 import { randomUUID } from "node:crypto";
@@ -14,8 +14,8 @@ import { servedSimulatorName, SIMULATOR_TOOLS } from "../tools/simulator-tools";
 import { isComputerTool, type Tool } from "../tools/types";
 import { EnterWorktreeTool, ExitWorktreeTool, servedWorktreeFor } from "../tools/worktree-tools";
 
-/** The CLIs whose own mode decides on Cavvy's tools (seen on Claude Code 2.1.311 to 2.1.358 and Codex 0.177). */
-export const decidesItself = (cli: string | undefined): boolean => cli === "claude-code" || cli === "codex";
+/** The CLIs whose own mode decides on Cavvy's tools (seen on Claude Code 2.1.311 to 2.1.358, Codex 0.177 and Antigravity 1.6.7). */
+export const decidesItself = (cli: string | undefined): boolean => cli === "claude-code" || cli === "codex" || cli === "antigravity";
 
 const nameOf = (tool: string) => servedGithubName(tool) ?? servedSessionName(tool) ?? servedBrowserName(tool) ?? servedSimulatorName(tool) ?? servedComputerName(tool) ?? servedWorktreeFor(tool) ?? (tool === ServedMonitorTool.name ? "monitor" : undefined);
 

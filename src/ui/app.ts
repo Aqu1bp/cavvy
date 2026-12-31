@@ -55,7 +55,7 @@ import type { Effort, Settings } from "../config/settings";
 import { loadSettings, loadScope, onConfigWarning, saveSignInRecipe } from "../config/settings";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import { modeStyle } from "./mode-style";
-import { nextMode, type PermissionMode } from "../permissions/modes";
+import { modeMoved, modeOn, nextMode, type PermissionMode } from "../permissions/modes";
 import { PermissionChecker } from "../permissions/checker";
 import { AutoClassifier } from "../permissions/classifier";
 import { PLAN_APPROVALS, type PlanMode } from "../permissions/plan";
@@ -156,7 +156,14 @@ export class App {
     screen = new Screen();
     editor = new Editor();
     settings: Settings;
-    mode: PermissionMode;
+    /** The mode it was put in, and the one it runs in on its model (modeOn): Auto comes back on a model that has it. */
+    private pickedMode: PermissionMode = "default";
+    get mode(): PermissionMode {
+        return modeOn(this.pickedMode, this.model?.provider);
+    }
+    set mode(m: PermissionMode) {
+        this.pickedMode = m;
+    }
     allowBypass: boolean;
     checker: PermissionChecker;
     classifier: AutoClassifier;
@@ -755,6 +762,7 @@ export class App {
 
     // Startup tracks the whole selection, including any fallbacks.
     private async applyModel(ref: string, opts: { quiet?: boolean; persist?: boolean }): Promise<boolean> {
+        const mode = this.mode;
         const result = await this.models.select(ref, this.listings);
         if (!result) return false;
         if (result.error) {
@@ -776,6 +784,7 @@ export class App {
             }
         }
         if (!opts.quiet) this.screen.print(["", `${theme.success("✔")} Model set to ${bold(info.name ?? info.id)} ${theme.muted(`(${ref})`)}`]);
+        if (this.mode !== mode && !opts.quiet) this.notice(modeMoved(def.name, this.mode));
         const held = this.heldForAccount;
         const next = heldAfterChoice(this.session, info, def.name, held?.drafts.length ?? 0, opts.quiet);
         if (next?.hold) {
@@ -2071,7 +2080,7 @@ export class App {
     }
 
     cycleMode() {
-        this.setMode(nextMode(this.mode, this.bypassAllowed()));
+        this.setMode(nextMode(this.mode, this.bypassAllowed(), this.model?.provider));
     }
 
     private async externalEditor() {
