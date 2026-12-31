@@ -39,8 +39,6 @@ const GLIDE_EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 /** The end of a turn settling (settle()): one longer, softer move than a glide. */
 const SETTLE_MS = 380;
 const SETTLE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
-/** How long a finished turn's work fades before it folds (TurnView). */
-const FOLD_WAIT_MS = 200;
 /** How long the reader is back at the end, with nothing coming, before what's above its first page is let go of. */
 const LET_GO_MS = 5000;
 /**
@@ -523,35 +521,22 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         roomBase = roomLast = h;
         roomMade = roomLeft(left, scroller.clientHeight);
         setRoom(roomMade);
-        if (left < 0) live ? pin(before) : toBottom();
-        else if (left > roomMade) toBottom();
+        // A window resize can move the end even when the footer fits.
+        if (live && left < 0) pin(before);
+        else toBottom();
     };
-    /** Read elsewhere, the room goes where nothing on screen moves for it: wholly below the view. */
-    const dropRoomUnseen = () => {
-        if (!scroller || !room()) return;
-        if (scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - room() - 1) return;
+    /** Once the reader has scrolled past the room, it can go without moving anything on screen. */
+    const dropRoomUnseen = (gap?: number) => {
+        if (!scroller || !room() || (gap ?? gapOf(scroller)) <= room()) return;
+        if (turns().at(-1)?.status === "running" || revealing()) return;
         setRoom(0);
         roomBase = roomLast = undefined;
-        written = [];
-        wordsPx = 0;
-        columnWas = undefined;
+        wordsStopped();
     };
 
-    /** The room goes (the reply's done): nothing kept under it any more. */
-    const dropRoom = () => {
-        setRoom(0);
-        roomBase = roomLast = undefined;
-        written = [];
-        wordsPx = 0;
-        columnWas = undefined;
-    };
-    /** The turn's over and its last words are out: the room under it can go. */
-    const settled = () => turns().at(-1)?.status !== "running" && !revealing();
     /**
-     * Something changes above the end at the end of a turn (its work folding into "Worked for", the room under its
-     * reply going): following the end, each part in sight glides from where it was drawn to where it is now, in one
-     * move. A turn's parts and its reply's are each their own, as they move by different amounts (the answer comes
-     * down by the room, what's above it by the work as well).
+     * Work folding into "Worked for" moves the prompt and earlier turns down. Measure the parts separately
+     * so the answer stays where it was, including any glide still in progress.
      */
     const settle = (change: () => void) => {
         const ms = motionMs(SETTLE_MS);
@@ -576,11 +561,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             if (from !== undefined) folds.push({ el, anim: el.animate([{ transform: `translateY(${from}px)` }, { transform: "none" }], { duration: ms, easing: SETTLE_EASE }) });
         });
     };
-    /**
-     * A finished turn's work folds into "Worked for" (TurnView, once it has faded out). The answer stays put and what's
-     * above it comes down by what folded away, unless the room under the answer goes too: then all of it comes down,
-     * in the one move. While the last words still come out, the fold waits for them, so it's one move, not two.
-     */
+    /** Wait for the last words before folding so the two moves don't compete. */
     const fold = (turn: HTMLElement, run: () => void) => {
         if (!turn.isConnected) return run();
         if (revealing()) return onStep(() => fold(turn, run));
@@ -588,19 +569,8 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             run();
             // What folded is above the answer: not the end's to give to the room.
             roomAbove();
-            if (settled()) dropRoom();
         });
     };
-    /** The reply's done: a moment for its work to fold (which takes the room with it), then the room goes if it's still there. */
-    let roomGoing: ReturnType<typeof setTimeout> | undefined;
-    const settleRoom = () => {
-        clearTimeout(roomGoing);
-        roomGoing = setTimeout(() => {
-            roomGoing = undefined;
-            if (ready && room() > 0 && settled()) settle(dropRoom);
-        }, motionMs(FOLD_WAIT_MS) + 50);
-    };
-    onCleanup(() => clearTimeout(roomGoing));
 
     /**
      * How far running glides and folds draw this element from its place (the moves on it and on what it's in):
@@ -954,9 +924,9 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             // turn (its footer, the composer settling) lands at once. Its work folding away glides (fold()).
             else if (stick()) {
                 const live = (running || revealing()) && !above;
-                // Room only while words come out: what lands between them (a tool's row) glides in, and the room
-                // isn't left standing empty under a wait.
-                if (FOLLOW_ROOM && live && (revealing() || wordsFlowing())) follow();
+                // Once the turn ends, the last words and footer use what's left. Opening fresh room
+                // for them would scroll the answer up just as the reader gets to the last line.
+                if (FOLLOW_ROOM && running && !above && (revealing() || wordsFlowing())) follow();
                 // Growth above the view as a reply runs (or with room left): the end stays where it is, and the room is still all there.
                 else if (FOLLOW_ROOM && above && (running || revealing() || room() > 0)) {
                     roomAbove();
@@ -967,7 +937,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                 else live ? pin() : toBottom();
             }
             else {
-                if (FOLLOW_ROOM && !(running || revealing())) dropRoomUnseen();
+                if (FOLLOW_ROOM) dropRoomUnseen();
                 restore();
                 // Nothing left to scroll (something folded until it all fits): no scroll event will come to say the
                 // end is in view, so it's followed again here.
@@ -1166,15 +1136,10 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         reading = capture();
     };
 
-    // The words stop (a tool, the reply's end): what they write next is counted afresh. The room stays while the turn
-    // runs (taken back, it would move the conversation down, and up again as the words go on); once it's over, it goes.
+    // Count the next burst afresh. Keep the space below the answer for the footer and next message:
+    // taking it back here or during the fold would slide the prose back down.
     createEffect(on(wordsFlowing, (flowing, was) => {
-        if (!FOLLOW_ROOM || !was || flowing) return;
-        wordsStopped();
-        settleRoom();
-    }, { defer: true }));
-    createEffect(on(() => turns().at(-1)?.status === "running", (running, was) => {
-        if (FOLLOW_ROOM && was && !running) settleRoom();
+        if (FOLLOW_ROOM && was && !flowing) wordsStopped();
     }, { defer: true }));
 
     // The composer opening or closing its large size (Composer.tsx): following the end, the end stays just above it,
@@ -1255,6 +1220,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         // that moved is the reader going somewhere else. One that didn't is our own write's, a frame later: what's above
         // may have grown since (an image getting its size), so the place read is put back before it's read again.
         if (!stick()) {
+            if (FOLLOW_ROOM) dropRoomUnseen(gap);
             if (!moved) {
                 restore();
                 recapture();
