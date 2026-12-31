@@ -919,6 +919,12 @@ export function pickBase(cwd: string, baseRef: BaseRef): { ref?: string; label?:
     return { label: currentBase(cwd) };
 }
 
+/** The commit a new chat's worktree would start at now, as enterSessionWorktree picks it. */
+export function startCommit(cwd: string, from: string | undefined, baseRef: BaseRef | undefined): string | undefined {
+    const ref = from ?? (baseRef === "fresh" ? pickBase(cwd, "fresh").ref : undefined) ?? "HEAD";
+    return runGit(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])?.trim();
+}
+
 /** The top of the worktree a folder is in, its branch and its commit, asked of Git at once; undefined off a branch, or before the first commit. */
 function placeOf(cwd: string): { top: string; branch: string; commit: string } | undefined {
     const said = runGit(cwd, ["rev-parse", "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD"]) ?? "";

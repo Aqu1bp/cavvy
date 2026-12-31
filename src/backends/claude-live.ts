@@ -2318,6 +2318,18 @@ export class ClaudeLive {
         return this.get(key)?.adapter as ClaudeCliAdapter | undefined;
     }
 
+    /** A new session's process, started before its first prompt (AgentBackend.startAhead). */
+    async startAhead(t: BackendTurn): Promise<void> {
+        const key = t.sessionKey;
+        const live = this.pool.session(key, this.provider.id);
+        if (live.state !== "dead" || live.sessionId || t.resumeId) return;
+        this.adapter(key)!.current = { t: settledTurn(t) };
+        this.hosts.set(key, t.session);
+        this.watch(key, live);
+        await live.startAhead(t.signal, { spawn: t, settings: { model: t.model, mode: t.mode, effort: t.effort, fastMode: t.fastMode }, host: t.session });
+        liveDebug("claude", "started ahead", { key, state: live.state });
+    }
+
     async runTurn(t: BackendTurn): Promise<BackendResult> {
         const key = t.sessionKey;
         let live = this.pool.session(key, this.provider.id);

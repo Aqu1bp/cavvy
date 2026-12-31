@@ -557,6 +557,10 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         return ![join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])].some(hasStartHook);
     }
 
+    async startAhead(t: BackendTurn): Promise<void> {
+        if (t.liveSessions !== false && !t.untilQuiet) await this.live.startAhead(t);
+    }
+
     /** Stop every live process (Cavvy is quitting). */
     async shutdown(): Promise<void> {
         await this._live?.shutdown();

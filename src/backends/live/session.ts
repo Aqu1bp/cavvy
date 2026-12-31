@@ -139,6 +139,8 @@ export class LiveCliSession {
     /** The last few refs the CLI ended that were no turn's here. */
     private endedElsewhere = new Set<string>();
     private stale = false;
+    /** Its process starting before its first prompt (startAhead). */
+    private ahead?: Promise<void>;
     private stopping?: Promise<void>;
     /** A settings change the running process hasn't answered yet: the next waits for it. */
     private applying?: Promise<unknown>;
@@ -236,11 +238,13 @@ export class LiveCliSession {
         if (this.claimed) throw new Error(`${this.adapter.def.name} is already running a turn`);
         this.claimed = true;
         this.host = o.host;
+        const ahead = this.ahead;
         this.touch();
         this.changed();
         try {
             let deferred: { tasks: number } | undefined;
             try {
+                if (ahead) await untilAborted(ahead, signal);
                 deferred = await this.prepare(o.spawn, o.settings, signal);
                 // The process started meanwhile (BackendTurn.held); gone since, another is started for the prompt.
                 if (o.held) {
@@ -261,6 +265,26 @@ export class LiveCliSession {
             this.touch();
             this.changed();
         }
+    }
+
+    /**
+     * Start the process with no prompt yet, for a first one that's being typed: the turn it comes with waits for this,
+     * and takes the process if its settings are the same (prepare). One that can't start says nothing here: the turn
+     * starts its own, and says why.
+     */
+    startAhead(signal: AbortSignal, o: { spawn: SpawnConfig; settings: LiveSettings; host: SessionHost }): Promise<void> {
+        if (this.closed || this.claimed || this.proc) return Promise.resolve();
+        return (this.ahead ??= (async () => {
+            this.host = o.host;
+            this.touch();
+            await this.prepare(o.spawn, o.settings, signal);
+        })()
+            .catch(() => {})
+            .finally(() => {
+                this.ahead = undefined;
+                this.touch();
+                this.changed();
+            }));
     }
 
     /** Called with each turn the CLI starts by itself; those started before any listener come to the first. Returns the unsubscribe. */

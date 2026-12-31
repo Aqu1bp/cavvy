@@ -3,7 +3,7 @@ import { isMod, machine, mod } from "../lib/platform";
 import { ArrowUp, CornerDownRight, KeyRound, ListEnd, Maximize2, Minimize2, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, PermissionModeId } from "@shared/protocol";
 import { app, awayMachine, clearHomeChoice, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, reportError, rpc, rpcFor, serversUi, showSending, startPicked, toast, wasDeleted } from "../state/app";
-import { far, interrupt, send, setMode } from "../state/actions";
+import { far, interrupt, readyHome, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
 import { composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
 import { keymap, matchKey, shortcut, shortcutHint, withShortcut } from "../state/keybindings";
@@ -854,6 +854,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                             onInput={(e) => {
                                 histIdx = -1;
                                 setText(e.currentTarget.value);
+                                if (p.variant === "home" && !p.sessionId && !p.aside && !runPicks()) readyHome(e.currentTarget.value);
                                 setMenuDismissedFor(undefined);
                                 resize();
                                 updateMenu();

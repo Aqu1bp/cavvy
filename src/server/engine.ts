@@ -14,6 +14,7 @@ import { noteScheduleIndex, readScheduleIndex } from "../agent/schedule-host";
 import { lazyServerSetup, type ServerSetup } from "../tools/server-tools";
 import { findRecipe, signInRecipes } from "../agent/sign-in-recipes";
 import { localSignInHost } from "../agent/sign-in-host";
+import { memoryShort } from "../backends/live/pool";
 import { ACCOUNT_PROVIDERS, account, accountProvider, cliAccounts, accountSharingWarning, addAccount, defaultAccount, holdLogin, isAccountProvider, listAccounts, removeAccount, renameAccount, setDefaultAccount, registerAccountRoots, validAccountId } from "../providers/accounts";
 import { loginCommand } from "../backends/account-login";
 import { GitHandles, redactedError } from "./git-handles";
@@ -80,7 +81,7 @@ import { forgetCachedKeys, getKey } from "../auth/credentials";
 import { addProviderKey, ProviderKeyError, removeProviderAccess } from "../auth/provider-key";
 import { FileIndex } from "../agent/mentions";
 import { gitRoot, gitBranch, mainOfWorktree, withoutCommits } from "../util/git";
-import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
+import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, startCommit, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { gitChanges, readRegular, replyLines } from "./git-changes";
@@ -217,6 +218,8 @@ export interface EngineOptions {
     listModels?: typeof listAllModels;
     /** How long a session no window shows waits to be closed once it has nothing to do (tests shorten it). */
     unloadAfterMs?: number;
+    /** How long a session made for a message being typed waits for it (tests). */
+    readyKeepMs?: number;
     /** For tests: TASK_VERDICT_MAX_MS. */
     taskVerdictMaxMs?: number;
     /** For tests: GUEST_IDLE_MS. */
@@ -271,6 +274,18 @@ function sortCliSession(links: CavvyLinks, source: CliSource, id: string, origin
 
 /** A CLI session changed this recently may still be open in a terminal. */
 const RECENT_CLI_MS = 2 * 60_000;
+
+/** How long a session made for a message being typed waits for it, from the last key. */
+const READY_KEEP_MS = 5 * 60_000;
+interface Readied {
+    key: string;
+    from: string;
+    commit: string;
+    rt: Promise<Runtime | undefined>;
+    timer?: ReturnType<typeof setTimeout>;
+}
+/** Hooks that run as a session starts or ends, or a worktree is made: they'd run for one nobody asked for yet. */
+const READY_HOOKS = ["SessionStart", "SessionEnd", "InstructionsLoaded", "WorktreeCreate", "WorktreeRemove"] as const;
 
 /** Long enough for a window that reloads (or reconnects) to open its sessions again. */
 const UNLOAD_AFTER_MS = 30_000;
@@ -395,6 +410,8 @@ interface GuiStore extends SnoozeStore, SettleStore {
     taskWorktrees?: { key: string; path: string; branch: string; commit: string; at: number }[];
     /** What sessions have suggested, by repository, newest sessions first: what the other sessions there are told (suggestionsKept). */
     suggested?: KnownSuggestion[];
+    /** Worktrees of sessions made for a message still being typed (Engine.readySession): any here at a start were left by one that stopped short. */
+    readied?: string[];
     /** When each session was last on a window's screen with something new to see (noteSeen): read and unread, for every window. */
     seen?: Record<string, number>;
 }
@@ -826,6 +843,7 @@ export class Engine {
         for (const s of left) keepSideChatLinks(join(sideChatsDir(), s));
         rmSync(sideChatsDir(), { recursive: true, force: true });
         purgeTrash();
+        void this.dropLeftReadied();
         // Snoozes that ran out while Cavvy was closed wake now.
         this.sweep();
         this.purgeTimer = setInterval(() => purgeTrash(), PURGE_EVERY_MS);
@@ -992,6 +1010,7 @@ export class Engine {
         for (const t of this.unloadTimers.values()) clearTimeout(t);
         this.unloadTimers.clear();
         for (const closed of this.closedSideChats.values()) clearTimeout(closed.timer);
+        await this.dropReadied().catch(() => undefined);
         await Promise.all([...this.runtimes.values()].map((r) => r.close().catch(() => undefined)).concat([...this.closing.values()]));
         keepAwake.releaseAll(this.runtimes.values());
         await terminalsStopped;
@@ -1894,7 +1913,7 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; onBranch?: boolean; suggestedBy?: SuggestedBy; sorts?: boolean } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; onBranch?: boolean; suggestedBy?: SuggestedBy; sorts?: boolean; /** Nobody is told of it yet (readySession). */ ahead?: boolean } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
@@ -1910,8 +1929,9 @@ export class Engine {
         for (const [provider, id] of Object.entries(opts.accounts ?? {})) session.setAccount(provider, id);
         const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.defaultMode(ws);
         const rt = new Runtime(this, ws, session, { mode, resumed: false, guestOf: opts.guestOf });
+        rt.unsent = Boolean(opts.ahead);
         this.runtimes.set(rt.id, rt);
-        if (!opts.unlisted) this.remember(opts.from ?? p);
+        if (!opts.unlisted && !opts.ahead) this.remember(opts.from ?? p);
         await rt.ready.catch(() => undefined);
         if (opts.model) await rt.setModel(opts.model);
         return rt;
@@ -1925,7 +1945,7 @@ export class Engine {
      * Outside a Git repository, or in one with no commits yet, in the folder itself. The folder's trust is asked first; a
      * session that then can't start leaves no worktree behind.
      */
-    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, start?: string): Promise<Runtime> {
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, start?: string, ahead = false): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
@@ -1955,7 +1975,7 @@ export class Engine {
         if (this.declined.has(from)) this.declined.add(wt.cwd);
         else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head" && !start) trustUntilExit(wt.cwd);
         try {
-            const rt = await this.createSession(wt.cwd, { ...opts, from, ...(start ? { startedOn: shortBranch(start) } : {}) });
+            const rt = await this.createSession(wt.cwd, { ...opts, from, ...(start ? { startedOn: shortBranch(start) } : {}), ...(ahead ? { ahead } : {}) });
             // Its own, as a worktree one of its calls made is: the header counts its branch.
             const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
             if (made) rt.addOwnWorktree(made.path, made.at);
@@ -1970,6 +1990,109 @@ export class Engine {
             if (e instanceof RpcError && e.code === "needs_trust") throw new RpcError(`Couldn't make a worktree: ${e.message}`, "worktree_failed");
             throw e;
         }
+    }
+
+    /** The session made ahead for the message being typed on Home (readySession): one at most, for every window. */
+    private readied?: Readied;
+
+    /**
+     * What a session made ahead was made with. Sent with anything else (another folder, branch, mode, model or account, a
+     * setting changed, a commit made since), the message gets a session made for it, as if there had been none.
+     */
+    private readyKey(cwd: string, mode: PermissionModeId | undefined, start: string | undefined): { key: string; commit: string } | undefined {
+        const from = resolve(expandHome(cwd));
+        const settings = loadSettings(from, { trusted: isTrusted(from) });
+        const commit = startCommit(from, start, worktreeSettings(settings).baseRef);
+        if (!commit) return undefined;
+        const accounts = Object.fromEntries(ACCOUNT_PROVIDERS.map((p) => [p, defaultAccount(p)]));
+        return { commit, key: JSON.stringify([from, mode, start, commit, accounts, this.declined.has(from), isTrusted(from), settings]) };
+    }
+
+    /**
+     * A message is being typed on Home, to a session in a worktree of its own: that session is made now, and its agent CLI
+     * started in it, so neither is waited for once it's sent (session.create takes it: takeReadied). Never sent, it's
+     * closed READY_KEEP_MS after the last key, and its worktree goes with it. Not where a hook of the user's runs as
+     * a session starts or ends, nor with memory short.
+     */
+    private async readySession(cwd: string, opts: { mode?: PermissionModeId }, start?: string): Promise<void> {
+        const from = resolve(expandHome(cwd));
+        if (this.stopping || !isDir(from) || memoryShort() || withoutCommits(from)) return;
+        const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
+        if (READY_HOOKS.some((h) => settings.hooks?.[h]?.length) || worktreeSettings(settings).cleanup !== "auto") return;
+        this.checkTrust(from);
+        const now = this.readyKey(cwd, opts.mode, start);
+        if (!now || this.stopping) return;
+        const had = this.readied;
+        if (had?.key === now.key) return this.keepReadied(had);
+        void this.dropReadied();
+        const made = this.createInOwnWorktree(cwd, "", opts, start, true)
+            .then((rt) => {
+                // Its folder couldn't have a worktree: nothing was gained by making it ahead.
+                if (!rt.session.meta.from) return void this.unload(rt);
+                this.noteReadied(rt.ws.cwd, true);
+                void rt.startAhead();
+                return rt;
+            })
+            .catch(() => undefined);
+        const readied: Readied = { ...now, from, rt: made };
+        this.readied = readied;
+        this.keepReadied(readied);
+    }
+
+    private keepReadied(r: Readied) {
+        clearTimeout(r.timer);
+        r.timer = setTimeout(() => this.readied === r && this.dropReadied(), this.o.readyKeepMs ?? READY_KEEP_MS);
+        r.timer.unref?.();
+    }
+
+    /** It isn't wanted (any more): closed as a session never used is, its worktree with it (removeOrphan). */
+    private async dropReadied(): Promise<void> {
+        const r = this.readied;
+        this.readied = undefined;
+        if (!r) return;
+        clearTimeout(r.timer);
+        const rt = await r.rt;
+        if (!rt || this.runtimes.get(rt.id) !== rt) return;
+        await this.unload(rt).catch(() => undefined);
+        this.noteReadied(rt.ws.cwd, false);
+    }
+
+    /** Its worktree is kept in the store while nobody has asked for it, so one a crash leaves behind goes at the next start (dropLeftReadied). */
+    private noteReadied(cwd: string, on: boolean) {
+        updateStore((s) => {
+            const left = (s.readied ?? []).filter((p) => p !== cwd);
+            if (on) left.push(cwd);
+            if (left.length) s.readied = left;
+            else delete s.readied;
+        });
+    }
+
+    private async dropLeftReadied(): Promise<void> {
+        for (const cwd of readStore().readied ?? []) {
+            const found = isDir(cwd) ? managedWorktreeOf(cwd) : undefined;
+            const used = [...this.runtimes.values()].some((rt) => rt.ws.cwd === cwd) || listAllSessions(1, { match: (s) => s.cwd === cwd }).length > 0;
+            if (found && !used) await removeIfPristine({ main: found.main, path: found.worktree.path }, this.o.log).catch(() => undefined);
+            this.noteReadied(cwd, false);
+        }
+    }
+
+    /** The session made ahead for just this message, if there's one: the window's from here on. */
+    private async takeReadied(cwd: string, opts: { mode?: PermissionModeId }, start?: string): Promise<Runtime | undefined> {
+        const r = this.readied;
+        if (!r) return undefined;
+        const now = this.readyKey(cwd, opts.mode, start);
+        if (r.key !== now?.key) return void this.dropReadied();
+        this.readied = undefined;
+        clearTimeout(r.timer);
+        const rt = await r.rt;
+        if (!rt || this.runtimes.get(rt.id) !== rt) return undefined;
+        // Its worktree as it was made: nothing is meant to have touched it.
+        if (!isDir(rt.ws.cwd)) return void this.unload(rt);
+        rt.unsent = false;
+        this.noteReadied(rt.ws.cwd, false);
+        rt.session.meta.createdAt = Date.now();
+        this.remember(r.from);
+        return rt;
     }
 
     /** Each session's wake memory (wakes.ts WakeMemory), kept while the server runs: closing a session doesn't lift Esc or the hourly limit. */
@@ -1988,8 +2111,8 @@ export class Engine {
     peerHost(): PeerHost {
         return {
             // Side chats aren't sessions other agents reach.
-            live: () => [...this.runtimes.values()].filter((rt) => !rt.side),
-            get: (id) => (this.runtimes.get(id)?.side ? undefined : this.runtimes.get(id)),
+            live: () => [...this.runtimes.values()].filter((rt) => !rt.side && !rt.unsent),
+            get: (id) => (this.runtimes.get(id)?.side || this.runtimes.get(id)?.unsent ? undefined : this.runtimes.get(id)),
             open: async (id) => {
                 if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
                 while (this.closing.has(id)) await this.afterClosing(id);
@@ -5688,10 +5811,14 @@ export class Engine {
                 // Redacted before it's cut: a key across the cut can't leave a piece of itself in the name.
                 const about = typeof p.worktree?.about === "string" ? redactPrefix(p.worktree.about, 20_000) : "";
                 const project = p.worktree ? undefined : await projectFor(str(p.cwd, "cwd"), optStr(p.project));
-                const rt = p.worktree ? await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, checkStart(p.worktree.from)) : await this.createSession(str(p.cwd, "cwd"), { ...opts, ...(project ? { from: project, onBranch: true } : {}) });
+                const start = p.worktree ? checkStart(p.worktree.from) : undefined;
+                const rt = p.worktree ? ((opts.model ? undefined : await this.takeReadied(str(p.cwd, "cwd"), opts, start)) ?? (await this.createInOwnWorktree(str(p.cwd, "cwd"), about, opts, start))) : await this.createSession(str(p.cwd, "cwd"), { ...opts, ...(project ? { from: project, onBranch: true } : {}) });
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
             }
+            case "session.ready":
+                await this.readySession(str(p.cwd, "cwd"), { mode: p.mode }, checkStart(p.from)).catch(() => undefined);
+                return null;
             case "session.open": {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);

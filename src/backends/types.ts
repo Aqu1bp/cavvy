@@ -478,6 +478,8 @@ export interface AgentBackendClient extends ProviderClient {
      * Not where the CLI has hooks of its own that run as it starts: they can write in the folder.
      */
     holdsPrompt?(cwd: string, accountId?: string): boolean;
+    /** Start a new session's live process now, for a first prompt being typed: nothing goes to the model. Only where it `holdsPrompt`. */
+    startAhead?(t: BackendTurn): Promise<void>;
     /**
      * Ask for background tasks of a session to stop (these, or every one): how each went. A stop counts once
      * the task is reported not running (SessionEvent background_task); none here means the backend can't.
