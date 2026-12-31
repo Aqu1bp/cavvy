@@ -1416,7 +1416,8 @@ describe("fork, rewind and compaction across a wake", () => {
         }
     });
 
-    test("where it compacts is asked once, and again after an /autocompact", async () => {
+    test("where it compacts is asked once it's quiet, or at the next turn's end, and again after an /autocompact", async () => {
+        const { compactAskMs } = liveTiming;
         process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
         try {
             const { run, events } = await makeAgent();
@@ -1425,8 +1426,12 @@ describe("fork, rewind and compaction across a wake", () => {
                 await Bun.sleep(100);
                 return events.filter((e) => e.type === "compacts_at").length;
             };
-            expect([await asked("hi"), await asked("hi again"), await asked("/autocompact auto"), await asked("bye")]).toEqual([1, 1, 2, 2]);
+            // Not between messages sent close together: a slow connection would hold the next one behind its requests.
+            expect([await asked("hi"), await asked("hi again"), await asked("/autocompact auto"), await asked("bye")]).toEqual([0, 1, 1, 2]);
+            liveTiming.compactAskMs = 20;
+            expect([await asked("/autocompact auto"), await asked("quiet")]).toEqual([3, 3]);
         } finally {
+            liveTiming.compactAskMs = compactAskMs;
             delete process.env.FAKE_CONTEXT_USAGE;
         }
     });

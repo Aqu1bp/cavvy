@@ -105,6 +105,8 @@ export const CARRIER_COMMAND = "/effort";
 export const liveTiming = {
     /** Startup includes loading the user's settings, extensions and a resumed conversation. */
     initializeMs: 30_000,
+    /** How long it's quiet after a turn before it's asked where it compacts. */
+    compactAskMs: 5_000,
     /** For the carrier to be queued by Claude Code before it's asked for at once. */
     carrierQueuedMs: 3000,
     /** For a control request's answer. */
@@ -1227,7 +1229,7 @@ export class ClaudeConnection implements CliConnection {
             this.autocompact = undefined;
             this.compactAsked.clear();
         }
-        void this.askCompactAt();
+        this.askCompactAtSoon();
         const failure = this.failureOf(m);
         if (!turn) {
             // A result with no turn: an error before one started (a session it can't resume) ends the prompt waiting.
@@ -1386,6 +1388,30 @@ export class ClaudeConnection implements CliConnection {
         if (served) usage.resolvedModel = `${this.def.id}:${served}`;
         const window = Object.values((m.modelUsage ?? {}) as Record<string, { contextWindow?: number }>).find((x) => typeof x?.contextWindow === "number")?.contextWindow;
         this.host.usage(usage, { contextTokens: this.contextTokens, contextWindow: window });
+    }
+
+    private compactTimer?: ReturnType<typeof setTimeout>;
+    /** A turn has ended with the question held back (askCompactAtSoon). */
+    private compactHeld = false;
+
+    /**
+     * Claude Code counts its context for the answer with some 30 requests (130 KB sent, 2.1.354): on a slow connection
+     * the next message would wait behind them. So once it's been quiet a moment; at the next turn's end, if it wasn't.
+     */
+    private askCompactAtSoon() {
+        clearTimeout(this.compactTimer);
+        if (this.compactHeld) {
+            this.compactHeld = false;
+            return void this.askCompactAt();
+        }
+        if (this.compactAsked.has(this.cliOn.model) || !this.host.compactsAt) return;
+        this.compactHeld = true;
+        this.compactTimer = setTimeout(() => {
+            if (this.cur || this.ended) return;
+            this.compactHeld = false;
+            void this.askCompactAt();
+        }, liveTiming.compactAskMs);
+        this.compactTimer.unref?.();
     }
 
     /** Where it compacts by itself: asked once a model has answered, once per process and model, and after an /autocompact (no model call; under a second). */
