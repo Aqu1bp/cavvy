@@ -367,14 +367,20 @@ describe("Antigravity 1.5.17 over ACP, recorded", () => {
         }
     });
 
-    test("the instructions of Cavvy's tools wait for a prompt that isn't a command of its own", async () => {
+    test("the instructions of Cavvy's tools wait for a prompt that isn't a command of its own, a steer too", async () => {
         const o = { name: "probe", url: "http://127.0.0.1:1/mcp", authorization: "Bearer probe-token", tools: ["probe_echo"], instructions: "Use probe_echo to echo." };
+        const told = (text: string) => `<system-reminder>\nUse probe_echo to echo.\n</system-reminder>\n\n${text}`;
+        const sent = (r: { rec: { sent: any[] } }) => r.rec.sent.filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text);
         const r = await replay("compact", { orchestrator: o });
         await r.turn("/usage");
-        await r.turn("Call the probe_echo tool");
+        await r.turn("/tmp/report.txt needs review");
         await r.turn("Again");
-        const sent = r.rec.sent.filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text);
-        expect(sent).toEqual(["/usage", "<system-reminder>\nUse probe_echo to echo.\n</system-reminder>\n\nCall the probe_echo tool", "Again"]);
+        expect(sent(r)).toEqual(["/usage", told("/tmp/report.txt needs review"), "Again"]);
+        const steered = await replay("steer", { orchestrator: o });
+        const { ref } = await steered.conn.prompt({ text: "/skill", images: [] });
+        while (!steered.agentEvents().some((e) => e.type === "tool_start")) await Bun.sleep(5);
+        await steered.conn.steer(ref, { text: "Also, end your final reply with the word banana.", images: [] });
+        expect(sent(steered)).toEqual(["/skill", told("Also, end your final reply with the word banana.")]);
     });
 
     test("another MCP server's tool is never taken for one of Cavvy's", async () => {

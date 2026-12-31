@@ -59,6 +59,7 @@ describe("a CLI without a reviewer has no Auto", () => {
 
     test("Auto runs as Accept edits there, and Shift+Tab passes it by", () => {
         expect(modeOn("auto", "opencode")).toBe("acceptEdits");
+        expect(modeOn("auto", "opencode@work")).toBe("acceptEdits");
         expect(modeOn("auto", "claude-code")).toBe("auto");
         for (const m of PERMISSION_MODES) if (m !== "auto") expect(modeOn(m, "opencode")).toBe(m);
         expect(nextMode("plan", false, "opencode")).toBe("default");

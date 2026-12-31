@@ -5,7 +5,7 @@
 // next to the field it's about.
 
 import { createSignal, For, Match, Show, Switch } from "solid-js";
-import { IMPLEMENT_MODES, type PlanInfo } from "@shared/protocol";
+import { type PlanInfo } from "@shared/protocol";
 import { createPlanForm } from "../state/plan-form";
 import { tildify } from "../lib/format";
 import { copyText, revealPath } from "../lib/platform";
@@ -171,7 +171,7 @@ function SavePlan(p: PlanFields) {
 }
 
 function ImplementPlan(p: PlanFields) {
-    const { made, mode, setMode, branch, setBranch, base, setBase, busy, error, target } = p.form;
+    const { made, mode, modes, setMode, branch, setBranch, base, setBase, busy, error, target } = p.form;
     const errorFor = (f: FormError["field"]) => (error()?.field === f ? error()!.message : undefined);
     const enter = (id?: string) => {
         if (!id || !p.form.current()) return;
@@ -238,7 +238,7 @@ function ImplementPlan(p: PlanFields) {
                         The new session
                     </span>
                     <div class="option-list" role="radiogroup" aria-labelledby="plan-mode-label">
-                        <For each={[...IMPLEMENT_MODES]}>
+                        <For each={modes()}>
                             {(m) => (
                                 <button type="button" role="radio" aria-checked={mode() === m} class="option plan-option" disabled={busy() || Boolean(made()?.sessionId)} data-tip={MODE_CHOICES[m].hint} onClick={() => setMode(m)}>
                                     <span class="radio-dot" />

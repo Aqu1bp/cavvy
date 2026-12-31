@@ -1,5 +1,7 @@
 // Imported by the clients as well as the server. Keep loading the user's settings
 // and terminal styling outside this module.
+import { baseCli } from "../backends/cli-id";
+
 export const PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
 
@@ -12,7 +14,7 @@ export const MODE_LABELS: Record<PermissionMode, { label: string; description: s
 };
 
 /** OpenCode has no reviewer, so no Auto (AgentCliDef.caps.autoReviewer, which the clients don't load). */
-const noAuto = (provider?: string) => provider === "opencode";
+const noAuto = (provider?: string) => baseCli(provider) === "opencode";
 
 /** The modes a session on this provider's model can be put in. */
 export const modesFor = (provider?: string): readonly PermissionMode[] => (noAuto(provider) ? PERMISSION_MODES.filter((m) => m !== "auto") : PERMISSION_MODES);

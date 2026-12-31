@@ -3,9 +3,10 @@
 import { createResource, createSignal, onCleanup } from "solid-js";
 import { IMPLEMENT_MODES, type ImplementMode, type ImplementPlanResult } from "@shared/protocol";
 import { defaultFolder, worktreeParent } from "../../../src/util/worktree-path";
+import { modeOn, modesFor } from "../../../src/permissions/mode-list";
 import { basename } from "../lib/format";
 import { errorOf, type FormError } from "../lib/worktree-form";
-import { app, machineOf, reportError, rpcFor, sameMachine, toast } from "./app";
+import { app, handleFor, machineOf, reportError, rpcFor, sameMachine, toast } from "./app";
 
 export function createPlanForm(id: string, toolId?: string) {
     const link = rpcFor(id);
@@ -28,7 +29,10 @@ export function createPlanForm(id: string, toolId?: string) {
     const path = () => file() ?? info()?.savePath ?? "";
     const branch = () => name() ?? info()?.git?.branch ?? "";
     const base = () => from() ?? info()?.git?.base ?? "";
-    const mode = () => choice() ?? info()?.mode;
+    // Its new session is on this one's model.
+    const provider = () => handleFor(id)?.view.state.model?.provider;
+    const modes = () => IMPLEMENT_MODES.filter((m) => modesFor(provider()).includes(m));
+    const mode = () => { const m = choice() ?? info()?.mode; return m && (modeOn(m, provider()) as ImplementMode); };
     const filename = () => basename(path().trim()) || basename(info()!.savePath);
     const inProject = () => inFolder(`${info()!.cwd.replace(/\/+$/, "")}/plans`);
     const inFolder = (folder: string) => `${folder.replace(/\/+$/, "")}/${filename()}`;
@@ -130,7 +134,7 @@ export function createPlanForm(id: string, toolId?: string) {
         info, loadError: () => request.error && errorOf(request.error).message,
         busy, error, current, made, trust, trustNote, target, saveLabel, startLabel,
         path, setPath, inHome, inProject, inFolder, replace: exists, save,
-        branch, setBranch, base, setBase, mode, setMode, start,
+        branch, setBranch, base, setBase, mode, modes, setMode, start,
         session: () => check() ? made()?.sessionId : undefined,
     };
 }

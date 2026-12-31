@@ -2,7 +2,6 @@
 // component of the same name in gui/src/components has it.
 
 import { batch, createSignal, onCleanup } from "solid-js";
-import { IMPLEMENT_MODES } from "@shared/protocol";
 import { isSnoozeTime } from "../../../../src/server/snooze-rules";
 import { MODE_CHOICES } from "../../../../gui/src/lib/permission-modes";
 import { createPlanForm } from "../../../../gui/src/state/plan-form";
@@ -251,7 +250,7 @@ page<{ id: string; plan?: string; kind?: "view" | "save" | "worktree" }>("plan",
             sections: [
                 { title: "Branch name", foot: e?.field === "branch" || e?.field === "location" ? e.message : short(form.target()), rows: [{ k: "field", id: "branch", mono: true, value: form.branch(), ack: branchAck(), draft: true, off: locked, do: [action("plan.branch")] }] },
                 { title: "Starts from", foot: e?.field === "base" ? e.message : "Uncommitted changes don't come along.", rows: [{ k: "field", id: "base", mono: true, value: form.base(), ack: baseAck(), placeholder: "HEAD", draft: true, off: locked, do: [action("plan.base")] }] },
-                { title: "The new session", rows: IMPLEMENT_MODES.map((x): PageRow => ({ k: "row", id: x, label: MODE_CHOICES[x].label, detail: MODE_CHOICES[x].hint, on: form.mode() === x, off: busy || Boolean(m?.sessionId), do: [action("plan.mode"), { value: x }] })) },
+                { title: "The new session", rows: form.modes().map((x): PageRow => ({ k: "row", id: x, label: MODE_CHOICES[x].label, detail: MODE_CHOICES[x].hint, on: form.mode() === x, off: busy || Boolean(m?.sessionId), do: [action("plan.mode"), { value: x }] })) },
                 { rows: [note("failed", failed, "danger"), note("error", e?.field === "general" && e.message, "danger"), note("trust", form.trustNote())] },
             ],
             buttons: [

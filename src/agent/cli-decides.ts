@@ -101,12 +101,12 @@ export class ApprovedCalls {
     private list: { name: string; key: string; call: ApprovedCall; at: number }[] = [];
 
     add(name: string, args: Record<string, unknown>, call: ApprovedCall) {
-        this.list.push({ name, key: keyOf(args), call, at: Date.now() });
+        this.list.push({ name, key: keyOf(name, args), call, at: Date.now() });
     }
 
     /** The newest: an older one was for a call that never came. */
     private find(name: string, args: Record<string, unknown>, callId?: string): number {
-        const key = keyOf(args);
+        const key = keyOf(name, args);
         return this.list.findLastIndex((a) => a.name === name && a.key === key && (callId === undefined || a.call.callId === callId || a.call.callId.startsWith(UNNAMED_CALL)));
     }
 
@@ -131,4 +131,8 @@ export class ApprovedCalls {
     }
 }
 
-const keyOf = (args: Record<string, unknown>) => JSON.stringify(Object.entries(args).filter(([, v]) => v !== undefined && v !== null).sort(([a], [b]) => (a < b ? -1 : 1)));
+/** By the tool's own arguments: one it doesn't have changes nothing, and can be in the call and not in the question. */
+function keyOf(name: string, args: Record<string, unknown>): string {
+    const own = TOOLS.get(name)?.parameters.properties as Record<string, unknown> | undefined;
+    return JSON.stringify(Object.entries(args).filter(([k, v]) => v !== undefined && v !== null && (!own || k in own)).sort(([a], [b]) => (a < b ? -1 : 1)));
+}

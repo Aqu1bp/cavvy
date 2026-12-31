@@ -26,6 +26,7 @@ chmodSync(path, 0o755);
 const LOG = join(bin, "log.jsonl");
 const realDeps = { ...githubToolDeps };
 let did: string[] = [];
+let head = "";
 const client = { subs: new Set<string>(), send() {} } as never;
 
 afterAll(() => {
@@ -37,6 +38,7 @@ afterAll(() => {
 });
 beforeEach(() => {
     did = [];
+    head = "a".repeat(40);
     rmSync(LOG, { force: true });
     Object.assign(process.env, { FAKE_LOG: LOG, FAKE_AGY_PLANS: tempDir("agy-decides-plans-") });
     saveAgentConfig("antigravity", { path });
@@ -47,8 +49,8 @@ beforeEach(() => {
         viewer: { login: "me" },
         repository: {
             nameWithOwner: "example/project", viewerPermission: "WRITE", squashMergeAllowed: true, viewerDefaultMergeMethod: "SQUASH", defaultBranchRef: { name: "main" }, deleteBranchOnMerge: false, owner: { login: "example" },
-            issueOrPullRequest: { __typename: "PullRequest", id: "PR_1", headRefOid: "a".repeat(40), baseRefName: "main" },
-            pullRequest: { id: "PR_1", number, title: "Retry uploads", state: "OPEN", isDraft: false, headRefName: "retry", baseRefName: "main", headRefOid: "a".repeat(40), baseRefOid: "b".repeat(40), additions: 1, deletions: 0, changedFiles: 1, commits: { totalCount: 1 }, isCrossRepository: false, mergeable: "MERGEABLE" },
+            issueOrPullRequest: { __typename: "PullRequest", id: "PR_1", headRefOid: head, baseRefName: "main" },
+            pullRequest: { id: "PR_1", number, title: "Retry uploads", state: "OPEN", isDraft: false, headRefName: "retry", baseRefName: "main", headRefOid: head, baseRefOid: "b".repeat(40), additions: 1, deletions: 0, changedFiles: 1, commits: { totalCount: 1 }, isCrossRepository: false, mergeable: "MERGEABLE" },
         },
     });
     githubToolDeps.open = async () =>
@@ -158,11 +160,24 @@ test("Plan refuses it unasked", () =>
         expect(prompts().at(-1)).toMatch(/refused that/);
     }), 40_000);
 
-test("Manual: what only reads, or has a card of its own, isn't asked about", () =>
+test("Manual: what only reads isn't asked about; a schedule is", () =>
     session("default", async (_rt, send) => {
         expect(await send("call list_sessions {}")).toEqual([]);
         expect(await send("call schedule_list {}")).toEqual([]);
         expect(results().map((r) => r.isError)).toEqual([false, false]);
+        expect(await send('call schedule_create {"cron":"0 9 * * *","prompt":"stretch"}', { choice: "no" })).toHaveLength(1);
+        expect(results()).toHaveLength(2);
+    }), 40_000);
+
+test("an argument the tool doesn't have: the merge is still the one shown", () =>
+    session("auto", async (rt) => {
+        await rt.send('call merge_pull_request {"pr":7,"description":"as asked"}');
+        await until(() => rt.snapshot().state.interactions.length === 1);
+        head = "c".repeat(40);
+        rt.respond((rt.snapshot().state.interactions as any[])[0].id, { kind: "permission", choice: "yes" } as never);
+        await until(() => rt.idle && !rt.busy);
+        expect(did).toEqual([]);
+        expect(results()[0].text).toContain("New commits");
     }), 40_000);
 
 test("the tools' instructions go with the first prompt, once, and aren't in the chat", () =>

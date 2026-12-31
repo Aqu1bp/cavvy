@@ -2435,7 +2435,7 @@ export class Runtime {
         }
         const { model: info, provider: def } = result;
         if (this.ws.absent) {
-            this.setState({ model: modelSummary(info), effort: this.settings().effort });
+            this.setState({ model: modelSummary(info), mode: this.mode, effort: this.settings().effort });
             return true;
         }
         if (opts.persist) {
