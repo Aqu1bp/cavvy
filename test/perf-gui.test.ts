@@ -153,13 +153,14 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
                 return false;
             });
         };
-        // Where the reply is on screen each frame while it streams: following it, the conversation only ever moves up
+        // Where the reply is on screen through its last animation: following it, the conversation only ever moves up
         // (a downward move is room under it taken back, or growth above it taken for the reply's).
         const watchDown = () => js(`(() => {
             window.__down = [];
+            window.__watch = true;
             let last;
             const frame = () => {
-                if (!document.querySelector(".md.streaming")) return;
+                if (!window.__watch) return;
                 const top = [...document.querySelectorAll(".transcript:not([data-parked] *) [data-turn]")].at(-1)?.getBoundingClientRect().top;
                 if (last !== undefined && top !== undefined && top > last + 1) window.__down.push(Math.round(top - last));
                 last = top;
@@ -174,7 +175,6 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
         await js(`window.__glides = 0`);
         await watchDown();
         await until("the reply to finish", 120_000, finished);
-        expect(await js(`window.__down`)).toEqual([]);
         expect(await js(`window.__resizeLoops`)).toBe(0);
         const { glides, replyHeight, viewHeight } = await js(`(() => {
             const turn = [...document.querySelectorAll(".transcript:not([data-parked] *) [data-turn]")].at(-1);
@@ -185,8 +185,9 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
         // Following in room kept under the reply (lib/follow.ts): a glide every few lines, not one a line.
         withinBudget("glidesPerScreenOfReply", Math.round((glides / screens) * 10) / 10, { room: true });
 
-        // Done, and left alone: nothing left running, nothing laid out or restyled.
+        // Keep watching through the fold and the last glide, then leave the page alone to measure idle work.
         await sleep(2000);
+        expect(await js(`window.__watch = false; window.__down`)).toEqual([]);
         const metric = async () => Object.fromEntries(((await page("Performance.getMetrics")).metrics as { name: string; value: number }[]).map((m) => [m.name, m.value]));
         const before = await metric();
         await sleep(4000);
@@ -196,10 +197,8 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
         const running = await js(`document.getAnimations().filter((a) => a.playState === "running" && a.effect?.getComputedTiming().iterations !== Infinity).length`);
         withinBudget("idleEntrancesRunningAfterReply", running);
 
-        // A reply that comes a paragraph at a time, between tools: while it comes, the words being written never move
-        // down (room under them taken back as the words stop for a tool or a pause, then made again as they go on);
-        // only once the turn's over does the room close. And nothing new is shown whole before the ink trail has it:
-        // each piece of a reply's text is drawn faint the first time it's on screen (code being highlighted aside).
+        // A reply that comes a paragraph at a time, between tools. The words never move down, even as the work
+        // folds. Each new piece of text starts faint in the ink trail (code being highlighted aside).
         await js(`(() => {
             window.__down = [];
             window.__bright = [];
@@ -215,7 +214,7 @@ test.skipIf(!chrome)("a reply streaming on screen glides a few times a screen an
                 const turn = [...document.querySelectorAll(".transcript:not([data-parked] *) [data-turn]")].at(-1);
                 const md = [...(turn?.querySelectorAll(".md") ?? [])].at(-1);
                 const top = md?.getBoundingClientRect().top;
-                if (turn?.getAttribute("aria-busy") === "true" && md === el && last !== undefined && top !== undefined && top > last + 1) window.__down.push(Math.round(top - last));
+                if (md === el && last !== undefined && top !== undefined && top > last + 1) window.__down.push(Math.round(top - last));
                 el = md;
                 last = top;
                 // Only text that's new at the end: a path already shown, drawn again as a link once it's known, isn't.

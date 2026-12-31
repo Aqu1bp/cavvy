@@ -695,7 +695,6 @@ try {
     assert.ok(ran);
     assert.equal(top, bottom(), "at the end at once, the answer where it was");
     const foldMoves = glides.slice(beforeFold);
-    // The room under the answer goes in the same move (the turn is done): all of it comes down, part by part.
     assert.deepEqual(foldMoves.map((g) => g.el), Array.from({ length: 9 }, (_, i) => turn(`turn-${36 + i}`).children[0]), "each part in sight, the turn's prompt included");
     assert.ok(foldMoves.every((g) => g.from === -400 && g.duration === 380), "each drawn 400px up, where it was, and settling down (Transcript.tsx SETTLE_MS)");
     assert.equal(folded.children[0].getBoundingClientRect().top - 400, promptWas, "the prompt drawn where it was");
@@ -1339,7 +1338,7 @@ for (const mode of ["prose", "tool"] as const) {
 }
 
 // Following a reply in room kept under it (lib/follow.ts): once words come steadily the reply writes into the room and
-// nothing moves; the room used, one glide up and the room again; the words stopped, the room goes in a glide.
+// nothing moves; the room used, one glide up and the room again; the words stopped, the answer stays put.
 {
     viewportHeight = 500;
     const reply = { id: "room", view: { state: {}, turns: turns(45).map((t, i) => ({ ...t, status: i === 44 ? "running" : "done" })) } };
@@ -1422,36 +1421,41 @@ for (const mode of ["prose", "tool"] as const) {
         }
         glides.forEach((g) => g.anim.cancel());
         scroller().props.onScroll();
-        // The reply ends: the room stays a moment, for its work to fold (which would take the room with it); what goes
-        // from the end meanwhile is given to the room. Then the room goes, and all of it settles onto the end in one move.
+        // The last words arrive after the turn ends. Even below ROOM_KEPT they don't open new space.
         reply.view.turns[44]!.status = "done";
-        words(false);
         const was = top;
         g0 = glides.length;
+        grow(full - 40);
+        assert.deepEqual([roomOf(), top, glides.length], [40, was, g0]);
+        words(false);
         grow(-20);
-        assert.deepEqual([roomOf(), top, glides.length], [full + 20, was, g0], "kept a moment, with what went from the end");
         settle();
-        assert.equal(roomOf(), 0, "a finished reply keeps no room under it");
-        assert.equal(top, bottom(), "it rests on the end");
-        assert.equal(top, was - (full + 20), "come down by what the room was");
-        const moves = glides.slice(g0);
-        assert.ok(moves.length > 0 && moves.every((g) => g.from === -(full + 20) && g.duration === 380), "each part in sight settling from where it was (Transcript.tsx SETTLE_MS)");
-        // Its footer landing after: followed.
+        assert.deepEqual([roomOf(), top, glides.length], [60, was, g0], "no reverse glide when the words stop");
         grow(30);
-        assert.equal(top, bottom(), "what lands at its end is followed");
+        assert.deepEqual([roomOf(), top, glides.length], [30, was, g0], "the footer fits without moving the answer");
+        // The work disappears above the answer. The end of the answer stays at the same screen position.
+        onFolds.get("turn-44")!(turn("turn-44"), () => { h -= 100; turnHeights.set("turn-44", h); });
+        resize(); settle();
+        assert.deepEqual([roomOf(), top], [30, was - 100], "only the folded work comes off the height");
+        assert.equal(top, bottom());
         glides.forEach((g) => g.anim.cancel());
-        // The room again with the next reply.
+        // The next prompt consumes the remaining space.
         reply.view.turns[44]!.status = "running";
+        grow(30);
+        assert.deepEqual([roomOf(), top], [0, was - 100]);
         words(true);
         grow(30); grow(full);
         assert.equal(roomOf(), full, "the next reply makes room again");
         reply.view.turns[44]!.status = "done";
         words(false);
-        // Read elsewhere, the room goes only where it can't be seen.
-        scroll(0); resize(); flush();
-        assert.equal(roomOf(), 0, "below the view, the room goes");
-        assert.equal(top, 0, "and what's read doesn't move");
         settle();
-        assert.equal(top, 0, "nor when the wait for the fold is over");
+        viewportHeight -= 50; resize();
+        assert.equal(top, bottom(), "the last line stays visible in a shorter window");
+        const atEnd = top;
+        scroll(atEnd - 20);
+        assert.equal(roomOf(), full, "still visible below the answer");
+        scroll(atEnd - full - 10);
+        assert.equal(roomOf(), 0, "gone as soon as it's out of sight, even without a resize");
+        assert.equal(top, atEnd - full - 10, "what's read doesn't move");
     } finally { dispose(); }
 }
