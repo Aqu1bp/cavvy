@@ -9,7 +9,8 @@ const CAVVY_HOME = mkdtempSync(join(tmpdir(), "cavvy-test-"));
 process.env.CAVVY_HOME = CAVVY_HOME;
 
 const modes = await import("../src/permissions/modes");
-const { parseMode, nextMode, PERMISSION_MODES, MODE_INFO } = modes;
+const { parseMode, nextMode, PERMISSION_MODES, MODE_INFO, modeOn, modesFor } = modes;
+const { AGENT_CLIS } = await import("../src/backends/defs");
 
 afterAll(() => {
     if (prevCavvyHome === undefined) delete process.env.CAVVY_HOME;
@@ -46,6 +47,23 @@ describe("parseMode", () => {
 
     test("every canonical mode name round-trips", () => {
         for (const m of PERMISSION_MODES) expect(parseMode(m)).toBe(m);
+    });
+});
+
+describe("a CLI without a reviewer has no Auto", () => {
+    test("as its definition says, for every CLI", () => {
+        for (const cli of AGENT_CLIS) expect([cli.id, modesFor(cli.id).includes("auto")]).toEqual([cli.id, cli.caps.autoReviewer]);
+        expect(modesFor(undefined)).toEqual(PERMISSION_MODES);
+        expect(modesFor("anthropic")).toEqual(PERMISSION_MODES);
+    });
+
+    test("Auto runs as Accept edits there, and Shift+Tab passes it by", () => {
+        expect(modeOn("auto", "opencode")).toBe("acceptEdits");
+        expect(modeOn("auto", "opencode@work")).toBe("acceptEdits");
+        expect(modeOn("auto", "claude-code")).toBe("auto");
+        for (const m of PERMISSION_MODES) if (m !== "auto") expect(modeOn(m, "opencode")).toBe(m);
+        expect(nextMode("plan", false, "opencode")).toBe("default");
+        expect(nextMode("plan", true, "opencode")).toBe("bypassPermissions");
     });
 });
 

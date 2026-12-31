@@ -45,12 +45,14 @@ afterEach(async () => {
 });
 
 const received = (method: string): any[] => fakeLog(LOG).flatMap((l: any) => (l.received?.method === method ? [l.received.params] : []));
+/** Those of Cavvy's tools, with a session's first prompt (test/agy-decides.test.ts). */
+const INSTRUCTIONS = /^<system-reminder>\n# [\s\S]*?<\/system-reminder>\n\n/;
 /** What the CLI was sent, and the mode it was in for each. */
 const sent = () => {
     let mode = "default";
     return fakeLog(LOG).flatMap((l: any) => {
         if (l.received?.method === "session/set_mode") mode = l.received.params.modeId;
-        return l.received?.method === "session/prompt" ? [`${mode}: ${l.received.params.prompt[0].text}`] : [];
+        return l.received?.method === "session/prompt" ? [`${mode}: ${l.received.params.prompt[0].text.replace(INSTRUCTIONS, "")}`] : [];
     });
 };
 

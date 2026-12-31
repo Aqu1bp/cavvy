@@ -1,5 +1,5 @@
-// Which calls of Cavvy's own tools an agent CLI decides on itself. Claude Code and Codex have modes of their own, with
-// a reviewer in Auto, and those decide on Cavvy's tools as on any other of theirs: the CLI asks the user (Cavvy shows
+// Which calls of Cavvy's own tools an agent CLI decides on itself. Claude Code, Codex and Antigravity have modes of their
+// own, with a reviewer in Auto, and those decide on Cavvy's tools as on any other of theirs: the CLI asks the user (Cavvy shows
 // its question), has its reviewer judge the call, or lets it through. Cavvy has no say of its own on top, but for what
 // the user set: their rules and hooks, and Plan mode.
 import { randomUUID } from "node:crypto";
@@ -14,8 +14,8 @@ import { servedSimulatorName, SIMULATOR_TOOLS } from "../tools/simulator-tools";
 import { isComputerTool, type Tool } from "../tools/types";
 import { EnterWorktreeTool, ExitWorktreeTool, servedWorktreeFor } from "../tools/worktree-tools";
 
-/** The CLIs whose own mode decides on Cavvy's tools (seen on Claude Code 2.1.311 to 2.1.358 and Codex 0.177). */
-export const decidesItself = (cli: string | undefined): boolean => cli === "claude-code" || cli === "codex";
+/** The CLIs whose own mode decides on Cavvy's tools (seen on Claude Code 2.1.311 to 2.1.358, Codex 0.177 and Antigravity 1.6.7). */
+export const decidesItself = (cli: string | undefined): boolean => cli === "claude-code" || cli === "codex" || cli === "antigravity";
 
 const nameOf = (tool: string) => servedGithubName(tool) ?? servedSessionName(tool) ?? servedBrowserName(tool) ?? servedSimulatorName(tool) ?? servedComputerName(tool) ?? servedWorktreeFor(tool) ?? (tool === ServedMonitorTool.name ? "monitor" : undefined);
 
@@ -101,12 +101,12 @@ export class ApprovedCalls {
     private list: { name: string; key: string; call: ApprovedCall; at: number }[] = [];
 
     add(name: string, args: Record<string, unknown>, call: ApprovedCall) {
-        this.list.push({ name, key: keyOf(args), call, at: Date.now() });
+        this.list.push({ name, key: keyOf(name, args), call, at: Date.now() });
     }
 
     /** The newest: an older one was for a call that never came. */
     private find(name: string, args: Record<string, unknown>, callId?: string): number {
-        const key = keyOf(args);
+        const key = keyOf(name, args);
         return this.list.findLastIndex((a) => a.name === name && a.key === key && (callId === undefined || a.call.callId === callId || a.call.callId.startsWith(UNNAMED_CALL)));
     }
 
@@ -131,4 +131,8 @@ export class ApprovedCalls {
     }
 }
 
-const keyOf = (args: Record<string, unknown>) => JSON.stringify(Object.entries(args).filter(([, v]) => v !== undefined && v !== null).sort(([a], [b]) => (a < b ? -1 : 1)));
+/** By the tool's own arguments: one it doesn't have changes nothing, and can be in the call and not in the question. */
+function keyOf(name: string, args: Record<string, unknown>): string {
+    const own = TOOLS.get(name)?.parameters.properties as Record<string, unknown> | undefined;
+    return JSON.stringify(Object.entries(args).filter(([k, v]) => v !== undefined && v !== null && (!own || Object.hasOwn(own, k))).sort(([a], [b]) => (a < b ? -1 : 1)));
+}

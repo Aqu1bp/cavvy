@@ -11,7 +11,7 @@ import { act } from "../act";
 import { page, type Do, type PageRow, type Section } from "../page";
 import { short } from "../paths";
 import { openExternal } from "../platform";
-import { modeView } from "./session";
+import { homeProvider, modeView } from "./session";
 import { nameOn } from "./sessions";
 
 let pageId = 0;
@@ -103,7 +103,7 @@ page<{ id: string; name: string }>("mcp-server", ({ id, name }) => {
 
 page<{ id?: string }>("modes", ({ id }) => () => {
     const s = handleFor(id)?.view.state;
-    const m = modeView((id ? s?.mode : (homeShownMode() ?? homeSettings().defaultMode)) ?? "default", Boolean(id ? s?.bypassAllowed : homeSettings().allowBypass));
+    const m = modeView((id ? s?.mode : (homeShownMode() ?? homeSettings().defaultMode)) ?? "default", Boolean(id ? s?.bypassAllowed : homeSettings().allowBypass), id ? s?.model?.provider : homeProvider());
     return { title: "Permission mode", sections: [{ rows: m.all.map((x) => ({ k: "row", id: x.id, label: x.name, detail: x.detail, on: x.id === m.id, off: x.off, do: ["mode", { id, mode: x.id }], closes: true })) }] };
 });
 

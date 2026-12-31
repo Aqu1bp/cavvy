@@ -32,7 +32,7 @@ import type { ToolDisplay } from "../../tools/types";
 import type { AnsweredQuestion } from "../../server/protocol";
 import { answeredDisplay } from "../../tools/meta-tools";
 import { titleFor } from "../claude-code";
-import { asWords } from "../../agent/command-text";
+import { asWords, slashName } from "../../agent/command-text";
 import { redact } from "../../util/redact";
 import type { JsonLinesProcess } from "../cli";
 import { servedToolArgs, servedToolName } from "../served-tools";
@@ -213,6 +213,12 @@ export function planAnswered(a: Awaited<ReturnType<SessionHost["approvePlan"]>>)
 
 const CANCELLED = { outcome: { outcome: "cancelled" } };
 
+/** New sessions whose agent hasn't been given the instructions of Cavvy's tools (AcpAgent.readsInstructionsLate): its process can restart before it is. */
+const uninstructed = new Set<string>();
+
+/** Cavvy's words to the agent, not the user's. */
+const note = (text: string) => `<system-reminder>\n${text}\n</system-reminder>`;
+
 /** How long a stopped turn waits for the agent's record to say its prompt ended (Interject.record), looking this often. */
 const RECORD_WAIT_MS = 1000;
 const RECORD_POLL_MS = 20;
@@ -368,6 +374,7 @@ export class AcpConnection implements CliConnection {
             });
             if (typeof r?.sessionId !== "string" || !r.sessionId) throw new Error(`${this.def.name} didn't start a session`);
             this.sessionId = r.sessionId;
+            if (this.agent.readsInstructionsLate && this.orchestrator()) uninstructed.add(r.sessionId);
             this.costSoFar = 0;
             this.noteSession(r);
         }
@@ -472,7 +479,10 @@ export class AcpConnection implements CliConnection {
     /** A session/prompt of the turn's: its own, or one steering it. Whether it reached the agent. */
     private async send(turn: Turn, input: Pick<TurnInput, "text" | "images" | "documents">, own: boolean): Promise<boolean> {
         // Only one that lists its commands is sent any: to the others a message that starts with a path is words.
-        const blocks: Record<string, unknown>[] = [{ type: "text", text: this.agent.listsCommands ? input.text : asWords(input.text) }];
+        const text = this.agent.listsCommands ? input.text : asWords(input.text);
+        // Not with a command of its own, which has to come first: with the prompt after.
+        const instructions = uninstructed.has(this.sessionId!) && !slashName(text) ? this.orchestrator()?.instructions : undefined;
+        const blocks: Record<string, unknown>[] = [{ type: "text", text: instructions ? `${note(instructions)}\n\n${text}` : text }];
         if (input.images.length && this.caps.images) for (const i of input.images) blocks.push({ type: "image", mimeType: i.mediaType, data: i.data });
         for (const d of input.documents ?? []) {
             const link = this.agent.pdfAsLink ? this.linkFile(d) : undefined;
@@ -481,6 +491,11 @@ export class AcpConnection implements CliConnection {
         // Sent while another of the turn's runs, it's folded into that one (an agent that steers by Interject queues it).
         const group = this.agent.interject ? undefined : turn.open > 0 && turn.closed !== turn.group ? turn.group : ++turn.group;
         const { sent, result } = this.rpc.call("session/prompt", { sessionId: this.sessionId, prompt: blocks });
+        if (instructions) {
+            const session = this.sessionId!;
+            uninstructed.delete(session);
+            void sent.then((ok) => ok || uninstructed.add(session));
+        }
         turn.open++;
         const n = ++turn.sent;
         // Its own: the turn's first, or the last sent, where one sent ends the one running (and so is running again).
@@ -1452,9 +1467,10 @@ export class AcpConnection implements CliConnection {
     /**
      * An ask of an agent that runs as it does on its own (AcpAgent.ownAsks): the user answers it, with its own choices
      * (Antigravity's Allow and Deny), and Cavvy's rules decide none of it. But for what is asked already: Bypass,
-     * where nothing is asked about (it asks until its process restarts with its own flag), a call of one of Cavvy's
-     * MCP tools that checks its calls itself, and a read of a file the user attached. A no with words goes on with them, as a message steering
-     * the turn; a no without stops the turn.
+     * where nothing is asked about (it asks until its process restarts with its own flag), a read of a file the user
+     * attached, and a call of one of Cavvy's own tools that only reads or checks itself. One left to its mode
+     * (OrchestratorServer.cliDecides) shows as Cavvy's card for it, past the user's rules and hooks. A no with words goes on with them, as a
+     * message steering the turn, and so does a rule's or a hook's, with its reason; a no without stops the turn.
      */
     private async ownAsk(turn: Turn, toolCall: any, options: any[], id: string): Promise<unknown> {
         const pick = (...kinds: string[]) => {
@@ -1470,8 +1486,10 @@ export class AcpConnection implements CliConnection {
         const known = id ? turn.tools.get(id) : undefined;
         const o = this.orchestrator();
         const mine = servedCall({ name: str(toolCall?.name) ?? known?.name, kind: toolCall?.kind ?? known?.kind, title: toolCall?.title ?? known?.title, rawInput: toolCall?.rawInput ?? known?.rawInput }, o, this.agent);
-        // One of Cavvy's tools that checks the call itself, as it runs (asking the user if it must): asked about once.
-        if (mine && o?.checksItself?.includes(mine.tool)) {
+        const decides = mine && o?.cliDecides?.includes(mine.tool);
+        // A command with a secret is a command: its Auto runs those unasked, though it asks about every MCP tool that acts.
+        const command = mine?.tool === "run_with_secrets" && this.host.mode() === "auto";
+        if (mine && (command || (!decides && [...(o?.checksItself ?? []), ...(o?.readOnly ?? [])].includes(mine.tool)))) {
             liveDebug("acp", "ask about Cavvy's own tool: yes", { id });
             return yes();
         }
@@ -1502,7 +1520,7 @@ export class AcpConnection implements CliConnection {
         // The question goes once nothing waits for its answer (the turn stopped, or a stricter mode restarted it).
         const withdraw = new AbortController();
         try {
-            const a = await Promise.race([this.host.permission({ ...shown, native: true, signal: withdraw.signal, ...(id ? { callId: id } : {}) }), stopped]);
+            const a = await Promise.race([this.host.permission({ ...shown, ...(decides ? {} : { native: true }), signal: withdraw.signal, ...(id ? { callId: id } : {}) }), stopped]);
             if (!("allow" in a)) {
                 withdraw.abort();
                 return a;
@@ -1514,13 +1532,14 @@ export class AcpConnection implements CliConnection {
             if (answer.stop) this.stopAtNo(turn, settle);
             // What to do instead reaches it as a message steering the turn, once its no has gone (the turn waits for it, as
             // it ends its prompt at a no); the user is told if it can't.
-            else if (answer.fromUser) {
+            else if (answer.fromUser || decides) {
+                const text = answer.fromUser ? answer.message : note(`${APP_TITLE} refused that: ${answer.message}`);
                 turn.replies++;
                 setTimeout(async () => {
-                    const sent = await this.deliver(turn, { text: answer.message, images: [], documents: [] }).catch(() => false);
+                    const sent = await this.deliver(turn, { text, images: [], documents: [] }).catch(() => false);
                     turn.replies--;
                     if (this.agent.holdsPromptsWhileAsking) this.steerQueued();
-                    if (!sent) this.emit({ type: "notice", level: "warn", message: `${this.def.name} didn't get your reply. Send it again.` });
+                    if (!sent && answer.fromUser) this.emit({ type: "notice", level: "warn", message: `${this.def.name} didn't get your reply. Send it again.` });
                     this.settleTurn(turn);
                 }, 0);
             }

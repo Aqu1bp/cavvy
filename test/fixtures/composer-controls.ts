@@ -18,6 +18,7 @@ import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollo
 import { canStop } from "../../gui/src/lib/session-status";
 import { takesComments, withComments } from "../../src/transcript/review-comments";
 import { plural } from "../../gui/src/lib/format";
+import { modeOn } from "../../gui/src/lib/permission-modes";
 import { createReviewCommentStore } from "../../gui/src/state/review-comments";
 import type { RunResult } from "../../src/server/protocol";
 import { applyKeybindingsFile, keymap, matchKey, shortcut, shortcutHint, withShortcut } from "../../gui/src/state/keybindings";
@@ -143,7 +144,7 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     // A session of another machine asks over its own connection (state/app.ts rpcFor): here, all are this one, and
     // which asked through it is noted.
     get rpcFor() { return (sessionId?: string) => ({ call: (method: string, params: unknown) => (askedFor.push([sessionId, session()]), this.rpc.call(method, params)) }); },
-    connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
+    modeOn, connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
     // Home's "Starts from".
     homeStartsFrom: () => startsFrom, startPicked: () => startsFrom,
     clearHomeChoice: (_cwd: string, _on: string | undefined, sent: { start?: string }) => { if (startsFrom === sent.start) startsFrom = undefined; },

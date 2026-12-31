@@ -2,7 +2,7 @@ import { loadScope, type Settings } from "../config/settings";
 import { onServer } from "../servers/role";
 import { modeAllowed, type PermissionMode } from "./mode-list";
 
-export { PERMISSION_MODES, nextMode, modeAllowed, canEnterMode, type PermissionMode } from "./mode-list";
+export { PERMISSION_MODES, modeOn, modesFor, nextMode, modeAllowed, canEnterMode, type PermissionMode } from "./mode-list";
 
 /** How much a mode lets an agent do on its own: higher is stricter. */
 export const STRICTNESS: Record<PermissionMode, number> = { bypassPermissions: 0, auto: 1, acceptEdits: 2, default: 3, plan: 4 };
@@ -34,6 +34,9 @@ export const MODE_INFO: Record<PermissionMode, { label: string; description: str
         description: "Run everything without asking (deny rules still apply). Use only in sandboxes.",
     },
 };
+
+/** Said when picking a model moves the session out of Auto, or back (modeOn). */
+export const modeMoved = (cli: string, to: PermissionMode): string => (to === "auto" ? "Back in Auto." : `${cli} has no Auto mode. Now in ${MODE_INFO[to].label}.`);
 
 export function parseMode(s: string | undefined): PermissionMode | undefined {
     if (!s) return undefined;
