@@ -200,6 +200,12 @@ test("Auto on OpenCode, which has none: Accept edits, and Auto again on a model 
         expect(mode()).toBe("acceptEdits");
         await rt.setModel("mock:mock-opus");
         expect(mode()).toBe("auto");
+        // Planning on OpenCode remembers it was in Auto (a plan's new session starts in what was picked before).
+        await rt.setModel("opencode:opencode/big-pickle");
+        rt.setMode("plan");
+        expect(rt.modeBeforePlan).toBe("auto");
+        rt.setMode("auto");
+        await rt.setModel("mock:mock-opus");
         // One picked there is kept.
         await rt.setModel("opencode:opencode/big-pickle");
         rt.setMode("default");

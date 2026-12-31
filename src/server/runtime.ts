@@ -2681,12 +2681,12 @@ export class Runtime {
 
     /** Returns false when the change was refused. */
     setMode(m: PermissionMode, opts: { fromAgent?: boolean } = {}): boolean {
-        const from = this.mode;
+        const from = this.mode, picked = this.pickedMode;
         if (!setSessionMode(this, m, opts.fromAgent)) {
             this.notice("Bypass mode is off. Start the GUI with --dangerously-skip-permissions, or set permissions.allowBypass in your user settings, to enable it.", "error");
             return false;
         }
-        if (m === "plan" && from !== "plan") this.modeBeforePlan = from;
+        if (m === "plan" && from !== "plan") this.modeBeforePlan = picked;
         this.setState({ mode: this.mode, bypassAllowed: this.bypassAllowed() });
         this.recordState();
         return true;
