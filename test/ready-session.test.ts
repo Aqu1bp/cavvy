@@ -247,3 +247,72 @@ test("quitting while one is still being checked out closes the other sessions fi
     expect(other.closed).toBe(true);
     expect(took).toBeLessThan(6000);
 }, 20_000);
+
+test("the user's model changed under a folder's own: the message isn't given one made before", () =>
+    withEngine(async (engine, ask) => {
+        const main = repo("under");
+        mkdirSync(join(main, ".cavvy"));
+        writeFileSync(join(main, ".cavvy", "settings.json"), JSON.stringify({ model: "mock:mock-opus" }));
+        await ask("session.ready", { cwd: main });
+        const rt = await engine.readied.rt;
+        settings({ model: "mock:mock-haiku" });
+        const snap = (await ask("session.create", create(main))) as SessionSnapshot;
+        settings();
+        expect(snap.state.id).not.toBe(rt.id);
+        expect(JSON.stringify(snap.state.model)).toContain("mock-haiku");
+    }));
+
+test("a hook set while it waited for the one before it: none is made", () =>
+    withEngine(async (engine, ask) => {
+        const main = repo("late-hook");
+        let go = () => {};
+        engine.droppingReadied = new Promise<void>((r) => (go = r));
+        await ask("session.ready", { cwd: main });
+        settings({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] } });
+        go();
+        expect(await engine.readied.rt).toBeUndefined();
+        settings();
+        expect([engine.runtimes.size, made(main)]).toEqual([0, []]);
+    }));
+
+test("one Cavvy stopped before it marked goes at the next start too; with a file in it, it stays", async () => {
+    const main = repo("unmarked"), dir = join(main, ".claude", "worktrees");
+    for (const name of ["left-clean", "left-work"]) git(main, "worktree", "add", "-q", "--detach", join(dir, name));
+    writeFileSync(join(dir, "left-work", "mine.txt"), "keep me");
+    await withEngine(async (engine) => {
+        for (const name of ["left-clean", "left-work"]) engine.noteReadied(join(dir, name), true);
+        await engine.dropLeftReadied();
+    });
+    expect(made(main)).toEqual(["left-work"]);
+});
+
+test("Claude Code isn't started early where a hook of its own, or of a plugin of its, runs as it starts or ends", async () => {
+    const { ClaudeCodeBackend } = await import("../src/backends/claude-code");
+    const main = repo("claude-hooks"), was = process.env.CLAUDE_CONFIG_DIR, dir = join(iso.home, "claude-config");
+    const started: string[] = [];
+    const backend = new ClaudeCodeBackend({ id: "claude-code", name: "Claude Code" } as any) as any;
+    Object.defineProperty(backend, "live", { value: { startAhead: async () => void started.push("yes") } });
+    const plugin = join(dir, "a-plugin"), put = (file: string, v: unknown) => (mkdirSync(join(file, ".."), { recursive: true }), writeFileSync(file, JSON.stringify(v)));
+    const starts = async (settings: object, hooks: object = {}) => {
+        put(join(dir, "settings.json"), settings);
+        put(join(plugin, "hooks", "hooks.json"), { hooks });
+        started.length = 0;
+        await backend.startAhead({ cwd: main });
+        return started.length > 0;
+    };
+    put(join(dir, "plugins", "installed_plugins.json"), { version: 2, plugins: { "a@b": [{ scope: "user", installPath: plugin }] } });
+    process.env.CLAUDE_CONFIG_DIR = dir;
+    const hook = [{ hooks: [{ type: "command", command: "true" }] }];
+    try {
+        expect(await starts({})).toBe(true);
+        expect(await starts({ hooks: { SessionEnd: hook } })).toBe(false);
+        expect(await starts({ hooks: { PostToolUse: hook } })).toBe(true);
+        expect(await starts({ enabledPlugins: { "a@b": true } }, { PostToolUse: hook })).toBe(true);
+        expect(await starts({ enabledPlugins: { "a@b": true } }, { SessionStart: hook })).toBe(false);
+        expect(await starts({ enabledPlugins: { "a@b": false } }, { SessionStart: hook })).toBe(true);
+        expect(await starts({ enabledPlugins: { "gone@b": true } })).toBe(false);
+    } finally {
+        if (was === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+        else process.env.CLAUDE_CONFIG_DIR = was;
+    }
+});

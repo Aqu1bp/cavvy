@@ -925,6 +925,13 @@ export function startCommit(cwd: string, from: string | undefined, baseRef: Base
     return runGit(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])?.trim();
 }
 
+/** Marks a worktree Cavvy was making as it stopped, before it could (dropLeftReadied): on no branch, at the commit it has. */
+export function markLeft(path: string) {
+    if (readMarker(path)) return;
+    const base = runGit(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim();
+    if (base) writeMarker(path, { name: basename(path), base, createdAt: Date.now(), ownBranch: true });
+}
+
 /** Whether a worktree made on no branch is still on the commit it was made at. */
 export function stillAt(cwd: string, commit: string): boolean {
     return runGit(cwd, ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])?.trim() === `${commit}\nHEAD`;
@@ -1136,7 +1143,7 @@ export async function removeSessionWorktree(o: { plan: Removal; marker: Worktree
         if (head !== o.work.head || branch !== o.work.branch) return { removed: false, branchDeleted: false, changed: true };
         if (!branch && !reachable(o.plan.main, head)) return { removed: false, branchDeleted: false, changed: true };
     }
-    const r = await runRemoval(o.plan, { deleteIgnored: o.work.confirm }, log);
+    const r = await runRemoval(o.plan, { deleteIgnored: o.work.confirm, inUse: o.inUse }, log);
     if (!r.removed) return { removed: false, branchDeleted: false };
     const branchDeleted = o.marker.branch !== undefined && o.marker.ownBranch !== false && o.work.atBase && o.work.commits === 0 && deleteBranchAtBase(o.plan.main, o.marker.branch, o.marker.base);
     return { removed: true, branchDeleted };

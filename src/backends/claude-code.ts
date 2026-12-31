@@ -428,6 +428,28 @@ function hasHook(file: string, events: readonly string[]): boolean {
     }
 }
 
+/** Whether a plugin of Claude Code's own, turned on in its settings `files`, could have hooks for these events (as could one whose folder isn't known). */
+function pluginHasHook(files: string[], configDir: string, events: readonly string[]): boolean {
+    const json = (file: string) => {
+        try {
+            return JSON.parse(readFileSync(file, "utf8"));
+        } catch {
+            return undefined;
+        }
+    };
+    const on = new Set(files.flatMap((f) => Object.entries(json(f)?.enabledPlugins ?? {}).flatMap(([id, v]) => (v ? [id] : []))));
+    if (!on.size) return false;
+    const installed = json(join(configDir, "plugins", "installed_plugins.json"))?.plugins ?? {};
+    return [...on].some((id) => {
+        const roots = [installed[id]].flat().flatMap((r) => (typeof r?.installPath === "string" ? [r.installPath as string] : []));
+        return !roots.length || roots.some((r) => [join(r, "hooks", "hooks.json"), join(r, ".claude-plugin", "plugin.json")].some((f) => {
+            const said = json(f);
+            // A manifest can name another hooks file.
+            return said && (typeof said.hooks === "string" || Array.isArray(said.hooks) || hasHook(f, events));
+        }));
+    });
+}
+
 export class ClaudeCodeBackend implements AgentBackendClient {
     readonly agentBackend = true as const;
     /** Turns running now: the main agent's, and sub-agents' on Claude Code. */
@@ -553,17 +575,18 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         return !this.hasHooks(START_HOOKS, cwd, accountId);
     }
 
-    private hasHooks(events: readonly string[], cwd: string, accountId?: string): boolean {
+    private hasHooks(events: readonly string[], cwd: string, accountId?: string, plugins = false): boolean {
         const own = claudeConfigDir(this.def.id, { cwd, accountId }) ?? join(process.env.HOME || homedir(), ".claude");
         // A worktree's or subfolder's local settings can be the main checkout's.
         const root = claudeMemoryRoot(cwd);
         const projects = [...new Set([cwd, ...(root ? [root] : [])])];
-        return [join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])].some((f) => hasHook(f, events));
+        const files = [join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])];
+        return files.some((f) => hasHook(f, events)) || (plugins && pluginHasHook(files, own, events));
     }
 
     async startAhead(t: BackendTurn): Promise<void> {
-        // Nor where a hook would run as it ends: the prompt may never be sent.
-        if (t.liveSessions === false || t.untilQuiet || this.hasHooks(["SessionEnd"], t.cwd, t.accountId)) return;
+        // Nor where a hook would run as it starts or ends: the prompt may never be sent.
+        if (t.liveSessions === false || t.untilQuiet || extraArgs(this.def.id).some((a) => /^--(plugin-dir|settings)\b/.test(a)) || this.hasHooks([...START_HOOKS, "SessionEnd"], t.cwd, t.accountId, true)) return;
         await this.live.startAhead(t);
     }
 

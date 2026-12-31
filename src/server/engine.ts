@@ -82,7 +82,7 @@ import { forgetCachedKeys, getKey } from "../auth/credentials";
 import { addProviderKey, ProviderKeyError, removeProviderAccess } from "../auth/provider-key";
 import { FileIndex } from "../agent/mentions";
 import { gitRoot, gitBranch, mainOfWorktree, withoutCommits } from "../util/git";
-import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, startCommit, stillAt, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
+import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, startCommit, stillAt, markLeft, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
 import { gitChanges, readRegular, replyLines } from "./git-changes";
@@ -1987,7 +1987,7 @@ export class Engine {
         try {
             // Its commit can have other settings than the folder (another branch, a change not committed): hooks that would
             // run now, another model than the one the message is sent to. Then it's made once the message is sent.
-            if (ahead && !isDeepStrictEqual(loadSettings(wt.cwd, { trusted: isTrusted(wt.cwd) }), loadSettings(from, { trusted: isTrusted(from) }))) throw new RpcError("Its settings aren't the folder's.");
+            if (ahead && !(this.mayReady(from) && isDeepStrictEqual(loadSettings(wt.cwd, { trusted: isTrusted(wt.cwd) }), loadSettings(from, { trusted: isTrusted(from) })))) throw new RpcError("Its settings aren't the folder's.");
             const rt = await this.createSession(wt.cwd, { ...opts, from, ...(start ? { startedOn: shortBranch(start) } : {}), ...(ahead ? { ahead: true } : {}) });
             // Its own, as a worktree one of its calls made is: the header counts its branch.
             const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
@@ -1995,7 +1995,8 @@ export class Engine {
             return rt;
         } catch (e) {
             const found = start ? projectConfigSummary(wt.cwd) : [];
-            await removeIfPristine({ main: wt.main, path: wt.path, ignoredIsWork: false }, this.o.log).catch(() => undefined);
+            // One made ahead: ignored files in it are someone's, nothing of the session's has run.
+            await removeIfPristine({ main: wt.main, path: wt.path, ignoredIsWork: Boolean(ahead), inUse: (dir) => this.openIn(dir) }, this.o.log).catch(() => undefined);
             // The branch picked has configuration the folder it was asked from doesn't: the repository's trust covers it.
             if (start && e instanceof RpcError && e.code === "needs_trust") throw new RpcError(`${redact(shortBranch(start))} has configuration (${found.join(", ")}) that can run commands.`, "needs_trust", wt.main);
             // Trust in the folder it was asked from didn't reach the new checkout (one outside it, from another commit):
@@ -2015,6 +2016,7 @@ export class Engine {
     /**
      * What a session made ahead was made with. Sent with anything else (another folder, branch, mode, model or account, a
      * setting changed, a commit made since), the message gets a session made for it, as if there had been none.
+     * The user's own settings too, as they are under the folder's: the worktree's may not have what the folder's do.
      */
     private readyKey(cwd: string, mode: PermissionModeId | undefined, start: string | undefined): { key: string; commit: string } | undefined {
         const from = resolve(expandHome(cwd));
@@ -2022,7 +2024,7 @@ export class Engine {
         const commit = startCommit(from, start, worktreeSettings(settings).baseRef);
         if (!commit) return undefined;
         const accounts = Object.fromEntries(ACCOUNT_PROVIDERS.map((p) => [p, defaultAccount(p)]));
-        return { commit, key: JSON.stringify([from, mode, start, commit, accounts, this.declined.has(from), isTrusted(from), settings]) };
+        return { commit, key: JSON.stringify([from, mode, start, commit, accounts, this.declined.has(from), isTrusted(from), settings, loadScope("user", from)]) };
     }
 
     /**
@@ -2033,9 +2035,7 @@ export class Engine {
      */
     private async readySession(cwd: string, opts: { mode?: PermissionModeId }, start?: string): Promise<void> {
         const from = resolve(expandHome(cwd));
-        if (this.stopping || !isDir(from) || memoryShort() || withoutCommits(from)) return;
-        const settings = loadSettings(from, { trusted: isTrusted(from) });
-        if (READY_HOOKS.some((h) => settings.hooks?.[h]?.length) || worktreeSettings(settings).cleanup !== "auto") return;
+        if (this.stopping || !isDir(from) || memoryShort() || withoutCommits(from) || !this.mayReady(from)) return;
         this.checkTrust(from);
         const now = this.readyKey(cwd, opts.mode, start);
         if (!now || this.stopping) return;
@@ -2048,7 +2048,7 @@ export class Engine {
         // One at a time: another folder or branch picked while a big one is checked out doesn't start a second.
         readied.rt = before
             .then(async () => {
-                if (this.readied !== readied || this.stopping) return undefined;
+                if (this.readied !== readied || this.stopping || !this.mayReady(from)) return undefined;
                 readied.begun = true;
                 const rt = await this.createInOwnWorktree(cwd, "", opts, start, (path) => this.noteReadied((readied.path = path), true));
                 // Its folder couldn't have a worktree: nothing was gained by making it ahead.
@@ -2060,6 +2060,12 @@ export class Engine {
                 if (readied.path) this.noteReadied(readied.path, false);
                 return undefined;
             });
+    }
+
+    /** No hook of the user's would run for it, the folder's or (making and removing a worktree) the main checkout's, and it's removed by itself. */
+    private mayReady(from: string): boolean {
+        const all = [...new Set([from, mainCheckoutOf(from)])].map((dir) => loadSettings(dir, { trusted: isTrusted(dir) }));
+        return all.every((s) => !READY_HOOKS.some((h) => s.hooks?.[h]?.length) && worktreeSettings(s).cleanup === "auto");
     }
 
     /** A repository's worktrees, without one made for a message nobody has sent. */
@@ -2114,6 +2120,7 @@ export class Engine {
         for (const path of readStore().readied ?? []) {
             // Opened since, here or in a terminal, or worked in before: it's someone's.
             const found = isDir(path) ? managedWorktreeOf(path) : undefined;
+            if (found) markLeft(found.worktree.path);
             const used = listAllSessions(1, { match: (s) => within(path)(s.cwd) }).length > 0;
             if (found && !used) await removeIfPristine({ main: found.main, path: found.worktree.path, inUse: (dir) => this.openIn(dir) }, this.o.log).catch(() => undefined);
             this.noteReadied(path, false);
