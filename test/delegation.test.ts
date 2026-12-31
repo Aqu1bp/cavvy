@@ -2231,7 +2231,7 @@ describe("Browser tools for Codex and Claude Code", () => {
         const [, snapshot] = mcpResults();
         expect(snapshot).toMatchObject({ tool: "browser_snapshot", isError: true });
         expect(snapshot.text).toContain("declined");
-        expect(asked.map((r) => r.tool.name)).toEqual(["mcp__cavvy__browser_snapshot"]);
+        expect(asked.map((r) => r.tool.name)).toEqual(["BrowserSnapshot"]);
     });
 
     test("an ask rule for the served name doesn't ask about a call its input already rules out", async () => {

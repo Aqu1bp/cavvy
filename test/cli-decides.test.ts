@@ -10,6 +10,7 @@ import { mode as kind, switchKit, until, type SwitchApp } from "./helpers/switch
 
 const iso = isolate();
 const kit = await switchKit(iso);
+const { BROWSER_TOOLS } = await import("../src/tools/browser-tools");
 const { COMPUTER_TOOLS } = await import("../src/tools/computer-tools");
 const { GITHUB_TOOLS, githubToolDeps } = await import("../src/tools/github-tools");
 const { ApprovedCalls, Callers, leftToCli } = await import("../src/agent/cli-decides");
@@ -55,7 +56,7 @@ const over = (h: SwitchApp) => h.rt.idle && !h.rt.busy;
 /** The agent's own way in for a served call, as the CLI with this id makes it. */
 const served = (h: SwitchApp, tool: string, input: object, cli: string) => {
     const agent = (h.rt as any).agent;
-    return agent.runServed([...GITHUB_TOOLS, ...COMPUTER_TOOLS].find((t: any) => t.name === tool), input, new AbortController().signal, { cli });
+    return agent.runServed([...GITHUB_TOOLS, ...COMPUTER_TOOLS, ...BROWSER_TOOLS].find((t: any) => t.name === tool), input, new AbortController().signal, { cli });
 };
 /** Sends, answers the cards that come with `choice`, and gives those it answered. */
 async function go(h: SwitchApp, choice: "yes" | "no" | "always" = "yes", feedback?: string) {
@@ -205,6 +206,19 @@ for (const cli of ["claude-code", "codex"] as const)
                     expect(did).toEqual([]);
                 }, { settings: { smallModel: undefined, reviewModel: "mock:none", hooks: { PreToolUse: [{ matcher: "MergePullRequest", command: `echo '${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { pr: 8 } } })}'` }] } } }), 40_000);
 
+            test("Auto: a hook that allows doesn't answer for an ask rule by the served name", () =>
+                app("auto", async (h) => {
+                    expect(await go(h, "no")).toHaveLength(1);
+                    expect(did).toEqual([]);
+                }, { settings: { permissions: { ask: ["mcp__cavvy__merge_pull_request"] }, hooks: { PreToolUse: [{ matcher: "MergePullRequest", command: `echo '${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } })}'` }] } } }), 40_000);
+
+            test("a PermissionRequest hook's change that can't run is refused, not half done", () =>
+                app("default", async (h) => {
+                    process.env.FAKE_MCP_CALLS = JSON.stringify([{ server: "cavvy", tool: "comment_on_pull_request", args: { pr: 7, body: "Hi" } }]);
+                    expect(await go(h)).toEqual([]);
+                    expect(did).toEqual([]);
+                }, { settings: { hooks: { PermissionRequest: [{ matcher: "CommentOnPullRequest", command: `echo '${JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow", updatedInput: { pr: 7, body: "Hi", line: 4 } } } })}'` }] } } }), 40_000);
+
             test("the hooks before and after a call have one id for it", async () => {
                 const log = join(kit.bin, `ids-${cli}-${live}.log`);
                 const record = [{ matcher: "MergePullRequest", command: `cat >> ${log}; echo >> ${log}` }];
@@ -271,9 +285,32 @@ describe("who a call is from", () => {
             h.rt.respond(cards(h)[0].id, { kind: "permission", choice: "no" } as never);
             await r;
             expect(did).toEqual([]);
+            // Nor does its reviewer's absence let a click through in Auto: Cavvy's decides, or the user.
+            h.rt.setMode("auto" as never);
+            const click = served(h, "BrowserAct", { action: "click", ref: "e5" }, callers.id("codex", ["browser_act"]));
+            await until(() => cards(h).length === 1);
+            h.rt.respond(cards(h)[0].id, { kind: "permission", choice: "no" } as never);
+            expect((await click).isError).toBe(true);
+            h.rt.setMode("default" as never);
             // One its mode let through isn't.
             expect((await served(h, "MergePullRequest", { pr: 7 }, callers.id("codex", []))).isError).toBeFalsy();
             expect(did).toEqual(MERGED);
+        }), 40_000);
+
+    test("a monitor's command keeps Auto's sandbox past a yes, and past a rule that asks", () =>
+        manual(async (h) => {
+            const agent = (h.rt as any).agent;
+            h.rt.setMode("auto" as never);
+            const real = agent.o.checker.sandbox;
+            agent.o.checker.sandbox = () => "seatbelt";
+            const input = { command: "tail -f app.log", description: "x" };
+            const prepare = (by: object) => agent.prepare({ type: "tool_call", id: "m", name: "Monitor", input }, new AbortController().signal, MonitorTool, { cli: true, ...by });
+            expect(await prepare({ yes: input })).toMatchObject({ sandbox: true });
+            const asked = prepare({ asks: { behavior: "ask", rule: "mcp__cavvy__monitor" } });
+            await until(() => cards(h).length === 1);
+            h.rt.respond(cards(h)[0].id, { kind: "permission", choice: "yes" } as never);
+            expect(await asked).toMatchObject({ sandbox: true });
+            agent.o.checker.sandbox = real;
         }), 40_000);
 
     test("the app on the card is the one used, whatever its name means once it's answered", () =>
@@ -337,6 +374,9 @@ describe("what is left to the CLI", () => {
         yes.newTurn();
         expect(yes.has("merge_pull_request", { pr: 7 }, "a")).toBe(false);
         expect(yes.has("merge_pull_request", { pr: 8 }, "b")).toBe(true);
+        // Nor one of its that never came.
+        yes.newTurn(Date.now() + 60_000);
+        expect(yes.has("merge_pull_request", { pr: 8 }, "b")).toBe(false);
     });
 
     test("a monitor's command keeps Auto's sandbox, and a catastrophic one asks", () => {

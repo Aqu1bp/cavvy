@@ -98,10 +98,10 @@ export interface ApprovedCall {
 
 /** The yeses whose calls haven't come yet. Each is good for one call with the same arguments (and id, where the CLI sends it). */
 export class ApprovedCalls {
-    private list: { name: string; key: string; call: ApprovedCall }[] = [];
+    private list: { name: string; key: string; call: ApprovedCall; at: number }[] = [];
 
     add(name: string, args: Record<string, unknown>, call: ApprovedCall) {
-        this.list.push({ name, key: keyOf(args), call });
+        this.list.push({ name, key: keyOf(args), call, at: Date.now() });
     }
 
     /** The newest: an older one was for a call that never came. */
@@ -119,9 +119,12 @@ export class ApprovedCalls {
         return i < 0 ? undefined : this.list.splice(i, 1)[0]!.call;
     }
 
-    /** A new turn: a yes to a call that never came (its turn was stopped) isn't one to a later call. */
-    newTurn() {
-        this.list = this.list.filter((a) => a.call.background);
+    /**
+     * A new turn: a yes to a call that never came (its turn was stopped) isn't one to a later call. A background agent's
+     * may be on its way: a CLI makes the call as soon as it has the yes.
+     */
+    newTurn(now = Date.now()) {
+        this.list = this.list.filter((a) => a.call.background && now - a.at < 30_000);
     }
 }
 

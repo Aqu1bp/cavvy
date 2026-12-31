@@ -3518,7 +3518,7 @@ export class Agent {
 
     /**
      * The user's rules that name one of Cavvy's tools as it's served (mcp__cavvy__*, mcp__cavvy__browser_act): the CLI
-     * knows its own rules only. `answered`: whoever is asked about this call has said yes already.
+     * knows its own rules only. `answered`: nobody is asked here.
      */
     private async authorizeServedTool(name: string, title: string | undefined, input: Record<string, unknown>, signal: AbortSignal, refusal?: () => Promise<string | undefined>, answered = false): Promise<ServerToolResult | undefined> {
         const refuse = (text: string): ServerToolResult => ({ text, isError: true });
@@ -3704,17 +3704,17 @@ export class Agent {
         if (served) {
             // A rule's deny first; then a call that can't run is refused before a rule asks the user about it (prepare
             // checks it again, cheaply).
-            const refused = await this.authorizeServedTool(served, tool.title(input), input, signal, () => this.inputRefusal(tool, coerceInput(tool, input), this.toolContext(callId ?? "", signal)), lent || decided !== undefined);
+            const refused = await this.authorizeServedTool(served, tool.title(input), input, signal, yes ? undefined : () => this.inputRefusal(tool, coerceInput(tool, input), this.toolContext(callId ?? "", signal)), lent || caller !== undefined);
             if (refused) return refused;
-            // The CLI's mode let it through, and a rule by this name asks: on the tool's own card, which shows what it does (prepare).
-            const named = decided && !yes && !this.inBypass() ? this.o.checker.check(backendTool(`mcp__${MCP_SERVER_NAME}__${served}`), input, "default", this.state.cwd) : undefined;
+            // Claude Code's or Codex's, and a rule by this name asks: on the tool's own card, which shows what it does (prepare).
+            const named = caller && !yes && !this.inBypass() ? this.o.checker.check(backendTool(`mcp__${MCP_SERVER_NAME}__${served}`), input, "default", this.state.cwd) : undefined;
             if (named?.behavior === "ask" && named.rule) asks = { ...named, suggestions: [] };
         }
         // Under the backend's own id for the call, so its steps show on that call's row. Waited for only where steps are worth it (a server being set up takes minutes).
         const servedAs = servedServerName(tool.name);
         if (!callId && servedAs) callId = await this.servedCallId(`mcp__${MCP_SERVER_NAME}__${servedAs}`, input, true);
         const call: ToolCallPart = { type: "tool_call", id: callId ?? `${UNNAMED_CALL}${++this.servedCalls}`, name: tool.name, input };
-        const prep = await this.prepare(call, signal, tool, { lent, cli: decided !== undefined, yes: yes?.input, asks });
+        const prep = await this.prepare(call, signal, tool, { lent, cli: decided !== undefined, recheck: caller !== undefined && decided === undefined && cliDecidedName(tool.name) !== undefined, yes: yes?.input, asks });
         if ("result" in prep) {
             if (prep.stop || this.hookStop) this.stopServedTurn?.();
             return { text: prep.result.content, isError: true };
@@ -4050,7 +4050,12 @@ export class Agent {
         }
         // Why the CLI asks says nothing in the modes that ask about every call.
         const a = await this.askForBackend({ ...req, reason: mode === "auto" ? req.reason : undefined }, { tool, input, title, decision, mode, cwd, callId }, signal, declined);
-        return a.allow ? approve(a.updatedInput ?? input, a.mode) : a;
+        if (!a.allow || !a.updatedInput) return a.allow ? approve(input, a.mode) : a;
+        // A PermissionRequest hook's: checked as the call it now is (an app's rules go by what this finds it to be).
+        const err = await this.inputRefusal(tool, a.updatedInput, this.toolContext(callId, signal));
+        if (err) return refuse(`A PermissionRequest hook changed the input to something invalid: ${err}`);
+        const again = this.o.checker.check(tool, a.updatedInput, "default", cwd);
+        return again.behavior === "deny" ? refuse(again.reason ?? "Denied by a permission rule.") : approve(a.updatedInput, a.mode);
     }
 
     /** What a backend asks about, past what decides it without the user: a PermissionRequest hook, then the user. */
@@ -4232,7 +4237,7 @@ export class Agent {
         call: ToolCallPart,
         signal: AbortSignal,
         served?: Tool<any>,
-        by: { lent?: boolean; cli?: boolean; yes?: Record<string, unknown>; asks?: Decision } = {},
+        by: { lent?: boolean; cli?: boolean; recheck?: boolean; yes?: Record<string, unknown>; asks?: Decision } = {},
     ): Promise<{ tool: Tool<any>; input: any; auto?: string; sandbox?: boolean } | { result: ToolResultPart; stop?: boolean }> {
         const quiet = Boolean(served);
         const tool = served ?? this.findTool(call.name);
@@ -4243,6 +4248,8 @@ export class Agent {
         // What was said yes to as the CLI asked, as it is: the card's details (a merge's commit) are kept by it.
         const yes = by.yes !== undefined;
         let cliDecided = by.cli === true;
+        // The CLI's mode decided on another call than this, or not at all: Cavvy's does, its reviewer included.
+        let recheck = by.recheck === true;
         let input: any = by.yes ?? coerceInput(tool, call.input ?? {});
         const titled = () => {
             try {
@@ -4276,7 +4283,7 @@ export class Agent {
                 input = coerceInput(tool, h.updatedInput);
                 title = titled();
                 // Not the call the CLI's mode decided on.
-                if (!this.inBypass()) cliDecided = false;
+                if (cliDecided && !this.inBypass()) [cliDecided, recheck] = [false, true];
                 // An app's rules go by what its name is found to be (the tool's own check), so it's looked up again.
                 const err = isComputerTool(tool.name) ? await this.inputRefusal(tool, input, ctx) : validateInput(tool, input);
                 if (err) return { result: this.errorResult(call, `A PreToolUse hook changed the input to something invalid: ${err}`, undefined, quiet) };
@@ -4295,23 +4302,23 @@ export class Agent {
         if (decision.behavior === "deny") return { result: this.errorResult(call, decision.reason ?? "Permission denied", undefined, quiet) };
         if (cliDecided) this.cliDecidedCalls.add(call);
         // A rule that asks is the user's to answer: neither the CLI's reviewer nor Cavvy's.
-        if (by.asks && (decision.behavior === "allow" || decision.needsClassifier)) decision = by.asks;
-        // The CLI asked, and got its answer (servedPermission): neither a rule nor a hook of the user's asks again.
-        if (yes) return { tool, input };
+        if (by.asks && !yes) decision = { ...by.asks, ...(decision.dangerous ? { dangerous: true, reason: decision.reason } : {}), sandbox: decision.sandbox, hosts: decision.hosts };
         // What an approval is recorded as: the call as the model made it, before hosts are added.
         const asked = input;
         // The hosts the checker opens by itself (settings, registries) join the ones the command listed.
         if (isShellTool(tool.name) && decision.sandbox && decision.hosts?.length) input = { ...input, allowedHosts: decision.hosts };
         // Whatever approves it, a command the checker sandboxed stays sandboxed.
         const sandbox = decision.sandbox;
+        // The CLI asked, and got its answer (servedPermission): neither a rule nor a hook of the user's asks again.
+        if (yes) return { tool, input, sandbox };
         // Lent to another machine: asked about there, under its session's mode (runLent). Past a deny, it runs.
         if (by.lent) return { tool, input, sandbox };
         if (decision.behavior === "allow" && hookDecision !== "ask") return { tool, input, sandbox, auto: sandbox ? "sandboxed" : undefined };
-        if (hookDecision === "allow" && !decision.dangerous) return { tool, input, sandbox, auto: "hook" };
+        if (hookDecision === "allow" && !decision.dangerous && !by.asks) return { tool, input, sandbox, auto: "hook" };
 
         // A browser tool an agent CLI calls, in auto mode: runs without Cavvy's reviewer, as T3 Code's do (that
         // reviewer would be a one-off run of the CLI itself). Rules, plan mode, read-only agents and hooks still hold.
-        if (served && (servedBrowserName(tool.name) || servedSimulatorName(tool.name)) && decision.needsClassifier && !decision.dangerous && hookDecision !== "ask") return { tool, input, sandbox, auto: "auto mode" };
+        if (served && !recheck && (servedBrowserName(tool.name) || servedSimulatorName(tool.name)) && decision.needsClassifier && !decision.dangerous && hookDecision !== "ask") return { tool, input, sandbox, auto: "auto mode" };
 
         let classifierReason: string | undefined;
         let summary: string | undefined;
