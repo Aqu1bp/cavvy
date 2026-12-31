@@ -2039,6 +2039,13 @@ export class Engine {
         this.keepReadied(readied);
     }
 
+    /** A repository's worktrees, without one made for a message nobody has sent. */
+    private shownWorktrees(cwd: string): WorktreeInfo[] {
+        const all = listWorktrees(cwd);
+        const ahead = [...this.runtimes.values()].filter((rt) => rt.unsent).map((rt) => realPath(rt.ws.cwd));
+        return ahead.length ? all.filter((w) => !(w.managed && ahead.some(within(realPath(w.path))))) : all;
+    }
+
     private keepReadied(r: Readied) {
         clearTimeout(r.timer);
         r.timer = setTimeout(() => this.readied === r && this.dropReadied(), this.o.readyKeepMs ?? READY_KEEP_MS);
@@ -2580,7 +2587,7 @@ export class Engine {
         // Nothing of it was ever saved (only a ! command ran in it, say): there's no file to open it from again,
         // so the windows that list it are told it's gone, not left with a row that opens nothing. None was told of
         // one a suggested start discards.
-        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id)) this.broadcast({ type: "sessions.remove", id });
+        if (!existsSync(rt.session.path) && !this.decidingTasks.has(id) && !rt.unsent) this.broadcast({ type: "sessions.remove", id });
         // What follows the close doesn't name `rt`: a function that ran stays within the collector's reach for a
         // while after (a word on the stack it takes for a pointer), and one that held the session kept all of it.
         const file = rt.session.path, cwd = rt.ws.cwd;
@@ -3143,7 +3150,7 @@ export class Engine {
         let notGit: string | undefined;
         let worktrees: WorktreeInfo[] = [];
         try {
-            worktrees = listWorktrees(cwd);
+            worktrees = this.shownWorktrees(cwd);
         } catch {
             notGit = `${cwd} isn't in a Git repository, so there's no worktree to make. Save the plan instead.`;
         }
@@ -6917,7 +6924,7 @@ export class Engine {
                 return await this.gitAction(p.cwd, false, (cwd) => gitPrWorktree(cwd, pr, this.o.log));
             }
             case "projects.worktrees":
-                return listWorktrees(resolve(expandHome(str(p.path, "path"))));
+                return this.shownWorktrees(resolve(expandHome(str(p.path, "path"))));
             case "projects.createWorktree": {
                 if (p.setup !== undefined && typeof p.setup !== "boolean") throw new RpcError("setup must be true or false", "invalid");
                 // Copy the client's accepted preview before checkout yields; never select a replacement later.

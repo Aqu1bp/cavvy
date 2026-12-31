@@ -65,6 +65,7 @@ test("typing makes one session, however often it's said; the message sent gets i
         expect((await ask("sessions.list", {})) as SessionSummary[]).toEqual([]);
         expect(engine.peerHost().live()).toEqual([]);
         expect(engine.peerHost().get(ahead.id)).toBeUndefined();
+        expect((await ask("projects.worktrees", { path: main })) as object[]).toHaveLength(1);
         const snap = (await ask("session.create", create(main))) as SessionSnapshot;
         expect(snap.state.id).toBe(ahead.id);
         expect(engine.peerHost().live()).toEqual([ahead]);
