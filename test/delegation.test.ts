@@ -154,6 +154,8 @@ const appended = (): string => {
 };
 const received = () => logLines().flatMap((l) => (l.received ? [l.received] : []));
 const mcpResults = () => logLines().flatMap((l) => (l.mcpResult ? [l.mcpResult] : []));
+/** What Cavvy said to Codex while its turn ran: why a call was refused (Codex tells the model only that it was). */
+const steered = () => received().filter((m) => m.method === "turn/steer").map((m) => m.params.input.map((i: { text?: string }) => i.text ?? "").join("\n")).join("\n");
 const setServers = () => received().filter((m) => m.type === "control_request" && m.request?.subtype === "mcp_set_servers");
 const userTexts = () => received().flatMap((m) => (m.type === "user" ? m.message.content.filter((c: any) => c.type === "text").map((c: any) => c.text as string) : []));
 const notices = (events: AgentEvent[]) => events.flatMap((e) => (e.type === "notice" ? [`${e.level}: ${e.message}`] : []));
@@ -1919,7 +1921,7 @@ describe("Monitor for Codex (it has none of its own)", () => {
             expect(cavvyTools()).toEqual(expect.arrayContaining(MONITOR_TOOLS));
             const thread = received().find((m) => m.method === "thread/start")!.params;
             expect(thread.developerInstructions).toContain("use monitor");
-            // The CLI approves Cavvy's tools without asking: Cavvy asks, as for its own Monitor.
+            // Codex asks, in Manual: shown as Cavvy's own Monitor, on the call's row.
             expect(asked.map((r) => [r.tool.name, r.input.command])).toEqual([["Monitor", "touch started; echo ready; sleep 30"]]);
             expect(asked[0]!.callId).toMatch(/^mcp-/);
             const [r] = mcpResults();
@@ -1947,15 +1949,16 @@ describe("Monitor for Codex (it has none of its own)", () => {
         const declined = await makeAgent({ provider: "codex", wakes: true, ask: () => ({ allow: false }) });
         // The user said no: the turn ends there, as when they decline one of Codex's own commands.
         expect(await declined.run("watch")).toBe("denied");
-        expect(mcpResults()[0]).toMatchObject({ tool: "monitor", isError: true });
-        expect(mcpResults()[0].text).toContain("declined");
+        // Codex never made the call.
+        expect(mcpResults()).toEqual([]);
         expect(monitors(declined.agent)).toHaveLength(0);
 
         rmSync(LOG, { force: true });
         calls([{ tool: "monitor", args: { command: "rm -rf build", description: "cleanup" } }]);
         const denied = await makeAgent({ provider: "codex", wakes: true, settings: { permissions: { deny: ["Bash(rm:*)"] } } });
         expect(await denied.run("watch")).toBe("done");
-        expect(mcpResults()[0]).toMatchObject({ tool: "monitor", isError: true });
+        expect(mcpResults()).toEqual([]);
+        expect(steered()).toContain("Denied by permission rule Bash(rm:*)");
         expect(denied.asked).toHaveLength(0);
         expect(monitors(denied.agent)).toHaveLength(0);
     });
@@ -2017,12 +2020,13 @@ describe("Monitor for Codex (it has none of its own)", () => {
 
     test("a stop from a hook on Codex's call ends Codex's turn, as on its own calls", async () => {
         const say = (o: unknown) => `echo '${JSON.stringify(o)}'`;
-        const cases: [Record<string, unknown>, string][] = [
-            [{ PermissionRequest: [{ matcher: "Monitor", command: say({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "not now", interrupt: true } } }) }] }, "denied"],
-            [{ PreToolUse: [{ matcher: "Monitor", command: say({ continue: false, stopReason: "budget spent" }) }] }, "blocked"],
-            [{ PostToolUse: [{ matcher: "Monitor", command: say({ continue: false, stopReason: "budget spent" }) }] }, "blocked"],
+        // The calls made: none where the hook speaks as Codex asks.
+        const cases: [Record<string, unknown>, string, number][] = [
+            [{ PermissionRequest: [{ matcher: "Monitor", command: say({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "not now", interrupt: true } } }) }] }, "denied", 0],
+            [{ PreToolUse: [{ matcher: "Monitor", command: say({ continue: false, stopReason: "budget spent" }) }] }, "blocked", 0],
+            [{ PostToolUse: [{ matcher: "Monitor", command: say({ continue: false, stopReason: "budget spent" }) }] }, "blocked", 1],
         ];
-        for (const [hooks, reason] of cases) {
+        for (const [hooks, reason, made] of cases) {
             process.env.FAKE_SCENARIO = "mcp";
             rmSync(LOG, { force: true });
             calls([
@@ -2034,7 +2038,8 @@ describe("Monitor for Codex (it has none of its own)", () => {
                 expect(await run("watch")).toBe(reason);
                 expect(received().some((m) => m.method === "turn/interrupt")).toBe(true);
                 // Codex made no second call.
-                expect(mcpResults()).toHaveLength(1);
+                expect(mcpResults()).toHaveLength(made);
+                expect(logLines().filter((l) => l.elicitation)).toHaveLength(1);
             } finally {
                 stopWatchers(agent.state);
             }
@@ -2199,11 +2204,9 @@ describe("Browser tools for Codex and Claude Code", () => {
             calls([open, { tool: "browser_act", args: { action: "click", ref: "e5" } }]);
             const { run, asked, agent } = await codex({ settings: { permissions: { deny: [rule] } } });
             await run("click it");
-            const [opened, click] = mcpResults();
-            // a rule for browser_act alone leaves browser_navigate alone
-            expect(opened.isError, rule).toBe(rule === "mcp__cavvy__browser_act" ? false : true);
-            expect(click, rule).toMatchObject({ tool: "browser_act", isError: true });
-            expect(click.text, rule).toContain(`Denied by permission rule ${rule}`);
+            // a rule for browser_act alone leaves browser_navigate alone; the calls it covers aren't made
+            expect(mcpResults().map((r) => [r.tool, r.isError]), rule).toEqual(rule === "mcp__cavvy__browser_act" ? [["browser_navigate", false]] : []);
+            expect(steered(), rule).toContain(`Denied by permission rule ${rule}`);
             expect(asked, rule).toEqual([]);
             expect(await chromeLog("Input.dispatchMouseEvent").catch(() => []), rule).toEqual([]);
             await agent.state.browser?.dispose();
@@ -2227,11 +2230,9 @@ describe("Browser tools for Codex and Claude Code", () => {
         calls([{ tool: "browser_navigate", args: { action: "goto" } }, { tool: "browser_navigate", args: { url: "https://example.com" } }]);
         const { run, asked } = await codex({ settings: { permissions: { ask: ["mcp__cavvy__browser_navigate"] } }, ask: () => ({ allow: false }) });
         await run("open it");
-        const [bad, good] = mcpResults();
-        expect(bad).toMatchObject({ tool: "browser_navigate", isError: true });
-        expect(bad.text).toContain("goto needs a url");
-        expect(good.text).toContain("declined");
-        expect(asked.map((r) => r.tool.name)).toEqual(["mcp__cavvy__browser_navigate"]);
+        expect(mcpResults()).toEqual([]);
+        expect(steered()).toContain("goto needs a url");
+        expect(asked.map((r) => [r.tool.name, r.input.url])).toEqual([["BrowserNavigate", "https://example.com"]]);
     });
 
     test("a deny rule for the served name refuses a call as denied, whatever its input", async () => {
@@ -2239,8 +2240,8 @@ describe("Browser tools for Codex and Claude Code", () => {
         calls([{ tool: "browser_navigate", args: { action: "goto" } }, { tool: "browser_navigate", args: { url: "https://example.com" } }]);
         const { run, asked } = await codex({ settings: { permissions: { deny: ["mcp__cavvy__browser_navigate"] } } });
         await run("open it");
-        for (const r of mcpResults()) expect(r.text).toContain("Denied by permission rule mcp__cavvy__browser_navigate");
-        expect(mcpResults()).toHaveLength(2);
+        expect(mcpResults()).toEqual([]);
+        expect(steered().split("Denied by permission rule mcp__cavvy__browser_navigate")).toHaveLength(3);
         expect(asked).toEqual([]);
     });
 
@@ -2256,12 +2257,9 @@ describe("Browser tools for Codex and Claude Code", () => {
         ]);
         const { run, asked } = await codex({ settings: { permissions: { deny: ["WebFetch(domain:evil.example)", "Read(private/**)"] } } });
         await run("open them");
-        const [host, file, fine] = mcpResults();
-        expect(host).toMatchObject({ isError: true });
-        expect(host.text).toContain("Denied by permission rule WebFetch(domain:evil.example)");
-        expect(file).toMatchObject({ isError: true });
-        expect(file.text).toContain("Denied by permission rule Read(private/**)");
-        expect(fine.isError).toBe(false);
+        expect(mcpResults().map((r) => r.isError)).toEqual([false]);
+        expect(steered()).toContain("Denied by permission rule WebFetch(domain:evil.example)");
+        expect(steered()).toContain("Denied by permission rule Read(private/**)");
         expect(asked).toEqual([]);
 
         rmSync(LOG, { force: true });
@@ -2269,13 +2267,11 @@ describe("Browser tools for Codex and Claude Code", () => {
         const planned = await codex();
         planned.switchMode("plan");
         await planned.run("click it");
-        const [, click, hover, scroll] = mcpResults();
-        expect(click.isError).toBe(true);
-        expect(click.text).toContain("Plan mode is active");
-        expect(hover.isError).toBe(true);
-        expect(hover.text).toContain("Plan mode is active");
-        // reading more of the page is research
-        expect(scroll.isError).toBe(false);
+        // The click and the hover are refused as Codex asks; reading more of the page is research.
+        expect(mcpResults().map((r) => [r.tool, r.isError])).toEqual([["browser_navigate", false], ["browser_act", false]]);
+        expect(await chromeLog("Input.dispatchMouseEvent").then((l) => l.map((c) => c.params.type))).toEqual(["mouseWheel"]);
+        expect(steered().split("Plan mode is active")).toHaveLength(3);
+        expect(planned.asked).toEqual([]);
     });
 
     test("in auto mode acting runs without Cavvy's reviewer, as the CLI's own call; a rule still asks", async () => {
@@ -3362,7 +3358,7 @@ describe("EnterWorktree for Codex (it has none of its own)", () => {
             expect((logLines().find((l) => l.mcpConnected)?.tools ?? []) as string[]).toEqual(expect.arrayContaining(["enter_worktree", "exit_worktree"]));
             // Told to use them rather than its shell's git worktree add, which the session wouldn't follow.
             expect(received().find((m) => m.method === "thread/start")!.params.developerInstructions).toContain("call enter_worktree rather than running git worktree add");
-            // Codex approves Cavvy's tools without asking: Cavvy asks, once, as for its own EnterWorktree.
+            // Codex asks, once, in Manual: shown as Cavvy's own EnterWorktree, on the call's row.
             expect(asked.map((r) => r.tool.name)).toEqual(["EnterWorktree"]);
             expect(asked[0]!.callId).toMatch(/^mcp-/);
             expect(mcpResults()[0]).toMatchObject({ tool: "enter_worktree", isError: false });

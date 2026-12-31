@@ -6,7 +6,7 @@
 import { existsSync, statSync } from "fs";
 import { isAbsolute, resolve } from "path";
 import { simulatorEnabled, type Settings } from "../config/settings";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool } from "../mcp/server";
 import { simulatorsLikely } from "../simulator/simctl";
 import { sentence, SimulatorError, SimulatorSession } from "../simulator/session";
 import { redact } from "../util/redact";
@@ -446,10 +446,10 @@ const SERVED_NAMES: Record<string, Tool<any>> = Object.fromEntries(SIMULATOR_TOO
 const SERVED_TITLES = ["Manage the simulator", "Read the simulator's screen", "Act on the simulator", "Screenshot the simulator"];
 
 /**
- * The simulator tools for Claude Code and Codex. `run` takes a call through Cavvy's checks (rules, mode, hooks, the
- * user), as the same tool called by a model Cavvy runs.
+ * The simulator tools for Claude Code and Codex. `run` takes a call through what's left to check once the CLI's
+ * own mode has let it through (Agent.runServed).
  */
-export function simulatorServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>): ServerTool[] {
+export function simulatorServerTools(run: ServedRun): ServerTool[] {
     return SIMULATOR_SERVER_TOOLS.map((name, i) => {
         const tool = SERVED_NAMES[name]!;
         const reads = tool.readOnly === true;
@@ -460,7 +460,7 @@ export function simulatorServerTools(run: (tool: Tool<any>, input: Record<string
             inputSchema: tool.parameters,
             // Control shuts devices down and ends apps.
             annotations: { readOnlyHint: reads, destructiveHint: name === "simulator_control", openWorldHint: false },
-            call: (args, { signal, meta }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined),
+            call: (args, { signal, meta, cli }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli),
         };
     });
 }

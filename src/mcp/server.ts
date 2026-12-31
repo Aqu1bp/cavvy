@@ -9,6 +9,7 @@ import { createHash, randomBytes, randomUUID } from "crypto";
 import type { Server } from "bun";
 import { APP_NAME, APP_TITLE, APP_VERSION } from "../config/paths";
 import type { ImagePart } from "../providers/types";
+import type { Tool } from "../tools/types";
 import { forgetFreshSecret, redact, registerFreshSecret } from "../util/redact";
 
 export interface ServerToolResult {
@@ -29,6 +30,9 @@ export interface ServerTool {
     /** The signal ends when the client goes away or cancels the call. `meta` is the request's _meta; `cli`, whose call it is, where the URL it was given says so (?cli=). */
     call(args: Record<string, unknown>, ctx: { signal: AbortSignal; meta: Record<string, unknown>; cli?: string }): Promise<ServerToolResult>;
 }
+
+/** Runs a served call as the Cavvy tool it is (Agent.runServed). `callId`: the CLI's own id for it, where it sends one; `cli`: whose call it is (ServerTool.call). */
+export type ServedRun = (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string, cli?: string) => Promise<ServerToolResult>;
 
 export interface Registration {
     url: string;

@@ -341,10 +341,11 @@ export function appPeers(host: PeerHost, self: Runtime, far?: () => FarPeers | u
                 }
             );
         },
-        send: async (id, text) => {
+        send: async (id, text, o) => {
             const rt = await reach(host, id);
-            // Work handed to a session that asks the user less would be done with less asking than here.
-            if (freerMode(rt.mode, self.mode)) throw new PeerError(`Session ${id} runs in ${mode(rt.mode)} mode, which asks the user less than this session's ${mode(self.mode)} mode, so it can't be sent work from here. Ask the user to send it themselves.`);
+            // Work handed to a session that asks the user less would be done with less asking than here. Where the agent CLI
+            // decided on the message itself (Claude Code, Codex), that's its call.
+            if (!o?.cliDecided && freerMode(rt.mode, self.mode)) throw new PeerError(`Session ${id} runs in ${mode(rt.mode)} mode, which asks the user less than this session's ${mode(self.mode)} mode, so it can't be sent work from here. Ask the user to send it themselves.`);
             return { summary: runtimeSummary(rt), delivery: deliver(rt, text) };
         },
         checkStart: async (o) => {

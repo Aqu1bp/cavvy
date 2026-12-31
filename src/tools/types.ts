@@ -218,6 +218,8 @@ export interface ToolContext {
     callId?: string;
     /** For a call of a tool another machine lends: that machine's mode it was decided under here (Agent.prepare), sent with it. */
     lentAs?: PermissionMode;
+    /** An agent CLI's own mode decided on this call (Claude Code's, Codex's): Cavvy puts no limit of its own on top. */
+    cliDecided?: boolean;
     onProgress?: (text: string) => void;
     ui: UiBridge;
     /** Runs a sub-agent (Task tool), on `model` (provider:model) when given. */

@@ -1595,7 +1595,7 @@ export class CodexLiveAdapter implements AgentCliAdapter {
         const thread = {
             readOnly: Boolean(cfg.readOnly),
             approvedMcpServers: cfg.approvedMcpServers ?? null,
-            orchestrator: o ? { name: o.name, url: o.url, authorization: o.authorization, tools: o.tools, instructions: o.instructions, toolTimeoutSec: o.toolTimeoutSec } : null,
+            orchestrator: o ? { name: o.name, url: o.url, authorization: o.authorization, tools: o.tools, cliDecides: o.cliDecides, instructions: o.instructions, toolTimeoutSec: o.toolTimeoutSec } : null,
             appendSystemPrompt: cfg.appendSystemPrompt ?? null,
             additionalDirectories: cfg.additionalDirectories,
             hooks,

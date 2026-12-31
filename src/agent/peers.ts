@@ -85,8 +85,8 @@ export interface SessionPeers {
     list(o: { limit: number; match?: (s: PeerSummary) => boolean }): { rows: PeerSummary[]; capped?: boolean };
     /** Undefined when there's no such session. */
     read(id: string): PeerRead | undefined;
-    /** Missing where sessions can't be driven from here (the terminal). Throws PeerError. */
-    send?(id: string, text: string): Promise<{ summary: PeerSummary; delivery: Delivery }>;
+    /** Missing where sessions can't be driven from here (the terminal). `cliDecided`: ToolContext.cliDecided. Throws PeerError. */
+    send?(id: string, text: string, o?: { cliDecided?: boolean }): Promise<{ summary: PeerSummary; delivery: Delivery }>;
     /** A new session in this one's folder, given `prompt` as a message from this one. Throws PeerError. */
     /** `here`: in this session's folder itself; else in a worktree of its own there, where it's in a Git repository. */
     start?(o: { prompt: string; title: string; here?: boolean } & StartChoice): Promise<PeerSummary & { effort?: Effort }>;
