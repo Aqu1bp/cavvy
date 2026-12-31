@@ -11,6 +11,8 @@ const PART_MS = 800;
 const OLD_PAGE_MS = 4000;
 /** What never stops changing (a video's time, a reply being written) is given as it is after this. */
 const RESTLESS_MS = 2000;
+/** And something in it that has changed again and again is done with that once it hasn't for this long. */
+const RESTLESS_FOR_MS = 400;
 /** The longest wait for a page the browser says is on its way, and for a window that itself says it's working. */
 const PAGE_MS = 10_000;
 const BUSY_MS = 4000;
@@ -36,9 +38,19 @@ function working(n: OutlineNode): boolean {
 }
 
 const STOP = /\bstop\b/i;
-/** What the Reload button says when nothing is loading, by app: learned, as it's in the user's language. */
-const atRest = new Map<number, string>();
-const isLoading = (app: number, reload: string | undefined) => reload !== undefined && (STOP.test(reload) || (atRest.has(app) && reload !== atRest.get(app)));
+/** What the Reload button says when nothing is loading, by app: learned, as it's in the user's language. And what else it says now, since when. */
+const atRest = new Map<number, { says: string; other?: string; since: number }>();
+const isLoading = (app: number, reload: string | undefined) => reload !== undefined && (STOP.test(reload) || (atRest.has(app) && reload !== atRest.get(app)!.says));
+
+/** The first it's seen to say is taken for that, and after it what it says for longer than a page takes: that first can have been on the way. */
+function learn(app: number, reload: string | undefined, now: number) {
+    if (!reload || STOP.test(reload)) return;
+    const known = atRest.get(app);
+    if (!known) atRest.set(app, { says: reload, since: now });
+    else if (known.says === reload) known.other = undefined;
+    else if (known.other !== reload) Object.assign(known, { other: reload, since: now });
+    else if (now - known.since >= 1.5 * PAGE_MS) atRest.set(app, { says: reload, since: now });
+}
 
 /**
  * What's in the window, but for a browser's own bar: that changes with every page, before the page does. Text goes by its
@@ -66,12 +78,14 @@ export class Settling {
     private readonly wasWorking: Set<string>;
     private readonly wasLoading: boolean;
     private last?: Map<string, string>;
-    private readonly times = new Map<string, number>();
+    /** How often each thing in it has changed, and when it last did. */
+    private readonly times = new Map<string, { n: number; at: number }>();
     private movedAt: number;
     private firstMoved?: number;
     /** When it last said there's more to come, and since when its window has been working. */
     private expectedAt: number;
     private busyFrom?: number;
+    private busy = false;
     private loading = false;
     /** The page that was there when another set out, and whether that has taken its place. */
     private old?: number;
@@ -94,25 +108,26 @@ export class Settling {
         this.before = content(before);
         this.had = before?.page;
         this.wasWorking = new Set(before?.nodes.filter(working).map((n) => n.ref));
-        if (before?.reload && !atRest.has(app) && !STOP.test(before.reload)) atRest.set(app, before.reload);
+        learn(app, before?.reload, at);
         this.wasLoading = isLoading(app, before?.reload);
         this.movedAt = this.expectedAt = at;
     }
 
     take(look: Look, now: number) {
         const next = content(look);
+        learn(this.app, look.reload, now);
         // What changes at every read, as a clock does, would never be still.
         const moved = differing(this.last ?? this.before, next).filter((r) => {
-            const n = (this.times.get(r) ?? 0) + 1;
-            this.times.set(r, n);
+            const n = (this.times.get(r)?.n ?? 0) + 1;
+            this.times.set(r, { n, at: now });
             return n < 3;
         });
         if (moved.length) this.movedAt = now;
         if (moved.length) this.firstMoved ??= now;
         this.last = next;
-        this.changed = differing(this.before, next).some((r) => (this.times.get(r) ?? 0) < 3);
-        if (look.nodes.some((n) => !this.wasWorking.has(n.ref) && working(n))) this.busyFrom ??= now;
-        else this.busyFrom = undefined;
+        this.changed = differing(this.before, next).some((r) => !this.restless(r, now));
+        this.busy = look.nodes.some((n) => !this.wasWorking.has(n.ref) && working(n));
+        if (this.busy) this.busyFrom ??= now;
         const on = isLoading(this.app, look.reload);
         if (this.loading && !on) this.loaded = true;
         this.loading = on && this.pages !== "none" && !(this.pages === "new" && this.wasLoading);
@@ -122,15 +137,21 @@ export class Settling {
         }
         this.had = look.page ?? this.had;
         // Something that goes on for longer than that isn't waited for.
-        if ((this.loading && now - this.at < PAGE_MS) || (this.busyFrom !== undefined && now - this.busyFrom < BUSY_MS)) this.expectedAt = now;
-        // Changed and then still, the page has come: what the button says by then is what it says at rest.
-        if (on && !STOP.test(look.reload!) && this.changed && now - this.movedAt >= (this.came ? PART_MS : OLD_PAGE_MS)) atRest.set(this.app, look.reload!);
+        if ((this.loading && now - this.at < PAGE_MS) || this.waits(now)) this.expectedAt = now;
+    }
+
+    /** It says it's working, and hasn't for too long: counted from the first time, as one can come and go for ever. */
+    private waits = (now: number) => this.busy && now - this.busyFrom! < BUSY_MS;
+    /** Changing at every read, and still at it. */
+    private restless(r: string, now: number): boolean {
+        const t = this.times.get(r);
+        return t !== undefined && t.n >= 3 && now - t.at < RESTLESS_FOR_MS;
     }
 
     /** Whether it can be given: it changed and is still, or hasn't changed in `none` ms and nothing says it will. */
     done(now: number, none: number): boolean {
         if (this.loading && now - this.at < PAGE_MS) return this.changed && now - this.movedAt >= (this.came ? PART_MS : OLD_PAGE_MS);
-        if (this.busyFrom !== undefined && now - this.busyFrom < BUSY_MS) return false;
+        if (this.waits(now)) return false;
         const from = Math.max(this.movedAt, this.expectedAt);
         if (this.changed) return now - from >= STILL_MS || now - Math.max(this.firstMoved!, this.expectedAt) >= RESTLESS_MS;
         // A page that came as the one before it was.
@@ -139,6 +160,6 @@ export class Settling {
 
     /** Whether it's given with something still on its way. */
     get unfinished(): boolean {
-        return this.busyFrom !== undefined || (this.loading && !this.came);
+        return this.busy || (this.loading && !this.came);
     }
 }

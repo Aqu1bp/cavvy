@@ -46,6 +46,13 @@ describe("a window", () => {
         }
     });
 
+    test("whose one line changed again and again and then stopped has changed", () => {
+        const says = (t: number) => ["Idle", "Connecting", "Connected", "Syncing", "Ready"][Math.min(4, Math.floor(t / 100))]!;
+        const r = run(START, (t) => page(button("e2", "Pay"), text("e3", says(t))), { none: 20_000, pages: "any" });
+        expect(r).toMatchObject({ changed: true });
+        expect(r.ms).toBeLessThan(1200);
+    });
+
     test("that never stops is given as it is after two seconds", () => {
         const r = run(START, (t) => page(button("e2", "Pay"), ...Array.from({ length: t / 50 }, (_, i) => button(`e${10 + i}`, `Row ${i}`))));
         expect(r.ms).toBeGreaterThanOrEqual(1900);
@@ -61,6 +68,8 @@ describe("a window", () => {
         const stuck = run(START, () => page(button("e2", "Pay"), text("e4", "Loading…")));
         expect(stuck).toMatchObject({ unfinished: true });
         expect(stuck.ms).toBeLessThan(4300);
+        // One that comes and goes for ever.
+        expect(run(START, (t) => page(button("e2", "Paid"), ...(t % 280 < 200 ? [text("e4", "Loading…")] : []))).ms).toBeLessThan(6500);
         const was = page(button("e2", "Pay"), button("e3", "Loading"));
         expect(run(was, () => page(button("e2", "Paid"), button("e3", "Loading"))).ms).toBeLessThan(300);
     });
@@ -92,6 +101,12 @@ describe("a browser's page", () => {
         expect(r.ms).toBeLessThan(1500);
     });
 
+    test("that goes on loading for a second after it has come doesn't change what the button is known to say at rest", () => {
+        const id = ++app;
+        for (let i = 0; i < 2; i++) expect(run(web(REST, ...login), (t) => (t < 500 ? web(GOING, ...login) : web(GOING, ...home)), { app: id }).ms).toBeLessThan(1500);
+        expect(run(web(REST, ...login), (t) => (t < 3000 ? web(GOING, ...login) : web(REST, ...home)), { app: id }).ms).toBeGreaterThanOrEqual(3150);
+    });
+
     test("that never comes is given up on after ten seconds, and is said to be loading", () => {
         const r = run(web(REST, ...login), () => web(GOING, ...login));
         expect(r).toMatchObject({ changed: false, unfinished: true });
@@ -112,7 +127,8 @@ describe("a browser's page", () => {
         const id = ++app;
         const r = run(web(GOING, ...login), (t) => web(t < 300 ? GOING : REST, ...(t < 300 ? login : home)), { app: id });
         expect(r.ms).toBeLessThan(1400);
-        // Known now: another page is waited for.
+        // What the button says at rest is known once it has said so for longer than a page takes; then another page is waited for.
+        run(web(REST, ...home), () => web(REST, ...home), { app: id, pages: "any", none: 16_000 });
         expect(run(web(REST, ...home), (t) => (t < 2000 ? web(GOING, ...home) : web(REST, ...login)), { app: id }).ms).toBeGreaterThanOrEqual(2150);
     });
 });

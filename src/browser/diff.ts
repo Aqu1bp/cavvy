@@ -25,7 +25,8 @@ export function outlineDiff(prev: string, next: string, o: { once?: boolean } = 
         if (n > 0) left.set(l, n - 1);
         else added.add(i);
     });
-    const ref = (l: string) => l.match(/ \[(e\d+)\]/)?.[1];
+    // The line's own, not one in its text: only its states come after it.
+    const ref = (l: string) => l.match(/ \[(e\d+)\](?: \([^"]*\))?$/)?.[1];
     const there = o.once ? new Set([...added].map((i) => ref(after[i]!))) : undefined;
     const removed = before.filter((l) => {
         const n = left.get(l) ?? 0;

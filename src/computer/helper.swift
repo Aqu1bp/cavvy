@@ -248,6 +248,8 @@ final class Helper {
     var names: [Place: [Same: String]] = [:]
     /// Those of parts read by their ref, out of view too: good until the element is gone.
     var parts: [Place: [String: Known]] = [:]
+    /// The window each of those was read in: with another one looked at, they're gone.
+    var partsIn: [Place: CGWindowID] = [:]
     var nextRef = 0
     /// The app that has been told its window is active, though it isn't in front.
     var told: (pid: pid_t, window: CGWindowID)?
@@ -324,12 +326,12 @@ final class Helper {
         set(a.ax, "AXEnhancedUserInterface", kCFBooleanTrue)
         a.told = true
         for _ in 0..<35 where !cancelled {
-            pause(100)
+            rest(100)
             guard let p = page(w), !elements(p, "AXChildren").isEmpty else { continue }
             // The rest of the page follows its first part by a moment: until it stops growing.
             var had = 0
             for _ in 0..<8 where !cancelled {
-                pause(60)
+                rest(60)
                 let has = count(p, 400)
                 if has == had { return }
                 had = has
@@ -382,6 +384,7 @@ final class Helper {
         }
         var bar = false
         seek(w, 0)
+        if loaders.count > 40 { loaders = [:] }
         loaders[id] = found
         return found.isEmpty ? nil : found.compactMap(says).joined(separator: "\n")
     }
@@ -415,7 +418,7 @@ final class Helper {
             shifted[session, default: []].append((w, me.origin, to))
         }
         // Until it's drawn again.
-        pause(400)
+        rest(400)
         return over(a, w) != nil
     }
 
@@ -564,8 +567,10 @@ final class Helper {
             if !sub.isEmpty { n["sub"] = sub }
             if !label.isEmpty { n["label"] = String(label.prefix(400)) }
             if !value.isEmpty, !secure {
-                n["value"] = String(value.prefix(600))
-                if value.count > 600 { n["length"] = value.count }
+                // The part that was asked for says more of its own.
+                let most = clip.isInfinite && level == 0 ? 8000 : 600
+                n["value"] = String(value.prefix(most))
+                if value.count > most { n["length"] = value.count }
             }
             if !enabled { n["disabled"] = true }
             if focused { n["focused"] = true }
@@ -582,6 +587,19 @@ final class Helper {
         // Only the rows that show, of a list that says which they are.
         var kids: [AXUIElement] = []
         if clip.isInfinite { if role == "AXTable" || role == "AXOutline" { kids = elements(e, "AXRows") } } else if role == "AXTable" || role == "AXOutline" { kids = elements(e, "AXVisibleRows") } else if role == "AXList" || role == "AXBrowser" { kids = elements(e, "AXVisibleChildren") }
+        // It has more than those: which way, by the first and last that show.
+        if !kids.isEmpty, !clip.isInfinite, role == "AXTable" || role == "AXOutline" {
+            var total: CFIndex = 0
+            if AXUIElementGetAttributeValueCount(e, "AXRows" as CFString, &total) == .success, total > kids.count {
+                let first = attr(kids[0], "AXIndex") as? Int ?? 0, last = attr(kids[kids.count - 1], "AXIndex") as? Int ?? 0
+                out.hidden += total - kids.count
+                if first > 0 { out.off[within, default: []].insert("up") }
+                if last < total - 1 { out.off[within, default: []].insert("down") }
+                if !out.find.isEmpty, out.found == nil {
+                    for (i, row) in elements(e, "AXRows").enumerated() where i < first || i > last { if let t = seek(row, &out) { out.found = ["in": within, "side": i < first ? "up" : "down", "text": String(t.prefix(200))]; break } }
+                }
+            }
+        }
         if kids.isEmpty, !isText || role == "AXComboBox" { kids = elements(e, "AXChildren") }
         for k in kids { read(k, &out, depth: next, clip: inner, parentLabel: label, within: within, level: level + 1) }
     }
@@ -595,6 +613,7 @@ final class Helper {
         let under = uncover(session, a, w)
         guard let f = frame(w) else { throw Failure("The window can't be read.") }
         let place = Place(session: session, pid: a.pid)
+        if partsIn[place] != windowId(w) { parts[place] = nil; partsIn[place] = windowId(w) }
         // One part, in full: what's scrolled out of view too.
         if let ref = c["ref"] as? String {
             let k = try known(session, a, ref)
@@ -610,8 +629,9 @@ final class Helper {
                 }
             }
             let value = secure ? "" : str(k.element, "AXValue") ?? ""
-            let text = value.isEmpty ? k.label : value
-            return ["text": String(text.prefix(30_000)), "length": text.count, "role": k.role, "label": k.label]
+            // What isn't a field has its text as its name.
+            let text = value.isEmpty && !secure && !TEXT_ROLES.contains(k.role) ? k.label : value
+            return ["text": String(text.prefix(30_000)), "length": text.count, "role": k.role, "label": k.label, "secure": secure, "filled": secure && !(str(k.element, "AXValue") ?? "").isEmpty]
         }
         // From here on, what the user does there is news to the agent.
         // `aim`: read only to act in, the agent isn't shown it.
@@ -838,6 +858,12 @@ final class Helper {
         later(Helper.WATCH) { self.watch() }
     }
 
+    /// A pause with the user's app and keyboard watched over meanwhile.
+    func rest(_ ms: Int) {
+        let until = Date().addingTimeInterval(Double(ms) / 1000)
+        while Date() < until { onGuard(); pause(min(20, max(1, Int(until.timeIntervalSinceNow * 1000)))) }
+    }
+
     static let WATCH = 0.04
     struct Guard { let app: App; let before: pid_t; var left: Int; var next: Date; var tells: String? }
     /// The user's app and keyboard, watched over for a third of a second after an action.
@@ -875,7 +901,7 @@ final class Helper {
 
     /// Before something else is done: seen through for another app. For the same one a last look is enough, as what's
     /// done next has a watch of its own.
-    func endGuard(_ next: pid_t = 0) {
+    @discardableResult func endGuard(_ next: pid_t = 0) -> Guard? {
         while let g = guarding {
             if fading != nil { pause(max(1, Int(g.next.timeIntervalSinceNow * 1000))); onGuard(); continue }
             if g.app.pid == next { guarding?.next = .distantPast } else { pause(max(1, Int(g.next.timeIntervalSinceNow * 1000))) }
@@ -883,8 +909,10 @@ final class Helper {
             guard g.app.pid == next else { continue }
             // Sent back just now: until it is, it would pass for the app the user is in.
             if guarding == nil, !switching() { for _ in 0..<20 where Sky.frontPid() == next { pause(10) } }
-            guarding = nil
+            defer { guarding = nil }
+            return guarding
         }
+        return nil
     }
 
     // MARK: Events
@@ -987,10 +1015,10 @@ final class Helper {
     }
 
     func act(_ c: [String: Any]) throws -> [String: Any] {
-        endGuard(try pid(c))
-        let a = try app(pid(c))
-        // What the last one's watch was to put back, when this one ends before it has its own.
-        defer { if guarding == nil { restoreOrder(a) } }
+        let cut = endGuard(try pid(c))
+        guard let a = try? app(pid(c)) else { guarding = cut; throw Failure("The app has quit.") }
+        // The last one's watch goes on when this one ends before it has its own.
+        defer { if guarding == nil { if let cut { guarding = cut; later(Helper.WATCH) { self.watch() } } else { restoreOrder(a) } } }
         let session = c["session"] as? String ?? ""
         let w = try window(a, (c["window"] as? Int).map { CGWindowID($0) })
         guard let f = frame(w) else { throw Failure("The window can't be read.") }
@@ -1488,6 +1516,7 @@ final class Helper {
         func named(_ u: URL) -> Bool { plain(u.lastPathComponent) == l || plain(FileManager.default.displayName(atPath: u.path)) == l }
         let exact = l.isEmpty ? [] : running().filter { $0.bundleIdentifier?.lowercased() == q.lowercased() || plain($0.localizedName ?? "") == l || $0.bundleURL.map(named) == true }
         if let r = exact.first(where: { $0.activationPolicy == .regular }) ?? exact.first { return describe(r) }
+        endGuard()
         var url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: q)
         if url == nil, !l.isEmpty {
             for dir in ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", NSHomeDirectory() + "/Applications", "/System/Library/CoreServices", "/System/Library/CoreServices/Applications"] where url == nil {
@@ -1558,6 +1587,8 @@ final class Helper {
         guard AXIsProcessTrusted() else { throw Failure("NO_CONTROL") }
         // Locked, macOS hides every app's windows from accessibility: what's read then would be an app without any.
         if cmd != "release", cmd != "rest", (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true { throw Failure("LOCKED") }
+        // What can take long, or is another app's, doesn't hold up the watch: only reading the same app has it going on inside.
+        if let g = guarding, cmd != "act", cmd != "snapshot" || c["pid"] as? Int != Int(g.app.pid) { endGuard() }
         switch cmd {
         case "open": return try open(c)
         case "snapshot": return try snapshot(c)
@@ -1567,7 +1598,7 @@ final class Helper {
             let s = c["session"] as? String ?? ""
             DispatchQueue.main.async { Marks.shared.off(s) }
             unshift(s)
-            if cmd == "release" { release(); refs = refs.filter { $0.key.session != s }; names = names.filter { $0.key.session != s }; parts = parts.filter { $0.key.session != s }; looked[s] = nil }
+            if cmd == "release" { release(); refs = refs.filter { $0.key.session != s }; names = names.filter { $0.key.session != s }; parts = parts.filter { $0.key.session != s }; partsIn = partsIn.filter { $0.key.session != s }; looked[s] = nil }
             return [:]
         default: throw Failure("Unknown command")
         }

@@ -4133,6 +4133,7 @@ export class Agent {
             sandbox,
             state: this.state,
             settings: this.o.settings(),
+            settingsNow: () => this.o.settings(),
             signal,
             mode: () => this.o.mode.get(),
             setMode: (m) => {
