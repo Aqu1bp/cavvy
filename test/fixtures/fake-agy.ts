@@ -11,6 +11,7 @@
 //   build ...    writes a file of the project's
 //   run ...      runs it as a command
 //   server ...   calls an MCP server's tool, whose input looks like a plan's
+//   ask ...      asks to run it as a command, and waits: cancelled, it ends its turn
 //   (anything)   "Did: TEXT"
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "fs";
@@ -34,7 +35,9 @@ function tool(name: string, rawInput: Record<string, unknown>, kind = "edit") {
     update({ sessionUpdate: "tool_call_update", ...t, status: "completed", rawOutput: {} });
 }
 
-async function prompt(id: number, text: string) {
+async function prompt(id: number, sent: string) {
+    // What Cavvy tells it with the prompt isn't what picks.
+    const text = sent.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
     const [what, ...rest] = text.split(" ");
     const about = rest.join(" ");
     const dir = join(process.env.FAKE_AGY_PLANS!, sid);
@@ -59,6 +62,10 @@ async function prompt(id: number, text: string) {
     } else if (what === "run") {
         tool("run_command", { CommandLine: about }, "execute");
         say("Ran it.");
+    } else if (what === "ask") {
+        const options = [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }];
+        out({ id: `ask_${++calls}`, method: "session/request_permission", params: { sessionId: sid, options, toolCall: { toolCallId: `call_${calls}`, name: "run_command", kind: "execute", title: about, rawInput: { CommandLine: about } } } });
+        stop = await new Promise<string>((r) => (release = r));
     } else if (what === "server") {
         tool("mcp_probe_save", { ArtifactMetadata, Path: about }, "other");
         say("Saved.");

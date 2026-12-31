@@ -4767,12 +4767,17 @@ export class Agent {
             asks.add(waiting);
             tellDoing();
             try {
-                return await untilAborted(parentHost.askPermission!({ ...p, agentLabel: backend && p.agentLabel ? nestedAgentLabel(label, p.agentLabel) : label, signal }), signal, { allow: false });
+                // Withdrawn too when its CLI no longer waits for the answer (a stricter mode restarted its turn).
+                const asked = p.signal ? AbortSignal.any([signal, p.signal]) : signal;
+                return await untilAborted(parentHost.askPermission!({ ...p, agentLabel: backend && p.agentLabel ? nestedAgentLabel(label, p.agentLabel) : label, signal: asked }), asked, { allow: false });
             } finally {
                 asks.delete(waiting);
                 tellDoing();
             }
         });
+        const instructions = backend ? [BACKEND_SUBAGENT, own, checkout, def.readOnly ? BACKEND_READ_ONLY : ""].filter(Boolean).join("\n\n") : undefined;
+        // An ACP agent takes no system prompt of ours: it's told with its task.
+        const toldWithTask = agentCli(model.provider)?.protocol === "acp";
         const child = new Agent({
             ...this.o,
             session,
@@ -4806,7 +4811,7 @@ export class Agent {
             memoryDir,
             maxTurns,
             // Claude Code and Codex use their own system prompts: this goes on top.
-            appendSystemPrompt: backend ? [BACKEND_SUBAGENT, own, checkout, def.readOnly ? BACKEND_READ_ONLY : ""].filter(Boolean).join("\n\n") : undefined,
+            appendSystemPrompt: toldWithTask ? undefined : instructions,
             inheritNativeSearch: native && search,
             toolState: {
                 cwd,
@@ -4854,6 +4859,7 @@ export class Agent {
         let reason: TurnEndReason;
         this.children.add(child);
         for (const n of notes) parentHost.emit({ type: "subagent", parentId: callId, label, event: { type: "notice", level: "warn", message: n } });
+        if (toldWithTask && instructions) child.addReminder(instructions);
         try {
             const starting = await this.hooks("SubagentStart", { agent_id: session.meta.id, agent_type: type, description: req.description }, signal);
             if (starting?.additionalContext) child.addReminder(`Context from a SubagentStart hook:\n${starting.additionalContext}`);
