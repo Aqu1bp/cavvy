@@ -650,6 +650,9 @@ export class AcpConnection implements CliConnection {
         for (const a of turn.answers) if (a.r?.stopReason === "cancelled") a.r = { ...a.r, stopReason: "end_turn" };
         turn.refused = false;
         turn.answered = false;
+        // Another prompt: what's said of the one before (its id in the record, its interjections' wait) isn't of this one.
+        turn.promptId = undefined;
+        turn.interjectionWait = undefined;
         return this.send(turn, { text, images: [], documents: [] }, true);
     }
 
@@ -1331,13 +1334,14 @@ export class AcpConnection implements CliConnection {
         if (!turn || turn.ended || turn.cancelling) return { action: "cancel" };
         if (p?.mode !== undefined && p.mode !== "form") return { action: "decline" };
         let settle!: (outcome: Record<string, unknown>) => void;
-        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        const withdraw = new AbortController();
+        const stopped = new Promise<undefined>((r) => (settle = () => (r(undefined), withdraw.abort())));
         turn.waiting.add(settle);
         try {
             const form = questionForm(p?.requestedSchema);
             if (!form) {
                 const message = str(p?.message)?.trim();
-                const asked = askForm(`${this.def.name} asks${message ? `: ${message}` : "."}`, p?.requestedSchema, (qs) => this.host.askQuestions(qs), (m) => this.emit({ type: "notice", level: "warn", message: m }), this.def.name);
+                const asked = askForm(`${this.def.name} asks${message ? `: ${message}` : "."}`, p?.requestedSchema, (qs) => this.host.askQuestions(qs, undefined, withdraw.signal), (m) => this.emit({ type: "notice", level: "warn", message: m }), this.def.name);
                 const r = await Promise.race([asked, stopped]);
                 return !r || turn.ended || turn.cancelling ? { action: "cancel" } : r;
             }
@@ -1345,7 +1349,7 @@ export class AcpConnection implements CliConnection {
             // Its own question, by the call it comes from: an MCP server's form can have the same fields, and is between the user and that server.
             const own = Boolean(t) && cavvyTool(t!, this.cwd, undefined, this.agent).name === "AskUserQuestion";
             let answered: AnsweredQuestion[] | undefined;
-            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) })), (a) => (answered = a)), stopped]);
+            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) })), (a) => (answered = a), withdraw.signal), stopped]);
             if (turn.ended || turn.cancelling) return { action: "cancel" };
             if (!answers) return { action: "decline" };
             const content: Record<string, unknown> = {};
@@ -1416,11 +1420,13 @@ export class AcpConnection implements CliConnection {
         if (!turn || turn.ended || turn.cancelling || !qs.length) return asks.answer(qs);
         const t = this.userAsk(turn, p, { name: "AskUserQuestion", input: { question: qs.map((q) => q.question).join("; "), questions: qs.map(({ attach: _, ...q }) => q) }, title: qs[0]!.question });
         let settle!: (outcome: Record<string, unknown>) => void;
-        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        // The question goes once nothing waits for its answer (a stricter mode restarted the turn).
+        const withdraw = new AbortController();
+        const stopped = new Promise<undefined>((r) => (settle = () => (r(undefined), withdraw.abort())));
         turn.waiting.add(settle);
         try {
             let answered: AnsweredQuestion[] | undefined;
-            const answers = await Promise.race([this.host.askQuestions(qs, (a) => (answered = a)), stopped]);
+            const answers = await Promise.race([this.host.askQuestions(qs, (a) => (answered = a), withdraw.signal), stopped]);
             if (!answers || turn.ended || turn.cancelling) return asks.answer(qs);
             if (t) t.answered = answered;
             return asks.answer(qs, answers);

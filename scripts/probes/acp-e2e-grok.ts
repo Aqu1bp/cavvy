@@ -28,7 +28,7 @@ const overall = setTimeout(() => {
 }, 15 * 60_000);
 
 // Only this run's: its children (the wrapper execs perl, sandbox-exec and grok in turn), never another app's Grok.
-const grokPids = () => new Set(Bun.spawnSync(["pgrep", "-P", String(process.pid), "-f", "grok agent --no-leader stdio"]).stdout.toString().trim().split("\n").filter(Boolean));
+const grokPids = () => new Set(Bun.spawnSync(["pgrep", "-P", String(process.pid), "-f", "agent --no-leader stdio"]).stdout.toString().trim().split("\n").filter(Boolean));
 const before = grokPids();
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "acp-e2e-home-")));

@@ -670,6 +670,17 @@ describe("the backend, on the live pool, against a fake grok", () => {
         expect(userAnswers().at(-1)).toEqual({ outcome: "cancelled" });
     });
 
+    test("a stricter mode while a question waits: the question goes, and the turn goes on under that mode", async () => {
+        let mode: PermissionMode = "default";
+        let withdrawn: AbortSignal | undefined;
+        const a = turn("[[ask]]", { now: () => mode, ask: (_, __, s) => ((withdrawn = s), new Promise(() => {})) });
+        while (!withdrawn) await Bun.sleep(5);
+        mode = "plan";
+        backend.setMode();
+        expect((await a.run).reason).toBe("done");
+        expect(withdrawn.aborted).toBe(true);
+    });
+
     test("a subagent's ask (its own session): labelled, with no row of its own; a no stops that subagent, not the turn", async () => {
         const a = turn("[[subagent:note.txt]]");
         expect((await a.run).reason).toBe("done");

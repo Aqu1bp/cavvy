@@ -190,8 +190,8 @@ export interface SessionHost {
     /** The effort now, for a turn the backend starts between the session's. BackendTurn.effort otherwise. */
     effort?(): Effort | undefined;
     permission(req: BackendPermission): Promise<PermissionAnswer>;
-    /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. */
-    askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void): Promise<string[][] | undefined>;
+    /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. `withdrawn`: the backend no longer waits for them, so the question goes. */
+    askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void, withdrawn?: AbortSignal): Promise<string[][] | undefined>;
     /** Whether someone can answer a question here (not in a sub-agent or a non-interactive run). Left out: yes. */
     canAsk?(): boolean;
     approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }>;

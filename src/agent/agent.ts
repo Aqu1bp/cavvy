@@ -2805,7 +2805,7 @@ export class Agent {
                 return a;
             },
             canAsk: () => Boolean(this.o.host.ui.askQuestion) && !this.o.host.ui.unattended,
-            askQuestions: async (qs, shown) => {
+            askQuestions: async (qs, shown, withdrawn) => {
                 const ask = this.o.host.ui.askQuestion;
                 if (!ask) return undefined;
                 const out: string[][] = [];
@@ -2815,11 +2815,12 @@ export class Agent {
                 const told: AskedQuestion[] = [];
                 try {
                     for (const q of qs) {
+                        if (withdrawn?.aborted) return undefined;
                         const kept: AskedQuestion = { question: q.question, options: q.options };
                         if (q.attach) told.push(kept);
                         // The CLI's answer is text: what's attached goes in it, framed in or where it's saved.
                         if (q.attach && ui.askQuestionAttaching) {
-                            const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths");
+                            const r = await ui.askQuestionAttaching(q.question, q.options, Boolean(q.multiSelect), "paths", withdrawn);
                             if (!r || (!r.answers.length && !r.attached.length)) return undefined;
                             kept.answers = r.answers.map(redact);
                             kept.files = r.attached.filter((p) => p.type === "file");
@@ -2827,7 +2828,7 @@ export class Agent {
                             answered.push(answeredQuestion(q.question, r.answers, r.attached));
                             continue;
                         }
-                        const a = await ask(q.question, q.options, Boolean(q.multiSelect), q.formText);
+                        const a = await ask(q.question, q.options, Boolean(q.multiSelect), q.formText, withdrawn);
                         if (!a) return undefined;
                         kept.answers = a.map(redact);
                         out.push(a.map(redact));
@@ -2836,7 +2837,8 @@ export class Agent {
                     shown?.(answered);
                     return out;
                 } finally {
-                    if (told.length) this.noteAsked(askedQuestions(asker(), told), inTurn);
+                    // Withdrawn as the turn goes on: nobody dismissed it.
+                    if (told.length && (!withdrawn?.aborted || sessionSignal().aborted || answered.length)) this.noteAsked(askedQuestions(asker(), told), inTurn);
                 }
             },
             approvePlan: async (plan) => {
