@@ -8,6 +8,8 @@ import type { ServerTool, ServerToolResult } from "../mcp/server";
 import { checkMessage, deliveryText, farId, farListText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
 import { EFFORT_LEVELS } from "../config/settings";
 import { redactedLine } from "../util/redact";
+import { ORCHESTRATE_SERVED, ORCHESTRATE_TOOLS, orchestrateTools, servedOrchestrate } from "./orchestrate-tools";
+import type { Role } from "../agent/orchestrate";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 const LIST_DESCRIPTION = `List the user's other Cavvy sessions: each one's id, title, whether it's working, waiting for the user or idle, when it was last active, and its model. Lists this project's (its repository, worktrees included) unless all is true; with all, also the sessions on the user's other machines (servers, their computer), whose ids name the machine (box/<id>) and which ReadSession and SendToSession take as they are. Use it to find the session the user means ("the one fixing the login bug") before reading it or sending it a message.`;
@@ -253,7 +255,8 @@ export const StartSessionTool: Tool<{ prompt: string; title?: string; model?: st
 export const SESSION_READ_TOOLS: Tool<any>[] = [ListSessionsTool, ReadSessionTool];
 /** What the app offers. */
 export const SESSION_TOOLS: Tool<any>[] = [...SESSION_READ_TOOLS, SendToSessionTool, StartSessionTool];
-export const SESSION_TOOL_NAMES = SESSION_TOOLS.map((t) => t.name);
+/** With those of orchestrated work: between sessions too, so never a sub-agent's, and checked and shown the same way. */
+export const SESSION_TOOL_NAMES = [...SESSION_TOOLS, ...ORCHESTRATE_TOOLS].map((t) => t.name);
 
 // ---------------------------------------------------------------------------
 // The same, for Claude Code and Codex through Cavvy MCP server.
@@ -287,20 +290,44 @@ export function sessionServerTools(run: (tool: Tool<any>, input: Record<string, 
     });
 }
 
+/** The tools of a session's part in orchestrated work, for an agent CLI. */
+export function orchestrateServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>, role: Role): ServerTool[] {
+    const mine = orchestrateTools(role);
+    return Object.entries(ORCHESTRATE_SERVED).flatMap(([name, tool]) =>
+        mine.includes(tool)
+            ? [
+                  {
+                      name,
+                      title: name.charAt(0).toUpperCase() + name.slice(1).replaceAll("_", " "),
+                      description: servedOrchestrate(tool.description),
+                      inputSchema: tool.parameters,
+                      annotations: { readOnlyHint: true, openWorldHint: false },
+                      call: async (args, { signal, meta }) => {
+                          const r = await run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined);
+                          return { ...r, text: servedOrchestrate(r.text) };
+                      },
+                  } satisfies ServerTool,
+              ]
+            : [],
+    );
+}
+
+const ALL_SERVED: Record<string, Tool<any>> = { ...SERVED, ...ORCHESTRATE_SERVED };
+
 /** The served name of a session tool (send_to_session), by its own (SendToSession). */
 export function servedSessionName(tool: string): string | undefined {
-    return SESSION_SERVER_TOOLS.find((t) => SERVED[t]!.name === tool);
+    return Object.keys(ALL_SERVED).find((t) => ALL_SERVED[t]!.name === tool);
 }
 
 /** A call of a served session tool (mcp__cavvy__send_to_session) as the Cavvy tool it is (SendToSession), for the transcript. */
 export function nativeSessionCall(tool: string, input: Record<string, unknown>): { name: string; input: Record<string, unknown> } | undefined {
-    const native = SERVED[tool];
+    const native = ALL_SERVED[tool];
     return native ? { name: native.name, input } : undefined;
 }
 
 /** Whether a call (by the name its backend gave it) is of a served session tool, which Cavvy runs its own hooks for. */
 export function servedSessionTool(server: string | undefined, toolName: unknown): boolean {
-    return Boolean(server) && typeof toolName === "string" && SESSION_SERVER_TOOLS.some((t) => toolName === `mcp__${server}__${t}`);
+    return Boolean(server) && typeof toolName === "string" && Object.keys(ALL_SERVED).some((t) => toolName === `mcp__${server}__${t}`);
 }
 
 export function sessionInstructions(drives: boolean): string {

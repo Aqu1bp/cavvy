@@ -1,0 +1,342 @@
+/* Orchestrated work: the Team tab, Home's machines, how it ended. Rows are the Background tasks tab's (tasks.css). */
+@import "./tasks.css";
+
+.team {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    container-type: inline-size;
+}
+
+.team-head {
+    flex: none;
+    padding: calc(16 * var(--sp)) calc(16 * var(--sp)) calc(14 * var(--sp));
+}
+
+.team-head-line {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(4 * var(--sp));
+}
+
+.team-sum {
+    flex: 1;
+    min-width: 0;
+}
+
+.team-count {
+    margin: 0;
+    font-size: calc(17 * var(--sp));
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: calc(24 * var(--sp));
+}
+
+.team-said {
+    margin: calc(1 * var(--sp)) 0 0;
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+    line-height: calc(18 * var(--sp));
+}
+
+.team-said[data-tone="amber"],
+.team .row-sub[data-tone="amber"] {
+    color: var(--amber);
+}
+
+.team-said[data-tone="green"] {
+    color: var(--green);
+}
+
+.team-said[data-tone="red"],
+.team .row-sub[data-tone="red"] {
+    color: var(--red);
+}
+
+/* A piece for each task, in the plan's order. */
+.team-bar {
+    display: flex;
+    gap: calc(3 * var(--sp));
+    margin-top: calc(13 * var(--sp));
+}
+
+.team-bar i {
+    flex: 1;
+    height: calc(5 * var(--sp));
+    border-radius: var(--round);
+    background: var(--fill-3);
+    transition: background-color 0.4s var(--ease);
+}
+
+.team-bar i[data-state="done"] {
+    background: var(--green);
+}
+
+.team-bar i:is([data-state="working"], [data-state="checking"], [data-state="merging"]) {
+    background: var(--accent);
+}
+
+.team-bar[data-paused] i:is([data-state="working"], [data-state="checking"], [data-state="merging"]) {
+    background: var(--text-3);
+}
+
+.team-bar i[data-state="needs"] {
+    background: var(--amber-strong);
+}
+
+.team-bar i[data-state="failed"] {
+    background: var(--red);
+}
+
+/* ---- machines ---- */
+.team-machines {
+    display: grid;
+    flex: none;
+    grid-template-columns: repeat(auto-fit, minmax(calc(104 * var(--sp)), 1fr));
+    gap: calc(6 * var(--sp));
+    padding: 0 calc(10 * var(--sp)) calc(6 * var(--sp));
+}
+
+.team-machine {
+    display: grid;
+    gap: calc(1 * var(--sp));
+    min-width: 0;
+    padding: calc(8 * var(--sp)) calc(10 * var(--sp)) calc(10 * var(--sp));
+    border-radius: var(--radius-m);
+    background: var(--fill-1);
+    text-align: left;
+    transition: background 0.12s;
+}
+
+.team-machine:hover {
+    background: var(--fill-2);
+}
+
+.team-machine[aria-pressed="true"] {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1.5px var(--text);
+}
+
+.team-machine-name {
+    overflow: hidden;
+    font-size: calc(12.5 * var(--sp));
+    font-weight: 550;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.team-machine-said {
+    color: var(--text-2);
+    font-size: calc(12 * var(--sp));
+}
+
+.team-machine[data-away] .team-machine-said {
+    color: var(--amber);
+}
+
+.team-load {
+    height: calc(3 * var(--sp));
+    margin-top: calc(6 * var(--sp));
+    border-radius: var(--round);
+    background: var(--fill-3);
+    overflow: hidden;
+}
+
+.team-load i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--text-3);
+    transform-origin: left;
+    transition: transform 0.8s var(--ease);
+}
+
+.team-load i[data-full] {
+    background: var(--amber-strong);
+}
+
+/* ---- tasks ---- */
+.team-list {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    gap: calc(12 * var(--sp));
+    min-height: 0;
+    padding: calc(8 * var(--sp)) calc(10 * var(--sp)) calc(20 * var(--sp));
+    overflow-y: auto;
+}
+
+.team-empty {
+    margin: 0;
+    padding: 0 calc(6 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.team-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: calc(16 * var(--sp));
+    color: var(--text-3);
+}
+
+.team-mark[data-state="done"] {
+    color: var(--green);
+}
+
+.team-mark[data-state="failed"] {
+    color: var(--red);
+}
+
+.team-row[data-state="waiting"] .row-title {
+    color: var(--text-2);
+}
+
+.team-row[data-state="done"],
+.team-row[data-state="done"] .bg-main {
+    min-height: calc(34 * var(--sp));
+}
+
+.team-row {
+    padding-right: 0;
+}
+
+.team-row .bg-main {
+    padding-right: calc(12 * var(--sp));
+    border-radius: 0;
+}
+
+.team-row:first-child .bg-main {
+    border-top-left-radius: calc(9 * var(--sp));
+    border-top-right-radius: calc(9 * var(--sp));
+}
+
+.team-row:last-child .bg-main {
+    border-bottom-right-radius: calc(9 * var(--sp));
+    border-bottom-left-radius: calc(9 * var(--sp));
+}
+
+.team-row[data-current] .bg-main {
+    background: var(--fill-2);
+}
+
+.team [data-tone="amber"] .bg-rows {
+    background: var(--amber-soft);
+    box-shadow: inset 0 0 0 1px var(--amber-line);
+}
+
+.team-stat {
+    flex: none;
+    font-size: calc(12 * var(--sp));
+}
+
+/* Given the room, the tasks go side by side. */
+@container (width >= 46em) {
+    .team-rows:not([hidden]) {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(calc(300 * var(--sp)), 1fr));
+        gap: calc(8 * var(--sp));
+        background: none;
+        box-shadow: none;
+    }
+
+    .team-rows > .team-row {
+        border: 0;
+        border-radius: calc(9 * var(--sp));
+        background: var(--surface);
+        box-shadow: inset 0 0 0 1px var(--line);
+    }
+}
+
+/* ---- Home ---- */
+.team-place .menu-where {
+    font-variant-numeric: tabular-nums;
+}
+
+.team-most {
+    padding: calc(9 * var(--sp)) calc(14 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+}
+
+/* ---- how it ended ---- */
+.team-result {
+    margin: calc(20 * var(--sp)) 0 calc(28 * var(--sp));
+    padding: calc(14 * var(--sp)) calc(16 * var(--sp)) calc(14 * var(--sp));
+    border-radius: var(--r-card);
+    animation: rise-in 0.24s var(--ease);
+}
+
+.team-result-head {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    color: var(--green);
+}
+
+.team-result:not([data-state="done"]) .team-result-head {
+    color: var(--amber);
+}
+
+.team-result-head h2 {
+    margin: 0;
+    color: var(--text);
+    font-size: calc(14.5 * var(--sp));
+    font-weight: 600;
+}
+
+.team-result-head .grow {
+    flex: 1;
+}
+
+button.team-result-meta:hover {
+    color: var(--text);
+}
+
+.team-result-meta {
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.team-result-note {
+    margin: calc(8 * var(--sp)) 0 0;
+    color: var(--text-2);
+    line-height: 1.5;
+}
+
+.team-left {
+    margin-top: calc(12 * var(--sp));
+    padding-top: calc(11 * var(--sp));
+    border-top: 1px solid var(--line);
+}
+
+.team-left h3 {
+    margin: 0 0 calc(5 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(12 * var(--sp));
+    font-weight: 500;
+}
+
+.team-left ul {
+    margin: 0;
+    padding: 0 0 0 calc(17 * var(--sp));
+    line-height: 1.55;
+}
+
+.team-left li + li {
+    margin-top: calc(3 * var(--sp));
+}
+
+.team-result-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(8 * var(--sp));
+    margin-top: calc(14 * var(--sp));
+}
+
+.team-result-foot .stat {
+    font-size: calc(12 * var(--sp));
+}

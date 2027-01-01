@@ -1527,6 +1527,12 @@ pre.cmd-out {
     font-size: calc(12.5 * var(--sp));
 }
 
+.dock-sub > svg,
+.dock-sub > .provider-icon {
+    display: inline-block;
+    vertical-align: -0.12em;
+}
+
 .dock-line {
     color: var(--text-2);
     font-size: calc(13 * var(--sp));

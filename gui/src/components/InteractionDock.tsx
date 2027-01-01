@@ -10,7 +10,9 @@ import { createEffect, createResource, createUniqueId, createSignal, For, lazy, 
 import { AlertTriangle, Eye, EyeOff } from "lucide-solid";
 import type { ConfirmInteraction, Interaction, PermissionInteraction, PlanInteraction, QuestionInteraction, SecretInteraction, SignInInteraction } from "@shared/protocol";
 import { openAgents, respond } from "../state/actions";
-import { handleFor, rpc } from "../state/app";
+import { activate, handleFor, reportError, rpc } from "../state/app";
+import { clock } from "../lib/format";
+import { machineLabel } from "../lib/team-names";
 import { agentProvider } from "../lib/agent-marks";
 import { approvalChoices, approvalQuestion } from "../lib/approval";
 import { cardsKey, typingIn } from "../lib/card-keys";
@@ -236,7 +238,14 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
                 }
                 note={p.it.classifierReason ? `Auto mode asked because: ${p.it.classifierReason}` : undefined}
                 sub={
-                    p.it.where && !p.it.agentLabel ? (
+                    p.it.member ? (
+                        <>
+                            <AgentMark provider={p.it.member.model?.split(":")[0]} size={12} />{" "}
+                            <button class="link-btn" tabIndex={-1} title="See its work so far" onClick={() => void activate(p.it.member!.session).catch(reportError)}>{p.it.member.title}</button>
+                            {" "}on {machineLabel(p.it.member.machine ?? "")}
+                            <Show when={p.it.member.until}>{(t) => <> · No answer by {clock(t())} counts as no</>}</Show>
+                        </>
+                    ) : p.it.where && !p.it.agentLabel ? (
                         <span class="truncate">{p.it.where}</span>
                     ) : p.it.agentLabel ? (
                         <>

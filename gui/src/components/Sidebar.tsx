@@ -180,6 +180,7 @@ function rowStatus(s: SessionSummary, unread?: boolean): "away" | "working" | "n
     if (s.making || s.status === "running") return "working";
     if (s.status === "waiting") return "needs";
     if (s.status === "error") return "failed";
+    if (s.team?.paused || s.team?.problems) return "stopped";
     if (s.stopped && (unread || s.messages > 0)) return "stopped";
     return s.messages > 0 || unread || s.woke ? "done" : "idle";
 }
@@ -305,6 +306,7 @@ function SessionRow(p: { s: SessionSummary; kind: RowKind; hold: (id: string, he
     const sub = () => {
         if (p.s.run) return branchOf(p.s) ?? p.s.projectName;
         const ref = modelOf(p.s);
+        if (p.s.team?.of) return `${prefs.groupBy === "project" ? "Team" : p.s.projectName} · ${p.s.team.problems ? "Finished with problems" : `${p.s.team.paused ? "Paused at " : ""}${p.s.team.done} of ${p.s.team.of}`}`;
         if (prefs.groupBy === "project" && ref) return modelName(ref);
         return p.s.machine ? `${machineLabel(p.s.machine)} · ${p.s.projectName}` : p.s.projectName;
     };

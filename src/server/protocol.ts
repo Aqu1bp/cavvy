@@ -519,6 +519,8 @@ export interface PermissionInteraction {
     agentLabel?: string;
     /** The sub-agent asking (an AgentRun id), when one is. */
     agentId?: string;
+    /** Another agent of the work this session leads asks, in a chat of its own; unanswered by `until`, it counts as no. */
+    member?: { session: string; title: string; model?: string; machine?: string; until?: number };
     /** The secrets a command gets in its environment (run_with_secrets), by name. */
     secrets?: string[];
     options: PermissionOption[];
@@ -1096,6 +1098,104 @@ export interface SessionState {
     schedules: ScheduleInfo[];
     /** The session's /goal, while one is set. */
     goal?: GoalState;
+    /** The orchestrated work it leads or works on (docs/orchestrate.md). */
+    orchestrate?: WorkView | WorkMemberView;
+}
+
+/** How a task of orchestrated work stands. */
+export type WorkTaskState = "waiting" | "working" | "checking" | "merging" | "done" | "failed" | "cancelled";
+
+export interface WorkTask {
+    id: string;
+    title: string;
+    state: WorkTaskState;
+    /** The tasks it waits for. */
+    needs?: string[];
+    /** Its agent's chat now: the worker's, or the one checking it. */
+    session?: string;
+    /** The server it runs on; none: the lead's machine. */
+    machine?: string;
+    /** "provider:model". */
+    model?: string;
+    /** What its agent does now, in a few words. */
+    activity?: string;
+    since?: number;
+    endedAt?: number;
+    added?: number;
+    removed?: number;
+    /** Its agent waits for the user. */
+    asks?: true;
+    /** The user stopped its agent. */
+    held?: true;
+    /** Waits for a usage limit, until then. */
+    until?: number;
+    /** Tried again then, after an error. */
+    retryAt?: number;
+    /** Its machine can't be reached: it starts over on another one then. */
+    movesAt?: number;
+    /** How often a check sent it back. */
+    rounds?: number;
+    /** Why it failed, or what its agent waits for. */
+    note?: string;
+}
+
+/** A machine the work's agents run on. */
+export interface WorkMachine {
+    /** The server's name; "" the lead's machine. */
+    name: string;
+    agents: number;
+    /** How many it takes at once. */
+    most: number;
+    /** How busy its processor is, 0 to 1. */
+    load?: number;
+    away?: "reconnecting" | "offline";
+}
+
+/** Orchestrated work, as its lead's window shows it. */
+export interface WorkView {
+    role: "lead";
+    state: "working" | "paused" | "done" | "problems" | "stopped";
+    /** Why it's paused, or what's left unfinished. */
+    note?: string;
+    branch: string;
+    since: number;
+    endedAt?: number;
+    tasks: WorkTask[];
+    machines?: WorkMachine[];
+    /** The whole is being checked against the user's words. */
+    checking?: { session?: string; asks?: true };
+    until?: number;
+    retryAt?: number;
+    /** What's left for the user. */
+    left: string[];
+    added?: number;
+    removed?: number;
+    /** The pull request it made. */
+    pr?: string;
+    /** The lead's turn it ended with: how it ended shows under it. */
+    endTurn?: string;
+}
+
+/** The same work, in one of its agents' chats. */
+export interface WorkMemberView {
+    role: "worker" | "checker";
+    lead: { id: string; title: string };
+    task?: string;
+    machine?: string;
+    held?: true;
+    team?: WorkView;
+}
+
+/** A machine orchestrated work can use, as Home offers it. */
+export interface WorkPlace {
+    /** The server's name; "" this machine. */
+    name: string;
+    cores: number;
+    memoryGb: number;
+    /** How many agents it takes at once. */
+    most: number;
+    /** Why it can't be used. */
+    problem?: string;
 }
 
 export interface SessionSnapshot {
@@ -1218,6 +1318,8 @@ export interface SessionSummary {
     from?: string;
     /** Started with other models from one prompt (runs.start). */
     run?: RunMember;
+    /** It leads orchestrated work that isn't over, or ended with problems: how much of its plan is done. */
+    team?: { done: number; of: number; paused?: true; problems?: true };
     /** Suggested tasks waiting for the user (pending); set for loaded sessions only. */
     suggested?: number;
     /**
@@ -3065,6 +3167,11 @@ export interface Methods {
     /** `mode`: what it does if a turn is running (default: the followUpBehavior setting). */
     "session.send": { params: { id: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
     "session.interrupt": { params: { id: string }; result: null };
+    /** The machines agents can run on, for work started in `cwd`. */
+    "orchestrate.places": { params: { cwd: string }; result: WorkPlace[] };
+    /** One prompt, given to a team: its lead's new session. `machines`: WorkPlace names. Fails with `needs_mode` outside Auto and Bypass. */
+    "orchestrate.start": { params: { cwd: string; text: string; mode: PermissionModeId; images?: { mediaType: string; data: string }[]; files?: WireFile[]; from?: string; machines?: string[]; asked?: string }; result: { id: string } };
+    "orchestrate.control": { params: { id: string; action: "pause" | "resume" | "stop" }; result: null };
     "session.respond": { params: { id: string; interactionId: string; response: InteractionResponse }; result: null };
     "session.setModel": { params: { id: string; ref: string; persist?: boolean }; result: null };
     "session.setMode": { params: { id: string; mode: PermissionModeId }; result: null };

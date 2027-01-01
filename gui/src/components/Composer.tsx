@@ -18,6 +18,7 @@ import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/ca
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
+import { setTeamOn, startTeam, teamOn } from "../state/orchestrate";
 import { ComposerMeter } from "./ComposerMeter";
 import { refModel } from "../lib/limits";
 import { AttachmentChips } from "./AttachmentChips";
@@ -47,6 +48,7 @@ import { tagsFor } from "../lib/tags-slot";
 import type { TagPlace } from "../lib/tags";
 import type { MenuItem, MenuStatus } from "./ComposerMenu";
 
+const TeamTray = lazy(() => import("./TeamTray"));
 const ComposerMenu = lazy(() => import("./ComposerMenu"));
 
 /** Whether `query`'s characters are in `path` in order, as any file the @ search finds has them (ignoring case). */
@@ -504,6 +506,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             // to write after it (a skill's or a command's prompt), and Enter again sends it.
             const whole = text().trim() === `/${item.cmd.name}`;
             const runs = run && whole && !item.cmd.args;
+            // On Home it's a switch: the prompt is written as any other.
+            if (item.cmd.name === "orchestrate" && !p.sessionId && !p.aside) {
+                setText("");
+                dismissMenu();
+                return void setTeamOn(true);
+            }
             setText(`/${item.cmd.name}${runs ? "" : " "}`);
             dismissMenu();
             if (runs) void submit();
@@ -581,7 +589,10 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (quick) sent();
         const opening = p.aside && !sessionId ? p.aside.open : undefined;
         const ran = picks && { path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode(), from: homeStartsFrom() };
-        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran) : opening ? await opening(message, atts) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
+        const typed = !card && !p.aside ? message.match(/^\s*\/orchestrate(?:\s+([\s\S]*))?$/) : undefined;
+        const team = typed ? (typed[1]?.trim() ?? "") : !card && !sessionId && !p.aside && teamOn() && !message.trimStart().startsWith("/") ? message : undefined;
+        if (team === "") return finish(false), toast("Add what to build after /orchestrate", "warn");
+        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran) : opening ? await opening(message, atts) : team !== undefined ? await startTeam(team, [...atts]) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
             // project's Home gone to meanwhile.
@@ -830,6 +841,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // A message doesn't wait for an idle compaction: it stops it and goes.
         if (busy() && st()?.activity?.idle) return "Send to stop compacting…";
         if (busy()) return labels().placeholder;
+        if (teamTray()) return st()!.orchestrate!.role === "lead" ? "Change something, or ask how it's going" : "Tell this agent something";
         return p.placeholder ?? "Ask, plan, or describe a change…";
     };
     // Review comments don't go with a card's answer: alone, they're no answer.
@@ -866,7 +878,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const signInCardUp = (watchId: string) => interactions().some((i) => i.kind === "signin" && signInCardFor(watchId, i));
     const laterSignIns = () => (p.sessionId ? st()?.watches?.filter((w) => w.kind === "sign-in" && !signInCardUp(w.id)) ?? [] : []);
     /** A tray sits on the box: its top corners square off to meet it. */
-    const attached = () => Boolean((p.sessionId && h() && stepsTrayShown(p.sessionId, h()!.view)) || (p.sessionId && st()?.queued.length) || laterSignIns().length);
+    /** Orchestrated work's tray: until it's over. */
+    const teamTray = () => {
+        const w = p.sessionId && !p.aside ? st()?.orchestrate : undefined;
+        return Boolean(w && (w.role !== "lead" || (w.state !== "done" && w.state !== "problems")));
+    };
+    const attached = () => Boolean((p.sessionId && h() && stepsTrayShown(p.sessionId, h()!.view)) || (p.sessionId && st()?.queued.length) || laterSignIns().length || teamTray());
     /** A turn runs, and no request card is up: what it's doing is the turn's live line (LiveLine.tsx), not a row here. */
     const working = () => Boolean(p.sessionId && busy() && !interactions().length && !far.asks?.(p.sessionId));
 
@@ -939,6 +956,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 <StashTray items={draft.stashes()} box={() => ta} onRestore={restoreStash} onDiscard={discardStash} />
             </Show>
             <div class="trays">
+                <Show when={teamTray() ? st() : undefined}>{(s) => <Suspense><TeamTray state={s()} /></Suspense>}</Show>
                 <Show when={p.sessionId ? h() : undefined}>{(handle) => <StepsTray sessionId={p.sessionId!} view={handle().view} />}</Show>
                 <Show when={p.sessionId && st()?.queued.length}>
                     <QueueTab sessionId={p.sessionId!} state={st()!} dequeue={(i, edit) => void dequeue(i, edit)} />
@@ -1080,6 +1098,11 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         <Plus size={16} />
                     </button>
                     {pickers()}
+                    <Show when={p.variant === "home" && !p.aside}>
+                        <button type="button" class="bar-btn bar-team" aria-pressed={teamOn()} title={teamOn() ? "One agent instead" : "Give it to a team of agents"} onClick={() => (setTeamOn(!teamOn()), ta?.focus())}>
+                            <span class="bar-main">Orchestrate</span>
+                        </button>
+                    </Show>
                     <span class="composer-spacer" />
                     <span class="send-wrap">
                     <Show when={sendHint()}>

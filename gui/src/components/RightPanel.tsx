@@ -1,5 +1,5 @@
 import { batch, createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
-import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, Plus, Smartphone, SquareTerminal, X } from "lucide-solid";
+import { GalleryVerticalEnd, Check, FileDiff, Folder, Globe, MessageSquareText, Plus, Smartphone, SquareTerminal, UsersRound, X } from "lucide-solid";
 import type { ChangesInfo, GitFileDiff } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { app, awayMachine, connOn, homeOn, reportError, rpc, rpcFor } from "../state/app";
@@ -61,7 +61,9 @@ function useFolderChanges(handle: () => SessionHandle) {
 }
 
 /** Each view's name, at the head of its pane. */
-const TITLES: Record<InspectorPane, string> = { files: "Files", changes: "Changes", tasks: "Background tasks", terminal: "Terminal", sidechat: "Side chat", browser: "Browser", simulator: "Simulator" };
+const TITLES: Record<InspectorPane, string> = { files: "Files", changes: "Changes", tasks: "Background tasks", terminal: "Terminal", sidechat: "Side chat", browser: "Browser", simulator: "Simulator", team: "Team" };
+
+const TeamPane = lazy(() => import("./TeamPane"));
 
 const TasksPane = lazy(() => import("./TasksPane"));
 
@@ -89,7 +91,7 @@ function usePanelWork(handle: () => SessionHandle) {
 // remounts (including the diff reader), never retaining session handles or pane contents.
 const [openTabs, setOpenTabs] = createSignal<InspectorPane[]>([]);
 const tools = Object.keys(TITLES) as InspectorPane[];
-const icons = { files: Folder, changes: FileDiff, tasks: GalleryVerticalEnd, terminal: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone };
+const icons = { files: Folder, changes: FileDiff, tasks: GalleryVerticalEnd, terminal: SquareTerminal, sidechat: MessageSquareText, browser: Globe, simulator: Smartphone, team: UsersRound };
 
 /** What the tabs count: a session's work, or (before one) the chosen folder's changes alone. */
 type PanelWork = Pick<ReturnType<typeof usePanelWork>, "agents" | "commands"> & { changes: () => { count: number; atLeast: boolean; added: number; removed: number } | undefined };
@@ -99,8 +101,8 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
     const current = () => p.reviewing ? "changes" : p.handle ? inspectorPane() : projectPane();
     const picking = () => current() === "picker";
     const offered = (id: InspectorPane) => p.handle
-        ? id !== "simulator" || simulatorOffered(p.handle.id) || current() === id
-        : id !== "simulator" && id !== "sidechat";
+        ? id === "team" ? Boolean(p.handle.view.state.orchestrate) : id !== "simulator" || simulatorOffered(p.handle.id) || current() === id
+        : id !== "simulator" && id !== "sidechat" && id !== "team";
     const tabs = createMemo(() => openTabs().filter(offered));
     const [menu, setMenu] = createSignal(false);
     let add: HTMLButtonElement | undefined;
@@ -270,7 +272,7 @@ function PanelTabs(p: { handle?: SessionHandle; work?: PanelWork; reviewing?: bo
 
 function projectPane() {
     const id = inspectorPane();
-    return id === "sidechat" || id === "simulator" ? "picker" : id;
+    return id === "sidechat" || id === "simulator" || id === "team" ? "picker" : id;
 }
 
 /**
@@ -332,9 +334,10 @@ export function RightPanel(p: { handle: SessionHandle }) {
     const { agents, commands } = work;
     const title = () => {
         const id = inspectorPane();
-        return (id === "tasks" || id === "simulator" || id === "sidechat") && TITLES[id];
+        return (id === "tasks" || id === "simulator" || id === "sidechat" || id === "team") && TITLES[id];
     };
     createEffect(() => {
+        if (inspectorPane() === "team" && !p.handle.view.state.orchestrate) setInspectorPane("picker");
         if (inspectorPane() === "simulator" && simulatorState(p.handle.id)?.status === "unavailable") setInspectorPane("picker");
     });
     return (
@@ -347,11 +350,14 @@ export function RightPanel(p: { handle: SessionHandle }) {
             </Show>
             <PanelTabs handle={p.handle} work={work} />
             <Show when={title()}>
-                <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() !== "tasks" }} role="tabpanel" aria-label={title() || undefined}>
+                <div class="inspector-body insp-body" classList={{ "br-body": inspectorPane() !== "tasks" && inspectorPane() !== "team" }} role="tabpanel" aria-label={title() || undefined}>
                     {/* A pane is made when its tab is chosen: not when what's in it changes. */}
                     <Switch>
                         <Match when={inspectorPane() === "tasks"}>
                             <TasksPane handle={p.handle} agents={agents()} commands={commands()} />
+                        </Match>
+                        <Match when={inspectorPane() === "team"}>
+                            <TeamPane handle={p.handle} />
                         </Match>
                         <Match when={inspectorPane() === "sidechat"}>
                             <SideChatPane handle={p.handle} views={{ Transcript, Composer }} />

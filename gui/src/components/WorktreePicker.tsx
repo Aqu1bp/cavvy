@@ -28,7 +28,7 @@ const JUST_LISTED = 1000;
  * made as it's sent; or the project's worktrees, to run it in one as it is, remove one Cavvy made, or make one. For one
  * of its own, a row more: the branch it starts from.
  */
-export function WorktreePicker(p: { cwd: string; branch?: string; /** What a worktree starts from (ProjectInfo.worktreeFrom), "" the folder's own commit; undefined when its server is too old to say. */ base?: string; /** The folder isn't on `branch` any more. */ onMoved: () => void }) {
+export function WorktreePicker(p: { /** For a team: always a worktree of its own. */ team?: boolean; cwd: string; branch?: string; /** What a worktree starts from (ProjectInfo.worktreeFrom), "" the folder's own commit; undefined when its server is too old to say. */ base?: string; /** The folder isn't on `branch` any more. */ onMoved: () => void }) {
     const key = () => homeKey(p.cwd, homeOn());
     const [open, setOpen] = createSignal(false);
     /** Opened once: its menu stays, closed. */
@@ -102,7 +102,7 @@ export function WorktreePicker(p: { cwd: string; branch?: string; /** What a wor
     const near = () => (void homeMenus(), void listBranches());
 
     return <>
-        <div class="home-row">
+        <div class="home-row" style={p.team ? { display: "none" } : undefined}>
             <span class="home-label">Branch</span>
             <button ref={anchor} class="select home-select" aria-label="Choose worktree" aria-haspopup="dialog" aria-expanded={open()} onPointerEnter={() => void homeMenus()} onFocus={() => void homeMenus()} onClick={toggle}>
                 <Show when={own() || (current() && !current()!.main)} fallback={<GitBranch size={14} />}>
@@ -113,7 +113,7 @@ export function WorktreePicker(p: { cwd: string; branch?: string; /** What a wor
             </button>
         </div>
         {/* An older server takes no branch to start from. */}
-        <Show when={own() && p.base !== undefined}>
+        <Show when={(own() || p.team) && p.base !== undefined}>
             <div class="home-row">
                 <span class="home-label">Starts from</span>
                 <button ref={startAnchor} class="select home-select" title={start() ? branchName(start()!) : usual().name} aria-label="Choose the branch it starts from" aria-haspopup="dialog" aria-expanded={starting()} onPointerEnter={near} onFocus={near} onClick={() => (near(), setStarted(true), setStarting(!starting()))}>
@@ -127,7 +127,7 @@ export function WorktreePicker(p: { cwd: string; branch?: string; /** What a wor
         <Suspense>
             <Show when={started()}>
                 <StartMenu
-                    open={starting() && own()} anchor={() => startAnchor} onClose={() => setStarting(false)}
+                    open={starting() && (own() || Boolean(p.team))} anchor={() => startAnchor} onClose={() => setStarting(false)}
                     usual={usual()} value={start()} branches={theirs()?.list} error={theirs()?.error}
                     onPick={(ref) => (setStarting(false), pickStart(p.cwd, homeOn(), ref), requestComposerFocus())}
                 />

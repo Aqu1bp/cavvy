@@ -1,0 +1,215 @@
+// The tools of a session that's part of orchestrated work (src/agent/orchestrate.ts):
+// the lead plans and hands the whole in, a worker hands its task in, a
+// checker says whether what was done is what was asked. Each session gets its
+// own role's tools and no other session gets any, so they cost nothing
+// elsewhere. Cavvy's own models call them by these names; the agent CLIs get
+// the same through Cavvy's MCP server (session-tools.ts serves them).
+
+import { EFFORT_LEVELS } from "../config/settings";
+import type { PlannedTask, Role } from "../agent/orchestrate";
+import type { Tool, ToolResult } from "./types";
+
+export type Answer = { text: string; error?: boolean };
+
+/** What the tools do, for the session they're called in (src/server/orchestrator.ts). */
+export interface OrchestrateHost {
+    readonly role: Role;
+    plan(tasks: PlannedTask[], cancel: string[]): Promise<Answer>;
+    status(task?: string): Promise<Answer>;
+    finishWork(o: { summary: string; left: string[]; cannot?: string }): Promise<Answer>;
+    finishTask(o: { report: string; blocked?: string }): Promise<Answer>;
+    verdict(o: { pass: boolean; findings: string }): Promise<Answer>;
+}
+
+const result = (a: Answer): ToolResult => ({ content: a.text, ...(a.error ? { isError: true } : {}) });
+const NOT_HERE: ToolResult = { content: "This session isn't part of orchestrated work.", isError: true };
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const list = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" || typeof x === "number").map((x) => String(x).trim()).filter(Boolean) : []);
+
+const meta = { category: "meta" as const, readOnly: true };
+
+export const PlanTasksTool: Tool<{ tasks?: PlannedTask[]; cancel?: string[] }> = {
+    name: "PlanTasks",
+    ...meta,
+    description: `Add tasks to the plan, change them, or cancel them. Cavvy starts an agent for each task as soon as the ones it needs are merged, a few at a time, has its work checked by another agent, and merges it into your branch. You hear when one is merged or fails.
+- One task is one agent's work, ending in commits that can be checked by themselves. Two tasks at once shouldn't change the same files: make one need the other, or split them along other lines.
+- brief is all its agent knows: it hasn't seen this conversation or the other tasks. Say what to build, where (files, functions), the decisions you've made that it has to follow, and what's out of scope.
+- done_when is what the checker tests it by: commands that pass, behaviour that can be seen.
+- With the id of a task that's there, changes it: a working one's agent is told, one that failed starts over with a new agent. Only what you give changes.`,
+    parameters: {
+        type: "object",
+        properties: {
+            tasks: {
+                type: "array",
+                items: {
+                    type: "object",
+                    properties: {
+                        id: { type: "string", description: "A task that's there, to change it. Left out: a new one, numbered on from the last." },
+                        title: { type: "string", description: "A few words (at most 80 characters)." },
+                        brief: { type: "string", description: "The task, for an agent that knows nothing else." },
+                        done_when: { type: "string", description: "What has to hold for it to be done." },
+                        needs: { type: "array", items: { type: "string" }, description: "Ids of the tasks that have to be merged before it starts." },
+                        model: { type: "string", description: "provider:model for its agent. Default: yours." },
+                        effort: { type: "string", enum: EFFORT_LEVELS, description: "Its reasoning effort. Default: yours." },
+                    },
+                },
+            },
+            cancel: { type: "array", items: { type: "string" }, description: "Ids of tasks to take out. An agent working on one is stopped." },
+        },
+    },
+    title: (i) => {
+        const n = Array.isArray(i.tasks) ? i.tasks.length : 0;
+        const c = Array.isArray(i.cancel) ? i.cancel.length : 0;
+        return `PlanTasks(${[n ? `${n} task${n === 1 ? "" : "s"}` : "", c ? `cancel ${c}` : ""].filter(Boolean).join(", ")})`;
+    },
+    run: async (i, ctx) => {
+        const host = ctx.state.orchestrate;
+        if (host?.role !== "lead") return NOT_HERE;
+        const tasks = Array.isArray(i.tasks) ? i.tasks.filter((t) => t && typeof t === "object") : [];
+        const cancel = list(i.cancel);
+        if (!tasks.length && !cancel.length) return { content: "Give tasks, cancel, or both.", isError: true };
+        return result(await host.plan(tasks, cancel));
+    },
+};
+
+export const WorkStatusTool: Tool<{ task?: string }> = {
+    name: "WorkStatus",
+    ...meta,
+    description: "How the plan stands: each task's state, and what each running agent is doing. With a task's id: all of that task, its agent's report and the last check's findings. You hear of news by yourself, so don't call this to wait.",
+    parameters: { type: "object", properties: { task: { type: "string", description: "A task's id." } } },
+    title: (i) => `WorkStatus(${text(i.task)})`,
+    run: async (i, ctx) => {
+        const host = ctx.state.orchestrate;
+        return host?.role === "lead" ? result(await host.status(text(i.task) || undefined)) : NOT_HERE;
+    },
+};
+
+export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; cannot?: string }> = {
+    name: "FinishWork",
+    ...meta,
+    description: `Hand the whole work in, once every task is merged or cancelled and you've seen the result work yourself. A checker who hasn't seen any of this compares the branch with the user's own words; you hear what it finds. Nothing is finished before it passes.`,
+    parameters: {
+        type: "object",
+        properties: {
+            summary: { type: "string", description: "What was built and how you know it works: the commands you ran and what they said. The checker reads it." },
+            left_for_user: { type: "array", items: { type: "string" }, description: "What only the user can do or decide, and decisions you made for them that they may want otherwise. One thing each." },
+            cannot: { type: "string", description: "Only when the work can't be finished: why, and how far it got. It ends as unfinished then, with no check." },
+        },
+        required: ["summary"],
+    },
+    title: () => "FinishWork()",
+    run: async (i, ctx) => {
+        const host = ctx.state.orchestrate;
+        if (host?.role !== "lead") return NOT_HERE;
+        if (!text(i.summary)) return { content: "summary is empty: say what was built and how you know it works.", isError: true };
+        return result(await host.finishWork({ summary: text(i.summary), left: list(i.left_for_user), ...(text(i.cannot) ? { cannot: text(i.cannot) } : {}) }));
+    },
+};
+
+export const FinishTaskTool: Tool<{ report: string; blocked?: string }> = {
+    name: "FinishTask",
+    ...meta,
+    description: "Hand your task in, with everything committed. Another agent checks your last commit against the task; you hear what it finds. This is the only way the task ends: a reply alone hands nothing in.",
+    parameters: {
+        type: "object",
+        properties: {
+            report: { type: "string", description: "What you changed and why, the checks you ran and what they said, anything you decided, and anything that isn't done. The lead and the checker read it; they haven't seen your conversation." },
+            blocked: { type: "string", description: "Only when you can't do the task: what stands in the way, and what you tried. It goes back to the lead then." },
+        },
+        required: ["report"],
+    },
+    title: () => "FinishTask()",
+    run: async (i, ctx) => {
+        const host = ctx.state.orchestrate;
+        if (host?.role !== "worker") return NOT_HERE;
+        if (!text(i.report)) return { content: "report is empty: say what you changed and which checks passed.", isError: true };
+        return result(await host.finishTask({ report: text(i.report), ...(text(i.blocked) ? { blocked: text(i.blocked) } : {}) }));
+    },
+};
+
+export const GiveVerdictTool: Tool<{ pass: boolean; findings: string }> = {
+    name: "GiveVerdict",
+    ...meta,
+    description: "Your verdict, once. pass only if you saw everything asked for hold.",
+    parameters: {
+        type: "object",
+        properties: {
+            pass: { type: "boolean", description: "true: everything asked for is there and works. false: something isn't, or you couldn't establish that it is." },
+            findings: { type: "string", description: "What you ran and saw. For false: each problem, with the file and line or the command and its output, and what was asked for. Only what has to change; leave matters of taste out." },
+        },
+        required: ["pass", "findings"],
+    },
+    title: (i) => `GiveVerdict(${i.pass === true ? "pass" : "problems"})`,
+    run: async (i, ctx) => {
+        const host = ctx.state.orchestrate;
+        if (host?.role !== "checker") return NOT_HERE;
+        if (typeof i.pass !== "boolean" || !text(i.findings)) return { content: "Give pass (true or false) and findings: what you ran and what you saw.", isError: true };
+        return result(await host.verdict({ pass: i.pass, findings: text(i.findings) }));
+    },
+};
+
+const BY_ROLE: Record<Role, Tool<any>[]> = { lead: [PlanTasksTool, WorkStatusTool, FinishWorkTool], worker: [FinishTaskTool], checker: [GiveVerdictTool] };
+export const orchestrateTools = (role: Role | undefined): Tool<any>[] => (role ? BY_ROLE[role] : []);
+export const ORCHESTRATE_TOOLS: Tool<any>[] = Object.values(BY_ROLE).flat();
+
+/** As the agent CLIs know them. */
+export const ORCHESTRATE_SERVED: Record<string, Tool<any>> = { plan_tasks: PlanTasksTool, work_status: WorkStatusTool, finish_work: FinishWorkTool, finish_task: FinishTaskTool, give_verdict: GiveVerdictTool };
+
+/** Cavvy's names for these tools in `text`, as the served ones. */
+export function servedOrchestrate(s: string): string {
+    return Object.entries(ORCHESTRATE_SERVED).reduce((out, [name, tool]) => out.replaceAll(tool.name, name), s);
+}
+
+// ---------------------------------------------------------------------------
+// What each role is told for as long as its session lasts
+
+const ALONE = `Nobody is watching this session, and the user doesn't expect to be asked anything. Decide what you can yourself and say so in what you hand in. If something does need their yes and it isn't given, it isn't allowed: don't reach the same thing another way. Do what you can without it and say what's missing.
+
+Don't push, open pull requests, publish, deploy, or write anywhere outside this repository, unless the user's own words or the repository's instructions for agents ask for it. Follow those instructions (AGENTS.md, CLAUDE.md) in all else too, commit messages included.`;
+
+const LEAD = `# Leading this work
+
+The user gave you one piece of work and has gone. You lead it: you plan, agents do the tasks, other agents check them, and Cavvy runs all of that. Your session is in a worktree of the work's own, on its branch; finished tasks are merged there.
+
+1. Find out what you need to plan well: read the repository and its instructions, and see how it's built and tested. For anything large, write down first what the user will see in each case, failures included, and what must never happen, in a file you commit, so every agent works to the same thing.
+2. Plan with PlanTasks. Start with what settles the most (the risky part, the shared interfaces), and plan the later parts once you know more. Small work is one or two tasks.
+3. End your turn. You're told when a task is merged or fails, and go on from there. Don't wait, poll, or start agents or sessions of your own for the work.
+4. When a task is merged, look at the result with the others in mind, and change the plan where it was wrong. When one fails, find out why before you plan it again.
+5. When every task is in, run the whole thing yourself as the user would. Plan tasks for what's wrong. Then FinishWork.
+
+Leave the building to tasks: merges go into your folder, and your own uncommitted changes would stop them. Commit what you write there at once.
+
+Do all of what was asked. If part of it turns out to be much bigger than it sounded, plan it all the same; leaving something out is the user's decision, not yours. Say plainly what isn't done.
+
+The user may write to you meanwhile. Answer, and change the plan if they ask for something else.
+
+${ALONE}`;
+
+const WORKER = `# Your task in a larger work
+
+You're one of several agents on one piece of work. Your task is in your first message, from the agent that leads it. You work in a worktree of your own, which starts on no branch (a detached HEAD): commit there, no branch is needed. The others can't see your work until it's merged, nor you theirs.
+
+- Do the task, all of it and nothing beside it. What you find wrong elsewhere goes in your report.
+- Run the checks that show it works, and look at the result as its user would where there's something to look at.
+- Commit everything, then hand it in with FinishTask. Another agent checks it and you hear of any problems: fix them, commit, and hand it in again.
+- Don't start sessions or message other ones.
+
+${ALONE}`;
+
+const CHECKER = `# Checking someone else's work
+
+You check whether what was done is what was asked. You haven't seen how it was made, and its author's report is a claim, not evidence.
+
+- Compare the change with each thing that was asked for. Run it: the tests, the build, the program itself, the cases that were asked for and the ones likely to break.
+- Look for what's missing as much as for what's wrong: stubs, TODOs, tests that test nothing or were changed to pass, failures swallowed, a part quietly left out.
+- Change nothing that's tracked by Git, and commit nothing. You say what's wrong; its author fixes it.
+- Something you couldn't run isn't a pass. If this machine can't run it at all, say so in your findings, check it every other way you can, and judge by that.
+- End with GiveVerdict. A reply alone isn't a verdict.
+
+${ALONE}`;
+
+/** `served`: for an agent CLI, which knows the tools by their served names. */
+export function roleInstructions(role: Role, served: boolean): string {
+    const s = role === "lead" ? LEAD : role === "worker" ? WORKER : CHECKER;
+    return served ? servedOrchestrate(s) : s;
+}

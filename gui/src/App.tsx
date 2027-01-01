@@ -34,6 +34,7 @@ import { Home } from "./components/Home";
 import { CommandPalette } from "./components/CommandPalette";
 import { TrustDialog } from "./components/TrustDialog";
 import { RunSheet } from "./components/RunSheet";
+import { askAuto } from "./state/orchestrate";
 import { Mark, Spinner } from "./components/ui/bits";
 
 function Disconnected() {
@@ -337,6 +338,7 @@ const mcpModule = () => import("./components/McpDialog");
 const McpDialog = lazy(() => mcpModule().then((m) => ({ default: m.McpDialog })));
 const planModule = () => import("./components/PlanDialogs");
 const PlanDialogs = lazy(() => planModule().then((m) => ({ default: m.PlanDialogs })));
+const AskAuto = lazy(() => import("./components/TeamHome").then((m) => ({ default: m.AskAuto })));
 const ArchiveDialog = lazy(() => import("./components/ArchiveDialog").then((m) => ({ default: m.ArchiveDialog })));
 const RewindDialog = lazy(() => import("./components/RewindDialog").then((m) => ({ default: m.RewindDialog })));
 const ImageViewer = lazy(() => import("./components/ImageViewer").then((m) => ({ default: m.ImageViewer })));
@@ -825,6 +827,7 @@ export function App() {
             <Show when={folderShown()}><FolderPicker /></Show>
             <TrustDialog />
             <Show when={planShown()}><PlanDialogs /></Show>
+            <Show when={askAuto()}><AskAuto /></Show>
             <Show when={archiveShown()}><ArchiveDialog /></Show>
             <Show when={deletedShown()}><RecentlyDeleted /></Show>
             <RunSheet />

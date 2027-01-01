@@ -249,7 +249,7 @@ function chosenTarget(location: string): Target {
 /** How long output is still read once Git has exited: a filter's background child can hold the pipe open indefinitely. */
 const DRAIN_MS = 500;
 
-interface GitRun {
+export interface GitRun {
     code: number | null;
     stdout: string;
     stderr: string;

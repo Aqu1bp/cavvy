@@ -94,7 +94,8 @@ import { SIMULATOR_INSTRUCTIONS, SimulatorControlTool, nativeSimulatorCall, serv
 import { githubServerTools, nativeGithubCall, servedGithubName } from "../tools/github-tools";
 import { nativeWorktreeCall, servedWorktreeFor, WORKTREE_INSTRUCTIONS, worktreeServerTools } from "../tools/worktree-tools";
 import { onServer } from "../servers/role";
-import { nativeSessionCall, servedSessionName, servedSessionTool, SESSION_TOOL_NAMES, sessionInstructions, sessionServerTools } from "../tools/session-tools";
+import { roleInstructions } from "../tools/orchestrate-tools";
+import { nativeSessionCall, orchestrateServerTools, servedSessionName, servedSessionTool, SESSION_TOOL_NAMES, sessionInstructions, sessionServerTools } from "../tools/session-tools";
 import { nativeNoteCall, NOTE_TOOL_NAMES, noteServerTools, servedNoteName } from "../tools/suggestion-note-tools";
 import { nativeSuggestCall, SERVED_SUGGEST_NAME, servedSuggestName, servedSuggestTool, SUGGEST_INSTRUCTIONS, SUGGEST_TOOL_NAMES, suggestServerTools, SuggestTaskTool } from "../tools/suggest-tools";
 import { offered } from "../tools/index";
@@ -1926,7 +1927,9 @@ export class Agent {
         const suggesting = !this.oneShot && Boolean(this.state.suggest) && offered(SuggestTaskTool, this.o.settings());
         // What the list says of them: where the user tagged one, or this session sorts them (no other pays for the tools).
         const noting = Boolean(this.state.notes?.scope());
-        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !computing && !worktrees && !peers && !servers && !theming && !suggesting && !noting) return undefined;
+        // Its part in orchestrated work (no other session has one).
+        const orchestrate = this.oneShot ? undefined : this.state.orchestrate;
+        if (!delegating && !(store && ask) && !signIn && !scheduling && !watching && !browsing && !simulating && !computing && !worktrees && !peers && !servers && !theming && !suggesting && !noting && !orchestrate) return undefined;
         const tools: ServerTool[] = [];
         const instructions: string[] = [];
         /** Tools whose calls run Cavvy's checks themselves (runServed, authorizeServedTool). */
@@ -2005,6 +2008,10 @@ export class Agent {
             // Claude Code lists the tool by name alone, and keeps only the start of a server's instructions, which the
             // sections above fill: it gets these in its system prompt instead (suggestNote, claude-code.ts).
             if (caller !== "claude-code") instructions.push(SUGGEST_INSTRUCTIONS);
+        }
+        if (orchestrate) {
+            tools.push(...selfChecked(orchestrateServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId), orchestrate.role)));
+            instructions.push(roleInstructions(orchestrate.role, true));
         }
         if (noting) tools.push(...selfChecked(noteServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, callId))));
         this.serverTools = tools;
