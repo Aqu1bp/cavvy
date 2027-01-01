@@ -120,9 +120,9 @@ test("a chat works where Home says: in the folder whose branch it names, for non
     const asked = async () => (await send("fix it"), (call.mock.calls.filter(([m]) => m === "session.create").at(-1)![1] as { worktree?: unknown }).worktree !== undefined);
     const key = homeKey("/p/one", undefined);
     expect(await asked()).toBe(true);
-    setHomeInspected({ key, own: true });
+    setHomeInspected({ key, ownWorktree: true });
     expect(await asked()).toBe(true);
-    setHomeInspected({ key, own: false });
+    setHomeInspected({ key, ownWorktree: false });
     expect(await asked()).toBe(false);
 });
 
@@ -131,7 +131,7 @@ test("the folder picked for one Home's next chat stays picked when another's cha
     const picked = homeKey("/p/one", undefined);
     setHomeDirect(picked);
     setApp("homeCwd", "/p/two");
-    setHomeInspected({ key: homeKey("/p/two", undefined), own: false });
+    setHomeInspected({ key: homeKey("/p/two", undefined), ownWorktree: false });
     expect(await send("start here")).toBe(true);
     expect(homeDirect()).toBe(picked);
     setApp({ activeId: undefined, homeCwd: "/p/one" });
