@@ -219,7 +219,7 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         compareOption, refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, rememberHomeInspection: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
-        createEffect: (fn: () => void) => (effects.push(fn), fn()), isElectron: false, motionMs: () => 0, machine: o.machine,
+        createEffect: (fn: () => void) => (effects.push(fn), fn()), isElectron: false, motionMs: () => 0, teamOn: () => false, machine: o.machine,
         serversUi: async () => ({ mountWhere: part("mountWhere"), mountConnect: part("mountConnect") }),
         openProject: stub,
         trustAndContinue: async (...args: unknown[]) => void trusts.push(args),
