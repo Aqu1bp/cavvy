@@ -53,7 +53,9 @@ function differing(): { id: string; row: string; session: string } | undefined {
     const h = handleFor(id);
     const session = h?.ready() ? h.view.state.status : undefined;
     // Nor while its row says its machine is away: its status says idle, not what it last was.
-    const row = id && session && !far.asks?.(id) && !rowOf(id)?.away ? rowOf(id)?.status : undefined;
+    // Nor while it leads a team at work: its row says running for all of them.
+    const team = h?.view.state.orchestrate;
+    const row = id && session && !(team?.role === "lead" && team.state === "working") && !far.asks?.(id) && !rowOf(id)?.away ? rowOf(id)?.status : undefined;
     return row && row !== session ? { id: id!, row, session: session! } : undefined;
 }
 

@@ -1118,6 +1118,8 @@ export interface WorkMemberView {
     task?: string;
     machine?: string;
     held?: true;
+    /** Its task is done and merged: what comes next is the lead's. */
+    done?: true;
     team?: WorkView;
 }
 

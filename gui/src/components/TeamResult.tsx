@@ -13,7 +13,11 @@ import { plural, turnDuration } from "../lib/format";
 
 export default function TeamResult(p: { handle: SessionHandle; v: WorkView }) {
     const ok = () => p.v.state === "done";
-    const took = () => turnDuration(Math.floor(((p.v.endedAt ?? p.v.since) - p.v.since) / 60_000) * 60_000).replace(/ 0s$/, "");
+    /** Whole minutes, once there are any. */
+    const took = () => {
+        const ms = (p.v.endedAt ?? p.v.since) - p.v.since;
+        return turnDuration(ms < 60_000 ? ms : Math.floor(ms / 60_000) * 60_000).replace(/ 0s$/, "");
+    };
     return (
         <section class="team-result card-surface" data-state={p.v.state} aria-label="How it ended">
             <header class="team-result-head">

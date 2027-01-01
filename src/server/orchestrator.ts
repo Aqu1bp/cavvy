@@ -961,6 +961,12 @@ export class Orchestrator {
         }
     }
 
+    /** A member whose task is done: its folder was removed with its work merged. */
+    taskDone(session: string): boolean {
+        const w = this.of(session);
+        return Boolean(w && w.id !== session && w.tasks.some((t) => t.state === "done" && (t.worker === session || t.checker === session)));
+    }
+
     /** Not in the sidebar: a member other than the lead. */
     hidden(session: string): boolean {
         return this.owner.has(session) && this.owner.get(session) !== session;
@@ -1001,7 +1007,7 @@ export class Orchestrator {
 
     private memberView(w: Work, session: string, team: WorkView): WorkMemberView {
         const t = w.tasks.find((x) => x.worker === session || x.checker === session);
-        return { role: w.tasks.some((x) => x.worker === session) ? "worker" : "checker", lead: { id: w.id, title: this.engine.get(w.id)?.title ?? w.title }, ...(t ? { task: t.title } : {}), ...(w.members[session]?.held ? { held: true as const } : {}), team };
+        return { role: w.tasks.some((x) => x.worker === session) ? "worker" : "checker", lead: { id: w.id, title: this.engine.get(w.id)?.title ?? w.title }, ...(t ? { task: t.title } : {}), ...(w.members[session]?.held ? { held: true as const } : {}), ...(t?.state === "done" ? { done: true as const } : {}), team };
     }
 
     private leadView(w: Work): WorkView {

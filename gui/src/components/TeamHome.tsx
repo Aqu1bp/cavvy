@@ -28,7 +28,8 @@ export function TeamRow() {
         return servers.length > 2 ? [...mine, plural(servers.length, "server")].join(" and ") : [...mine, ...servers].join(", ");
     };
     return (
-        <div class="home-row">
+        // Nothing to choose with this machine alone.
+        <Show when={(places()?.length ?? 0) > 1}><div class="home-row">
             <span class="home-label">Agents run on</span>
             <button ref={anchor} class="select home-select" aria-label="Choose the machines agents run on" aria-haspopup="menu" aria-expanded={open()} onClick={() => setOpen(!open())}>
                 <Server size={14} />
@@ -49,7 +50,7 @@ export function TeamRow() {
                     <div class="home-menu-part team-most">Up to <span class="num">{most()}</span> agents at once</div>
                 </div>
             </Menu>
-        </div>
+        </div></Show>
     );
 }
 

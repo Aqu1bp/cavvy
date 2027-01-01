@@ -49,7 +49,7 @@ function Member(p: { v: WorkMemberView }) {
             <button class="tray-main" title={`Back to ${p.v.lead.title}`} onClick={() => void activate(p.v.lead.id).catch(reportError)}>
                 <ArrowLeft size={14} class="crow-icon" />
                 <span class="tray-text">
-                    <Show when={p.v.held} fallback={<>{p.v.role === "checker" ? "Checks a task of" : "Works on"} <b>{p.v.lead.title}</b></>}>Stopped by you. Write to it to go on</Show>
+                    <Show when={p.v.held} fallback={<>{p.v.done ? (p.v.role === "checker" ? "Checked a task of" : "Finished its task for") : p.v.role === "checker" ? "Checks a task of" : "Works on"} <b>{p.v.lead.title}</b></>}>Stopped by you. Write to it to go on</Show>
                 </span>
             </button>
             <span class="tray-where">{machineLabel(p.v.machine ?? "")}</span>

@@ -670,7 +670,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // A message doesn't wait for an idle compaction: it stops it and goes.
         if (busy() && st()?.activity?.idle) return "Send to stop compacting…";
         if (busy()) return labels().placeholder;
-        if (teamTray()) return st()!.orchestrate!.role === "lead" ? "Change something, or ask how it's going" : "Tell this agent something";
+        if (teamTray()) return teamTray();
         return p.placeholder ?? "Ask, plan, or describe a change…";
     };
     // Review comments don't go with a card's answer: alone, they're no answer.
@@ -706,12 +706,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** A sign-in's card is up for this put-off row: the row isn't shown beside its own card. */
     const signInCardUp = (watchId: string) => interactions().some((i) => i.kind === "signin" && signInCardFor(watchId, i));
     const laterSignIns = () => (p.sessionId ? st()?.watches?.filter((w) => w.kind === "sign-in" && !signInCardUp(w.id)) ?? [] : []);
-    /** A tray sits on the box: its top corners square off to meet it. */
-    /** Orchestrated work's tray: until it's over. */
+    /** Orchestrated work's tray, until it's over: what its box says. */
     const teamTray = () => {
         const w = p.sessionId && !p.aside ? st()?.orchestrate : undefined;
-        return Boolean(w && (w.role !== "lead" || (w.state !== "done" && w.state !== "problems")));
+        return w && (w.role !== "lead" ? (w.done ? "Write to the lead instead" : "Tell this agent something") : w.state !== "done" && w.state !== "problems" && "Change something, or ask how it's going") || undefined;
     };
+    /** A tray sits on the box: its top corners square off to meet it. */
     const attached = () => Boolean((p.sessionId && h() && stepsTrayShown(p.sessionId, h()!.view)) || (p.sessionId && st()?.queued.length) || laterSignIns().length || teamTray());
     /** A turn runs, and no request card is up: what it's doing is the turn's live line (LiveLine.tsx), not a row here. */
     const working = () => Boolean(p.sessionId && busy() && !interactions().length && !far.asks?.(p.sessionId));

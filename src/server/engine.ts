@@ -2437,7 +2437,7 @@ export class Engine {
             if (gone) this.forgetWorkspace(resolve(session.meta.cwd));
             const ws = gone ? new Workspace(this, resolve(session.meta.cwd), false, true) : this.workspaceFor(session.meta.cwd);
             rt = new Runtime(this, ws, session, { mode: this.defaultMode(ws), resumed: true });
-            if (gone) rt.notice(gone.message, "warn");
+            if (gone && !this.orchestrator.taskDone(id)) rt.notice(gone.message, "warn");
         } catch (e) {
             // A folder still to be trusted, say: the terminal may open it meanwhile.
             session.release();
@@ -2471,7 +2471,7 @@ export class Engine {
 
     /** Why `rt`, opened to be read, does nothing else. Its folder back, the trust it may need is asked for first. */
     private onlyRead(rt: Runtime): RpcError {
-        if (!isDir(rt.ws.cwd)) return folderGone(rt.ws.cwd);
+        if (!isDir(rt.ws.cwd)) return this.orchestrator.taskDone(rt.id) ? new RpcError("Its task is done. Write to the lead instead.", "folder_missing") : folderGone(rt.ws.cwd);
         try {
             this.checkTrust(rt.ws.cwd);
         } catch (e) {
