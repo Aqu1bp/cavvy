@@ -67,14 +67,17 @@ test("a reply's picture is the one it showed, whatever its file is now", async (
     const rt = machine.engine.runtimes.get(session) as any;
     const turn = rt.addBlock({ t: "text", id: "said-it", text: "![Mock](mock.png)" });
     rt.keepPictures(turn, "said-it");
-    await rt.picturing;
+    await rt.picturesKept();
     copyFileSync(join(machine.cwd, "shot.png"), file);
-    // (Once the phone has heard of it: the reply says which copy is its own.)
-    let r = await run("fileImage", { session, path: "mock.png", reply: "said-it" });
-    for (let i = 0; i < 100 && (await size(r)).width !== 128; i++, await Bun.sleep(20)) r = await run("fileImage", { session, path: "mock.png", reply: "said-it" });
+    // Once the phone has heard of it, the reply says which copy is its own.
+    let kept = "";
+    for (let i = 0; i < 100 && !kept; i++, await Bun.sleep(20)) kept = await run("pictureOf", { session, reply: "said-it", path: "mock.png" });
+    const r = await run("fileImage", { session, path: "mock.png", kept });
     expect((await size(r)).width).toBe(128);
+    expect((await size(await run("fileImage", { session, path: "mock.png", kept, closely: true, version: r.version }))).width).toBe(128);
+    // None of its own: the file.
+    expect(await run("pictureOf", { session, reply: "said-it", path: "constructor" })).toBe("");
     expect((await size(await run("fileImage", { session, path: "mock.png" }))).width).not.toBe(128);
-    expect((await size(await run("fileImage", { session, path: "mock.png", reply: "said-it", closely: true, version: r.version }))).width).toBe(128);
 }, 20_000);
 
 test("nothing that happens is told on it a second time", async () => {

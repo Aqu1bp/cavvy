@@ -2085,6 +2085,8 @@ export class Engine {
     private async makeFork(original: Runtime, index: unknown, text: string, turnId: string, id: string, createdAt?: number): Promise<Runtime> {
         // Only to find a turn the window hasn't been sent: all of a 100,000-item Claude Code session's took 3 s.
         if (!original.hasTurn(turnId)) await original.allTurns();
+        // Its last replies' images are in its log once they're kept.
+        await original.picturesKept();
         // Its records and its log, a slice at a time, before anything's made (what's written meanwhile is read with the rest).
         let log: UiLog | undefined;
         let source: Line[];

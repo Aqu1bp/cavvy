@@ -3,16 +3,12 @@
 // reply is written (with its tool images: tool-images.ts), and the reply says which copy is its own.
 
 import { createHash, randomUUID } from "crypto";
-import { existsSync, realpathSync, statSync } from "fs";
-import { mkdir, rename, unlink, writeFile } from "fs/promises";
+import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { expandPath, MAX_SHOWN_IMAGE, sniffImage } from "../util/files";
 import { readRegular } from "./git-changes";
 import { RpcError } from "./rpc-error";
 import { imageKey } from "./tool-images";
-
-/** At most this many of one reply's are kept. */
-export const MAX_REPLY_IMAGES = 50;
 
 /**
  * An image file a reply links to, anywhere on this machine (the model can read any file already, and showing one sends
@@ -37,26 +33,28 @@ export async function readImageFile(path: string, cwd: string): Promise<{ mediaT
     return { mediaType, bytes: r.buf };
 }
 
-/** Keeps the image at `path` as it is now: its key in `dir`, or undefined when it can't be read or kept. */
-export async function keepImageFile(dir: string, path: string, cwd: string): Promise<string | undefined> {
+/** Keeps the image at `path` as it is now: its key in `dir`, or undefined when it can't be read or kept, or needn't be by then (`wanted`). */
+export async function keepImageFile(dir: string, path: string, cwd: string, wanted: () => boolean): Promise<string | undefined> {
     let tmp: string | undefined;
     try {
         const { mediaType, bytes } = await readImageFile(path, cwd);
         const key = imageKey({ mediaType, data: bytes.toString("base64") });
+        if (!wanted()) return undefined;
         if (!key || existsSync(join(dir, key))) return key;
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        // Whole or not at all: a copy cut short (a full disk) would be taken for the image from then on.
+        // In one go, so the folder isn't made anew once it's been moved away; whole or not at all, or a copy cut short
+        // (a full disk) would be taken for the image from then on.
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
         tmp = join(dir, `${key}.${randomUUID()}.tmp`);
-        await writeFile(tmp, bytes, { mode: 0o600 });
-        await rename(tmp, join(dir, key));
+        writeFileSync(tmp, bytes, { mode: 0o600 });
+        renameSync(tmp, join(dir, key));
         return key;
     } catch {
-        if (tmp) await unlink(tmp).catch(() => undefined);
+        if (tmp) rmSync(tmp, { force: true });
         return undefined;
     }
 }
 
-/** Which reply of a turn it is, in the GUI's log: its text. Block ids are given anew when a session is read again. */
+/** A reply's text, in the GUI's log: that the message at its place is still the one whose images it has. */
 export function replyKey(text: string): string {
     return createHash("sha256").update(text).digest("hex").slice(0, 24);
 }

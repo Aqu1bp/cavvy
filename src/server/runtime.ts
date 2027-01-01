@@ -72,7 +72,7 @@ import { sessionMarkdown } from "../agent/export";
 import { getProvider, providerLabel } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
-import { keepImageFile, MAX_REPLY_IMAGES, replyKey } from "./reply-images";
+import { keepImageFile, replyKey } from "./reply-images";
 import { imageFiles } from "../transcript/markdown";
 import { sessionCompactAt } from "../backends/compact-at";
 import { SessionModels } from "../agent/session-model";
@@ -2874,15 +2874,19 @@ export class Runtime {
             if (b?.t === "thinking" && b.startedAt) this.patchBlock(b.id, { durationMs: Date.now() - b.startedAt });
         }
         // Its text is whole: what it shows is kept now, before the next step writes over it.
-        if (this.openText) this.keepPictures(this.responseTurn.get(this.openText) ?? this.turnId, this.openText);
+        // (An answer going on after a limit opens and closes with each piece: finishResponse, once it's whole.)
+        if (this.openText && !this.continuationText) this.keepPictures(this.responseTurn.get(this.openText) ?? this.turnId, this.openText);
         this.openText = undefined;
         this.openThinking = undefined;
     }
 
-    /** Replies' images being kept, one after another (close waits for them). */
-    private picturing: Promise<void> = Promise.resolve();
-    /** Each reply's images as last logged, by its block. */
-    private picturesLogged = new Map<string, string>();
+    /** Replies' images being kept (close waits for them, for a while), and that it no longer does. */
+    private picturing = new Set<Promise<void>>();
+    private picturesOver = false;
+    /** The running turn's replies with images: their copies so far, and the files asked for. */
+    private pictures = new Map<string, { images: Record<string, string>; asked: Set<string>; at?: { seg: number; index: number }; logged?: string }>();
+    /** Where the message that began each of the running turn's replies is in the session's file. */
+    private replyAt = new Map<string, { seg: number; index: number }>();
 
     /** Keeps the local images a reply shows as they are now (reply-images.ts): the ones it has no copy of yet. */
     private keepPictures(turnId: string | undefined, blockId: string) {
@@ -2890,31 +2894,49 @@ export class Runtime {
             const b = this.blockIn(turnId, blockId);
             return b?.t === "text" && b.text.includes("![") ? b : undefined;
         };
-        if (!turnId || !reply()) return;
+        const text = reply()?.text;
+        if (!turnId || text === undefined) return;
+        const r = this.pictures.get(blockId) ?? { images: {}, asked: new Set<string>(), at: undefined, logged: undefined };
+        this.pictures.set(blockId, r);
+        // (Known once the message is whole: maybe while its first copies are being made.)
+        r.at ??= this.replyAt.get(blockId);
         const cwd = this.ws.cwd;
-        this.picturing = this.picturing.then(async () => {
-            const was = reply();
-            if (!was) return;
-            const images = { ...was.images };
-            let added = false;
-            for (const path of imageFiles(was.text).slice(0, MAX_REPLY_IMAGES)) {
-                if (images[path]) continue;
-                const key = await keepImageFile(toolImagesDir(this.session.path, this.id), path, cwd);
-                if (key) added = Boolean((images[path] = key));
+        const todo = imageFiles(text).filter((path) => !r.asked.has(path));
+        for (const path of todo) r.asked.add(path);
+        // At once, before the next step writes over them; a few at a time, each up to 10 MB in memory.
+        const work = async () => {
+            for (let path; (path = todo.shift()) !== undefined; ) {
+                const key = await keepImageFile(toolImagesDir(this.session.path, this.id), path, cwd, () => !this.picturesOver);
+                if (key) r.images[path] = key;
+                else r.asked.delete(path);
             }
-            // Gone meanwhile (rewound).
-            const now = reply();
-            if (!now || !Object.keys(images).length) return;
-            if (added) this.patchBlock(blockId, { images }, turnId);
-            // An agent CLI's turn has them in its logged steps.
-            const pos = findTurn(this.view, turnId)?.pos;
-            if (!pos || this.backendTurns.has(turnId)) return;
-            const record = { t: "pictures" as const, ...pos, reply: replyKey(now.text), images };
-            const json = JSON.stringify(record);
-            if (this.picturesLogged.get(blockId) === json) return;
-            this.picturesLogged.set(blockId, json);
-            this.ui.write(record);
-        }).catch(() => undefined);
+        };
+        const done: Promise<void> = Promise.all(Array.from({ length: Math.min(8, todo.length) }, work))
+            .then(() => {
+                // Gone meanwhile (rewound).
+                const now = reply();
+                if (!now || !Object.keys(r.images).length) return;
+                const images = { ...r.images };
+                if (JSON.stringify(now.images) !== JSON.stringify(images)) this.patchBlock(blockId, { images }, turnId);
+                // An agent CLI's turn has them in its logged steps.
+                const at = r.at;
+                if (!at || this.backendTurns.has(turnId)) return;
+                const pos = findTurn(this.view, turnId)?.pos;
+                const prompt = pos && pos.seg === at.seg && at.seg === this.segment ? this.session.messageAt(pos.index) : undefined;
+                const record = { t: "pictures" as const, ...at, reply: replyKey(now.text), ...(prompt && isPrompt(prompt) ? { prompt: promptKey(prompt as Parameters<typeof promptKey>[0]) } : {}), images };
+                const json = JSON.stringify(record);
+                if (r.logged === json) return;
+                r.logged = json;
+                this.ui.write(record);
+            })
+            .catch(() => undefined)
+            .finally(() => this.picturing.delete(done));
+        this.picturing.add(done);
+    }
+
+    /** The images of the replies so far are kept (not waited for long: a file on a network disk that's gone may never be read). */
+    async picturesKept(): Promise<void> {
+        await Promise.race([Promise.all(this.picturing), Bun.sleep(closeTiming.turnMs)]);
     }
 
     /** It did work: it goes up the sidebar, and its file says so (Session.worked). */
@@ -3162,10 +3184,16 @@ export class Runtime {
         this.closeOpen();
         const turnId = this.turnId;
         if (!turnId) return;
+        const place = { seg: this.segment, index: this.session.messageCount - 1 };
+        const wrote = (blockId: string, turn: string) => {
+            if (!this.replyAt.has(blockId)) this.replyAt.set(blockId, place);
+            this.keepPictures(turn, blockId);
+        };
         // Redacted as each streamed piece was: an agent CLI's message isn't (a secret variable it printed, say).
         let texts = msg.content.filter((p) => p.type === "text").map((p) => redact(p.text ?? ""));
         if (this.continuationText) {
             this.patchBlock(this.continuationText.id, { text: this.continuationText.prefix + texts.join("") }, turnId);
+            wrote(this.continuationText.id, turnId);
             texts = [];
             this.continuationText = undefined;
         }
@@ -3191,9 +3219,9 @@ export class Runtime {
             for (const t of texts) {
                 if (!t.trim() && !(t && cutOffText)) continue;
                 const id = this.newId();
-                this.keepPictures(this.addBlock({ t: "text", id, text: t }), id);
+                wrote(id, this.addBlock({ t: "text", id, text: t }));
             }
-        for (const b of streamed) this.keepPictures(at(b.id), b.id);
+        for (const b of streamed) wrote(b.id, at(b.id));
         for (const id of this.responseBlocks) {
             const b = this.blockIn(at(id), id);
             if (b?.t === "thinking" && !b.text.trim()) this.op({ op: "block.remove", turnId: at(id), blockId: id });
@@ -3581,6 +3609,8 @@ export class Runtime {
         }
         // Those it named before it made them, or whose text changed since.
         for (const b of turn?.blocks ?? []) if (b.t === "text") this.keepPictures(turnId, b.id);
+        this.pictures.clear();
+        this.replyAt.clear();
         const status: TurnStatus = reason;
         const end = Date.now();
         this.op({ op: "turn.patch", turnId, patch: { status, endedAt: end, snapshotId: this.snapshotId() } });
@@ -6416,8 +6446,9 @@ export class Runtime {
             // Only one it has: none is made just to be stopped.
             await TurnSnapshots.existing(this.session)?.stop();
             await commit;
-            // (Not for long: a file on a network disk that's gone may never be read.)
-            await Promise.race([this.picturing, Bun.sleep(closeTiming.turnMs)]);
+            await this.picturesKept();
+            // One read after this is let go: its session may be deleted, and its folder made again would stop Undo.
+            this.picturesOver = true;
             this.syncSteps(true);
             this.ui.close();
             this.agent?.placeAsked(true);
