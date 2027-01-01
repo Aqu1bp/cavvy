@@ -760,7 +760,12 @@ export class ServerLinks {
      */
     stopWatching() {
         this.stopped = true;
-        for (const w of this.watches.values()) w.stop();
+        for (const w of this.watches.values()) {
+            // A quick quit can beat the delayed list write. Finish it before
+            // stop() cancels the timer so the next launch has these rows.
+            w.keepNow();
+            w.stop();
+        }
         this.unwatchSynced();
     }
 
@@ -1052,11 +1057,9 @@ export class ServerLinks {
 
     /** The engine is stopping: every connection is closed and signed out. */
     async stopAll() {
-        this.stopped = true;
-        this.unwatchSynced();
+        this.stopWatching();
         for (const f of this.socks.values()) f.stop();
         this.socks.clear();
-        for (const w of this.watches.values()) w.stop();
         this.watches.clear();
         for (const t of this.told.values()) clearTimeout(t);
         this.told.clear();
