@@ -8,14 +8,15 @@
 // "can't reach it" is tried for as long as it takes, since that's a laptop
 // asleep or off the network.
 
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { connect, createServer, type Server, type Socket } from "net";
 import { join } from "path";
 import { cavvyHome } from "../config/paths";
 import { childEnv } from "../util/env";
 import { quickRetry } from "../util/quick-retry";
-import { NotSetUp, pairOverSsh, revokeOverSsh, StoppedThere, type Pairing } from "./service";
+import { pairForward, type PairForward } from "./pair-forward";
+import { NotSetUp, pairOverSsh, readPairing, revokeOverSsh, StoppedThere, type Pairing } from "./service";
 import { hostOf, printable, sshFailure, SshError, sshTunnelArgv } from "./ssh";
 import { ServerError, thisDesktop, type ServerEntry } from "./store";
 
@@ -133,18 +134,19 @@ export class Tunnel {
     private ahead = new Map<Socket, () => void>();
     private preparing = false;
     private firstCheck?: Promise<string | undefined>;
+    private readonly refused = Promise.withResolvers<SshError>();
     private wakeDelay = WAKE_GRACE_MS;
     /**
      * Settles when ssh is gone: why, unless it was stopped here. Worked out only once it's asked for: a tunnel made
      * ahead (ServerLink.open) that's never used goes without asking ssh what went wrong.
      */
     get closed(): Promise<SshError | undefined> {
-        return (this.ended ??= this.proc.exited.then(async () => {
+        return (this.ended ??= Promise.race([this.refused.promise, this.proc.exited.then(async () => {
             if (this.stopped) return undefined;
             // What it said last may still be on its way.
             await Promise.race([this.drained, Bun.sleep(50)]);
             return sshFailure(this.err || "Connection closed by remote host", this.entry);
-        }));
+        })]));
     }
 
     private constructor(
@@ -164,9 +166,9 @@ export class Tunnel {
     }
 
     /** ssh started, making the tunnel; `ready` says when it's there. */
-    static async start(entry: ServerEntry, remotePort: number, localPort?: number): Promise<Tunnel> {
+    static async start(entry: ServerEntry, remotePort: number, localPort?: number, pair?: PairForward): Promise<Tunnel> {
         const port = localPort ?? (await freePort());
-        const proc = Bun.spawn(sshTunnelArgv(entry, port, remotePort), { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: childEnv() });
+        const proc = Bun.spawn(sshTunnelArgv(entry, port, remotePort, pair), { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: childEnv() });
         return new Tunnel(entry, proc, port, remotePort);
     }
 
@@ -203,6 +205,24 @@ export class Tunnel {
      * alongside the health check. The window gets them only after a match. */
     private prepare(count: number) {
         for (let i = 0; i < count; i++) this.reserve(connect(this.localPort, "127.0.0.1"));
+    }
+
+    /** The Unix forward was bound by this ssh after authentication.
+     * Check the service port and ask for a fresh sign-in at the same time. */
+    async pairThrough(forward: PairForward, machine: { id: string; client: string; label: string }, token: string, ahead: number, signal: AbortSignal) {
+        const bound = await Promise.race([forward.ready, this.closed]);
+        if (bound instanceof SshError && bound.kind !== "other") throw bound;
+        if (bound !== true || this.over || signal.aborted) return;
+        const socket = connect({ path: forward.local, signal });
+        socket.once("connect", forward.close);
+        this.firstCheck = this.health(2000, { socket: connect(this.localPort, "127.0.0.1"), prepared: false });
+        this.prepare(ahead);
+        const offered = createHash("sha256").update(token).digest("hex");
+        const body = JSON.stringify({ machine: machine.id, label: machine.label, client: machine.client, offered });
+        try {
+            const reply = await loopback(this.localPort, "POST", "/pair", body, 2000, socket);
+            if (reply.status === 200) return readPairing(JSON.parse(reply.body), token);
+        } catch { /* Server stopped or forwarding disallowed. Use the regular command. */ }
     }
 
     /** A port learned from disk gets an empty channel only. On the port
@@ -253,6 +273,26 @@ export class Tunnel {
 
     channel(): Socket {
         return this.take() ?? connect(this.localPort, "127.0.0.1");
+    }
+
+    /** The SSH client may still be exiting when its channels close. Ask
+     * only the local listener. On success this is the next window's channel. */
+    listening(): Promise<boolean> {
+        return new Promise((resolve) => {
+            const socket = connect(this.localPort, "127.0.0.1");
+            const failed = (e: NodeJS.ErrnoException) => {
+                if (e.code === "ECONNREFUSED") {
+                    this.refused.resolve(new SshError("unreachable", "The SSH forward closed."));
+                    resolve(false);
+                } else resolve(!this.over);
+            };
+            socket.once("error", failed).once("connect", () => {
+                socket.off("error", failed);
+                if (this.over || this.ahead.size >= 2) socket.destroy();
+                else this.reserve(socket);
+                resolve(!this.over);
+            });
+        });
     }
 
     /** True once the server's Cavvy answers through it (as `run`, when one is expected); false when it hasn't in time. */
@@ -377,10 +417,15 @@ type WakeCheck = { controller: AbortController; retry?: AbortController };
 
 export class ServerLink {
     private tunnel?: Tunnel;
+    private pairSocket?: string;
+    private socketSupport?: boolean;
     private port?: number;
     private listener?: Server;
     /** For each channel, the amount sent as of the last answer. */
     private readonly channels = new Map<Socket, number>();
+    private checkOnRetry = false;
+    private changing?: PromiseWithResolvers<void>;
+    private retiring = new Set<Promise<void>>();
     private simultaneous = 1;
     private checking?: WakeCheck;
     private dialing?: AbortController;
@@ -417,6 +462,8 @@ export class ServerLink {
             this.replacement = undefined;
         }
         this.current = s;
+        this.changing?.resolve();
+        this.changing = undefined;
         this.o.onState?.(s);
     }
 
@@ -444,10 +491,11 @@ export class ServerLink {
             const target = this.tunnel;
             if (this.current.state !== "connected" || !target || target.over) return client.destroy();
             const upstream = target.channel();
+            this.checkOnRetry = false;
             this.channels.set(upstream, 0);
             this.simultaneous = Math.min(2, Math.max(this.simultaneous, this.channels.size));
             const end = () => {
-                this.channels.delete(upstream);
+                if (this.channels.delete(upstream) && this.tunnel === target && !this.channels.size) this.checkOnRetry = true;
                 client.destroy();
                 upstream.destroy();
             };
@@ -472,17 +520,37 @@ export class ServerLink {
         this.port = addr.port;
     }
 
+    /** Don't turn a retry on a closing tunnel into a failed sign-in.
+     * Wait for watch() to publish its next state before offering a port. */
+    async beforeRetry() {
+        const tunnel = this.tunnel;
+        if (this.current.state !== "connected" || !tunnel) return;
+        if (!tunnel.over && (!this.checkOnRetry || await tunnel.listening())) return;
+        if (this.tunnel !== tunnel || this.current.state !== "connected") return;
+        await (this.changing ??= Promise.withResolvers<void>()).promise;
+    }
+
     private async dial(resume: boolean, signal: AbortSignal): Promise<Verified> {
         signal.throwIfAborted();
         const guess = knownPort(this.entry.name);
-        const early = guess === undefined ? undefined : await Tunnel.start(this.entry, guess);
-        if (this.o.desktop) early?.prepareCheck(this.tunnel?.remotePort === guess ? this.simultaneous : 0);
+        const again = this.o.desktop && guess !== undefined && this.tunnel?.remotePort === guess;
+        const forward = again && this.socketSupport !== false ? pairForward(this.pairSocket) : undefined;
+        let early: Tunnel | undefined;
         let pairing: Pairing;
         try {
-            pairing = await pairOverSsh(this.entry, { ...thisDesktop(), client: this.client }, { signal, resume, desktop: this.o.desktop });
+            early = guess === undefined ? undefined : await Tunnel.start(this.entry, guess, undefined, forward);
+            const machine = { ...thisDesktop(), client: this.client };
+            if (early && forward) {
+                pairing = await this.resumeThrough(early, forward, machine, signal);
+            } else {
+                if (this.o.desktop) early?.prepareCheck(again ? this.simultaneous : 0);
+                pairing = await pairOverSsh(this.entry, machine, { signal, resume, desktop: this.o.desktop });
+            }
         } catch (e) {
             await early?.stop();
             throw e;
+        } finally {
+            forward?.close();
         }
         this.signedIn = true;
         rememberPort(this.entry.name, pairing.port);
@@ -497,6 +565,30 @@ export class ServerLink {
             signal.throwIfAborted();
         }
         return { tunnel, pairing };
+    }
+
+    /** Until the first successful socket forward, run the ordinary command
+     * in parallel. Both present one offer. Then use just the tunnel if it
+     * worked, or stick with the ordinary command if forwarding was refused. */
+    private async resumeThrough(tunnel: Tunnel, forward: PairForward, machine: { id: string; client: string; label: string }, signal: AbortSignal): Promise<Pairing> {
+        const token = randomBytes(32).toString("hex");
+        const done = new AbortController();
+        const attempt = AbortSignal.any([signal, done.signal]);
+        const login = () => pairOverSsh(this.entry, machine, { signal: attempt, resume: true, desktop: true, token });
+        const command = this.socketSupport ? undefined : login();
+        const deadline = setTimeout(forward.close, 3000);
+        attempt.addEventListener("abort", forward.close, { once: true });
+        try {
+            const socket = tunnel.pairThrough(forward, machine, token, this.simultaneous, attempt)
+                .then((reply) => ({ reply, socket: true }));
+            const first = await (command ? Promise.race([socket, command.then((reply) => ({ reply, socket: false }))]) : socket);
+            signal.throwIfAborted();
+            this.socketSupport = first.socket && !!first.reply;
+            return first.reply ?? await (command ?? login());
+        } finally {
+            clearTimeout(deadline);
+            done.abort();
+        }
     }
 
     /** A login started on the old path can sit through ssh's full timeout.
@@ -526,6 +618,9 @@ export class ServerLink {
             throw new SshError("unreachable", `Lost the connection to ${this.entry.name}.`);
         }
         this.tunnel = tunnel;
+        this.checkOnRetry = false;
+        if (this.pairSocket !== pairing.pairSocket) this.socketSupport = undefined;
+        this.pairSocket = pairing.pairSocket;
         this.port ??= this.tunnel.localPort;
         this.set({ state: "connected", localPort: this.port, pairing });
     }
@@ -631,8 +726,13 @@ export class ServerLink {
             this.checking?.controller.abort();
             const lost = closed ?? (this.replacement && new SshError("unreachable", "The network changed."));
             if (this.stopping.signal.aborted || !lost) return;
-            // ssh may still be there, carrying a port nothing listens on any more.
-            await tunnel.stop();
+            // A desktop owns the window port. Once there are no channels left,
+            // the next forward needn't wait for the old process to exit.
+            const stopping = tunnel.stop();
+            if (this.o.desktop && !this.channels.size) {
+                this.retiring.add(stopping);
+                void stopping.finally(() => this.retiring.delete(stopping));
+            } else await stopping;
             let error: SshError | ServerError = lost;
             let waits = 0;
             for (let attempt = 1; ; attempt++) {
@@ -692,6 +792,7 @@ export class ServerLink {
             this.checking?.controller.abort();
             await this.replacement?.tunnel.stop();
             await this.tunnel?.stop();
+            await Promise.all(this.retiring);
             if (this.current.state !== "stopped") this.set({ state: "stopped" });
             // Also when it had already given up: what it signed in earlier is still good on the server. Not held up
             // for long by a server that can't be reached: its sign-ins end by themselves.

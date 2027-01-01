@@ -224,6 +224,21 @@ describe("servers, from a window", () => {
         remote.ws.close();
     });
 
+    test("a retry after the forward closed but before ssh exited waits for the new tunnel", async () => {
+        const old = new Window(there.url, there.token);
+        expect(await old.opened.promise).toBe(true);
+        const before = fake.calls().length;
+        const closed = new Promise<void>((resolve) => old.ws.addEventListener("close", () => resolve()));
+        expect(fake.dropTunnel(true)).toBe(true);
+        await closed;
+        const result = await here.call("servers.connect", { name: "box", retry: true });
+        expect(result).toEqual(there);
+        expect(fake.calls().slice(before).filter((c) => c.forward)).toHaveLength(1);
+        const remote = new Window(result.url, result.token);
+        expect(await remote.opened.promise).toBe(true);
+        remote.ws.close();
+    });
+
     test("back online with a silent tunnel, a verified replacement takes its place once", async () => {
         const before = fake.calls().filter((c) => c.forward).length;
         here.events.length = 0;
@@ -335,7 +350,9 @@ describe("servers, from a window", () => {
             if (next.status !== "connected") throw new Error("not reconnected");
             expect(next.url).toBe(first.url);
             expect(next.token).not.toBe(first.token);
-            expect(fake.calls().slice(calls).filter((c) => c.command?.includes("host pair"))).toHaveLength(1);
+            const logins = fake.calls().slice(calls);
+            expect(logins.filter((c) => c.command?.includes("host pair"))).toHaveLength(1);
+            expect(logins.filter((c) => c.forward)).toHaveLength(1);
             const w = new Window(next.url, next.token);
             expect(await w.opened.promise).toBe(true);
             w.ws.close();

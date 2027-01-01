@@ -136,6 +136,8 @@ interface Grant {
     expires: number;
     /** A desktop can offer its own random token over SSH. Only the digest goes in the command. */
     offered?: string;
+    /** Both routes of a single desktop offer return the same one-use code. */
+    code?: string;
     /** A token's own text, so it stops being redacted once it's no good. */
     secret?: string;
 }
@@ -160,10 +162,19 @@ export class MachineSignIns implements SignIns {
     /** A code that signs `machine` in, once, within two minutes. `client`: which of its connections asks. */
     pair(machine: string, client?: string, offered?: string): string {
         this.prune();
+        if (offered && client) {
+            // A late reply on the other route must not create a second
+            // grant, even after the window has redeemed the first one.
+            const used = this.tokens.get(offered);
+            if (used?.machine === machine && used.client === client && used.code) return used.code;
+            for (const g of this.codes.values()) {
+                if (g.machine === machine && g.client === client && g.offered === offered && g.code) return g.code;
+            }
+        }
         // Each is made by someone already signed in over SSH; the oldest go so they can't pile up.
         while (this.codes.size >= MAX_CODES) this.codes.delete(this.codes.keys().next().value!);
         const code = randomBytes(24).toString("base64url");
-        this.codes.set(digest(code), { machine, client, offered, expires: this.now() + CODE_TTL_MS });
+        this.codes.set(digest(code), { machine, client, offered, code: offered ? code : undefined, expires: this.now() + CODE_TTL_MS });
         return code;
     }
 
@@ -182,7 +193,7 @@ export class MachineSignIns implements SignIns {
         while (this.tokens.size >= MAX_TOKENS) this.drop(this.tokens.keys().next().value!);
         // Kept out of transcripts and tool output, like the desktop app's own token.
         registerSecret(token, "sign-in");
-        this.tokens.set(digest(token), { machine: grant.machine, client: grant.client, expires: this.now() + TOKEN_TTL_MS, secret: token });
+        this.tokens.set(digest(token), { machine: grant.machine, client: grant.client, code: grant.code, expires: this.now() + TOKEN_TTL_MS, secret: token });
     }
 
     check(token: string): { machine: string; client?: string } | undefined {
@@ -395,6 +406,8 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
 
     let stopping = false;
     let controlServer: ReturnType<typeof Bun.serve> | undefined;
+    let pairing: ReturnType<typeof Bun.serve> | undefined;
+    const pairPath = join(dir, "pair.sock");
     const shutdown = async (code = 0) => {
         if (stopping) return;
         stopping = true;
@@ -402,10 +415,12 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
         // Sessions get the time to close their CLIs and shells; systemd's own limit is longer (service.ts).
         const timer = setTimeout(() => process.exit(code), 20_000);
         controlServer?.stop(true);
+        pairing?.stop(true);
         await srv.stop().catch(() => undefined);
         wake?.stop();
         clearTimeout(timer);
         rmSync(socketPath(), { force: true });
+        if (pairing) rmSync(pairPath, { force: true });
         rmSync(stateFile(), { force: true });
         process.exit(code);
     };
@@ -418,6 +433,42 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
         const labels = machineLabels();
         return { running: true, ...base, port: srv.port, ...srv.engine.activity(), machines: [...srv.machines()].map(([id, connections]) => ({ id, label: labels[id]?.label ?? "a machine", connections })), gui: Boolean(staticDir) };
     };
+    // Only the sign-in request may travel over a forwarded socket. The
+    // socket that can stop the service or change accounts stays here.
+    const pair = (body: Record<string, unknown>): Response => {
+        const machine = typeof body.machine === "string" && MACHINE_ID.test(body.machine) ? body.machine : undefined;
+        if (!machine) return Response.json({ error: "A machine id is 32 hex digits." }, { status: 400 });
+        const client = typeof body.client === "string" && CLIENT_ID.test(body.client) ? body.client : undefined;
+        const offered = client && typeof body.offered === "string" && /^[a-f0-9]{64}$/.test(body.offered) ? body.offered : undefined;
+        noteMachine(machine, cleanLabel(body.label));
+        return Response.json({
+            code: signIns.pair(machine, client, offered), ...(offered && { admitted: true, pairSocket: pairEndpoint() }),
+            port: srv.port, run, gui: Boolean(staticDir), ...hostVersion(),
+        });
+    };
+    function pairEndpoint(): string | undefined {
+        if (pairing) return pairPath;
+        if (Buffer.byteLength(pairPath) >= 104) return;
+        try {
+            rmSync(pairPath, { force: true });
+            pairing = Bun.serve({
+                unix: pairPath,
+                maxRequestBodySize: 8192,
+                async fetch(req) {
+                    if (req.method !== "POST" || new URL(req.url).pathname !== "/pair") return new Response(null, { status: 404 });
+                    const body = await req.json().catch(() => undefined);
+                    return pair(body && typeof body === "object" ? body as Record<string, unknown> : {});
+                },
+            });
+            chmodSync(pairPath, 0o600);
+        } catch {
+            // A long home path can exceed the Unix socket limit. The regular
+            // SSH command works independently of this optional shortcut.
+            pairing?.stop(true);
+            pairing = undefined;
+        }
+        return pairing && pairPath;
+    }
     rmSync(socketPath(), { force: true });
     controlServer = Bun.serve({
         unix: socketPath(),
@@ -434,12 +485,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
             }
             const machine = typeof body.machine === "string" && MACHINE_ID.test(body.machine) ? body.machine : undefined;
             const client = typeof body.client === "string" && CLIENT_ID.test(body.client) ? body.client : undefined;
-            if (path === "/pair") {
-                if (!machine) return Response.json({ error: "A machine id is 32 hex digits." }, { status: 400 });
-                noteMachine(machine, cleanLabel(body.label));
-                const offered = client && typeof body.offered === "string" && /^[a-f0-9]{64}$/.test(body.offered) ? body.offered : undefined;
-                return Response.json({ code: signIns.pair(machine, client, offered), ...(offered && { admitted: true }), port: srv.port, run, gui: Boolean(staticDir), ...hostVersion() });
-            }
+            if (path === "/pair") return pair(body);
             if (path === "/revoke") {
                 if (!machine) return Response.json({ error: "A machine id is 32 hex digits." }, { status: 400 });
                 signIns.revoke(machine, client);

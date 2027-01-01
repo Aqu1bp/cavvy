@@ -56,9 +56,11 @@ export interface FakeServer {
     trust(host: string): void;
     knownHosts(): string;
     /** Every ssh command line so far. */
-    calls(): { opts: Record<string, string>; flags: string[]; separated: boolean; dest: string; command?: string; forward?: string; dynamic?: string }[];
+    calls(): { opts: Record<string, string>; flags: string[]; separated: boolean; dest: string; command?: string; forward?: string; pairForward?: string; dynamic?: string }[];
+    /** sshd refuses stream-local channels, but still permits TCP forwarding. */
+    refuseSocket(refuse?: boolean): void;
     /** Ends the tunnel that's up, as a dropped connection would. */
-    dropTunnel(): boolean;
+    dropTunnel(linger?: boolean): boolean;
     /** The running ssh still accepts connections but no more bytes arrive from it. */
     silenceTunnel(): void;
     /** Send new forwards to this loopback test listener instead of the service. */
@@ -225,6 +227,10 @@ export function fakeSsh(o: { systemd?: boolean; mac?: boolean } = {}): FakeServe
             behavior.link = l && { handshakeRtts: 8, queueBytes: 512 * 1024, ...l };
             save();
         },
+        refuseSocket(refuse) {
+            behavior.refuseSocket = refuse;
+            save();
+        },
         tunnelTo(port) {
             behavior.tunnelTo = port;
             save();
@@ -281,9 +287,9 @@ export function fakeSsh(o: { systemd?: boolean; mac?: boolean } = {}): FakeServe
             const pid = readFileSync(join(dir, "tunnel.pid"), "utf-8");
             writeFileSync(join(dir, `silent-${pid}`), "");
         },
-        dropTunnel() {
+        dropTunnel(linger) {
             try {
-                process.kill(Number(readFileSync(join(dir, "tunnel.pid"), "utf-8")), "SIGKILL");
+                process.kill(Number(readFileSync(join(dir, "tunnel.pid"), "utf-8")), linger ? "SIGUSR2" : "SIGKILL");
                 rmSync(join(dir, "tunnel.pid"), { force: true });
                 return true;
             } catch {
