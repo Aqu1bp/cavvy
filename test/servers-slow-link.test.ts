@@ -76,8 +76,12 @@ describe("over a slow link", () => {
         }
     }, 20_000);
 
-    test("opening a channel during verification keeps window bytes back until the run matches", async () => {
+    for (const stale of [false, true]) test(stale
+        ? "a mismatched early health reply discards the other channels to that listener"
+        : "opening a channel during verification keeps window bytes back until the run matches", async () => {
         const received: string[] = [];
+        const writers: Socket[] = [];
+        let ok = "";
         const opened: Socket[] = [];
         const health = Promise.withResolvers<Socket>(), spare = Promise.withResolvers<void>(), restored = Promise.withResolvers<void>();
         const server = createServer((s) => {
@@ -86,7 +90,9 @@ describe("over a slow link", () => {
             s.on("error", () => s.destroy());
             s.on("data", (data) => {
                 received.push(data.toString());
+                writers.push(s);
                 if (received.length === 1) health.resolve(s);
+                else if (data.toString().startsWith("GET /healthz ")) s.end(ok);
                 else s.end("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nyes");
             });
         });
@@ -103,6 +109,7 @@ describe("over a slow link", () => {
             const at = server.address();
             if (!at || typeof at !== "object") throw new Error("no test listener");
             fake.tunnelTo(at.port);
+            const login = fake.hold("commands");
             expect(fake.dropTunnel()).toBe(true);
             const [probe] = await Promise.all([health.promise, spare.promise]);
             expect(link.state.state).toBe("reconnecting");
@@ -111,14 +118,19 @@ describe("over a slow link", () => {
                 window.on("error", () => window.destroy()).on("close", () => done());
             });
             expect(received).toEqual([expect.stringMatching(/^GET \/healthz /)]);
-            const ok = `ok ${before.pairing.run}`;
-            probe.end(`HTTP/1.1 200 OK\r\nContent-Length: ${ok.length}\r\nConnection: close\r\n\r\n${ok}`);
+            const reply = (body: string) => `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`;
+            ok = reply(`ok ${before.pairing.run}`);
+            probe.end(stale ? reply("ok different-run") : ok);
+            login.release();
             await restored.promise;
             const res = await fetch(`http://127.0.0.1:${before.localPort}/window`);
             expect(await res.text()).toBe("yes");
-            expect(received).toEqual([expect.stringMatching(/^GET \/healthz /), expect.stringMatching(/^GET \/window /)]);
-            expect(opened).toHaveLength(2);
+            expect(received.map((d) => d.split(" ")[1])).toEqual(stale ? ["/healthz", "/healthz", "/window"] : ["/healthz", "/window"]);
+            const spareChannel = opened.slice(0, 2).find((s) => s !== probe)!;
+            expect(writers.includes(spareChannel)).toBe(!stale);
+            expect(opened).toHaveLength(stale ? 4 : 2);
         } finally {
+            fake.unhold();
             fake.tunnelTo();
             for (const s of opened) s.destroy();
             server.close();
@@ -279,6 +291,22 @@ describe("over a slow link", () => {
             expect(s.state).toBe("connected");
             expect(s.state === "connected" && (await fetch(`http://127.0.0.1:${s.localPort}/healthz`).then((r) => r.text()))).toBe(`ok ${s.state === "connected" ? s.pairing.run : ""}`);
             expect(knownPort("box")).toBe(s.state === "connected" ? s.pairing.port : 0);
+        } finally {
+            await link.stop();
+        }
+    });
+
+    test("a renewal after a restart waits for the tunnel to the new run", async () => {
+        const link = new ServerLink(entry, { desktop: true, healthEveryMs: 120_000 });
+        try {
+            await link.start();
+            const before = link.state;
+            if (before.state !== "connected") throw new Error("not connected");
+            await stopRemote(entry);
+            const restarted = await setUpServer(entry, { source });
+            expect(restarted.status.startedAt).not.toBe(setup.status.startedAt);
+            expect(link.state).toBe(before);
+            await expect(link.pair()).rejects.toThrow("restarted");
         } finally {
             await link.stop();
         }

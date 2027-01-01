@@ -489,11 +489,15 @@ export class ServerLinks {
         return attempt;
     }
 
+    private fresh(linked: Linked): boolean {
+        return Date.now() - (linked.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS);
+    }
+
     private async reach(name: string, o: { retry?: boolean; renew?: boolean; quiet?: boolean }): Promise<ConnectResult> {
         const had = this.links.get(name);
         const up = (l: Linked) => l.link.state.state === "connected" && l.token !== undefined && l.localPort !== undefined;
         if (had && up(had)) {
-            if (!o.renew && Date.now() - (had.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS)) return connectedTo(had);
+            if (!o.renew && this.fresh(had)) return connectedTo(had);
             try {
                 const pairing = await had.link.pair();
                 had.token = pairing.token ?? await exchangeCode(had.localPort!, pairing.code);
@@ -589,10 +593,11 @@ export class ServerLinks {
         }
     }
 
-    /** One sign-in per run of the server's Cavvy. Older servers need a separate exchange. */
+    /** Keep a recent sign-in on the same run. When it's due for renewal,
+     * the reconnect has already obtained one over SSH. */
     private async signIn(linked: Linked, s: Extract<LinkState, { state: "connected" }>) {
         linked.localPort = s.localPort;
-        if (linked.token && linked.run === s.pairing.run) return;
+        if (linked.token && linked.run === s.pairing.run && this.fresh(linked)) return;
         linked.token = s.pairing.token ?? await exchangeCode(s.localPort, s.pairing.code);
         linked.run = s.pairing.run;
         linked.signedAt = Date.now();

@@ -287,6 +287,35 @@ describe("servers, from a window", () => {
         there = r;
     });
 
+    test("a window waiting through a drop gets a due renewal from that same SSH login", async () => {
+        const { ServerLinks } = await import("../src/servers/manager");
+        const reconnecting = Promise.withResolvers<void>();
+        const own = new ServerLinks({ source, renewAfterMs: 0, onLink: (e) => {
+            if (e.state === "reconnecting") reconnecting.resolve();
+        } });
+        try {
+            const first = await own.connect("box");
+            if (first.status !== "connected") throw new Error("not connected");
+            const login = fake.hold("commands");
+            const calls = fake.calls().length;
+            expect(fake.dropTunnel()).toBe(true);
+            await reconnecting.promise;
+            const waiting = own.connect("box", { retry: true });
+            login.release();
+            const next = await waiting;
+            if (next.status !== "connected") throw new Error("not reconnected");
+            expect(next.url).toBe(first.url);
+            expect(next.token).not.toBe(first.token);
+            expect(fake.calls().slice(calls).filter((c) => c.command?.includes("host pair"))).toHaveLength(1);
+            const w = new Window(next.url, next.token);
+            expect(await w.opened.promise).toBe(true);
+            w.ws.close();
+        } finally {
+            fake.unhold();
+            await own.stopAll();
+        }
+    });
+
     test("a sign-in that's getting old is replaced before it's handed out again, so a window is never given one that has run out", async () => {
         const { ServerLinks } = await import("../src/servers/manager");
         const own = new ServerLinks({ source, renewAfterMs: 0 });
