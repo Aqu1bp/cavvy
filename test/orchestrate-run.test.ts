@@ -2,7 +2,7 @@
 // model: its sessions, worktrees, checks and merges are real.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { isolate } from "./helpers/isolate";
 import { bash, call, commit, FINISH, plain, teamKit, TWO, until, used } from "./helpers/team";
@@ -150,4 +150,33 @@ describe("a team", () => {
         }
     }, 60_000);
 
+    test("work another running Cavvy has open is left to it, and goes on here once that one is gone", async () => {
+        const { findSessionAnywhere } = await import("../src/agent/session");
+        let reached = false;
+        kit.script = async (a) => (!reached && a.text.includes("# Task: one.txt") ? ((reached = true), await Bun.sleep(3000), plain(a)) : plain(a));
+        const before = await kit.start(kit.repo("elsewhere"));
+        await until("a worker", () => reached);
+        await before.engine.stop();
+        const { lookMs } = orchestrateTiming;
+        orchestrateTiming.lookMs = 100;
+        const other = Bun.spawn(["sleep", "60"]);
+        writeFileSync(`${findSessionAnywhere(before.id)}.lock`, JSON.stringify({ pid: other.pid }));
+        const saved = join(iso.home, "orchestrate", `${before.id}.json`);
+        const was = readFileSync(saved, "utf-8");
+        const here = await kit.open();
+        try {
+            await Bun.sleep(500);
+            expect(readFileSync(saved, "utf-8")).toBe(was);
+            expect(here.notified()).toEqual([]);
+            await expect(here.ask("orchestrate.control", { id: before.id, action: "stop" })).rejects.toThrow("Another Cavvy is running this");
+            other.kill();
+            await other.exited;
+            await here.ends(before.id);
+            expect(here.view(before.id).state).toBe("done");
+        } finally {
+            other.kill();
+            orchestrateTiming.lookMs = lookMs;
+            await here.engine.stop();
+        }
+    }, 40_000);
 });

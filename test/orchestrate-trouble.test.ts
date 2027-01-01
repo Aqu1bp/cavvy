@@ -178,6 +178,50 @@ describe("a team in trouble", () => {
         }
     }, 40_000);
 
+    test("a plan the user asked the lead for is theirs to approve; any other agent's is approved, in no freer mode", async () => {
+        kit.script = async (a) => (a.text.includes("# Task: one.txt") && !used(a, "Bash") ? (await Bun.sleep(1500), plain(a)) : plain(a));
+        const t = await kit.start(kit.repo("plan"));
+        try {
+            await until("a worker", () => Boolean(t.view(t.id).tasks[0]?.session));
+            const team = (t.engine as any).orchestrator;
+            const lead = t.engine.runtimes.get(t.id)!;
+            const worker = t.engine.runtimes.get(t.view(t.id).tasks[0]!.session!)!;
+            await t.ask("session.setMode", { id: t.id, mode: "auto" });
+            await t.ask("session.setMode", { id: t.id, mode: "plan" });
+            expect(team.answerFor(lead, { kind: "plan" })).toBeUndefined();
+            expect(team.answerFor(worker, { kind: "plan" })).toEqual({ kind: "plan", approved: true, mode: "auto" });
+            await t.ask("session.setMode", { id: t.id, mode: "bypassPermissions" });
+            expect(team.answerFor(lead, { kind: "plan" })).toEqual({ kind: "plan", approved: true, mode: "auto" });
+        } finally {
+            await t.engine.stop();
+        }
+    }, 30_000);
+
+    test("a task cancelled while its agent is being made isn't started", async () => {
+        kit.script = (a) => plain(a, { lead: (x) => (used(x, "PlanTasks") ? { text: "Waiting." } : undefined) });
+        const t = await kit.start(kit.repo("cancel"));
+        try {
+            const team = (t.engine as any).orchestrator;
+            const create = team.engine.create;
+            let made: string | undefined;
+            // Cancelled once its session is there, in the gap before the task is given to it.
+            team.engine.create = async (...args: unknown[]) => {
+                const rt = await create(...args);
+                made = rt.id;
+                const rename = rt.rename.bind(rt);
+                rt.rename = (title: string) => (rename(title), setTimeout(() => void (team.works.get(t.id).tasks[0].state = "cancelled"), 0));
+                return rt;
+            };
+            await until("the agent's session", () => made !== undefined);
+            await Bun.sleep(800);
+            expect(t.view(t.id).tasks[0]).toMatchObject({ state: "cancelled" });
+            expect(t.view(t.id).tasks[0]!.session).toBeUndefined();
+            expect(t.engine.runtimes.get(made!)?.session.messageCount ?? 0).toBe(0);
+        } finally {
+            await t.engine.stop();
+        }
+    }, 30_000);
+
     test("a key in the prompt isn't in the branch's name", async () => {
         const app = await kit.open();
         kit.script = () => ({ text: "ok" });
@@ -198,7 +242,8 @@ describe("a team in trouble", () => {
             await expect(app.ask("orchestrate.start", { cwd: main, text: "x", mode: "default" })).rejects.toMatchObject({ code: "needs_mode" });
             await expect(app.ask("orchestrate.start", { cwd: iso.home, text: "x", mode: "auto" })).rejects.toMatchObject({ code: "not_git" });
             await expect(app.ask("orchestrate.start", { cwd: main, text: "  ", mode: "auto" })).rejects.toMatchObject({ code: "invalid" });
-            expect(app.engine.runtimes.size).toBe(0);
+            // Work the tests before left going is back in this engine too.
+            expect([...app.engine.runtimes.values()].filter((rt) => rt.ws.cwd.startsWith(main))).toEqual([]);
             expect(kit.git(main, "worktree", "list").split("\n")).toHaveLength(1);
         } finally {
             await app.engine.stop();
