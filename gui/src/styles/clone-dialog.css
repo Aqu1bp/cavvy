@@ -1,0 +1,64 @@
+/* Clone a repository (components/CloneDialog.tsx): loaded with it. */
+
+.clone-error {
+    overflow-wrap: anywhere;
+}
+
+.clone-to {
+    display: flex;
+    align-items: baseline;
+    gap: calc(10 * var(--sp));
+    min-width: 0;
+    min-height: calc(17 * var(--sp));
+}
+
+.clone-path {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.clone-progress {
+    display: flex;
+    flex-direction: column;
+    gap: calc(7 * var(--sp));
+    outline: none;
+}
+
+.clone-step {
+    display: flex;
+    align-items: center;
+    gap: calc(7 * var(--sp));
+    color: var(--text-2);
+    font-size: calc(12.5 * var(--sp));
+}
+
+.clone-percent {
+    margin-left: auto;
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+}
+
+.clone-bar {
+    height: calc(4 * var(--sp));
+    overflow: hidden;
+    border-radius: calc(99 * var(--sp));
+    background: var(--fill-2);
+}
+
+.clone-bar i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+}
+
+/* The system's colours leave no fill to see. */
+@media (forced-colors: active) {
+    .clone-bar {
+        outline: 1px solid CanvasText;
+    }
+
+    .clone-bar i {
+        background: Highlight;
+    }
+}

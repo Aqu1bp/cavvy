@@ -67,12 +67,12 @@ function fixture(o: { providers: any[]; accounts?: Record<string, AccountInfo>; 
     let sky: { agents: { id: string; level: number }[]; later: boolean } | undefined;
     const Setup = component(source("components/Setup.tsx"), "Setup", {
         ...state, terminalActions, app, rpc, noModel: () => app.modelsLoaded && app.models.every((g: any) => !g.models.length), setupOpen, isElectron: o.electron ?? false, serversUi: async () => ({ openMachines: (at: unknown) => void menus.push(at) }), reportError: () => undefined,
-        openNoProject: async () => void projects.push(["none"]), chooseProject: async () => chosen, openProject: async (...args: unknown[]) => void projects.push(args), keepFirstFolder: () => void remembered++,
+        homeMenus: async () => ({ openClone: (open: (path: string) => unknown) => void open("/Users/me/code/cloned") }), openNoProject: async () => void projects.push(["none"]), chooseProject: async () => chosen, openProject: async (...args: unknown[]) => void projects.push(args), keepFirstFolder: () => void remembered++,
         setSettingsTab: (t: string) => void tabs.push(t), setSetupOpen: (v: boolean) => (v || done++, setSetupOpen(v)), setWelcome: (v: boolean) => void (welcomed = v),
         activeTheme: () => "dark", prefs: { motion: "instant" }, SetupSky: (p: typeof sky) => ((sky = p), null),
         ago: () => "2d", tildify: (p: string, home?: string) => (home && p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p), now: () => 0,
         openExternal: (url: string) => void opened.push(url),
-        ProviderIcon: none, CopyButton: none, Check: none, ExternalLink: none, Folder: none, FolderOpen: none, KeyRound: none, ArrowRight: none, SquarePen: none,
+        ProviderIcon: none, CopyButton: none, Check: none, ExternalLink: none, Folder: none, FolderDown: none, FolderOpen: none, KeyRound: none, ArrowRight: none, SquarePen: none,
         // The page itself: nothing to scroll or to hand the keyboard to here.
         onMount: () => undefined, queueMicrotask: (f: () => void) => void focusing.push(f),
     });
@@ -422,7 +422,7 @@ test("the project step offers the folders the user's CLI history names, and any 
         await settle();
         expect(f.title()).toBe("Choose where to start");
         const rows = () => f.nodes().filter((n) => n.tag === "button" && n.props.class?.includes("setup-folder"));
-        expect(rows().map((r) => text(r))).toEqual(["shop~/code/shop2d", "blog~/code/blog2d", "Choose another folder…", "Start without a project"]);
+        expect(rows().map((r) => text(r))).toEqual(["shop~/code/shop2d", "blog~/code/blog2d", "Choose another folder…", "Clone from a Git URL…", "Start without a project"]);
         rows()[1]!.props.onClick();
         await settle();
         expect(f.projects).toEqual([["/Users/me/code/blog", true]]);
@@ -434,11 +434,15 @@ test("the project step offers the folders the user's CLI history names, and any 
         rows()[2]!.props.onClick();
         await settle();
         expect(f.projects.at(-1)).toEqual(["/Users/me/elsewhere", true]);
+        // A finished clone goes on as a chosen folder does.
         rows()[3]!.props.onClick();
+        await settle();
+        expect(f.projects.at(-1)).toEqual(["/Users/me/code/cloned", true]);
+        rows()[4]!.props.onClick();
         await settle();
         expect(f.projects.at(-1)).toEqual(["none"]);
         // Kept as the folder Cavvy opens in again, as any other chosen here.
-        expect(f.remembered()).toBe(3);
+        expect(f.remembered()).toBe(4);
         expect(f.focused()).toBe("shop~/code/shop2d");
         // Back to the agents.
         f.button("Back").props.onClick();
@@ -447,7 +451,7 @@ test("the project step offers the folders the user's CLI history names, and any 
     const empty = fixture({ providers: CLIS(), mode: "project" });
     try {
         await settle();
-        expect(empty.nodes().filter((n) => n.tag === "button").map((r) => text(r))).toEqual(["Start without a project", "Choose a folder…", "Back"]);
+        expect(empty.nodes().filter((n) => n.tag === "button").map((r) => text(r))).toEqual(["Start without a project", "Choose a folder…", "Clone from a Git URL…", "Back"]);
         // Enter goes on without one.
         expect(empty.focused()).toBe("Start without a project");
         empty.button("Start without a project").props.onClick();

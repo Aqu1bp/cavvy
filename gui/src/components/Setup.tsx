@@ -5,11 +5,11 @@
 // and the steps on a sheet over it. Loaded when it's first needed, not with the window.
 
 import { createEffect, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
-import { ArrowRight, Check, ExternalLink, Folder, FolderOpen, KeyRound, SquarePen } from "lucide-solid";
+import { ArrowRight, Check, ExternalLink, Folder, FolderDown, FolderOpen, KeyRound, SquarePen } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
 import { app, noModel, reportError, rpc, serversUi } from "../state/app";
 import { chooseProject, openProject } from "../state/actions";
-import { openNoProject } from "./WorktreePicker";
+import { homeMenus, openNoProject } from "./WorktreePicker";
 import { activeTheme, prefs } from "../state/prefs";
 import { setSettingsTab, setSetupOpen, setupOpen, setWelcome, terminalActions } from "../state/ui";
 import { accountOf, setupKey, checkCli, cliProviders, clis, connectWanted, install, keepFirstFolder, loginEnded, ready, setWanted, signIn, signInAct, tilesUp, wanted } from "../state/setup";
@@ -350,7 +350,7 @@ function crossfade(change: () => Promise<void>): Promise<void> {
 }
 
 function Project(p: { first: boolean }) {
-    // As many as keep this step the height of the first.
+    // As many as fit a 1280×800 window with the rows under them.
     const [list] = createResource(() => rpc.call("projects.suggested", {}).then((all) => all.slice(0, 4), () => []));
     const [opening, setOpening] = createSignal(false);
     const go = async (home: () => Promise<void>) => {
@@ -369,6 +369,7 @@ function Project(p: { first: boolean }) {
         const path = await chooseProject(true).catch((e) => void reportError(e));
         if (path) await open(path);
     };
+    const clone = () => void homeMenus().then((m) => m.openClone(open), reportError);
     let first: HTMLButtonElement | undefined;
     let none: HTMLButtonElement | undefined;
     // The likeliest answer takes the keyboard: Enter goes on with it.
@@ -397,6 +398,10 @@ function Project(p: { first: boolean }) {
                                     <FolderOpen size={24} stroke-width={1.6} />
                                     Choose a folder…
                                 </button>
+                                <button type="button" class="setup-pick" disabled={opening()} onClick={clone}>
+                                    <FolderDown size={24} stroke-width={1.6} />
+                                    Clone from a Git URL…
+                                </button>
                             </div>
                         }
                     >
@@ -417,6 +422,10 @@ function Project(p: { first: boolean }) {
                             <button type="button" class="setup-folder setup-other" disabled={opening()} onClick={() => void pick()}>
                                 <FolderOpen size={18} class="setup-folder-icon" />
                                 <span class="setup-folder-name">Choose another folder…</span>
+                            </button>
+                            <button type="button" class="setup-folder setup-other" disabled={opening()} onClick={clone}>
+                                <FolderDown size={18} class="setup-folder-icon" />
+                                <span class="setup-folder-name">Clone from a Git URL…</span>
                             </button>
                             <button type="button" class="setup-folder setup-other" disabled={opening()} onClick={without}>
                                 <SquarePen size={18} class="setup-folder-icon" />
