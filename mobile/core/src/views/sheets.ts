@@ -5,6 +5,7 @@ import { createEffect, createRoot, createSignal, on, onCleanup } from "solid-js"
 import { app, backgroundAsked, dismissToast, homeOn, machineOf, setTrustRequest, toasts, trustRequest } from "../../../../gui/src/state/app";
 import { archiveRequest, askSideChat, setAskSideChat, commitRequest, contextCardOpen, folderPickerOpen, gitDialog, mcpOpen, modelPickerOpen, modePickerOpen, planDialog, rewindOpen, setArchiveRequest, setCommitRequest, setContextCardOpen, setFolderPickerOpen, setGitDialog, setMcpOpen, setModelPickerOpen, setModePickerOpen, setPlanDialog, setRewindOpen, setSettingsTab, settingsTab } from "../../../../gui/src/state/ui";
 import { act } from "../act";
+import { cloneUp, putCloneAway } from "../clone";
 import { machineList } from "../hub";
 import { closeRun, runOpen } from "../compare";
 import { view } from "../view";
@@ -18,6 +19,7 @@ createRoot(() => createEffect(on(backgroundAsked, () => void setWorkOf(app.activ
 const ASKS: Record<string, { up: () => Record<string, unknown> | undefined; away: () => void }> = {
     trust: { up: () => trustRequest() && {}, away: () => void setTrustRequest(undefined) },
     folder: { up: () => folderPickerOpen() && {}, away: () => { const r = folderPickerOpen(); setFolderPickerOpen(undefined); r?.then(undefined); } },
+    clone: { up: () => (cloneUp() === undefined ? undefined : { seq: cloneUp() }), away: putCloneAway },
     run: { up: () => (runOpen() ? {} : undefined), away: closeRun },
     archive: { up: () => archiveRequest() && { seq: archiveRequest()!.seq }, away: () => void setArchiveRequest(undefined) },
     rewind: { up: () => (rewindOpen() && app.activeId ? { id: app.activeId } : undefined), away: () => void setRewindOpen(false) },

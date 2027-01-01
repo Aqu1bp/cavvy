@@ -14,8 +14,9 @@ import { answerText, permissionAnswer } from "../../../gui/src/lib/card-input";
 import { restoreWaits } from "../../../gui/src/lib/queue";
 import { moveQueued, sendQueuedNow, takeQueued } from "../../../gui/src/state/queue";
 import { archive, archiveSessions, chooseProject, clearBackground, deleteSession, deleteSessions, exportSession, fork, interrupt, newSession, openProject, openSideChat, pin, rename, respond as sendResponse, setAccount, setEffort, setFastMode, setMode, setModel, settle, settleSessions, stopAgent, stopBackground } from "../../../gui/src/state/actions";
+import { openNoProject } from "../../../gui/src/state/no-project";
 import { undoRestore } from "../../../gui/src/state/rewind-undo";
-import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, senderSession, runToastChoice, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
+import { activate, app, awayMachine, homeHere, machineOf, machineReady, dismissToast, fillGap, handleFor, homeKey, homeSettings, homeOn, homeOnLink, homeProjects, isNoProject, linkFor, loadBlock, loadEarlier, loadTurn, openBeside, prepareEarlier, reportError, restoredFrom, rpc, senderSession, runToastChoice, rememberHomeInspection, setApp, setHomeDirect, toast, warmLink } from "../../../gui/src/state/app";
 import { promptImages, toolThumb, toolImage, wholePromptImages } from "../../../gui/src/state/images";
 import { setPrefs } from "../../../gui/src/state/prefs";
 import { comparison } from "../../../gui/src/state/comparison";
@@ -29,12 +30,14 @@ import { peerMachine } from "./whose";
 import { addMachine, askAgain, cutOff, forgets, heard, machineList, machineOfKey, onMachines, onWake, overviewOf, removeMachine, renameMachine, retryLists } from "./hub";
 import { backOn } from "./lane";
 import { sendAnswer } from "./outside";
+import { expectNone, keepNone } from "./places";
 import { copyText, openExternal } from "./platform";
 import { ask, IDLE_MS } from "./shims";
 import { dropCard, dropPage, openPageOf } from "./sign-in-open";
 import { dismiss, editSuggestion, openIt, pickFolder, restore, startIt } from "./suggest";
 import * as saved from "./saved";
 import { pickedTasks, taskTags } from "../../../gui/src/state/suggested";
+import { nameOn } from "./views/sessions";
 import { signInAt } from "./views/terminal";
 import { replyOf, setReadingUp } from "./views/turn";
 export { call } from "./act";
@@ -106,11 +109,33 @@ async function goTo(key: string, mine: number, cwd?: string) {
     // A folder already picked wins over the list. Its inspection, the menus and settings
     // can all come together, without a round trip before inspection even starts.
     const path = cwd ?? lastProject(key);
-    if (path) return batch(() => (homeOnLink(key, path, link), setGoing(undefined)));
+    if (path) return batch(() => (expectNone(key, path), homeOnLink(key, path, link), setGoing(undefined)));
     const recent = link.call("projects.recent", {});
     void machineReady(key, link, true);
     const list = await recent;
-    if (mine === homing) batch(() => (homeOnLink(key, list[0]?.path ?? "", link, list), setGoing(undefined)));
+    if (mine !== homing) return;
+    // Nothing opened there yet: no project, where its Cavvy has that. Else a folder is to be picked.
+    const none = list[0] ? undefined : await link.call("projects.none", {}).catch((e: { code?: string }) => {
+        if (e.code === "disconnected") throw e;
+        return undefined;
+    });
+    if (mine !== homing) return;
+    batch(() => {
+        if (none) rememberHomeInspection(homeKey(none.path, key), none);
+        homeOnLink(key, (none ?? list[0])?.path ?? "", link, list);
+        setGoing(undefined);
+    });
+}
+/** Counts the times openFolder went somewhere: a toast's button that did takes the screen along. */
+let placed = 0;
+/** A new session on machine `key`, in `path`, wherever the app was. */
+export async function openFolder(key: string, path: string) {
+    const mine = (pickedAt = ++homing);
+    await goTo(key, mine, path);
+    if (mine !== homing) return;
+    localStorage.setItem(LAST, key);
+    keepProject();
+    placed++;
 }
 
 /** Its session's window view, opened if it isn't: a row's Allow, say. */
@@ -393,6 +418,10 @@ act({
         await openProject(p.path, true);
         keepProject();
     },
+    async noProject() {
+        await openNoProject(nameOn(homeOn()));
+        if (isNoProject()) keepProject();
+    },
     async pickProject() {
         const path = await chooseProject(true);
         if (path) await openProject(path, true), keepProject();
@@ -421,9 +450,10 @@ act({
 
     // ---- said to the user
     async "toast.do"(p) {
-        const was = app.activeId, then = homing;
+        const was = app.activeId, then = homing, at = placed;
         setInspectorPane("tasks");
         await runToastChoice(p.id, p.i ?? 0);
+        if (placed !== at) return { home: true };
         // "Show", of a page or the simulator: the window opens its panel on it, the phone its screen.
         const now = inspectorPane();
         if (was !== undefined && app.activeId === was && (now === "browser" || now === "simulator")) return { live: now, id: was };
@@ -439,6 +469,11 @@ act({
     state: () => ({ conn: app.conn, sessions: app.sessions.length, activeId: app.activeId, home: app.homeCwd, on: homeOn(), machines: machineList().length }),
 });
 
-const keepProject = () => void (homeOn() && app.homeCwd && localStorage.setItem(`phone.project.${homeOn()}`, app.homeCwd));
+function keepProject() {
+    const on = homeOn(), cwd = app.homeCwd;
+    if (!on || !cwd) return;
+    localStorage.setItem(`phone.project.${on}`, cwd);
+    if (isNoProject()) keepNone(on, cwd, true);
+}
 export const lastProject = (on: string) => localStorage.getItem(`phone.project.${on}`) ?? undefined;
 export { awayMachine, homeProjects };

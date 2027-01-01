@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initProject } from "../scripts/native-search/project";
+import { RpcError } from "../src/server/rpc-error";
 import { startMachine, startPhone, until } from "./helpers/phone-core";
 
 async function worktrees(p: ReturnType<typeof startPhone>, path?: string) {
@@ -310,3 +311,243 @@ test("Starts from keeps the search through a late list and drops the chooser's a
         await m.stop();
     }
 }, 30_000);
+
+// ---- a repository cloned from a Git URL (docs/starting-sessions.md), on its page over New session
+
+/** New session with the page up. `answer`: what the machine says instead of cloning, or of where it would go. */
+async function cloning(answer: { clone?: (params: any, say: (e: object) => void) => unknown; target?: () => unknown; cancel?: () => unknown } = {}) {
+    const m = await startMachine(undefined, { project: initProject });
+    const p = startPhone(m, { storage: { "phone.machines": JSON.stringify([{ key: "Mac", name: "Den", id: m.id, platform: "darwin" }]) } });
+    const calls: { method: string; params: any }[] = [];
+    const handle = m.engine.handle;
+    m.engine.handle = async (client, method, params) => {
+        if (method.startsWith("projects.clone")) {
+            calls.push({ method, params });
+            if (method === "projects.clone" && answer.clone) return answer.clone(params, (e) => client.send({ type: "projects.cloning", id: (params as { id: string }).id, ...e } as never)) as never;
+            if (method === "projects.cloneTarget" && answer.target) return answer.target() as never;
+            if (method === "projects.cloneCancel" && answer.cancel) return answer.cancel() as never;
+        }
+        return handle.call(m.engine, client, method, params);
+    };
+    for (const v of ["home", "box", "toasts", "sheets"]) p.tell("open", v, v, "{}");
+    await p.run("start.on", {});
+    await until(() => p.views.get("home")?.cwd === m.cwd && !p.views.get("home").asking);
+    const sheet = (name: string) => p.views.get("sheets").up.find((s: any) => s.page === name);
+    /** As Swift does: the sheets that are up are drawn. */
+    const show = async (name = "clone") => {
+        const { params } = await until(() => sheet(name));
+        p.tell("open", name, `page:${name}`, JSON.stringify(params));
+        await until(() => p.views.get(name)?.title);
+        return params;
+    };
+    const ask = async () => (await p.run("clone.ask", {}), show());
+    const page = () => p.views.get("clone");
+    const row = (id: string) => page()?.sections.flatMap((s: any) => s.rows).find((r: any) => r.id === id);
+    const button = () => page().buttons[0];
+    const run = (r: any, extra = {}) => p.run(r.do[0], { ...r.do[1], ...extra });
+    await ask();
+    return {
+        m, p, page, row, button, run, ask, show, sheet, home: () => p.views.get("home"),
+        asked: (method: string) => calls.filter((c) => c.method === method).map((c) => c.params),
+        said: () => p.views.get("toasts").map((t: any) => t.text),
+        type: async (text: string) => { await run(row("url"), { text }); await until(() => row("url").value === text); },
+        end: async () => { p.end(); await m.stop(); },
+    };
+}
+
+test("a clone goes in the folder picked on that machine, and New session is in it with the message kept", async () => {
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, system: process.env.GIT_CONFIG_NOSYSTEM };
+    Object.assign(process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+    const f = await cloning();
+    // Git's plain file protocol, on this machine only.
+    const web = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (r) => { const file = Bun.file(join(f.m.dir, "web", new URL(r.url).pathname)); return (await file.exists()) ? new Response(file) : new Response("", { status: 404 }); } });
+    try {
+        const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { stdio: "pipe" });
+        git("clone", "-q", "--bare", f.m.cwd, join(f.m.dir, "web", "tools.git"));
+        git(`--git-dir=${join(f.m.dir, "web", "tools.git")}`, "update-server-info");
+        const into = join(f.m.dir, "code");
+        mkdirSync(into);
+        await f.p.run("typed", { text: "Explain this repository", draft: "home@Mac" });
+
+        expect(f.page()).toMatchObject({ title: "Clone a repository", sub: "Den" });
+        expect([f.button().label, f.button().off, f.row("to")]).toEqual(["Clone", true, undefined]);
+        await f.type(`http://127.0.0.1:${web.port}/tools.git`);
+        await until(() => f.row("to"));
+        expect(f.row("to")).toMatchObject({ label: "Goes in", value: "Change…" });
+        // Another folder, by the page every folder on a machine is picked with. (Nothing here is ever cloned without it:
+        // a temporary folder isn't one to go beside, so it would go in the real ~/Projects.)
+        const change = async () => {
+            const changing = f.run(f.row("to"));
+            await f.show("folder");
+            const folder = () => f.p.views.get("folder");
+            expect([folder().title, folder().buttons[0].label]).toEqual(["Clone into", "Choose this folder"]);
+            await f.p.run("folder.go", { path: into });
+            await until(() => folder().at === into && !folder().loading);
+            await f.run(folder().buttons[0]);
+            await changing;
+            f.p.tell("close", "folder");
+            await until(() => f.row("to")?.detail.endsWith("/code/tools"));
+            expect(f.sheet("folder")).toBeUndefined();
+        };
+        await change();
+
+        await f.run(f.button());
+        const made = join(into, "tools");
+        await until(() => f.home().cwd === made && !f.home().asking, 15_000);
+        expect(f.asked("projects.clone")).toMatchObject([{ parent: into }]);
+        expect(existsSync(join(made, ".git"))).toBeTrue();
+        expect(f.home()).toMatchObject({ project: "tools", git: true });
+        expect([f.sheet("clone"), f.said(), f.p.storage["phone.project.Mac"]]).toEqual([undefined, [], made]);
+        expect(f.p.views.get("box").text).toBe("Explain this repository");
+        await until(() => f.home().projects.some((x: any) => x.path === made && x.on));
+        // The same again: it's there.
+        await f.ask();
+        expect(f.row("url").value).toBe("");
+        await f.p.run("project", { path: f.m.cwd });
+        await f.type(`http://127.0.0.1:${web.port}/tools.git`);
+        await until(() => f.row("to"));
+        await change();
+        await f.run(f.button());
+        await until(() => f.button().label === "Open it");
+        expect(f.row("error").label).toStartWith("Already cloned in ");
+        await f.run(f.button());
+        await until(() => f.home().cwd === made);
+        expect(f.sheet("clone")).toBeUndefined();
+    } finally {
+        void web.stop(true);
+        await f.end();
+        for (const [k, v] of [["GIT_CONFIG_GLOBAL", saved.global], ["GIT_CONFIG_NOSYSTEM", saved.system]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    }
+}, 40_000);
+
+test("how far a clone is, Cancel, and why one couldn't, in the machine's words", async () => {
+    let clone = Promise.withResolvers<unknown>();
+    const stopped = Promise.withResolvers<null>();
+    let say!: (e: object) => void;
+    const f = await cloning({ clone: (_, tell) => ((say = tell), clone.promise), cancel: () => stopped.promise });
+    try {
+        await f.type("o/repo");
+        await f.run(f.button());
+        await until(() => f.row("step"));
+        expect([f.row("step").label, f.row("url").off, f.button().label, f.page().buttons.length]).toEqual(["Cloning…", true, "Cancel", 1]);
+        await until(() => f.row("to")?.off);
+        say({ step: "Receiving", percent: 42 });
+        await until(() => f.row("percent"));
+        expect(f.row("percent")).toMatchObject({ label: "Receiving…", value: "42%", pct: 42 });
+        const cancelling = f.run(f.button());
+        await until(() => f.row("step")?.label === "Cancelling…");
+        expect(f.button().off).toBeTrue();
+        clone.reject(new RpcError("Cancelled.", "cancelled"));
+        stopped.resolve(null);
+        await cancelling;
+        // As it was before Clone.
+        await until(() => f.button().label === "Clone");
+        expect([f.row("url").value, f.row("url").off, f.row("step"), f.row("percent"), f.row("error")]).toEqual(["o/repo", false, undefined, undefined, undefined]);
+        expect(f.asked("projects.cloneCancel")).toEqual([{ id: f.asked("projects.clone")[0].id }]);
+
+        for (const [message, code] of [["That isn't a Git URL.", "bad_url"], ["Couldn't get that repository. If it's private, run `gh auth login` in a terminal.", "sign_in"], ["~/code/repo already exists. Choose another place.", "exists"]] as const) {
+            clone = Promise.withResolvers();
+            const before = f.asked("projects.clone").length;
+            await f.run(f.button());
+            await until(() => f.asked("projects.clone").length > before);
+            clone.reject(new RpcError(message, code));
+            await until(() => f.row("error")?.label === message);
+            expect([f.row("error").tone, f.row("url").tone, f.button().label]).toEqual(["danger", "danger", "Clone"]);
+            await f.type(`o/${code}`);
+            expect(f.row("error")).toBeUndefined();
+        }
+        expect([f.home().cwd, f.said()]).toEqual([f.m.cwd, []]);
+        // Closed: gone, and its buttons with it. Asked for again it's a new one.
+        const old = f.button();
+        await f.p.run("sheet.away", { page: "clone", ...f.sheet("clone").params });
+        f.p.tell("close", "clone");
+        expect(f.sheet("clone")).toBeUndefined();
+        await expect(f.run(old)).rejects.toThrow("no action");
+        await f.ask();
+        expect(f.row("url").value).toBe("");
+    } finally { await f.end(); }
+}, 20_000);
+
+test("an older Cavvy says so, by the name its user gave it", async () => {
+    const old = () => { throw new RpcError("Unknown method", "unknown_method"); };
+    const f = await cloning({ target: old, clone: old });
+    try {
+        await f.type("o/repo");
+        await until(() => f.row("error"));
+        expect(f.row("error").label).toBe("Update Cavvy on Den to clone there.");
+        await f.run(f.button());
+        await until(() => f.asked("projects.clone").length && f.button().label === "Clone");
+        expect(f.row("error").label).toBe("Update Cavvy on Den to clone there.");
+    } finally { await f.end(); }
+}, 20_000);
+
+test("put away, a clone goes on: its page is there again when asked for, and a toast opens the folder", async () => {
+    let clone = Promise.withResolvers<unknown>();
+    const f = await cloning({ clone: () => clone.promise });
+    try {
+        await f.type("o/repo");
+        await f.run(f.button());
+        await until(() => f.row("step") && f.asked("projects.clone").length === 1);
+        const first = f.sheet("clone").params;
+        const close = async () => { await f.p.run("sheet.away", { page: "clone", ...f.sheet("clone").params }); f.p.tell("close", "clone"); };
+        await close();
+        expect([f.sheet("clone"), f.asked("projects.cloneCancel")]).toEqual([undefined, []]);
+        await f.ask();
+        expect([f.row("url").value, f.button().label]).toEqual(["o/repo", "Cancel"]);
+        // The first dismissal arriving late isn't this page's.
+        await f.p.run("sheet.away", { page: "clone", ...first });
+        expect(f.sheet("clone")).toBeTruthy();
+        await close();
+        // It failed meanwhile: said, and the URL is still there to try again.
+        clone.reject(new RpcError("Couldn't reach github.com.", "clone_failed"));
+        await until(() => f.said().length);
+        expect(f.said()).toEqual(["Couldn't reach github.com."]);
+        await f.ask();
+        expect([f.row("url").value, f.row("error").label]).toEqual(["o/repo", "Couldn't reach github.com."]);
+        clone = Promise.withResolvers();
+        await f.run(f.button());
+        await until(() => f.row("step") && f.asked("projects.clone").length === 2);
+        await close();
+        const made = join(f.m.dir, "made");
+        mkdirSync(made);
+        clone.resolve(await f.m.handle("projects.inspect", { path: made }));
+        await until(() => f.said().includes("Cloned made"));
+        expect(f.home().cwd).toBe(f.m.cwd);
+        // From a session's screen too: New session is gone to.
+        await f.p.run("activate", { id: f.m.session });
+        const toast = f.p.views.get("toasts").find((t: any) => t.text === "Cloned made");
+        expect(toast.actions).toEqual(["Open"]);
+        expect(await f.p.run("toast.do", { id: toast.id, i: 0 })).toEqual({ home: true });
+        await until(() => f.home().cwd === made);
+        expect(f.p.storage["phone.project.Mac"]).toBe(made);
+    } finally { await f.end(); }
+}, 20_000);
+
+for (const watched of [true, false]) {
+    test(`the connection goes while it clones: nothing's stuck, and ${watched ? "New session is in the folder once it's done" : "put away, it's said"}`, async () => {
+        let path = "";
+        const f = await cloning({ clone: () => new Promise(() => {}), target: () => ({ name: "repo", parent: f.m.dir, path }) });
+        path = join(f.m.dir, "repo");
+        try {
+            await f.type("o/repo");
+            await until(() => f.row("to"));
+            await f.run(f.button());
+            await until(() => f.row("step"));
+            f.p.drop();
+            await until(() => f.row("error"));
+            expect(f.row("error").label).toBe("Disconnected. It may still be cloning, and will be in the project menu when it's done.");
+            expect([f.row("step"), f.row("percent"), f.button().label]).toEqual([undefined, undefined, "Clone"]);
+            if (!watched) await f.p.run("sheet.away", { page: "clone", ...f.sheet("clone").params });
+            // Done there, with nobody told.
+            mkdirSync(path);
+            await f.m.handle("projects.remember", { path });
+            if (watched) await until(() => f.home().cwd === path, 10_000);
+            else {
+                await until(() => f.said().includes("Cloned repo"), 10_000);
+                expect(f.home().cwd).toBe(f.m.cwd);
+            }
+            expect(f.sheet("clone")).toBeUndefined();
+            expect(f.asked("projects.clone")).toHaveLength(1);
+        } finally { await f.end(); }
+    }, 20_000);
+}

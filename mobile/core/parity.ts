@@ -21,9 +21,5 @@ export const NOT_ON_PHONE: Record<string, string> = {
     "themes.remove": "the phone has its own themes", "keybindings.create": "there's no keyboard to bind",
     "app.update.start": "only the desktop installs a desktop update",
     "projects.suggested": "the desktop setup screen suggests folders on this computer",
-    "projects.none": "the phone's New session page doesn't offer it yet",
-    "projects.cloneTarget": "the phone's New session page doesn't offer it yet",
-    "projects.clone": "the phone's New session page doesn't offer it yet",
-    "projects.cloneCancel": "the phone's New session page doesn't offer it yet",
     "projects.forget": UNASKED, "fs.files": "the phone lists a folder at a time",
 };

@@ -15,6 +15,7 @@ import { plural } from "../../../gui/src/lib/format";
 import { modelName } from "../../../gui/src/lib/model-catalog";
 import { effortLevels, effortOf, takesEffort } from "../../../gui/src/lib/effort";
 import { machineOfKey } from "./hub";
+import { placeName } from "./places";
 import { peerName } from "./whose";
 import type { Row } from "./rows";
 import { view } from "./view";
@@ -92,7 +93,7 @@ export function suggestionRow(session: string, s: SuggestionState, id = s.id): R
     return {
         k: "suggest", id, state: "pending", title: p.title, prompt: p.prompt, why: why && visible(why), starting: starting || undefined, blocked, retry: c?.problem?.retry || undefined,
         message: c?.problem?.message || (c?.changed ? undefined : s.failed) || undefined,
-        model: p.model ? modelName(p.model) : p.ref?.split(":").slice(1).join(":"), ref: p.ref, provider: p.ref?.split(":")[0], effort: p.effort, effortName: effortOf(p.effort)?.label, on: p.on, box: boxOf(p.on), cwd: p.cwd, folder: p.cwd?.split("/").filter(Boolean).at(-1), worktree: p.worktree,
+        model: p.model ? modelName(p.model) : p.ref?.split(":").slice(1).join(":"), ref: p.ref, provider: p.ref?.split(":")[0], effort: p.effort, effortName: effortOf(p.effort)?.label, on: p.on, box: boxOf(p.on), cwd: p.cwd, folder: p.cwd ? placeName(p.on, p.cwd) : undefined, worktree: p.worktree,
         titleMax: START_LIMITS.title,
     };
 }
