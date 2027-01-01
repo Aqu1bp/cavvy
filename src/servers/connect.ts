@@ -16,8 +16,8 @@ import { cavvyHome } from "../config/paths";
 import { childEnv } from "../util/env";
 import { quickRetry } from "../util/quick-retry";
 import { NotSetUp, pairOverSsh, revokeOverSsh, StoppedThere, type Pairing } from "./service";
-import { hostOf, printable, sshFailure, SshError, sshTunnelArgv } from "./ssh";
-import { ServerError, thisDesktop, type ServerEntry } from "./store";
+import { hostOf, prepareSsh, printable, sshFailure, SshError, sshTunnelArgv } from "./ssh";
+import { getServer, ServerError, thisDesktop, type ServerEntry } from "./store";
 
 /** A port on this machine nothing listens on right now. */
 export function freePort(): Promise<number> {
@@ -376,13 +376,24 @@ export class ServerLink {
         this.port = addr.port;
     }
 
+    /** The CLI can change the relay setting while a window stays open.
+     * Never borrow a grant from a different server given the same name. */
+    private destination(): ServerEntry {
+        const e = this.entry, saved = getServer(e.name);
+        const same = saved && saved.destination === e.destination && saved.port === e.port && saved.addedAt === e.addedAt;
+        const sshRelay = same ? saved.sshRelay : undefined;
+        return e.sshRelay === sshRelay ? e : { ...e, sshRelay };
+    }
+
     private async dial(resume: boolean, signal: AbortSignal): Promise<Verified> {
         signal.throwIfAborted();
-        const guess = knownPort(this.entry.name);
-        const early = guess === undefined ? undefined : await Tunnel.start(this.entry, guess);
+        const entry = await prepareSsh(this.destination());
+        signal.throwIfAborted();
+        const guess = knownPort(entry.name);
+        const early = guess === undefined ? undefined : await Tunnel.start(entry, guess);
         let pairing: Pairing;
         try {
-            pairing = await pairOverSsh(this.entry, { ...thisDesktop(), client: this.client }, { signal, resume, desktop: this.o.desktop });
+            pairing = await pairOverSsh(entry, { ...thisDesktop(), client: this.client }, { signal, resume, desktop: this.o.desktop });
         } catch (e) {
             await early?.stop();
             throw e;
@@ -391,7 +402,7 @@ export class ServerLink {
         rememberPort(this.entry.name, pairing.port);
         const started = early && !early.over && early.remotePort === pairing.port ? early : undefined;
         if (early && !started) await early.stop();
-        const tunnel = await Tunnel.open(this.entry, pairing.port, { signal, run: pairing.run, started });
+        const tunnel = await Tunnel.open(entry, pairing.port, { signal, run: pairing.run, started });
         if (signal.aborted) {
             await tunnel.stop();
             signal.throwIfAborted();
@@ -546,7 +557,7 @@ export class ServerLink {
 
     /** A new sign-in for one more client (a browser tab, a window), through the tunnel that's up. */
     async pair(): Promise<Pairing> {
-        return pairOverSsh(this.entry, { ...thisDesktop(), client: this.client }, { signal: this.stopping.signal, resume: true, desktop: this.o.desktop });
+        return pairOverSsh(this.destination(), { ...thisDesktop(), client: this.client }, { signal: this.stopping.signal, resume: true, desktop: this.o.desktop });
     }
 
     private ending?: Promise<void>;
@@ -566,7 +577,7 @@ export class ServerLink {
             if (this.current.state !== "stopped") this.set({ state: "stopped" });
             // Also when it had already given up: what it signed in earlier is still good on the server. Not held up
             // for long by a server that can't be reached: its sign-ins end by themselves.
-            if (o.signOut && this.signedIn) await Promise.race([revokeOverSsh(this.entry, thisDesktop().id, { client: this.client }).catch(() => undefined), Bun.sleep(6000)]);
+            if (o.signOut && this.signedIn) await Promise.race([revokeOverSsh(this.destination(), thisDesktop().id, { client: this.client }).catch(() => undefined), Bun.sleep(6000)]);
         })());
     }
 }

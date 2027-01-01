@@ -11,7 +11,7 @@ import type { SignInMachine } from "../agent/sign-ins";
 import type { SignInRecipe } from "../agent/sign-in-recipes";
 import { agentCli } from "../backends/defs";
 import { REMOTE_CURRENT } from "./remote";
-import { remoteSh, shQuote, ssh, sshCommandArgv, sshTunnelArgv } from "./ssh";
+import { prepareSsh, remoteSh, shQuote, ssh, sshCommandArgv, sshTunnelArgv } from "./ssh";
 import { getServer, listServers, type ServerEntry } from "./store";
 
 /** Exit code of the wrapper when the program isn't on the server. */
@@ -100,7 +100,7 @@ export function serverSignInHost(e: ServerEntry): SignInHost {
  */
 export async function forwardPort(e: ServerEntry, port: number): Promise<{ close(): void }> {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(`Port ${port} can't be forwarded.`);
-    const proc = Bun.spawn(sshTunnelArgv(e, port, port), { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: childEnv() });
+    const proc = Bun.spawn(sshTunnelArgv(await prepareSsh(e), port, port), { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: childEnv() });
     const up = await Promise.race([proc.exited.then(() => false), listening(port)]);
     if (!up) {
         proc.kill();

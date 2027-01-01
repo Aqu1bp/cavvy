@@ -15,7 +15,7 @@ import type { HostCheck, HostStatus } from "./host";
 import { ensureBuildThere, ServerBusy, setUpServer, type SetupProgress, type SetupResult } from "./install";
 import { LOGIN, LOGIN_EXIT, NOT_SET_UP, probeServer, REMOTE_CURRENT, REMOTE_DIR, remoteBuildDir } from "./remote";
 import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, PhonesKept, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
-import { hostOf, offeredHostKey, printable, remoteSh, shQuote, ssh, sshCommandArgv, SshError, trustHostKey } from "./ssh";
+import { hostOf, offeredHostKey, prepareSsh, printable, remoteSh, shQuote, ssh, sshCommandArgv, SshError, trustHostKey } from "./ssh";
 import { draftServer, listServers, removeServer, requireServer, saveServer, ServerError, setServerSync, thisDesktop, type ServerEntry } from "./store";
 import { bootHelp, cliAction, serverNeeds } from "./readiness";
 import { ServerLinks } from "./manager";
@@ -33,6 +33,7 @@ export const SERVERS_HELP = `Usage:
       --sync / --no-sync                     keep it in sync with this machine, or don't (asked otherwise)
   ${APP_NAME} servers check [name]             what a server has, and what it's missing
   ${APP_NAME} servers sync [name]              sync now; --on / --off keeps it in sync, or stops
+  ${APP_NAME} servers relay <name> --on|--off  allow a public relay when direct SSH is blocked, or turn it off
   ${APP_NAME} servers login <name> [cli]       sign Claude Code or Codex in there (--account <id>)
   ${APP_NAME} servers update <name>            bring its Cavvy up to this machine's (--force: whatever it runs)
   ${APP_NAME} servers rollback <name>          put it back on the version it ran before its last update
@@ -243,7 +244,7 @@ async function signInThere(e: ServerEntry, cli: CheckedCli, accountId?: string):
     // The CLI talks of a browser that didn't open: it's on the server, and the browser is here.
     if (cliAction(cli) === "login" || accountId) err(`Open the link ${cli.product} shows in a browser on this machine.`);
     const tty = interactive();
-    const proc = Bun.spawn(sshCommandArgv(e, remoteSh(LOGIN, [cli.id, accountId ?? ""]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
+    const proc = Bun.spawn(sshCommandArgv(await prepareSsh(e), remoteSh(LOGIN, [cli.id, accountId ?? ""]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
     // With a terminal, Ctrl+C is typed to the other end. Without one it reaches this and ssh both, and ssh ends.
     let interrupted = false;
     const onInterrupt = () => {
@@ -490,7 +491,7 @@ async function boot(args: string[]): Promise<number> {
         return 1;
     }
     const tty = interactive();
-    const proc = Bun.spawn(sshCommandArgv(e, bootCommand(), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
+    const proc = Bun.spawn(sshCommandArgv(await prepareSsh(e), bootCommand(), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
     const code = await proc.exited;
     if (code === 0 && serviceReport(await probeServer(e)).service) {
         out(`${e.name} will start Cavvy at boot.`);
@@ -595,6 +596,9 @@ async function remove(args: string[]): Promise<number> {
     } catch (x) {
         if (!(x instanceof ServerError)) throw x;
         but = x instanceof PhonesKept ? ` ${x.message}` : " It couldn't be reached to sign this machine out.";
+        if (e.sshRelay && !(x instanceof PhonesKept)) but += " Relay removal was not confirmed.";
+    } finally {
+        if (e.sshRelay) (await import("./relay-profile")).forgetRelay(e);
     }
     out(`Removed ${e.name}.${but}`);
     // Forgetting it doesn't give it back to its provider.
@@ -610,7 +614,15 @@ export async function serversCommand(args: string[]): Promise<number> {
             const all = listServers();
             if (!all.length) out(`No servers yet. Add one: ${APP_NAME} servers add <name> <user@host>`);
             // A rented machine says what it costs: it does until it's deleted.
-            for (const s of all) out(`${s.name}\t${s.destination}${s.port ? `:${s.port}` : ""}${s.cloud?.cost ? `\t${s.cloud.cost}` : ""}`);
+            for (const s of all) out(`${s.name}\t${s.destination}${s.port ? `:${s.port}` : ""}${s.cloud?.cost ? `\t${s.cloud.cost}` : ""}${s.sshRelay ? "\tSSH relay enabled" : ""}`);
+            return 0;
+        }
+        if (sub === "relay") {
+            const [, name, flag] = args;
+            if (!name || args.length !== 3 || (flag !== "--on" && flag !== "--off")) throw new ServerError(`Usage: ${APP_NAME} servers relay <name> --on|--off`);
+            const { entry: e, unconfirmed } = await (await import("./relay-profile")).setSshRelay(name, flag === "--on");
+            if (unconfirmed) throw new ServerError(`SSH relay off locally for ${name}. The server didn't confirm removal.`);
+            out(e.sshRelay ? `If direct SSH stalls, ${name} can use a public relay. SSH still checks both keys.` : `SSH relay off for ${name}.`);
             return 0;
         }
         if (sub === "add") return await add(args.slice(1));
@@ -827,7 +839,7 @@ export async function runOnServer(spec: string, forwarded: string[]): Promise<nu
         writeFileSync(join(localRuns(), run), String(process.pid), { mode: 0o600 });
         const closed = () => rmSync(join(localRuns(), run), { force: true });
         process.on("exit", closed);
-        const proc = Bun.spawn(sshCommandArgv(e, command, { tty }), { stdin, stdout: "inherit", stderr: "inherit", env: childEnv() });
+        const proc = Bun.spawn(sshCommandArgv(await prepareSsh(e), command, { tty }), { stdin, stdout: "inherit", stderr: "inherit", env: childEnv() });
         // Ctrl+C belongs to the Cavvy over there: with a terminal it's passed on as a key; without one, ssh takes it and ends.
         let interrupted = false;
         const onInterrupt = () => {

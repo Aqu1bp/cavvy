@@ -335,7 +335,8 @@ exit 45
 const CONNECT = `${LIB}
 [ -x "$bin" ] || exit 46
 pair() {
-    if [ -n "$5" ]; then "$bin" host pair --machine "$1" --label "$2" --client "$4" --token-hash "$5"
+    if [ -n "$6" ]; then "$bin" host pair --machine "$1" --label "$2" --client "$4" --token-hash "$5" --relay-hash "$6"
+    elif [ -n "$5" ]; then "$bin" host pair --machine "$1" --label "$2" --client "$4" --token-hash "$5"
     elif [ -n "$4" ]; then "$bin" host pair --machine "$1" --label "$2" --client "$4"
     else "$bin" host pair --machine "$1" --label "$2"; fi
 }
@@ -374,6 +375,7 @@ exit 0
 
 /** Signs machine $1 out: all of it, or what its connection $2 signed in. */
 const REVOKE = `${LIB}
+[ -z "$3" ] || exec "$bin" host revoke --machine "$1" --relay
 [ -x "$bin" ] || exit 0
 if [ -n "$2" ]; then "$bin" host revoke --machine "$1" --client "$2" >/dev/null 2>&1
 else "$bin" host revoke --machine "$1" >/dev/null 2>&1; [ $? = 47 ] && exit 47; fi
@@ -650,7 +652,9 @@ export class StoppedThere extends ServerError {}
 export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: string; client?: string }, o: { signal?: AbortSignal; resume?: boolean; desktop?: boolean } = {}): Promise<Pairing> {
     const token = o.desktop && machine.client ? randomBytes(32).toString("hex") : undefined;
     const offered = token ? createHash("sha256").update(token).digest("hex") : "";
-    const r = await ssh(e, remoteSh(timed(CONNECT), [machine.id, machine.label, o.resume ? "resume" : "start", machine.client ?? "", offered]), { timeoutMs: (serviceTiming.startWaitSeconds + 30) * 1000, signal: o.signal });
+    const args = [machine.id, machine.label, o.resume ? "resume" : "start", machine.client ?? "", offered];
+    if (e.sshRelay) args.push((await import("./relay-profile")).renewal(e.sshRelay, machine.id));
+    const r = await ssh(e, remoteSh(timed(CONNECT), args), { timeoutMs: (serviceTiming.startWaitSeconds + 30) * 1000, signal: o.signal });
     if (r.code === 46) throw new NotSetUp(`Cavvy isn't set up on ${hostOf(e)}.`);
     if (r.code === 47) throw new StoppedThere(`Cavvy on ${e.name} was stopped.`);
     const p = json<Record<string, unknown>>(value(r.stdout, "pair"));
@@ -692,7 +696,9 @@ export async function stopRemote(e: ServerEntry, signal?: AbortSignal): Promise<
 
 /** This machine's sign-ins there stop working: all of them, or the ones its connection `client` made. */
 export async function revokeOverSsh(e: ServerEntry, machine: string, o: { client?: string; signal?: AbortSignal } = {}): Promise<void> {
-    const r = await ssh(e, remoteSh(timed(REVOKE), [machine, o.client ?? ""]), { timeoutMs: 30_000, signal: o.signal });
+    const relay = !o.client && !!e.sshRelay;
+    const r = await ssh(e, remoteSh(timed(REVOKE), [machine, o.client ?? "", relay ? "relay" : ""]), { timeoutMs: 30_000, signal: o.signal });
+    if (relay && !r.stdout.split("\n").some((s) => json<{ relayOff?: boolean }>(s)?.relayOff === true)) throw new ServerError("Relay removal was not confirmed.");
     if (r.code === PHONES_KEPT) throw new PhonesKept("It still lets in the phones paired with this computer.");
 }
 
