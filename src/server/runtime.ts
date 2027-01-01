@@ -72,6 +72,8 @@ import { sessionMarkdown } from "../agent/export";
 import { getProvider, providerLabel } from "../providers/registry";
 import { agentCli, baseCli, steersMidTurn, type AttachmentKind } from "../backends/defs";
 import { IMAGE_KEY, imageKey, keepImages, readKept, toolImagesDir } from "./tool-images";
+import { keepImageFile, MAX_REPLY_IMAGES, replyKey } from "./reply-images";
+import { imageFiles } from "../transcript/markdown";
 import { sessionCompactAt } from "../backends/compact-at";
 import { SessionModels } from "../agent/session-model";
 import { prepareTurn, turnStarted, type SessionTurn } from "../agent/session-turn";
@@ -2871,8 +2873,48 @@ export class Runtime {
             const b = this.blockIn(this.turnId, this.openThinking);
             if (b?.t === "thinking" && b.startedAt) this.patchBlock(b.id, { durationMs: Date.now() - b.startedAt });
         }
+        // Its text is whole: what it shows is kept now, before the next step writes over it.
+        if (this.openText) this.keepPictures(this.responseTurn.get(this.openText) ?? this.turnId, this.openText);
         this.openText = undefined;
         this.openThinking = undefined;
+    }
+
+    /** Replies' images being kept, one after another (close waits for them). */
+    private picturing: Promise<void> = Promise.resolve();
+    /** Each reply's images as last logged, by its block. */
+    private picturesLogged = new Map<string, string>();
+
+    /** Keeps the local images a reply shows as they are now (reply-images.ts): the ones it has no copy of yet. */
+    private keepPictures(turnId: string | undefined, blockId: string) {
+        const reply = () => {
+            const b = this.blockIn(turnId, blockId);
+            return b?.t === "text" && b.text.includes("![") ? b : undefined;
+        };
+        if (!turnId || !reply()) return;
+        const cwd = this.ws.cwd;
+        this.picturing = this.picturing.then(async () => {
+            const was = reply();
+            if (!was) return;
+            const images = { ...was.images };
+            let added = false;
+            for (const path of imageFiles(was.text).slice(0, MAX_REPLY_IMAGES)) {
+                if (images[path]) continue;
+                const key = await keepImageFile(toolImagesDir(this.session.path, this.id), path, cwd);
+                if (key) added = Boolean((images[path] = key));
+            }
+            // Gone meanwhile (rewound).
+            const now = reply();
+            if (!now || !Object.keys(images).length) return;
+            if (added) this.patchBlock(blockId, { images }, turnId);
+            // An agent CLI's turn has them in its logged steps.
+            const pos = findTurn(this.view, turnId)?.pos;
+            if (!pos || this.backendTurns.has(turnId)) return;
+            const record = { t: "pictures" as const, ...pos, reply: replyKey(now.text), images };
+            const json = JSON.stringify(record);
+            if (this.picturesLogged.get(blockId) === json) return;
+            this.picturesLogged.set(blockId, json);
+            this.ui.write(record);
+        }).catch(() => undefined);
     }
 
     /** It did work: it goes up the sidebar, and its file says so (Session.worked). */
@@ -3145,7 +3187,13 @@ export class Runtime {
             else if (b.t === "text" && b.text !== text) this.patchBlock(b.id, { text }, at(b.id));
         });
         // Text the provider didn't stream (some send it all at the end).
-        if (!streamed.length) for (const t of texts) if (t.trim() || (t && cutOffText)) this.addBlock({ t: "text", id: this.newId(), text: t });
+        if (!streamed.length)
+            for (const t of texts) {
+                if (!t.trim() && !(t && cutOffText)) continue;
+                const id = this.newId();
+                this.keepPictures(this.addBlock({ t: "text", id, text: t }), id);
+            }
+        for (const b of streamed) this.keepPictures(at(b.id), b.id);
         for (const id of this.responseBlocks) {
             const b = this.blockIn(at(id), id);
             if (b?.t === "thinking" && !b.text.trim()) this.op({ op: "block.remove", turnId: at(id), blockId: id });
@@ -3531,6 +3579,8 @@ export class Runtime {
             }
             if (changed) this.syncTurnAll(earlier.id);
         }
+        // Those it named before it made them, or whose text changed since.
+        for (const b of turn?.blocks ?? []) if (b.t === "text") this.keepPictures(turnId, b.id);
         const status: TurnStatus = reason;
         const end = Date.now();
         this.op({ op: "turn.patch", turnId, patch: { status, endedAt: end, snapshotId: this.snapshotId() } });
@@ -6004,6 +6054,13 @@ export class Runtime {
         }
     }
 
+    /** A reply's image as it was then, by its key (TextBlock.images). */
+    keptImage(key: string): { mediaType: string; data: string } {
+        const kept = readKept(toolImagesDir(this.session.path, this.id), key);
+        if (!kept) throw new RpcError("That image is no longer kept.", "not_found");
+        return kept;
+    }
+
     /** An image a call's result brought, by its key: kept, else from the transcript (a session from the terminal). */
     toolImage(key: string): { mediaType: string; data: string } {
         if (!IMAGE_KEY.test(key)) throw new RpcError("That isn't an image key.", "invalid");
@@ -6359,6 +6416,9 @@ export class Runtime {
             // Only one it has: none is made just to be stopped.
             await TurnSnapshots.existing(this.session)?.stop();
             await commit;
+            // (Not for long: a file on a network disk that's gone may never be read.)
+            await Promise.race([this.picturing, Bun.sleep(closeTiming.turnMs)]);
+            this.syncSteps(true);
             this.ui.close();
             this.agent?.placeAsked(true);
             this.session.release();

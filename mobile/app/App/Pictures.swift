@@ -133,8 +133,8 @@ struct FilePicture: View {
         }.whenNear(tries) { await load() }
     }
     private func open(_ g: Got) {
-        let n = session, version = g.version ?? "", k = "\(key(true))\n\(version)", file = path, keep = !reply.isEmpty
-        let whole: Viewer.Whole = { waits in try await Shown.bring("fileImage", ["session": n, "path": file, "closely": true, "version": version], session: n, key: k, keep: keep, disk: keep && !version.isEmpty ? "closely\n\(file)\n\(version)" : nil, waits: waits).map(\.im) }
+        let n = session, version = g.version ?? "", k = "\(key(true))\n\(version)", file = path, said = reply, keep = !reply.isEmpty
+        let whole: Viewer.Whole = { waits in try await Shown.bring("fileImage", ["session": n, "path": file, "reply": said, "closely": true, "version": version], session: n, key: k, keep: keep, disk: keep && !version.isEmpty ? "closely\n\(file)\n\(version)" : nil, waits: waits).map(\.im) }
         Viewer.show([g.im], whole: g.whole ? nil : whole)
     }
     private func load() async {
@@ -147,7 +147,7 @@ struct FilePicture: View {
             if !Shown.told.contains("\(session)\n\(file)") { got = mine }
         }
         do {
-            got = try await Shown.bring("fileImage", ["session": session, "path": path, "have": mine?.version ?? ""], session: session, key: key(false), keep: !reply.isEmpty, file: file, mine: mine, waits: { at = $0 ? .waiting : .loading }).first
+            got = try await Shown.bring("fileImage", ["session": session, "path": path, "reply": reply, "have": mine?.version ?? ""], session: session, key: key(false), keep: !reply.isEmpty, file: file, mine: mine, waits: { at = $0 ? .waiting : .loading }).first
             sure = true
             if let file { Shown.told.insert("\(session)\n\(file)") }
         } catch { if !Task.isCancelled { at = .failed(why(error)) } }

@@ -1073,6 +1073,21 @@ function openMarkers(body: string): string[] {
     return open;
 }
 
+/** The local image files a reply shows, each path as its element has it (data-image-file), once. */
+export function imageFiles(text: string): string[] {
+    if (!text.includes("![")) return [];
+    const files = new Set<string>();
+    try {
+        void md.walkTokens(md.lexer(text), (t) => {
+            const path = t.type === "image" && !safeHref((t as Tokens.Image).href) ? imagePath((t as Tokens.Image).href) : undefined;
+            if (path) files.add(path);
+        });
+    } catch {
+        // Shown as plain text (renderMarkdown): no images.
+    }
+    return [...files];
+}
+
 /** Markdown to HTML in one go (plans, summaries). */
 export function renderMarkdown(text: string): string {
     try {

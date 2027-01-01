@@ -700,7 +700,7 @@ function TurnViewContent(p: TurnViewProps) {
                 {(b) => (
                     <Switch>
                         <Match when={b().t === "text" && (b() as TextBlock)}>
-                            {(t) => <Markdown text={t().text} streaming={t().id === writing()} sessionId={p.state.id} find={t().id} class={leaving?.() ? "msg-agent leaving" : "msg-agent"} />}
+                            {(t) => <Markdown text={t().text} streaming={t().id === writing()} sessionId={p.state.id} find={t().id} images={t().images} class={leaving?.() ? "msg-agent leaving" : "msg-agent"} />}
                         </Match>
                         <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Show when={t().id !== liveThoughtId(line(), p.turn.blocks)}><Thinking block={t()} live={false} /></Show>}</Match>
                         <Match when={b().t === "notice" && (b() as NoticeBlock)}>{(n) => <Notice block={n()} state={p.state} leaving={leaving?.()} row={folds?.() || n() === wokenBy} />}</Match>

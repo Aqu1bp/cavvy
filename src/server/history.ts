@@ -4,11 +4,12 @@
 // keep (diffs, summaries, timings, and the steps of turns Claude Code or Codex
 // answered, which the transcript keeps as text), in ui/<session>.jsonl next to it.
 
-import { imageKey } from "./tool-images";
+import { imageKey, linkKept, toolImagesDir } from "./tool-images";
+import { replyKey } from "./reply-images";
 import { createHash } from "crypto";
 import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { chmod, mkdir, open, rename, unlink } from "fs/promises";
-import { dirname, join } from "path";
+import { basename, dirname, join } from "path";
 import { isEffort } from "../config/settings";
 import { toolStatus } from "../permissions/outcome";
 import type { ToolResult } from "../tools/types";
@@ -17,7 +18,7 @@ import { toolCallsOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
 import { attachedPrompt } from "./attachments";
 import { fileDiff, trimInput, truncateText } from "./diffs";
-import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
+import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, TextBlock, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
 import { toolLive, unfinishedAgent } from "./timeline";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
@@ -165,6 +166,8 @@ export type UiRecord =
      * step taken back.
      */
     | { t: "step"; seg: number; index: number; /** promptKey of the prompt it answers. */ prompt?: string; block?: Block; after?: string | null; drop?: string }
+    /** The images a reply of the turn there showed (TextBlock.images); `reply`: which one (replyKey). */
+    | { t: "pictures"; seg: number; index: number; reply: string; images: Record<string, string> }
     /** A sub-agent of such a turn, likewise: what changed of it (`head`), or one of its steps (agentStep), new or changed. */
     | { t: "agent"; id: string; head?: AgentHead; block?: Block; after?: string | null }
     | ({ t: "state" } & UiState)
@@ -205,6 +208,8 @@ export class UiLog {
     /** Steps of backends' turns, by where their prompt is ("seg:index"). */
     steps = new Map<string, { blocks: Block[]; prompt?: string }>();
     agents = new Map<string, AgentRun>();
+    /** What its replies showed, by where their turn's prompt is, then by replyKey. */
+    pictures = new Map<string, Map<string, Record<string, string>>>();
     /** Steps the log no longer keeps of each sub-agent (beyond its latest AGENT_KEPT): a late change to one doesn't bring it back. */
     private evicted = new Map<string, Set<string>>();
     state: UiState = {};
@@ -242,6 +247,7 @@ export class UiLog {
         this.tools.clear();
         this.steps.clear();
         this.agents.clear();
+        this.pictures.clear();
         this.evicted.clear();
         // Of its turns' records, the one that started last (lightState, cutOffPrompt).
         const last = this.lastStarted === undefined ? undefined : this.turns.get(this.lastStarted);
@@ -275,6 +281,7 @@ export class UiLog {
         this.turns.clear();
         this.steps.clear();
         this.agents.clear();
+        this.pictures.clear();
         this.evicted.clear();
         this.state = {};
         this.lastStarted = undefined;
@@ -335,6 +342,7 @@ export class UiLog {
         this.turns.clear();
         this.steps.clear();
         this.agents.clear();
+        this.pictures.clear();
         this.evicted.clear();
         this.state = {};
         this.lastStarted = undefined;
@@ -395,6 +403,7 @@ export class UiLog {
         this.turns = all.turns;
         this.steps = all.steps;
         this.agents = all.agents;
+        this.pictures = all.pictures;
         this.evicted = all.evicted;
         this.state = all.state;
         this.lastStarted = all.lastStarted;
@@ -407,7 +416,7 @@ export class UiLog {
             // its steps). Light, a step's or a sub-agent's line isn't parsed at all.
             eachLine(this.file, (raw) => {
                 if (!raw) return;
-                if (this.light && (raw.startsWith('{"t":"step"') || raw.startsWith('{"t":"tool"') || raw.startsWith('{"t":"agent"') || raw.startsWith('{"t":"blocks"'))) return;
+                if (this.light && (raw.startsWith('{"t":"step"') || raw.startsWith('{"t":"tool"') || raw.startsWith('{"t":"agent"') || raw.startsWith('{"t":"blocks"') || raw.startsWith('{"t":"pictures"'))) return;
                 try {
                     this.apply(JSON.parse(raw) as UiRecord);
                 } catch {
@@ -422,7 +431,7 @@ export class UiLog {
 
     private apply(r: UiRecord) {
         // Light: what's written of steps, tools and sub-agents goes to the file, not into memory (full() reads it back).
-        if (this.light && (r.t === "step" || r.t === "tool" || r.t === "agent" || r.t === "blocks")) return;
+        if (this.light && (r.t === "step" || r.t === "tool" || r.t === "agent" || r.t === "blocks" || r.t === "pictures")) return;
         if (r.t === "tool") this.tools.set(r.id, { ...this.tools.get(r.id), ...r });
         else if (r.t === "turn") {
             const k = `${r.seg}:${r.index}`;
@@ -430,6 +439,7 @@ export class UiLog {
             const start = r.end === undefined && r.status === undefined && r.prompt === undefined;
             if (start) {
                 this.steps.delete(k);
+                this.pictures.delete(k);
                 this.lastStarted = k;
                 // Light, only the turn that started last is read (lighten).
                 if (this.light) this.turns.clear();
@@ -468,6 +478,11 @@ export class UiLog {
         } else if (r.t === "blocks" && Array.isArray(r.blocks)) {
             // Written by this change's first versions: a turn's steps all at once, at its end.
             this.steps.set(`${r.seg}:${r.index}`, { blocks: r.blocks, prompt: r.prompt });
+        } else if (r.t === "pictures") {
+            const k = `${r.seg}:${r.index}`;
+            let of = this.pictures.get(k);
+            if (!of) this.pictures.set(k, (of = new Map()));
+            if (typeof r.reply === "string" && r.images && typeof r.images === "object") of.set(r.reply, r.images);
         } else if (r.t === "state") {
             const { t: _, ...state } = r;
             this.state = { ...this.state, ...state };
@@ -567,6 +582,7 @@ export function forkUiLog(from: { file: string; id: string }, to: { file: string
     if (!source) return;
     const out = [...forkUiLines(source, o.segments ?? readSegments(to.file))];
     if (!out.length) return;
+    forkPictures(source, to);
     const file = uiLogFile(to.file, to.id);
     const tmp = `${file}.${process.pid}.tmp`;
     try {
@@ -591,6 +607,7 @@ export function forkUiLog(from: { file: string; id: string }, to: { file: string
 export async function forkUiLogSoon(to: { file: string; id: string }, source: UiLog, segments: Segment[]): Promise<void> {
     const file = uiLogFile(to.file, to.id);
     const tmp = `${file}.${process.pid}.tmp`;
+    forkPictures(source, to);
     let fh: Awaited<ReturnType<typeof open>> | undefined;
     try {
         let chunk: string[] = [];
@@ -627,6 +644,16 @@ export async function forkUiLogSoon(to: { file: string; id: string }, source: Ui
     }
 }
 
+/** A fork has its own copies of what its replies showed: links to the original's, so they take no more room and outlive it. */
+function forkPictures(source: UiLog, to: { file: string; id: string }) {
+    const keys = new Set<string>();
+    for (const of of source.pictures.values()) for (const images of of.values()) for (const k of Object.values(images)) keys.add(k);
+    for (const { blocks } of source.steps.values()) for (const b of blocks) if (b.t === "text") for (const k of Object.values(b.images ?? {})) keys.add(k);
+    if (!keys.size) return;
+    // (The log is in its project's ui/ folder, by the session's id: uiLogFile.)
+    linkKept(toolImagesDir(dirname(source.path), basename(source.path, ".jsonl")), toolImagesDir(to.file, to.id), keys);
+}
+
 /**
  * A fork's log, line by line (forkUiLog): those of its turns' records in `source` (keyed by segment and index, the
  * original's up to the cut), each redacted again as it's written.
@@ -660,6 +687,7 @@ function* forkUiLines(source: UiLog, segments: Segment[]): Generator<string> {
                 yield redactedJson({ t: "turn", seg: turn.seg, index: turn.index, at: turn.at });
                 current = turn;
                 any = true;
+                for (const [reply, images] of source.pictures.get(`${si}:${index}`) ?? []) yield redactedJson({ t: "pictures", seg: si, index, reply, images });
             }
             if (m.role === "assistant") for (const p of m.content) if (p.type === "tool_call") calls.add(p.id);
             if (m.role !== "user") continue;
@@ -1109,6 +1137,14 @@ export function replay(o: ReplayInput): Turn[] {
         });
         noticesBefore(Infinity);
     });
+    for (const t of turns) {
+        const of = t.pos && o.ui.pictures.get(`${t.pos.seg}:${t.pos.index}`);
+        if (!of) continue;
+        for (const b of t.blocks) {
+            const images = b.t === "text" && !b.images && b.text.includes("![") && of.get(replyKey(b.text));
+            if (images) (b as TextBlock).images = images;
+        }
+    }
     // A tool call never answered (only the very end of a live session).
     return turns;
 }

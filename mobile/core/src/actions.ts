@@ -238,10 +238,13 @@ act({
     roomFor: (p) => saved.roomFor(p.session),
     /**
      * A reply's picture as large as it's drawn there, or (`closely`) with all of its pixels: of the same file, by its
-     * `version`. `have`: the version of the one kept on the phone, which isn't sent again (`same`).
+     * `version`. `have`: the version of the one kept on the phone, which isn't sent again (`same`). `reply`: the
+     * message it's in, which may have a copy of its own of it.
      */
     async fileImage(p) {
-        const i = await rpc.call("fs.image", { sessionId: p.session, path: p.path, ...(p.closely ? { version: p.version || undefined } : { box: DRAWN, have: p.have || undefined }) });
+        const reply = p.reply && handleFor(p.session)?.view.turns.flatMap((t) => t.blocks).findLast((b) => b.id === p.reply);
+        const kept = reply && reply.t === "text" ? reply.images?.[p.path] : undefined;
+        const i = await rpc.call("fs.image", { sessionId: p.session, path: p.path, ...(kept ? { kept } : {}), ...(p.closely ? { version: p.version || undefined } : { box: DRAWN, have: p.have || undefined }) });
         return i.same ? { same: true } : { data: i.data, copy: i.copy, version: i.version };
     },
     backOn: (p) => backOn(p.session),
