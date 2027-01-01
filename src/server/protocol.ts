@@ -2685,6 +2685,8 @@ export type ServerEvent =
     | { type: "models.changed" }
     /** A CLI's sign-in started with providers.signIn, to the windows that asked: how it stands (`view`), or how it ended. */
     | ({ type: "providers.signIn" } & CliSignIn)
+    /** How far a clone (projects.clone) is, to the window that asked: `step` is a plain word ("Receiving", "Checking out"). */
+    | { type: "projects.cloning"; id: string; step: string; percent?: number }
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
     /** What the list says of suggested tasks changed, or a session began or stopped sorting them. */
@@ -3352,6 +3354,16 @@ export interface Methods {
     "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
     /** The folder that stands for "No project", made when it isn't there. A session.create in it gets a new folder of its own. */
     "projects.none": { params: Record<string, never>; result: ProjectInfo };
+    /** Where a clone goes unless the user picks another folder: beside the project used last, else ~/Projects. Refused with "bad_url". */
+    "projects.cloneTarget": { params: { url: string; parent?: string }; result: { name: string; parent: string; path: string } };
+    /**
+     * Clones into `parent`/<name>. `id`: the caller's, for progress (projects.cloning) and cancelling. Refused with
+     * "bad_url", "cloned" (that repository is there already, in `folder`), "exists" (something else is, `folder`),
+     * "no_access", "sign_in" (GitHub, with `gh` signed out), "ssh", "cancelled" or "clone_failed"; nothing is left then.
+     */
+    "projects.clone": { params: { id: string; url: string; parent?: string }; result: ProjectInfo };
+    /** Answered once nothing of it is left. */
+    "projects.cloneCancel": { params: { id: string }; result: null };
     /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
     "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };

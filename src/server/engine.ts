@@ -20,6 +20,7 @@ import { GitHandles, redactedError } from "./git-handles";
 import { sameRepository, sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
+import { GitClones, type UsedFolder } from "./git-clone";
 import { github, type Github } from "./github/api";
 import { actOnGithub, createIssue } from "./github/act";
 import { GUIDE_SYSTEM, guidePrompt, parseGuide, ReviewGuides } from "./github/guide";
@@ -245,6 +246,8 @@ export interface EngineOptions {
      * this Cavvy last stopped carry on by themselves once it starts. A server's Cavvy gives it (src/servers/host.ts).
      */
     working?: string;
+    /** For tests: the home folder and the temporary folders clones look at. */
+    clones?: ConstructorParameters<typeof GitClones>[0];
     /** The clock snoozes wake by (tests). */
     now?: () => number;
     /** Told when a turn starts with none running, and when the last one running ends: a Mac server stays awake between the two (src/servers/wake.ts). */
@@ -640,6 +643,7 @@ export class Engine {
             this.broadcast({ type: "models.changed" });
         },
     });
+    private readonly clones: GitClones;
     /** Session titles, asked of one model together when several come at once (title-queue.ts). */
     readonly titles = new TitleQueue();
     readonly clients = new Set<EngineClient>();
@@ -786,6 +790,7 @@ export class Engine {
 
     constructor(private o: EngineOptions = {}) {
         this.fallbackModel = o.fallbackModel;
+        this.clones = new GitClones(o.clones);
         this.terminals = new Terminals({ graceMs: o.terminalGraceMs });
         this.unregisterAccountRoots = registerAccountRoots(() => this.accountProjects());
         if (!o.away) {
@@ -973,6 +978,7 @@ export class Engine {
         this.serverLinks?.stopWatching();
         for (const c of [...this.mcpCallbacks.values()]) c.stop();
         this.cliSignIns.stop();
+        const clonesStopped = this.clones.stop();
         this.planChecks.abort();
         // Plan checks: those waiting don't start; those running are stopped and waited for, alongside the rest of the
         // shutdown, as long as runCli may take to kill one that doesn't stop and give up on its output.
@@ -1003,6 +1009,7 @@ export class Engine {
         await waitForMcp(Promise.all([...this.workspaces.values()].map((w) => w.mcp.closeAll().catch(() => undefined))));
         await Promise.race([this.checkingPlans, new Promise((r) => setTimeout(r, 1500))]);
         await limitChecksStopped;
+        await clonesStopped;
         this.unregisterAccountRoots();
     }
 
@@ -1754,7 +1761,8 @@ export class Engine {
         void ws.mcp.closeAll().catch(() => undefined);
     }
 
-    private recentProjects(): ProjectInfo[] {
+    /** Every folder a session or the recent list names, as listed (sessions without a project under the chats root), newest first. */
+    private usedFolders(): [path: string, at: number][] {
         const seen = new Map<string, number>();
         // Sessions without a project count for the folder theirs are in, never for their own.
         const used = (path: string, at: number) => seen.set(listedUnder(path), Math.max(seen.get(listedUnder(path)) ?? 0, at));
@@ -1763,11 +1771,34 @@ export class Engine {
         // Projects you've used from the terminal show up too.
         // A session in a worktree of its own counts for the project it was started from.
         for (const s of listAllSessions(60)) if (!seen.has(listedUnder(s.cwd, s.from))) seen.set(listedUnder(s.cwd, s.from), s.updatedAt);
+        return [...seen].sort((a, b) => b[1] - a[1]);
+    }
+
+    /** For where a clone goes: what's been used in this run has been looked at already. */
+    private lastUsed = (): UsedFolder[] => this.usedFolders().map(([path]) => ({ path, seen: this.usedAt.has(path) }));
+
+    private async cloneProject(client: EngineClient, p: Record<string, any>): Promise<ProjectInfo> {
+        const id = text(p.id, "id", 200);
+        const path = await this.clones.clone({
+            id,
+            url: str(p.url, "url"),
+            parent: optText(p.parent, "parent", 4096),
+            used: this.lastUsed,
+            onStep: (at) => void (this.clients.has(client) && client.send({ type: "projects.cloning", id, ...at })),
+        });
+        // Another folder than what was there before by that name: nothing said or opened for that one counts.
+        this.declined.delete(path);
+        this.forgetWorkspace(path);
+        this.remember(path);
+        return this.inspectProject(path, true);
+    }
+
+    private recentProjects(): ProjectInfo[] {
         // The sixteen folders used last, then what they leave out of the sixteen projects used last: many worktrees of one
         // project don't push the others out.
         const out: ProjectInfo[] = [];
         const projects = new Set<string>();
-        for (const [path, at] of [...seen].sort((a, b) => b[1] - a[1])) {
+        for (const [path, at] of this.usedFolders()) {
             if (projects.size === 16) break;
             const project = mainOfWorktree(path) ?? path;
             const more = out.length >= 16;
@@ -6829,6 +6860,13 @@ export class Engine {
                     throw chatsRootError(e);
                 }
                 return this.noProject(true);
+            case "projects.cloneTarget":
+                return this.clones.target(str(p.url, "url"), optText(p.parent, "parent", 4096), this.lastUsed);
+            case "projects.clone":
+                return await this.cloneProject(client, p);
+            case "projects.cloneCancel":
+                await this.clones.cancel(str(p.id, "id"));
+                return null;
             case "projects.suggested":
                 // On a server there's no terminal history of the user's to offer.
                 // Nor sessions without a project, run from a terminal since.
