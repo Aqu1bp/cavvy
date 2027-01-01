@@ -3338,9 +3338,12 @@ export class Engine {
         const suggestion = shownSuggestions(session.suggestions.values()).find((s) => s.id === suggestionId);
         if (!suggestion) throw new RpcError("That suggestion is gone.", "not_found");
         const { cwd: at, from } = session.meta;
+        const about = { title: live?.title ?? "", ...(session.model ? { model: session.model } : {}) };
+        const under = listedUnder(at, from);
+        if (under === chatsRoot()) return { suggestion, from: { ...about, cwd: under, git: false, none: true } };
         // Its worktree removed since: the project it was made from.
         const cwd = !isDir(at) && from && isDir(from) ? from : at;
-        return { suggestion, from: { title: live?.title ?? "", cwd, ...(session.model ? { model: session.model } : {}), git: Boolean(isDir(cwd) && gitRoot(cwd)) } };
+        return { suggestion, from: { ...about, cwd, git: Boolean(isDir(cwd) && gitRoot(cwd)) } };
     }
 
     /** What's been suggested in `cwd`'s repository and still counts (SUGGEST_LIMITS.knownMs), by any session. */
@@ -3731,7 +3734,8 @@ export class Engine {
             // No mode: the folder's default, as a session the user makes there gets (session.create).
             // In a worktree made for it: listed under the project, its suggester's when it worked in one of its own.
             const project = made && (origin.machine ? cwd : this.projectIn(origin.session, cwd));
-            next = await this.createSession(there, { accounts, suggestedBy: origin, ...(project ? { from: project, onBranch: true } : {}) });
+            const opts = { accounts, suggestedBy: origin, ...(project ? { from: project, onBranch: true } : {}) };
+            next = none ? await this.createChat(prompt, opts) : await this.createSession(there, opts);
             // Without a project: in the folder made for it.
             if (none) there = next.ws.cwd;
         } catch (e) {
@@ -6860,8 +6864,10 @@ export class Engine {
                     throw chatsRootError(e);
                 }
                 return this.noProject(true);
-            case "projects.cloneTarget":
-                return this.clones.target(str(p.url, "url"), optText(p.parent, "parent", 4096), this.lastUsed);
+            case "projects.cloneTarget": {
+                const at = this.clones.target(str(p.url, "url"), optText(p.parent, "parent", 4096), this.lastUsed);
+                return { ...at, shown: tildePath(at.path) };
+            }
             case "projects.clone":
                 return await this.cloneProject(client, p);
             case "projects.cloneCancel":

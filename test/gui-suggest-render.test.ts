@@ -8,6 +8,8 @@ import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import { suggestionChoices, suggestionSource } from "../src/agent/suggest-start";
 import { START_LIMITS, SUGGEST_LIMITS } from "../src/agent/suggest-limits";
+import { basename } from "../gui/src/lib/format";
+import { NO_PROJECT } from "../gui/src/lib/home-project";
 import { LOADING_MODELS, startBlocked, startOffline } from "../gui/src/lib/suggestion-form";
 import { turnAt } from "../src/transcript/position";
 
@@ -36,7 +38,7 @@ function createStore<T extends Record<string, any>>(init: T) {
     return [new Proxy({}, { get: (_t, k) => at(String(k))[0]() }), (k: string, v: any) => at(k)[1](() => v)] as const;
 }
 
-function card(o: { claimedAt?: number; machine?: string; status?: (on?: string) => string; folder?: string; cwd?: string; page?: { title: string; cwd: string; git: boolean }; start?: (pick: any, calls: any) => Promise<any> } = {}) {
+function card(o: { claimedAt?: number; machine?: string; status?: (on?: string) => string; folder?: string; cwd?: string; from?: string; projectName?: string; inspect?: (path: string) => unknown; page?: { title: string; cwd: string; git: boolean; none?: boolean }; start?: (pick: any, calls: any) => Promise<any> } = {}) {
     const nodes: Node[] = [];
     const resolve = (value: any): any => (typeof value === "function" ? resolve(value()) : value);
     const renderer = {
@@ -90,7 +92,7 @@ function card(o: { claimedAt?: number; machine?: string; status?: (on?: string) 
         createStore,
         app: { hello: { servers: 1, homeDir: "/home/me" } },
         connOn: o.status ?? (() => "open"),
-        handleFor: () => ({ view: { state: { cwd: o.cwd ?? "/home/me/repo", title: "Fix the docs", mode: "default", branch: "main", model: { ref: "mock:a" } } } }),
+        handleFor: () => ({ view: { state: { cwd: o.cwd ?? "/home/me/repo", from: o.from, projectName: o.projectName ?? "repo", title: "Fix the docs", mode: "default", branch: "main", model: { ref: "mock:a" } } } }),
         loadEarlier: async () => true,
         turnAt,
         // The pill looks for a card's element in the page: none is drawn here.
@@ -106,7 +108,7 @@ function card(o: { claimedAt?: number; machine?: string; status?: (on?: string) 
         },
         setFolderPickerOpen: (ask: any) => {
             folderAsks.push(ask);
-            ask.then(undefined);
+            ask.then(o.machine && o.folder);
         },
         tildify: (path: string) => path.replace("/home/me", "~"),
         windowMachine: undefined,
@@ -116,7 +118,8 @@ function card(o: { claimedAt?: number; machine?: string; status?: (on?: string) 
         defaultsOf: () => ({}),
         HERE: "This Mac",
         START_LIMITS,
-        linkOn: async () => ({}),
+        linkOn: async () => ({ call: async (_method: string, p: { path: string }) => (o.inspect ?? (() => ({})))(p.path) }),
+        basename, NO_PROJECT,
         listServers: async () => [],
         modelsOf: () => models,
         openStarted: () => undefined,
@@ -179,6 +182,51 @@ test("on the Suggested page, with the session's worktree gone and the session op
         expect(c.starts[0]).toMatchObject({ cwd: "/home/me/repo", worktree: true });
     } finally {
         c.dispose();
+    }
+});
+
+test("in a session without a project the task has none either: No project, no worktree, never that session's folder", async () => {
+    for (const machine of [undefined, "box"]) {
+        const root = machine ? "/home/dev/cavvy-chats" : "/home/me/cavvy-chats";
+        const open = { machine, cwd: `${root}/sort-photos`, from: root, projectName: "No project" };
+        // In the chat; and on the Suggested page, where its server says so with the session open or not.
+        for (const o of [open, { ...open, page: { title: "Sort", cwd: root, git: false, none: true } }, { machine, page: { title: "Sort", cwd: root, git: false, none: true } }]) {
+            const c = card(o);
+            try {
+                const folder = c.byClass("sg-folder")!;
+                expect([folder.props["data-tip"], folder.props["aria-label"]]).toEqual(["No project", "Folder: No project"]);
+                expect(c.nodes.some((n: any) => n.text === "No project")).toBe(true);
+                expect(c.nodes.some((n: any) => /cavvy-chats|sort-photos/.test(n.text ?? ""))).toBe(false);
+                expect([c.toggle.props, c.byClass("sg-check")]).toEqual([undefined, undefined]);
+                c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!.props.onClick();
+                await Bun.sleep(0);
+                expect(c.starts[0]).toMatchObject({ on: machine, cwd: root, worktree: false });
+            } finally {
+                c.dispose();
+            }
+        }
+    }
+});
+
+test("a folder picked is called what its own machine says it is", async () => {
+    // The same path: where sessions without a project go on one machine, a real folder on another.
+    for (const [machine, none] of [["box", true], ["box", undefined], [undefined, true], [undefined, undefined]] as const) {
+        const asked: string[] = [];
+        const c = card({ machine, folder: "/srv/cavvy-chats", inspect: (path) => (asked.push(path), { none }) });
+        try {
+            const folder = c.byClass("sg-folder")!;
+            expect(c.nodes.some((n: any) => n.text === "repo")).toBe(true);
+            folder.props.onClick();
+            for (let i = 0; i < 50 && folder.props["data-tip"] === (machine ? "/home/me/repo" : "~/repo") || i < 5; i++) await Bun.sleep(1);
+            expect(asked).toEqual(["/srv/cavvy-chats"]);
+            expect(folder.props["data-tip"]).toBe(none ? "No project" : "/srv/cavvy-chats");
+            expect(c.nodes.some((n: any) => n.text === (none ? "No project" : "cavvy-chats"))).toBe(true);
+            c.nodes.find((n) => n.tag === "button" && n.props.class === "btn btn-sm btn-primary")!.props.onClick();
+            await Bun.sleep(0);
+            expect(c.starts[0]).toMatchObject({ cwd: "/srv/cavvy-chats", worktree: !none });
+        } finally {
+            c.dispose();
+        }
     }
 });
 

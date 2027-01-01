@@ -21,6 +21,7 @@ const { besideLastUsed, cloneSource, cloneStep, cloneTiming, sameRepositoryUrl }
 const { Engine } = await import("../src/server/engine");
 const { isTrusted, trustedByUser, trustFolder, trustIsOwn } = await import("../src/config/trust");
 const { chatsRoot } = await import("../src/config/paths");
+const { tildePath } = await import("../src/util/files");
 import type { ProjectInfo, ServerEvent, SessionSnapshot } from "../src/server/protocol";
 
 const realGit = Bun.which("git")!;
@@ -245,11 +246,14 @@ describe("where it goes", () => {
     test("projects.cloneTarget: the folder picked, else beside the last project, else ~/Projects; nothing is made", async () => {
         const { call, clone } = start();
         const url = at("plain.git");
-        expect(await call<unknown>("projects.cloneTarget", { url })).toEqual({ name: "plain", parent: join(home, "Projects"), path: join(home, "Projects", "plain") });
+        expect(await call<unknown>("projects.cloneTarget", { url })).toEqual({ name: "plain", parent: join(home, "Projects"), path: join(home, "Projects", "plain"), shown: tildePath(join(home, "Projects", "plain")) });
         expect(readdirSync(home)).toEqual([]);
-        expect(await call<unknown>("projects.cloneTarget", { url, parent })).toEqual({ name: "plain", parent, path: join(parent, "plain") });
+        expect(await call<unknown>("projects.cloneTarget", { url, parent })).toEqual({ name: "plain", parent, path: join(parent, "plain"), shown: tildePath(join(parent, "plain")) });
         await clone(url);
-        expect(await call<unknown>("projects.cloneTarget", { url: "octo/app" })).toEqual({ name: "app", parent, path: join(parent, "app") });
+        expect(await call<unknown>("projects.cloneTarget", { url: "octo/app" })).toEqual({ name: "app", parent, path: join(parent, "app"), shown: tildePath(join(parent, "app")) });
+        // As the error about that same folder spells it.
+        const there = await call<{ shown: string }>("projects.cloneTarget", { url, parent });
+        expect((await refused(clone(url))).message).toBe(`Already cloned in ${there.shown}.`);
         expect(await refused(call("projects.cloneTarget", { url: "nope" }))).toEqual({ code: "bad_url", message: "That isn't a Git URL.", folder: undefined });
     });
 

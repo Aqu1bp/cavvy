@@ -227,8 +227,8 @@ private struct SuggestionForm<Top: View, More: View>: View {
         VStack(spacing: 0) {
             if store.machines.count > 1 { SetRow(l: "Runs on", v: r.box.str) { ForEach(store.machines, id: \.key.str) { m in Button { edit(["on": m["key"].str]) } label: { MenuLine(m.name.str, m.note.string, m["key"].str == r.on.str ? "checkmark" : nil) }.disabled(!m.up.bool) } }; line }
             Button { store.act("suggest.folder", at) } label: { SetRow<EmptyView>.face("Folder", r.folder.string ?? "Choose a folder", p) }.buttonStyle(.plain); line
-            ModelRows(r: r) { edit([$0: $1]) }; line
-            Toggle(isOn: .init(get: { r.worktree.bool }, set: { edit(["worktree": $0]) })) { Text("New worktree").font(.ui(17)).foregroundStyle(p.fg) }.tint(p.ok).frame(minHeight: 52)
+            ModelRows(r: r) { edit([$0: $1]) }
+            if !r.none.bool { line; Toggle(isOn: .init(get: { r.worktree.bool }, set: { edit(["worktree": $0]) })) { Text("New worktree").font(.ui(17)).foregroundStyle(p.fg) }.tint(p.ok).frame(minHeight: 52) }
         }
     }
     private var line: some View { Rectangle().fill(p.line).frame(height: 1) }

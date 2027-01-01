@@ -192,7 +192,7 @@ page<{ seq: number }>("clone", () => {
                     { k: "field", id: "url", label: "Git URL", mono: true, value: url(), placeholder: "https://github.com/owner/repo", draft: true, off, tone: e ? "danger" : undefined, do: [action("clone.url")] },
                     Boolean(e) && { k: "note", id: "error", tone: "danger", label: e!.message },
                 ] },
-                Boolean(to) && { rows: [{ k: "row", id: "to", icon: "folder", label: "Goes in", detail: short(to!.path), value: "Change…", off, do: [action("clone.change")] }] },
+                Boolean(to) && { rows: [{ k: "row", id: "to", icon: "folder", label: "Goes in", detail: to!.shown ?? short(to!.path), value: "Change…", off, do: [action("clone.change")] }] },
                 Boolean(s) && { rows: [percent === undefined ? { k: "wait", id: "step", label: words } : { k: "meter", id: "percent", label: words, value: `${percent}%`, pct: percent }] },
             ],
             buttons: [

@@ -13,6 +13,7 @@ const { chatsRoot } = await import("../src/config/paths");
 const { datedChatName, listedUnder, makeChatFolder, projectNameOf } = await import("../src/config/chats");
 const { trustedByUser, isTrusted, projectConfigSummary } = await import("../src/config/trust");
 const { Engine } = await import("../src/server/engine");
+const { suggestionChoices, suggestionSource } = await import("../src/agent/suggest-start");
 const { OWN_WORKTREE_NOTE } = await import("../src/server/runtime");
 const { purgeTrash } = await import("../src/server/session-delete");
 const { gitArgv, gitEnv } = await import("../src/util/git");
@@ -269,6 +270,29 @@ describe("a session without a project", () => {
         expect((await call<CliSessionsList>("cliSessions.list", { cwd: root })).sessions).toEqual([]);
         expect([...engine.runtimes.values()].some((rt) => rt.ws.cwd === root)).toBe(false);
         expect(engine.workspaces.has(root)).toBe(false);
+    });
+
+    test("a task suggested in one starts without a project too, in a folder of its own unless one is picked", async () => {
+        const { engine, call, create, say } = start();
+        const from = await create("sort my photos");
+        await say(from.id, "suggestdemo twice");
+        // A repository by now: its task still gets no worktree of it.
+        git(from.cwd, "init", "-b", "main");
+        const rt = engine.runtimes.get(from.id)!;
+        const [first, second] = rt.view.state.suggestions!;
+        const choices = (source: ReturnType<typeof suggestionSource>, picked = {}) => suggestionChoices({ from: source, models: [], picked });
+        // By the open session, and by what the Suggested page reads of it, open or not.
+        const page = engine.suggestionCard(from.id, first!.id).from;
+        const at = { cwd: root, none: true, worktree: false };
+        expect(page).toMatchObject({ cwd: root, git: false, none: true });
+        for (const source of [suggestionSource({ ...rt.view.state, branch: "main" }), suggestionSource(undefined, page), suggestionSource(rt.view.state, page)]) expect(choices(source)).toMatchObject(at);
+        const task = (s: typeof first, { cwd, worktree }: { cwd: string; worktree: boolean }) => call<{ sessionId: string; cwd: string }>("tasks.start", { title: s!.title, prompt: "rename my files", model: "mock:mock-opus", cwd, worktree, origin: { session: from.id, key: `${from.id}#${s!.id}`, title: "Photos" } });
+        const started = await task(first, choices(page));
+        // Named from its first message, as any other.
+        expect(started.cwd).toBe(join(root, "rename-files"));
+        expect(engine.runtimes.get(started.sessionId)!.view.state).toMatchObject({ cwd: started.cwd, from: root, projectName: "No project" });
+        // That session's own folder, picked: the user's choice.
+        expect((await task(second, choices(page, { cwd: from.cwd }))).cwd).toBe(from.cwd);
     });
 
     test("one in a repository made in its folder is still listed under No project", () => {

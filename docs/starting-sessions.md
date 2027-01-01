@@ -16,6 +16,7 @@ With `CAVVY_HOME` set, the folders go in `<CAVVY_HOME>-chats` instead.
 | Setting up, with folders from Claude Code or Codex | The first folder has the keyboard, as before. **Clone from a Git URL…** and **Start without a project** are under the folders. |
 | Home with No project chosen | The project button says "No project". There's no branch row, no terminal sessions and no question about trust. Typing `@` offers no files: there are none yet. |
 | New session, from a session without a project | Home with No project, never the last session's folder. |
+| A task suggested in one | Its card says "No project", with no **New worktree**. Start gives it a new folder of its own, unless you pick one. |
 | The window reloads | Home is as it was, No project included. |
 | Cavvy is opened again | Home is in the place used last, which can be No project. |
 | `~/cavvy-chats` was deleted | Home still says No project, and the next message makes it again. |
