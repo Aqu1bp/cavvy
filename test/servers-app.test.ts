@@ -180,6 +180,35 @@ describe("servers, from a window", () => {
         }
     });
 
+    test("a desktop can get the first page of a loaded chat with the upgrade, even with another request in front", async () => {
+        const remote = new Window(there.url, there.token);
+        await remote.opened.promise;
+        try {
+            const cwd = join(iso.home, "first-page");
+            mkdirSync(cwd);
+            const { state: { id } } = await remote.call("session.create", { cwd });
+            const ws = new WebSocket(there.url, ["cavvy.v1", `auth.${there.token}`, `window.${"b".repeat(32)}`, `resume.${id}.1`]);
+            const replies: any[] = [];
+            ws.onmessage = (e) => {
+                const m = JSON.parse(String(e.data));
+                if (m.id !== undefined) replies.push(m);
+            };
+            try {
+                await until("a first page before a second request", () => replies.length > 0);
+                expect(replies[0]).toMatchObject({ id: 0, result: { state: { id } } });
+                ws.send(JSON.stringify({ id: 1, method: "settings.get", params: {} }));
+                ws.send(JSON.stringify({ id: 0, method: "session.open", params: { id, last: 100, budget: 65536, historyCounts: true, fold: true } }));
+                ws.send(JSON.stringify({ id: 2, method: "sessions.lists", params: {} }));
+                await until("both other answers", () => replies.some((m) => m.id === 1) && replies.some((m) => m.id === 2));
+                expect(replies.map((m) => m.id).sort()).toEqual([0, 1, 2]);
+            } finally {
+                ws.close();
+            }
+        } finally {
+            remote.ws.close();
+        }
+    });
+
     test("a tunnel that drops comes back on the same address, and every window is told both", async () => {
         here.events.length = 0;
         expect(fake.dropTunnel()).toBe(true);

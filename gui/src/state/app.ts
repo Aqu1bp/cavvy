@@ -5,6 +5,7 @@
 import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap, type SetStoreFunction } from "solid-js/store";
 import { farId, remotePeer } from "../../../src/agent/peer-address";
+import { OPEN_BYTES, OPEN_TURNS } from "../../../src/server/resume-wire";
 import { planLimitKey, RELAYED_SESSION_METHODS, type PlanLimits } from "@shared/protocol";
 import type { AgentRun, AgentsMore, AppUpdateInfo, GuiSettings, HelloResult, PermissionModeId, ProjectInfo, ProviderInfo, ProviderModels, ServerEvent, SessionOp, SessionResumed, SessionSnapshot, SessionSummary, SessionTurnsPage, WireFile } from "@shared/protocol";
 import { agentsAfterDrop, applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
@@ -289,28 +290,16 @@ export function warmFor(id: string) {
     if (!at) return;
     const elsewhere = at.machine !== machine;
     const on = at.machine;
-    const reached =
-        elsewhere && !away.has(id)
-            ? linkFor(on).then(
-                  () => true,
-                  () => {
-                      // Not reached: it isn't kept trying for a row only pointed at. A click tries again, and says why.
-                      if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
-                      return false;
-                  },
-              )
-            : Promise.resolve(true);
     // This window's own, on this computer: opened as quickly when it's clicked.
     if (!elsewhere && !overLink(id)) return;
-    warmTimer = setTimeout(
-        () =>
-            void reached.then((ok) => {
-                if (!ok || warmed !== id || handles.has(id)) return;
-                // Failing here says nothing: the click asks again, and says why.
-                void (elsewhere ? openBeside(id) : openSession(id)).catch(() => undefined);
-            }),
-        WARM_OPEN_MS,
-    );
+    const reached = elsewhere && !away.has(id) && linkFor(on).catch(() => {
+        // A row only pointed at shouldn't keep retrying. A click tries again.
+        if (![...awayOn.values()].includes(on ?? "") && !heldLinks.has(on ?? "")) dropLink(on);
+    });
+    warmTimer = setTimeout(async () => {
+        if ((reached && !(await reached)) || warmed !== id || handles.has(id)) return;
+        void openBeside(id).catch(() => undefined);
+    }, WARM_OPEN_MS);
 }
 
 /** Whether Finder can show `sessionId`'s files: they're on this computer, and so is the window. */
@@ -473,8 +462,11 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
         if (link === home) link.onEvent((e) => theirs(e, link));
         setLinkStates(on, link.state);
         if (name) link.resume = () => {
-            const h = app.activeId && handles.get(app.activeId);
-            return h && h.epoch && away.get(h.id) === link ? reopening(h) : undefined;
+            const id = app.activeId;
+            if (!id) return;
+            const h = handles.get(id);
+            if (h) return h.epoch && away.get(id) === link ? reopening(h) : undefined;
+            if (app.opening?.id === id && machineOf(id) === name) return opening(id);
         };
         // Dropped and back: its sessions here have what they missed (session.open's since), as the window's own do.
         link.onState((s) => {
@@ -882,8 +874,7 @@ export interface SessionHandle {
  * work folded, 7 to 17 of a long session's turns, against 100 that were 2.4 MB). The rest of its first page comes after
  * its first frame (Transcript), and the rest as they're asked for (loadEarlier).
  */
-export const OPEN_TURNS = 100;
-export const OPEN_BYTES = 64 * 1024;
+export { OPEN_TURNS, OPEN_BYTES };
 /** Each handle's fetch of earlier turns under way: one at a time, so a page is never put in twice. */
 const loadingEarlier = new Map<string, Promise<boolean>>();
 /** One page on the way up to Show earlier. No change to what's being read until
