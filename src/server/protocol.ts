@@ -1338,6 +1338,8 @@ export interface ProjectInfo {
     askTrust?: boolean;
     branch?: string;
     git: boolean;
+    /** This is where sessions without a project go (projects.none), not a project: each started here gets a new folder in it. An older server doesn't say. */
+    none?: true;
     /** The project the folder belongs to: a worktree's is its repository's main checkout, any other folder is its own. An older server doesn't say. */
     project?: string;
     /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
@@ -3348,6 +3350,8 @@ export interface Methods {
      */
     "projects.browserMove": { params: { sessionId: string; title?: string; projectId?: string }; result: { state: BrowserState; id?: string } | null };
     "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
+    /** The folder that stands for "No project", made when it isn't there. A session.create in it gets a new folder of its own. */
+    "projects.none": { params: Record<string, never>; result: ProjectInfo };
     /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
     "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };

@@ -8,7 +8,9 @@
 
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "fs";
 import { basename, dirname, join } from "path";
-import { cavvyHome, paths } from "../config/paths";
+import { cavvyHome, paths, projectStateDir } from "../config/paths";
+import { removeEmptyChatFolder } from "../config/chats";
+import { forgetTrustInside } from "../config/trust";
 import { findSessionAnywhere, holdSession, releaseSession, sessionFolder, sessionLabel, SessionInUseError } from "../agent/session";
 import { forgetFileHistory } from "../agent/checkpoints";
 import { isInside } from "../util/files";
@@ -313,6 +315,16 @@ export function listTrash(limit = 200): TrashedSession[] {
     return out.sort((a, b) => b.deletedAt - a.deletedAt).slice(0, limit);
 }
 
+/** The folder a session in the trash worked in; its transcript is never read through a link. */
+function trashedFolder(entry: string): string | undefined {
+    try {
+        const transcript = join(entry, "transcript.jsonl");
+        return lstatSync(transcript).isFile() ? sessionFolder(transcript) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 /** The files saved from a session's messages (attachments.ts), gone with it: its own folder, never through a link. */
 function removeSavedFiles(entry: string, id: string) {
     try {
@@ -325,8 +337,51 @@ function removeSavedFiles(entry: string, id: string) {
     }
 }
 
-/** Remove trash entries deleted more than a week ago. Best effort, a bounded number per run. */
-export function purgeTrash(opts: { now?: number; maxAgeMs?: number } = {}): string[] {
+/** A saved session, or one in the trash, has its files where those of a session in `cwd` go: told by name, so it can only say too much. */
+export function savedSessionIn(cwd: string): boolean {
+    const names = (dir: string) => {
+        try {
+            return readdirSync(dir);
+        } catch {
+            return [];
+        }
+    };
+    let real = cwd;
+    try {
+        // Its parent's: the folder itself may be gone.
+        real = join(realpathSync(dirname(cwd)), basename(cwd));
+    } catch {
+        // by its name alone
+    }
+    const dirs = [...new Set([cwd, real].map(projectStateDir))];
+    if (dirs.some((d) => names(d).some((f) => f.endsWith(".jsonl")))) return true;
+    const slugs = new Set(dirs.map((d) => basename(d)));
+    return names(trashDir()).some((name) => {
+        try {
+            const { slug } = readEntry(join(trashDir(), name));
+            return slug !== undefined && slugs.has(slug);
+        } catch {
+            return false;
+        }
+    });
+}
+
+/** The folder of a session that's gone for good, when it was one without a project: removed if it's empty and no session has it. */
+export function removeChatFolder(cwd: string, live: (cwd: string) => boolean): boolean {
+    if (!removeEmptyChatFolder(cwd, (path) => live(path) || savedSessionIn(path))) return false;
+    try {
+        forgetTrustInside(cwd);
+    } catch {
+        // not saved: the folder is gone either way
+    }
+    return true;
+}
+
+/**
+ * Remove trash entries deleted more than a week ago. Best effort, a bounded number per run. `live`: a running session
+ * works in that folder; `folderGone`: told of each folder that went with its session (removeChatFolder).
+ */
+export function purgeTrash(opts: { now?: number; maxAgeMs?: number; live?: (cwd: string) => boolean; folderGone?: (cwd: string) => void } = {}): string[] {
     const now = opts.now ?? Date.now();
     const maxAge = opts.maxAgeMs ?? TRASH_MAX_AGE_MS;
     const removed: string[] = [];
@@ -352,8 +407,10 @@ export function purgeTrash(opts: { now?: number; maxAgeMs?: number } = {}): stri
             }
             if (now - at < maxAge) continue;
             if (ID.test(name)) removeSavedFiles(entry, name);
+            const cwd = trashedFolder(entry);
             removeTree(entry);
             removed.push(name);
+            if (cwd && removeChatFolder(cwd, opts.live ?? (() => false))) opts.folderGone?.(cwd);
         } catch {
             // next one
         }
