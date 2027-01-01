@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { Socket } from "../helpers/gui-socket";
 
-const how = process.argv[2] as "local" | "reload" | "server" | "old-server" | "box" | "old-box";
+const how = process.argv[2] as "local" | "reload" | "saved" | "server" | "old-server" | "box" | "old-box";
 const ROOT = "/home/me/cavvy-chats";
 const none = (o: object = {}) => ({ path: ROOT, name: "No project", exists: true, trusted: true, needsTrust: [], askTrust: false, git: false, none: true, project: ROOT, startMode: "plan", ...o });
 const folder = (path: string) => ({ path, name: path.split("/").at(-1), exists: true, trusted: true, needsTrust: [], git: true, ownWorktree: true });
@@ -135,6 +135,69 @@ if (how === "local") {
     assert.deepEqual([app.homeCwd, said()], ["/home/me/api", ["Update Cavvy on this computer to start without a project."]]);
 } else if (how === "reload") {
     assert.deepEqual([app.homeCwd, isNoProject()], [ROOT, true]);
+} else if (how === "saved") {
+    const KEY = "cavvy.navigation";
+    const saved = () => tab.get(KEY);
+    let writes = 0;
+    const set = sessionStorage.setItem;
+    sessionStorage.setItem = (k: string, v: string) => (writes++, set(k, v));
+    /** What's written to this window's storage while `f` runs. */
+    const written = (f: () => void) => ((writes = 0), f(), writes);
+    let looked = 0;
+    const row = (id: string, o: object = {}) => ({
+        id, cwd: "/home/me/api", projectName: "api", title: id, createdAt: 1, updatedAt: 1, messages: 1, status: "running", pinned: false, archived: false, settled: false, live: true, ...o,
+        // Read only to find out which project a session was started from.
+        get from() { return looked++, (o as { from?: string }).from; },
+    });
+    const put = (...r: Parameters<typeof row>) => (state.upsertSession(row(...r) as never), state.upsertsFirst());
+
+    // A project: nothing about No project, so what's saved is what it always was.
+    await openProject("/home/me/web", true);
+    assert.equal(saved(), '{"homeCwd":"/home/me/web"}');
+
+    // Another session's row changes, as it does while it replies: nothing is saved, whatever is known of Home's folder.
+    put("other");
+    const streams = () => { for (let i = 2; i < 12; i++) put("other", { updatedAt: i, title: `other ${i}`, status: i % 2 ? "running" : "waiting" }); };
+    const places: [string, () => void][] = [
+        ["neither inspected nor in the project list", () => state.setHomeInspected(undefined)],
+        ["in the project list", () => setApp("projects", [folder("/home/me/web")] as never)],
+        ["inspected", () => state.rememberHomeInspection(state.homeKey("/home/me/web", undefined), folder("/home/me/web") as never)],
+    ];
+    for (const [name, known] of places) {
+        known();
+        looked = 0;
+        assert.equal(written(streams), 0, name);
+        assert.equal(looked, 0, `${name}: the sessions aren't gone through for it`);
+        // Nor is anything saved as sessions and projects come and go.
+        assert.equal(written(() => (put("new"), state.forgetSession("new"), setApp("projects", (p) => [folder("/home/me/api") as never, ...p]))), 0, `${name}: sessions and projects come and go`);
+    }
+    assert.equal(saved(), '{"homeCwd":"/home/me/web"}');
+
+    // No project: saved, and there as the window loads again, before anything has answered.
+    await openNoProject();
+    const NONE = JSON.stringify({ homeCwd: ROOT, none: true });
+    assert.equal(saved(), NONE);
+    assert.equal(written(streams), 0);
+    const again: typeof state = await import(`../../gui/src/state/app.ts?again=${how}`);
+    assert.deepEqual([again.app.homeCwd, again.isNoProject(), again.projectLabel(ROOT)], [ROOT, true, "No project"]);
+    assert.equal(saved(), NONE, "and still saved, for the next time");
+
+    // Home is there before anything says what the folder is: saved once something does, whichever it is.
+    const unknown = () => {
+        setApp({ homeCwd: "/home/me/web", projects: [] });
+        state.setHomeInspected(undefined);
+        setApp("homeCwd", ROOT);
+        assert.equal(saved(), JSON.stringify({ homeCwd: ROOT }));
+    };
+    for (const [name, says] of [
+        ["the folder, inspected", () => state.rememberHomeInspection(state.homeKey(ROOT, undefined), none() as never)],
+        ["the project list", () => setApp("projects", [none()] as never)],
+        ["a session started there", () => put("photos", { cwd: `${ROOT}/photos`, from: ROOT, projectName: "No project" })],
+    ] as [string, () => void][]) {
+        unknown();
+        assert.equal(written(says), 1, name);
+        assert.equal(saved(), NONE, name);
+    }
 } else if (how === "server") {
     // A window on a server with no projects yet.
     assert.deepEqual([app.homeCwd, isNoProject(), said()], [ROOT, true, []]);

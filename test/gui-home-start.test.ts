@@ -15,3 +15,4 @@ const noProject = async (how: string) => {
 
 test("with no project: each message makes a session named from it, Home comes back to it, and it's never in the way of where the user went", () => noProject("local"));
 test("with no project, a reload never shows its folder's name", () => noProject("reload"));
+test("a project saves nothing about No project, No project is saved and back after a reload, and another session's replies save nothing", () => noProject("saved"));

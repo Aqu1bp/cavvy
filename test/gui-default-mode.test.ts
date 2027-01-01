@@ -205,19 +205,19 @@ test("sent from Home into a worktree of its own, a session starts in the mode Ho
 test("Home's mode is its folder's, as last inspected; another folder's isn't", async () => {
     const { homeKey, homeShownMode, homeStartMode, setApp, setHomeInspected } = await import("../gui/src/state/app");
     setApp("homeCwd", "/work/one");
-    setHomeInspected({ key: homeKey("/work/one", undefined), own: true, mode: "plan" });
+    setHomeInspected({ key: homeKey("/work/one", undefined), ownWorktree: true, startMode: "plan" });
     expect(homeStartMode()).toBe("plan");
     setApp("homeCwd", "/work/two");
     expect(homeStartMode()).toBeUndefined();
     // An older server doesn't say: the default from settings is shown, as before.
-    setHomeInspected({ key: homeKey("/work/two", undefined), own: true });
+    setHomeInspected({ key: homeKey("/work/two", undefined), ownWorktree: true });
     expect(homeStartMode()).toBeUndefined();
     // The same path on this computer, in a window on a server, is another folder.
-    setHomeInspected({ key: homeKey("/work/two", undefined), own: true, mode: "bypassPermissions" });
+    setHomeInspected({ key: homeKey("/work/two", undefined), ownWorktree: true, startMode: "bypassPermissions" });
     expect(homeKey("/work/two", "")).not.toBe(homeKey("/work/two", undefined));
     // What the composer names and a send asks for: the pick, else the folder's.
     setApp("homeMode", undefined);
-    setHomeInspected({ key: homeKey("/work/two", undefined), own: true, mode: "plan" });
+    setHomeInspected({ key: homeKey("/work/two", undefined), ownWorktree: true, startMode: "plan" });
     expect(homeShownMode()).toBe("plan");
     setApp("homeMode", "acceptEdits");
     expect(homeShownMode()).toBe("acceptEdits");

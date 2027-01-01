@@ -2,7 +2,7 @@
 // and projects, and every open session's timeline (kept current from the
 // server's ops, applied once per frame).
 
-import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap, type SetStoreFunction } from "solid-js/store";
 import { farId, remotePeer } from "../../../src/agent/peer-address";
 import { planLimitKey, RELAYED_SESSION_METHODS, type PlanLimits } from "@shared/protocol";
@@ -80,8 +80,9 @@ rpc.route = (method, params) => {
     if (link && link.state !== "open" && RELAYED_SESSION_METHODS.some((m) => m === method)) return undefined;
     return link ? (link.call as (m: string, p: unknown) => Promise<unknown>)(method, params) : undefined;
 };
+const findRow = (is: (s: SessionSummary) => boolean) => app.sessions.find(is) ?? app.archived.find(is);
 /** A session's row in the lists, archived ones included. */
-export const rowOf = (id: string | undefined) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
+export const rowOf = (id: string | undefined) => findRow((s) => s.id === id);
 /** Where the chat belongs. The local computer is undefined, an unknown location is null. */
 export function knownMachineOf(id: string): string | undefined | null {
     // A fork opened on another machine can arrive before its row.
@@ -736,7 +737,7 @@ export function senderSession(from: string, here: string, resolve: (name: string
 }
 
 /** The folder Home is restored in stands for "No project". */
-let restoredNone: boolean | undefined;
+let restoredNone: true | undefined;
 
 /** Per webview/tab, separate from device-wide preferences and auth links. */
 function loadNavigation(): Pick<AppState, "activeId" | "homeCwd"> {
@@ -787,7 +788,7 @@ export const homeKey = (path: string, on: string | undefined) => `${on === undef
  * picked, the project a worktree belongs to (an older one says none of them), and whether it stands for "No project"
  * (kept over a reload, so its folder is never named meanwhile).
  */
-export const [homeInspected, setHomeInspected] = createSignal<{ key: string } & Partial<ProjectInfo> | undefined>(restoredNone ? { key: homeKey(app.homeCwd!, undefined), none: true } : undefined);
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string } & Partial<ProjectInfo> | undefined>(restoredNone && { key: homeKey(app.homeCwd!, undefined), none: true });
 export function rememberHomeInspection(key: string, info: ProjectInfo) {
     setHomeInspected({ ...info, key });
 }
@@ -796,15 +797,19 @@ const inspectedAt = (cwd: string | undefined, on: string | undefined) => {
     const i = homeInspected();
     return cwd && i?.key === homeKey(cwd, on) ? i : undefined;
 };
-/** And of its folder now. */
-const homeInfo = () => inspectedAt(app.homeCwd, homeOn());
+/** And of its folder now, on the machine it's on. */
+const homeInfo = (cwd = app.homeCwd) => inspectedAt(cwd, homeOn());
+/** How many sessions are listed. The lists change as replies stream; this, only as sessions come and go. */
+const rowCount = createRoot(() => createMemo(() => app.sessions.length + app.archived.length));
 /**
  * `cwd` (Home's) is where sessions without a project go (projects.none), not a project: as its server says it of the folder,
- * else of the recent ones, else by the sessions started there.
+ * else of the recent ones, else by the sessions started there. Those are gone through only for a folder neither knows, and
+ * again only as sessions come and go (whether one has a project never changes): navigation's saving, below, always follows this.
  */
 export function isNoProject(cwd = app.homeCwd): boolean {
-    const i = inspectedAt(cwd, homeOn());
-    return i ? !!i.none : homeProjects().some((p) => p.none && p.path === cwd) || [...app.sessions, ...app.archived].some((s) => s.from === cwd && s.projectName === NO_PROJECT);
+    // Optional: a stand-in server may answer null for the projects (Cavvy's own always lists them).
+    const p = homeInfo(cwd) ?? homeProjects()?.find((p) => p.path === cwd);
+    return !!(p ? p.none : (rowCount(), untrack(() => findRow((s) => s.from === cwd && s.projectName === NO_PROJECT))));
 }
 /** What the project in `cwd` is called. */
 export const projectLabel = (cwd: string) => (isNoProject(cwd) ? NO_PROJECT : basename(cwd));
@@ -815,18 +820,23 @@ export const noModel = () => Boolean(app.modelsLoaded && app.models.every((g) =>
 
 // Observe the store so all navigation paths (Home, send, import, deletion and
 // sidebar activation) persist together, including direct setApp callers.
-createRoot(() => createEffect(() => {
-    const id = app.activeId;
-    // Another machine's: which, to open it from there again after a reload (machineOf). Read once as it's picked.
-    const on = id !== undefined ? untrack(() => machineOf(id)) : undefined;
-    // Home's folder on another machine isn't one here: a reload starts in this machine's latest.
-    const saved = JSON.stringify({ activeId: id, homeCwd: homeOn() === undefined ? app.homeCwd : undefined, none: isNoProject(), ...(on !== machine ? { on: on ?? "" } : {}) });
-    try {
-        sessionStorage.setItem(NAVIGATION_KEY, saved);
-    } catch {
-        // Storage can be disabled; navigation still works in memory.
-    }
-}));
+createRoot(() => {
+    // Apart: what it's worked out from (the project list, the sessions) changes without navigation. Nothing is saved then, unless this changes.
+    const none = createMemo(() => isNoProject());
+    createEffect(() => {
+        const id = app.activeId;
+        // Another machine's: which, to open it from there again after a reload (machineOf). Read once as it's picked.
+        const on = id !== undefined ? untrack(() => machineOf(id)) : undefined;
+        // Home's folder on another machine isn't one here: a reload starts in this machine's latest.
+        const homeCwd = homeOn() === undefined ? app.homeCwd : undefined;
+        const saved = JSON.stringify({ activeId: id, homeCwd, none: (homeCwd && none()) || undefined, on: on !== machine ? (on ?? "") : undefined });
+        try {
+            sessionStorage.setItem(NAVIGATION_KEY, saved);
+        } catch {
+            // Storage can be disabled; navigation still works in memory.
+        }
+    });
+});
 
 function saveSeen() {
     try {
