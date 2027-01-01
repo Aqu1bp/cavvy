@@ -162,16 +162,61 @@ describe("over a slow link", () => {
         }
     });
 
+    const until = async (ok: () => boolean) => {
+        const start = Date.now();
+        while (!ok()) {
+            if (Date.now() - start > 6000) throw new Error("SSH login did not progress");
+            await Bun.sleep(25);
+        }
+    };
+
+    for (const reconnect of [false, true]) test(`network return interrupts a stuck ${reconnect ? "reconnect" : "initial login"} once`, async () => {
+        const states: string[] = [];
+        const link = new ServerLink(entry, { desktop: true, onState: (s) => states.push(s.state) });
+        let start: Promise<void> | undefined;
+        try {
+            if (reconnect) await link.start();
+            const held = fake.hold();
+            const before = fake.calls().length;
+            if (reconnect) expect(fake.dropTunnel()).toBe(true);
+            else start = link.start();
+            await until(() => fake.calls().length >= before + 2);
+            held.only();
+            // The first login never finishes. Two windows can report the same event.
+            link.networkReturned();
+            link.networkReturned();
+            await until(() => link.state.state === "connected");
+            await start;
+            expect(states).toEqual(reconnect ? ["connected", "reconnecting", "connected"] : ["connected"]);
+            expect(fake.calls().slice(before).filter((c) => c.forward)).toHaveLength(2);
+        } finally {
+            fake.unhold();
+            await link.stop();
+            await start?.catch(() => undefined);
+        }
+    });
+
+    test("disconnect during a network change cancels the pending login and its replacement", async () => {
+        const link = new ServerLink(entry, { desktop: true });
+        const before = fake.calls().length;
+        fake.hold();
+        const started = link.start().catch(() => undefined);
+        try {
+            await until(() => fake.calls().length >= before + 2);
+            link.networkReturned();
+            await link.stop();
+            await started;
+            expect(link.state.state).toBe("stopped");
+            expect(fake.calls().slice(before).filter((c) => c.forward)).toHaveLength(1);
+        } finally {
+            fake.unhold();
+            await link.stop();
+        }
+    });
+
     test("the network returning during a stuck wake dial gets a fresh try", async () => {
         const states: string[] = [];
         const link = new ServerLink(entry, { desktop: true, onState: (s) => states.push(s.state) });
-        const until = async (ok: () => boolean) => {
-            const start = Date.now();
-            while (!ok()) {
-                if (Date.now() - start > 6000) throw new Error("wake dial did not progress");
-                await Bun.sleep(25);
-            }
-        };
         try {
             await link.start();
             fake.silenceTunnel();

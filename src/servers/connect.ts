@@ -120,6 +120,9 @@ export function forgetPort(name: string) {
 const STDERR_TAIL = 8000;
 /** How long ssh has to connect, sign in and open the forward. */
 const OPEN_MS = 30_000;
+/** Always let an existing tunnel answer for at least this long before swapping. */
+const WAKE_GRACE_MS = 600;
+type CheckChannel = { socket: Socket; prepared: boolean };
 
 /** `ssh -N -L`: this machine's `localPort` is the server's `remotePort` while it runs. */
 export class Tunnel {
@@ -130,6 +133,7 @@ export class Tunnel {
     private ahead = new Map<Socket, () => void>();
     private preparing = false;
     private firstCheck?: Promise<string | undefined>;
+    private wakeDelay = WAKE_GRACE_MS;
     /**
      * Settles when ssh is gone: why, unless it was stopped here. Worked out only once it's asked for: a tunnel made
      * ahead (ServerLink.open) that's never used goes without asking ssh what went wrong.
@@ -170,12 +174,17 @@ export class Tunnel {
     static async open(entry: ServerEntry, remotePort: number, o: { localPort?: number; signal?: AbortSignal; run?: string; started?: Tunnel; ahead?: number } = {}): Promise<Tunnel> {
         for (let attempt = 0; ; attempt++) {
             const tunnel = attempt === 0 && o.started ? o.started : await Tunnel.start(entry, remotePort, o.localPort);
+            if (o.signal?.aborted) {
+                await tunnel.stop();
+                o.signal.throwIfAborted();
+            }
             const abort = () => void tunnel.stop();
             o.signal?.addEventListener("abort", abort, { once: true });
             try {
                 tunnel.preparing = false;
                 if (!tunnel.firstCheck && o.ahead) {
-                    tunnel.firstCheck = tunnel.health(OPEN_MS, tunnel.take());
+                    const socket = tunnel.take();
+                    tunnel.firstCheck = tunnel.health(OPEN_MS, socket && { socket, prepared: true });
                     tunnel.prepare(o.ahead);
                 }
                 const up = await Promise.race([tunnel.answers(o.run, o.signal), tunnel.closed.then((e) => e ?? new SshError("other", "Stopped."))]);
@@ -211,7 +220,7 @@ export class Tunnel {
                 s.off("error", later);
                 if (!this.preparing || this.over) return s.destroy();
                 if (!reconnecting) return this.reserve(s);
-                this.firstCheck = this.health(2000, s);
+                this.firstCheck = this.health(2000, { socket: s, prepared: false });
                 this.prepare(reconnecting);
             });
         };
@@ -265,7 +274,7 @@ export class Tunnel {
     }
 
     /** Which run of the server answers through it now ("" for one that doesn't say): undefined when nothing does. */
-    async health(timeoutMs = 2000, ready?: Socket): Promise<string | undefined> {
+    async health(timeoutMs = 2000, ready?: CheckChannel): Promise<string | undefined> {
         const r = await this.probe(timeoutMs, ready);
         return typeof r === "object" ? r.run : undefined;
     }
@@ -275,14 +284,24 @@ export class Tunnel {
      * port there, or ssh can't carry it), said as soon as that's known. `slow`: no word either way in `timeoutMs`,
      * which on a busy, slow link is only what's ahead of the answer still arriving.
      */
-    async probe(timeoutMs: number, ready?: Socket): Promise<{ run: string } | "refused" | "slow"> {
+    async probe(timeoutMs: number, ready?: CheckChannel): Promise<{ run: string } | "refused" | "slow"> {
+        const start = performance.now();
         try {
-            const r = await loopback(this.localPort, "GET", "/healthz", undefined, timeoutMs, ready);
+            const r = await loopback(this.localPort, "GET", "/healthz", undefined, timeoutMs, ready?.socket);
             if (r.status !== 200) return "refused";
+            // A normal probe takes two trips, one to open a channel. A
+            // prepared channel may need only one. Allow half again for jitter.
+            const elapsed = performance.now() - start;
+            this.wakeDelay = Math.min(WAKE_GRACE_MS, Math.max(150, elapsed * (ready?.prepared ? 3 : 1.5)));
             return r.body === "ok" ? { run: "" } : r.body.startsWith("ok ") ? { run: r.body.slice(3) } : "refused";
         } catch (e) {
             return (e as Error).message === NO_ANSWER ? "slow" : "refused";
         }
+    }
+
+    /** When to start preparing a replacement, without disconnecting this one. */
+    get wakeDelayMs() {
+        return this.wakeDelay;
     }
 
     /** Stopped here, or ssh is gone: nothing goes through it any more. */
@@ -364,6 +383,7 @@ export class ServerLink {
     private readonly channels = new Map<Socket, number>();
     private simultaneous = 1;
     private checking?: WakeCheck;
+    private dialing?: AbortController;
     private replacement?: Verified;
     /** This link's sign-ins on the server, by the name each was made under: taken away when it's stopped for good. */
     private readonly client = randomBytes(8).toString("hex");
@@ -479,9 +499,27 @@ export class ServerLink {
         return { tunnel, pairing };
     }
 
+    /** A login started on the old path can sit through ssh's full timeout.
+     * Restart only that attempt, with the same client and retry policy. */
+    private async dialHere(resume: boolean): Promise<Verified> {
+        for (let interrupted = 0; ; interrupted++) {
+            const path = this.dialing = new AbortController();
+            const stop = this.stopping.signal;
+            try {
+                return await this.dial(resume, AbortSignal.any([stop, path.signal]));
+            } catch (e) {
+                if (!path.signal.aborted || stop.aborted) throw e;
+                // The first change is immediate. Coalesce a flapping link.
+                if (interrupted) await pause(250, stop);
+            } finally {
+                this.dialing = undefined;
+            }
+        }
+    }
+
     private async open(resume = false): Promise<void> {
         if (!this.listener && (this.o.desktop || this.port !== undefined)) await this.holdPort(this.port ?? 0);
-        const { tunnel, pairing } = this.replacement ?? await this.dial(resume, this.stopping.signal);
+        const { tunnel, pairing } = this.replacement ?? await this.dialHere(resume);
         this.replacement = undefined;
         if (this.stopping.signal.aborted || tunnel.over) {
             await tunnel.stop();
@@ -494,6 +532,7 @@ export class ServerLink {
 
     /** Waking up can leave a half-open TCP connection that takes ssh many seconds to notice. */
     networkReturned() {
+        if (this.dialing) return this.dialing.abort();
         if (this.current.state === "reconnecting") return this.tryNow();
         const old = this.tunnel;
         if (this.current.state !== "connected" || !old || old.over) return;
@@ -512,6 +551,8 @@ export class ServerLink {
         // A write accepted by loopback says nothing about the network. Check
         // incoming bytes, including a big reply on a different channel.
         const { signal } = check.controller;
+        const keepUntil = performance.now() + WAKE_GRACE_MS;
+        let delay = old.wakeDelayMs;
         const positions = new Map([...this.channels.keys()].map((s) => [s, s.bytesRead]));
         let probing = true;
         const moving = () => {
@@ -533,16 +574,19 @@ export class ServerLink {
         for (let attempt = 0; ; ) {
             // Data already in the socket at wake might be the last of it.
             do {
-                await pause(600, signal);
+                await pause(delay, signal);
+                delay = WAKE_GRACE_MS;
                 if (signal.aborted || old.over) return;
             } while (moving());
             const retry = check.retry = new AbortController();
             const path = AbortSignal.any([signal, retry.signal]);
             try {
                 const next = await this.dial(true, path);
-                if (path.aborted || old.over || moving() || this.tunnel !== old || this.stopping.signal.aborted) {
+                const remaining = keepUntil - performance.now();
+                if (remaining > 0) await pause(remaining, path);
+                if (path.aborted || old.over || next.tunnel.over || moving() || this.tunnel !== old || this.stopping.signal.aborted) {
                     await next.tunnel.stop();
-                    if (signal.aborted || old.over) return;
+                    if (signal.aborted || old.over || this.stopping.signal.aborted) return;
                     continue;
                 }
                 this.replacement = next;
