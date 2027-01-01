@@ -3,6 +3,8 @@
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { connect, createServer, type Socket } from "net";
+import { existsSync, readdirSync } from "fs";
+import { dirname, join } from "path";
 import { isolate } from "./helpers/isolate";
 import { fakeSsh } from "./helpers/fake-ssh";
 
@@ -170,6 +172,43 @@ describe("over a slow link", () => {
         }
     };
 
+    for (const refused of [false, true]) test(refused
+        ? "a refused private socket uses the login command and leaves later reconnects on that route"
+        : "once a socket works a returning desktop logs in once and removes the socket before opening the window", async () => {
+        const link = new ServerLink(entry, { desktop: true, backoffMs: [10] });
+        try {
+            fake.refuseSocket(refused);
+            await link.start();
+            for (let drop = 0; drop < 2; drop++) {
+                const was = link.state;
+                if (was.state !== "connected") throw new Error("not connected");
+                const before = fake.calls().length;
+                expect(fake.dropTunnel()).toBe(true);
+                await until(() => link.state !== was && link.state.state === "connected");
+                const next = link.state;
+                if (next.state !== "connected") throw new Error("not restored");
+                const calls = fake.calls().slice(before);
+                expect(calls.filter((c) => c.forward)).toHaveLength(1);
+                expect(calls.filter((c) => c.command)).toHaveLength(refused || !drop ? 1 : 0);
+                const f = calls.find((c) => c.forward)!;
+                if (refused && drop) expect(f.pairForward).toBeUndefined();
+                else {
+                    const [local, remote] = f.pairForward!.split(":");
+                    expect(remote).toBe(join(fake.home, ".cavvy/server/pair.sock"));
+                    expect(local!.startsWith(join(iso.home, "server-keys", ".p-"))).toBe(true);
+                    expect(f.opts.StreamLocalBindMask).toBe("0177");
+                    expect(existsSync(dirname(local!))).toBe(false);
+                }
+                expect(next.localPort).toBe(was.localPort);
+                expect(next.pairing.token).toHaveLength(64);
+                expect(next.pairing.token).not.toBe(was.pairing.token);
+            }
+        } finally {
+            fake.refuseSocket();
+            await link.stop();
+        }
+    });
+
     for (const reconnect of [false, true]) test(`network return interrupts a stuck ${reconnect ? "reconnect" : "initial login"} once`, async () => {
         const states: string[] = [];
         const link = new ServerLink(entry, { desktop: true, onState: (s) => states.push(s.state) });
@@ -189,6 +228,7 @@ describe("over a slow link", () => {
             await start;
             expect(states).toEqual(reconnect ? ["connected", "reconnecting", "connected"] : ["connected"]);
             expect(fake.calls().slice(before).filter((c) => c.forward)).toHaveLength(2);
+            if (reconnect) expect(readdirSync(join(iso.home, "server-keys")).filter((f) => f.startsWith(".p-"))).toHaveLength(0);
         } finally {
             fake.unhold();
             await link.stop();

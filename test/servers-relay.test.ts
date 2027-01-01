@@ -247,6 +247,28 @@ test("an open link uses a CLI change on its next login, including off and immedi
     }
 }, 35_000);
 
+test("a returning tunnel renews the enabled relay through the same SSH login", async () => {
+    const { fake, entry, file } = await installed();
+    const link = new ServerLink(entry, { desktop: true, backoffMs: [10] });
+    cleanup.push(() => link.stop());
+    await link.start();
+    await setSshRelay(entry.name, true);
+    for (let drop = 0; drop < 2; drop++) {
+        const was = link.state;
+        const before = fake.calls().length;
+        const then = new Date(Date.now() - 24 * 3600_000);
+        utimesSync(file, then, then);
+        expect(fake.dropTunnel()).toBe(true);
+        await until(() => link.state !== was && link.state.state === "connected");
+        const calls = fake.calls().slice(before);
+        const tunnel = calls.find((c) => c.forward);
+        expect(tunnel?.opts.ProxyCommand).toBeTruthy();
+        expect(tunnel?.pairForward).toBeTruthy();
+        if (drop) expect(calls.some((c) => c.command)).toBe(false);
+        expect(statSync(file).mtimeMs).toBeGreaterThan(then.getTime() + 60_000);
+    }
+}, 25_000);
+
 test("forget is immediate, Undo never re-enables a relay and the window hears if revocation failed", async () => {
     const { fake, entry } = await installed();
     const { entry: enabled } = await setSshRelay(entry.name, true);

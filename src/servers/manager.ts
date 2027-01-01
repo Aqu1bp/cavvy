@@ -498,8 +498,13 @@ export class ServerLinks {
     private async reach(name: string, o: { retry?: boolean; renew?: boolean; quiet?: boolean }): Promise<ConnectResult> {
         const had = this.links.get(name);
         const up = (l: Linked) => l.link.state.state === "connected" && l.token !== undefined && l.localPort !== undefined;
+        if (had && o.retry && up(had)) {
+            await had.link.beforeRetry();
+            if (this.links.get(name) !== had) return { status: "failed", problem: { message: "The connection closed." } };
+        }
         if (had && up(had)) {
             if (!o.renew && this.fresh(had)) return connectedTo(had);
+            const previous = had.link.state;
             try {
                 const pairing = await had.link.pair();
                 had.token = pairing.token ?? await exchangeCode(had.localPort!, pairing.code);
@@ -507,9 +512,13 @@ export class ServerLinks {
                 had.signedAt = Date.now();
                 return connectedTo(had);
             } catch {
-                // Not through this connection: made again below.
+                // A different SSH login may already have replaced the
+                // tunnel under the renewal. Never tear down its successor.
+                if (this.links.get(name) !== had) return { status: "failed", problem: { message: "The connection closed." } };
+                if (had.link.state !== previous && up(had)) return connectedTo(had);
             }
-        } else if (had && o.retry && had.link.state.state === "reconnecting") {
+        }
+        if (had && o.retry && had.link.state.state === "reconnecting") {
             // Coming back by itself: waited for, not replaced (the address and the sign-in then stay as they were).
             // Tried now rather than when its own wait is over: a window asks again when there's reason to.
             // Not for the watch of its sessions (`quiet`), which nobody is waiting on: the connection's own pace will do.

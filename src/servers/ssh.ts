@@ -125,8 +125,9 @@ export function sshCommandArgv(e: ServerEntry, command: string, o: { tty?: boole
  * streams to the window in a message every 24 ms, most of it the same each time (which session, turn and block), and
  * as one compressed stream that came to 1.5 bytes a character of a reply where it was 11.8.
  */
-export function sshTunnelArgv(e: ServerEntry, local: number, remote: number): string[] {
-    return [sshBin(), ...baseOptions(e, { forwardings: true }), "-o", "Compression=yes", "-N", "-T", "-L", `127.0.0.1:${local}:127.0.0.1:${remote}`, "--", e.destination];
+export function sshTunnelArgv(e: ServerEntry, local: number, remote: number, pair?: { local: string; remote: string }): string[] {
+    const extra = pair ? ["-o", "StreamLocalBindMask=0177", "-L", `${pair.local}:${pair.remote}`] : [];
+    return [sshBin(), ...baseOptions(e, { forwardings: true }), "-o", "Compression=yes", "-N", "-T", "-L", `127.0.0.1:${local}:127.0.0.1:${remote}`, ...extra, "--", e.destination];
 }
 
 /**

@@ -619,6 +619,8 @@ export async function previousBuild(e: ServerEntry, signal?: AbortSignal): Promi
 }
 
 export interface Pairing {
+    /** Private sign-in socket advertised by this server over SSH. Only kept in memory. */
+    pairSocket?: string;
     /** Good once, for two minutes. */
     code: string;
     /** Only when both ends understand a desktop bringing its token with its first request. */
@@ -649,18 +651,23 @@ export class StoppedThere extends ServerError {}
  * connection coming back by itself, which leaves a server that was stopped on purpose stopped. `client`: which
  * of this machine's connections the sign-in is for, so it can be taken away alone.
  */
-export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: string; client?: string }, o: { signal?: AbortSignal; resume?: boolean; desktop?: boolean } = {}): Promise<Pairing> {
-    const token = o.desktop && machine.client ? randomBytes(32).toString("hex") : undefined;
+export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: string; client?: string }, o: { signal?: AbortSignal; resume?: boolean; desktop?: boolean; token?: string } = {}): Promise<Pairing> {
+    const token = o.desktop && machine.client ? o.token ?? randomBytes(32).toString("hex") : undefined;
     const offered = token ? createHash("sha256").update(token).digest("hex") : "";
     const args = [machine.id, machine.label, o.resume ? "resume" : "start", machine.client ?? "", offered];
     if (e.sshRelay) args.push((await import("./relay-profile")).renewal(e.sshRelay, machine.id));
     const r = await ssh(e, remoteSh(timed(CONNECT), args), { timeoutMs: (serviceTiming.startWaitSeconds + 30) * 1000, signal: o.signal });
     if (r.code === 46) throw new NotSetUp(`Cavvy isn't set up on ${hostOf(e)}.`);
     if (r.code === 47) throw new StoppedThere(`Cavvy on ${e.name} was stopped.`);
-    const p = json<Record<string, unknown>>(value(r.stdout, "pair"));
+    const p = r.code === 0 ? readPairing(json<Record<string, unknown>>(value(r.stdout, "pair")), token) : undefined;
+    if (!p) throw new ServerError(`Cavvy didn't start on ${hostOf(e)}${said(r.stderr) ? `: ${said(r.stderr)}` : "."}`);
+    return p;
+}
+
+/** Both SSH routes use the same one-use code and validation. */
+export function readPairing(p: Record<string, unknown> | undefined, token?: string): Pairing | undefined {
     // Every part goes into a link that's printed and opened, or decides what's connected to: only the shapes Cavvy makes.
     const ok =
-        r.code === 0 &&
         p !== undefined &&
         typeof p.code === "string" &&
         /^[A-Za-z0-9_-]{16,64}$/.test(p.code) &&
@@ -672,9 +679,10 @@ export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: 
         /^[0-9a-z-]{1,40}$/.test(p.run) &&
         typeof p.build === "string" &&
         BUILD_ID.test(p.build);
-    if (!ok) throw new ServerError(`Cavvy didn't start on ${hostOf(e)}${said(r.stderr) ? `: ${said(r.stderr)}` : "."}`);
+    if (!ok) return;
     return {
         code: p.code as string, ...(token && p.admitted === true && { token }),
+        ...(token && p.admitted === true && typeof p.pairSocket === "string" && { pairSocket: p.pairSocket }),
         port: p.port as number, run: p.run as string, gui: p.gui === true, build: p.build as string,
         ...(typeof p.builtAt === "number" && Number.isSafeInteger(p.builtAt) && p.builtAt > 0 ? { builtAt: p.builtAt } : {}),
         version: printable(String(p.version ?? ""), 40), protocol: count(p.protocol),
