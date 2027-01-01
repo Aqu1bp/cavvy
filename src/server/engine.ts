@@ -121,7 +121,7 @@ import { cavvyLinks, importModel, keepCliLinks, keepSideChatLinks, linkKey, writ
 import { CODEX_CLIENT_NAME } from "../backends/codex";
 import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, removeUnsavedSession, restoreSession, trashSession, type SessionFlags } from "./session-delete";
 import { searchSessions, warmSearch } from "./search";
-import { usageDays, usageSummary } from "./usage";
+import { letUsageGo, usageDays, usageSummary } from "./usage";
 import { askMachines, USAGE_GRACE_MS, withMachines, type Asked } from "./usage-machines";
 import type {
     ArchiveOffer,
@@ -207,6 +207,8 @@ export interface EngineOptions {
     shrinkIdleMs?: number;
     /** How long after a session closes, with no turn running, before memory is handed back (default SHRINK_CLOSED_MS; tests). */
     shrinkClosedMs?: number;
+    /** How long after Usage was last read its records stay in memory (default USAGE_KEEP_MS; tests). */
+    usageKeepMs?: number;
     /** --dangerously-skip-permissions: bypass mode may be chosen. */
     allowBypass?: boolean;
     /** The folder the server was started in. */
@@ -313,6 +315,8 @@ const PURGE_EVERY_MS = 60 * 60 * 1000;
 const SHRINK_IDLE_MS = 5 * 60_000;
 /** How long after a session closes, with no turn running, before the server hands memory back (closedNow). */
 const SHRINK_CLOSED_MS = 60_000;
+/** How long after Usage was last read its records stay in memory (readUsage). */
+const USAGE_KEEP_MS = 60_000;
 /** How long opening a session waits for its model to be set up, so the snapshot has it (a slow provider's comes after). */
 const OPEN_MODEL_WAIT_MS = 2_000;
 
@@ -916,6 +920,26 @@ export class Engine {
         this.shrinkTimer.unref?.();
     }
 
+    /** Usage being read now, by any window. */
+    private usageReads = 0;
+    private usageTimer?: ReturnType<typeof setTimeout>;
+    /**
+     * Reads Usage. Once nobody has for a while, its records are let go and handed back, instead of staying until the
+     * server stops. Mac, 150,000 records, six sessions open: 105 -> 60 MB, against 54 with Usage never opened.
+     */
+    private async readUsage<T>(read: () => Promise<T>): Promise<T> {
+        this.usageReads++;
+        clearTimeout(this.usageTimer);
+        try {
+            return await read();
+        } finally {
+            if (!--this.usageReads && !this.stopping) {
+                this.usageTimer = setTimeout(() => void letUsageGo().then(() => this.closedNow()), this.o.usageKeepMs ?? USAGE_KEEP_MS);
+                this.usageTimer.unref?.();
+            }
+        }
+    }
+
     /** A session's turn started or ended. Once stopping, the list is left as it is: what's cut off now is what carries on next time. */
     turnRunning(rt: Runtime, running: boolean) {
         if (running) {
@@ -983,6 +1007,7 @@ export class Engine {
         this.simulators?.stop();
         this.alarm.stop();
         clearTimeout(this.shrinkTimer);
+        clearTimeout(this.usageTimer);
         this.stopKeybindings?.();
         this.stopThemes?.();
         this.stopDesktopHost?.();
@@ -7013,13 +7038,13 @@ export class Engine {
                 const days = usageDays(p.days);
                 const brief = p.brief === true;
                 const readOwn = () =>
-                    usageSummary(days, Date.now(), [...this.limits.values()], { brief }).then((own) => {
+                    this.readUsage(() => usageSummary(days, Date.now(), [...this.limits.values()], { brief }).then((own) => {
                         const who: Record<string, string> = {};
                         for (const [key, s] of this.accountStatus) if (s.email) who[key] = s.email;
                         own.who = who;
                         own.names = Object.fromEntries(AGENT_CLIS.flatMap((d) => (d.account ? listAccounts(d.id) : []).filter((a) => a.id !== "default").map((a) => [`${d.id}:${a.id}`, a.name])));
                         return own;
-                    });
+                    }));
                 // The user's own computer adds its servers' (a subscription is used on all of them); a server answers with its own.
                 // `alone`: a phone asks each machine itself.
                 // No servers reached from here yet (none, or no window has asked about them): this computer's alone.

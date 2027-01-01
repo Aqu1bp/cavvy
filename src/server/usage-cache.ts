@@ -188,7 +188,8 @@ export async function loadUsageCache(file: string, key: string, maxFiles: number
 
 let writeChain: Promise<void> = Promise.resolve();
 
-export function saveUsageCache(file: string, key: string, cache: Map<string, CachedEntry>, stillValid: () => boolean): Promise<void> {
+/** Resolves with the transcripts whose records were written: not those over the cap, and none if it couldn't be. */
+export function saveUsageCache(file: string, key: string, cache: Map<string, CachedEntry>, stillValid: () => boolean): Promise<Set<string>> {
     const all = [...cache.values()];
     const entries: DiskEntry[] = [];
     let totalRecords = 0;
@@ -201,20 +202,23 @@ export function saveUsageCache(file: string, key: string, cache: Map<string, Cac
     }
     entries.reverse();
     const payload = JSON.stringify({ version: CACHE_VERSION, key, entries } satisfies DiskCache);
+    const written = new Set(entries.map((e) => e.file.file)), none = new Set<string>();
     const job = writeChain.then(async () => {
-        if (!stillValid()) return;
+        if (!stillValid()) return none;
         const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
         try {
             await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-            if (!stillValid()) return;
+            if (!stillValid()) return none;
             await writeFile(tmp, payload, { encoding: "utf8", mode: 0o600 });
-            if (!stillValid()) { await unlink(tmp).catch(() => undefined); return; }
+            if (!stillValid()) { await unlink(tmp).catch(() => undefined); return none; }
             await rename(tmp, file);
+            return written;
         } catch {
             await unlink(tmp).catch(() => undefined);
+            return none;
         }
     });
-    writeChain = job.catch(() => undefined);
+    writeChain = job.then(() => undefined, () => undefined);
     return job;
 }
 

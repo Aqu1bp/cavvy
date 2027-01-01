@@ -591,7 +591,7 @@ async function readerWith(overrides: Record<string, unknown> = {}) {
     const scope = { open, opendir, realpath, stat, join, resolve, createHash, paths, listAccounts, UsageJson, loadUsageCache, saveUsageCache, removeUsageCache, ...overrides };
     const source = readFileSync(new URL("../src/server/usage-reader.ts", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
-    return new Function(...Object.keys(scope), `${js}; return { scanUsage, clearUsageCache, usageBounds, cache };`)(...Object.values(scope));
+    return new Function(...Object.keys(scope), `${js}; return { scanUsage, letUsageGo, clearUsageCache, usageBounds, cache };`)(...Object.values(scope));
 }
 
 test("append guards retain only a digest and length, including after skipped prompt lines", async () => {
@@ -645,6 +645,72 @@ test("Codex ultrafast retains its tier and tokens but stays unpriced across appe
     expect(mixed.totals).toMatchObject({ inputTokens: 300, outputTokens: 30, unknown: true });
     expect(mixed.totals.cost).toBeCloseTo(.0015, 10);
     expect(mixed.totals.costByType.input).toBeCloseTo(.001, 10);
+});
+
+test("the records let go come back from disk the same, and nothing else keeps them", async () => {
+    const reader = await readerWith();
+    for (let i = 0; i < 3; i++) write(join(iso.home, `projects/p/${i}.jsonl`), cavvyLine());
+    try {
+        const first = await reader.scanUsage(now - 86400000);
+        expect(first.files).toHaveLength(3);
+        const was = JSON.stringify(first.files);
+        await flushUsageCacheWrites();
+        await Bun.sleep(0);
+        await reader.letUsageGo();
+        expect(reader.cache.size).toBe(0);
+        const again = await reader.scanUsage(now - 86400000);
+        expect(again.bytesRead).toBe(0);
+        expect(JSON.stringify(again.files)).toBe(was);
+        // What a scan answered with goes too.
+        const kept = new WeakRef((await reader.scanUsage(now - 86400000)).files);
+        await reader.letUsageGo();
+        for (let i = 0; kept.deref() && i < 50; i++) { await Bun.sleep(10); Bun.gc(true); }
+        expect(kept.deref()).toBeUndefined();
+    } finally { reader.clearUsageCache(); }
+});
+
+test("records not saved yet stay: a scan that stopped part way goes on from there", async () => {
+    const reader = await readerWith();
+    const line = cavvyLine();
+    reader.usageBounds.maxBytes = line.length * 2 + 1;
+    for (let i = 0; i < 3; i++) write(join(iso.home, `projects/p/${i}.jsonl`), line);
+    try {
+        expect((await reader.scanUsage(now - 86400000)).more).toBe(true);
+        const had = reader.cache.size;
+        expect(had).toBeGreaterThan(0);
+        await reader.letUsageGo();
+        expect(reader.cache.size).toBe(had);
+    } finally { reader.clearUsageCache(); }
+});
+
+test("records the disk doesn't have stay: those over its cap, and all of them when it can't be written", async () => {
+    const { saveUsageCache } = await import("../src/server/usage-cache");
+    const file = (i: number) => join(iso.home, `projects/p/${i}.jsonl`);
+    for (let i = 0; i < 3; i++) write(file(i), cavvyLine());
+    // The cap leaves one out.
+    const capped = await readerWith({ saveUsageCache: (f: string, key: string, cache: Map<string, never>, ok: () => boolean) => saveUsageCache(f, key, new Map([...cache].filter(([p]) => !p.endsWith("/1.jsonl"))), ok) });
+    try {
+        const was = await capped.scanUsage(now - 86400000);
+        await flushUsageCacheWrites();
+        await Bun.sleep(0);
+        for (let round = 0; round < 2; round++) {
+            await capped.letUsageGo();
+            expect([...capped.cache.keys()].map((p) => (p as string).slice(-8))).toEqual(["/1.jsonl"]);
+            const again = await capped.scanUsage(now - 86400000);
+            expect(again.bytesRead).toBe(0);
+            expect(again.files).toHaveLength(was.files.length);
+        }
+    } finally { capped.clearUsageCache(); }
+    const blocked = write(join(iso.home, "not-a-folder"), "");
+    const failing = await readerWith({ paths: { ...paths, usageCache: () => join(blocked, "usage.json") } });
+    try {
+        await failing.scanUsage(now - 86400000);
+        await failing.letUsageGo();
+        await flushUsageCacheWrites();
+        await Bun.sleep(0);
+        await failing.letUsageGo();
+        expect(failing.cache.size).toBe(3);
+    } finally { failing.clearUsageCache(); }
 });
 
 test("discovery reserves reading time, resumes across refreshes and keeps cached results", async () => {
