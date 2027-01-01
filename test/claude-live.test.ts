@@ -1416,7 +1416,8 @@ describe("fork, rewind and compaction across a wake", () => {
         }
     });
 
-    test("where it compacts is asked once, and again after an /autocompact", async () => {
+    test("where it compacts is asked once it's quiet, or at the next turn's end, and again after an /autocompact", async () => {
+        const { compactAskMs } = liveTiming;
         process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
         try {
             const { run, events } = await makeAgent();
@@ -1425,8 +1426,57 @@ describe("fork, rewind and compaction across a wake", () => {
                 await Bun.sleep(100);
                 return events.filter((e) => e.type === "compacts_at").length;
             };
-            expect([await asked("hi"), await asked("hi again"), await asked("/autocompact auto"), await asked("bye")]).toEqual([1, 1, 2, 2]);
+            // Not between messages sent close together: a slow connection would hold the next one behind its requests.
+            expect([await asked("hi"), await asked("hi again"), await asked("/autocompact auto"), await asked("bye")]).toEqual([0, 1, 1, 2]);
+            liveTiming.compactAskMs = 20;
+            expect([await asked("/autocompact auto"), await asked("quiet")]).toEqual([3, 3]);
         } finally {
+            liveTiming.compactAskMs = compactAskMs;
+            delete process.env.FAKE_CONTEXT_USAGE;
+        }
+    });
+
+    test("a turn cut by a steer isn't over: where it compacts isn't asked before its answer, nor right after", async () => {
+        process.env.FAKE_SCENARIO = "steer-live";
+        process.env.FAKE_LIVE_FIRST_MS = "3000";
+        process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+        try {
+            const { run, agent, queued, events } = await makeAgent();
+            const done = run("count slowly");
+            await until(() => received().some((m) => m.type === "user"), 5000, "the prompt");
+            await Bun.sleep(300);
+            queued.push(["stop counting"]);
+            agent.queueChanged();
+            expect(await done).toBe("done");
+            await Bun.sleep(100);
+            expect(texts(events).join("\n")).toContain("Took: stop counting");
+            expect(controls("get_context_usage")).toEqual([]);
+            // The next one's end: asked then.
+            expect(await run("thanks")).toBe("done");
+            await until(() => controls("get_context_usage").length === 1, 2000, "the question");
+        } finally {
+            delete process.env.FAKE_CONTEXT_USAGE;
+            delete process.env.FAKE_LIVE_FIRST_MS;
+        }
+    });
+
+    test("a turn stopped as the question waits: it's asked once it's quiet again", async () => {
+        const { compactAskMs } = liveTiming;
+        process.env.FAKE_SCENARIO = "steer-live";
+        process.env.FAKE_TOOL_MS = "5000";
+        process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "settings", autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+        try {
+            liveTiming.compactAskMs = 300;
+            const { run, events } = await makeAgent();
+            const ac = new AbortController();
+            const going = run("start", ac.signal);
+            await until(() => events.some((e) => e.type === "tool_start"), 5000, "the call");
+            ac.abort();
+            expect(await going).toBe("aborted");
+            expect(controls("get_context_usage")).toEqual([]);
+            await until(() => controls("get_context_usage").length === 1, 2000, "the question");
+        } finally {
+            liveTiming.compactAskMs = compactAskMs;
             delete process.env.FAKE_CONTEXT_USAGE;
         }
     });
