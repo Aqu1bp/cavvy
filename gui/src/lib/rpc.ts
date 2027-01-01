@@ -28,6 +28,11 @@ interface Pending {
     reject: (e: Error) => void;
 }
 
+function subscribe<T>(listeners: Set<T>, fn: T) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+}
+
 export class Rpc {
     private ws?: WebSocket & { waiting?: () => boolean; rowSeq?: number; checkAfterIdle?: (expectChange: boolean) => void; uploading?: <T>(answer: Promise<T>) => Promise<T> };
     private frameListeners = new Set<(frame: BrowserImageFrame) => void>();
@@ -68,13 +73,11 @@ export class Rpc {
     }
 
     onFrame(fn: (frame: BrowserImageFrame) => void): () => void {
-        this.frameListeners.add(fn);
-        return () => this.frameListeners.delete(fn);
+        return subscribe(this.frameListeners, fn);
     }
 
     onSimulatorFrame(fn: (frame: SimulatorImageFrame) => void): () => void {
-        this.simulatorFrameListeners.add(fn);
-        return () => this.simulatorFrameListeners.delete(fn);
+        return subscribe(this.simulatorFrameListeners, fn);
     }
 
     /** Ephemeral input is never replayed after a disconnect. */
@@ -84,8 +87,7 @@ export class Rpc {
     }
 
     onEvent(fn: (e: ServerEvent) => void): () => void {
-        this.listeners.add(fn);
-        return () => this.listeners.delete(fn);
+        return subscribe(this.listeners, fn);
     }
 
     /** Something heard over another connection (another machine's, for its session open here), told as if heard here. */
@@ -95,6 +97,7 @@ export class Rpc {
 
     /** The phone can notice activity on a chat even before it sends its next request. */
     checkAfterIdle(seq?: number) {
+        if (!isPhone) return;
         const ws = this.ws;
         // The same row goes to both sockets. If this window got it first,
         // there's nothing to wait for. A new socket starts with no sequence.
@@ -103,8 +106,7 @@ export class Rpc {
     }
 
     onState(fn: (s: ConnectionState, attempt: number) => void): () => void {
-        this.stateListeners.add(fn);
-        return () => this.stateListeners.delete(fn);
+        return subscribe(this.stateListeners, fn);
     }
 
     private setState(s: ConnectionState) {
@@ -113,8 +115,7 @@ export class Rpc {
     }
 
     onSlow(fn: (slow: boolean) => void): () => void {
-        this.slowListeners.add(fn);
-        return () => this.slowListeners.delete(fn);
+        return subscribe(this.slowListeners, fn);
     }
 
     private updateNotice() {
@@ -290,9 +291,8 @@ export class Rpc {
     async call<M extends Method>(method: M, params: ParamsOf<M>, where?: "here"): Promise<ResultOf<M>> {
         const elsewhere = where !== "here" && this.route?.(method, params);
         if (elsewhere) return elsewhere as Promise<ResultOf<M>>;
-        if (this.closed || this.state !== "open") throw new ConnectionLost("Not connected");
         const ws = this.ws;
-        if (!ws || ws.readyState !== WebSocket.OPEN) throw new ConnectionLost("Not connected");
+        if (this.closed || this.state !== "open" || ws?.readyState !== WebSocket.OPEN) throw new ConnectionLost("Not connected");
         // Send it normally too. Older servers, or one that no longer has the
         // conversation in memory, answer here. A server that did skips the duplicate.
         const first = this.first;
