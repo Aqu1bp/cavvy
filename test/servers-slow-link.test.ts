@@ -47,6 +47,104 @@ function fill(port: number, bytes: number): Promise<void> {
 }
 
 describe("over a slow link", () => {
+    test("a wake check during an upload lets its answer through on the original connection", async () => {
+        fake.link({ rttMs: 40, kbps: 400, handshakeRtts: 2 });
+        const states: string[] = [];
+        const link = new ServerLink(entry, { desktop: true, onState: (s) => states.push(s.state) });
+        try {
+            await link.start();
+            const was = link.state;
+            if (was.state !== "connected") throw new Error("not connected");
+            // A valid, single-use request. ssh can take the entire body from loopback
+            // before it reaches the server, leaving the wake probe waiting behind it.
+            const upload = fetch(`http://127.0.0.1:${was.localPort}/auth/exchange`, {
+                method: "POST", body: JSON.stringify({ code: was.pairing.code, padding: "a".repeat(180_000) }),
+                signal: AbortSignal.timeout(12_000),
+            });
+            await Bun.sleep(350);
+            link.networkReturned();
+            expect((await upload).status).toBe(200);
+            expect(states).toEqual(["connected"]);
+        } finally {
+            fake.link();
+            await link.stop();
+        }
+    });
+
+    test("the network returning during a stuck wake dial gets a fresh try", async () => {
+        const states: string[] = [];
+        const link = new ServerLink(entry, { desktop: true, onState: (s) => states.push(s.state) });
+        const until = async (ok: () => boolean) => {
+            const start = Date.now();
+            while (!ok()) {
+                if (Date.now() - start > 6000) throw new Error("wake dial did not progress");
+                await Bun.sleep(25);
+            }
+        };
+        try {
+            await link.start();
+            fake.silenceTunnel();
+            const held = fake.hold();
+            const before = fake.calls().length;
+            link.networkReturned();
+            await until(() => fake.calls().length >= before + 2);
+            held.only();
+            link.networkReturned();
+            await until(() => states.length === 3);
+            expect(states).toEqual(["connected", "reconnecting", "connected"]);
+        } finally {
+            fake.unhold();
+            await link.stop();
+        }
+    });
+
+    test("a wake check that gets its answer during the new handshake keeps the old connection", async () => {
+        // Two round trips to answer a probe. The old answer beats the replacement login.
+        fake.link({ rttMs: 400, kbps: 4000, handshakeRtts: 2 });
+        const states: string[] = [];
+        const link = new ServerLink(entry, { desktop: true, onState: (s) => states.push(s.state) });
+        try {
+            await link.start();
+            const before = link.state;
+            if (before.state !== "connected") throw new Error("not connected");
+            link.networkReturned();
+            // A real response on the same port, after both attempts could have finished.
+            await Bun.sleep(2400);
+            expect(await fetch(`http://127.0.0.1:${before.localPort}/healthz`).then((r) => r.text())).toBe(`ok ${before.pairing.run}`);
+            expect(states).toEqual(["connected"]);
+        } finally {
+            fake.link();
+            await link.stop();
+        }
+    });
+
+    test("a wakeup interrupts an offline retry's backoff without starting another loop", async () => {
+        const waiting = Promise.withResolvers<void>(), back = Promise.withResolvers<void>();
+        let dropped = false;
+        const link = new ServerLink(entry, {
+            desktop: true, backoffMs: [60_000],
+            onState(s) {
+                if (s.state === "reconnecting") {
+                    dropped = true;
+                    waiting.resolve();
+                } else if (s.state === "connected" && dropped) back.resolve();
+            },
+        });
+        try {
+            await link.start();
+            const before = link.localPort;
+            expect(fake.dropTunnel()).toBe(true);
+            await waiting.promise;
+            link.networkReturned();
+            const timeout = setTimeout(() => back.reject(new Error("still waiting to retry")), 10_000);
+            await back.promise.finally(() => clearTimeout(timeout));
+            expect(link.state.state).toBe("connected");
+            expect(link.localPort).toBe(before);
+        } finally {
+            await link.stop();
+        }
+    });
+
     test("busy for longer than a few checks take, it stays connected; the server is still the one it was", async () => {
         // 50 KB a second: 300 KB holds the link up for six seconds, a dozen checks' worth.
         fake.link({ rttMs: 40, kbps: 400, handshakeRtts: 2 });

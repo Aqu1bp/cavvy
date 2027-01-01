@@ -217,9 +217,19 @@ if (flags.has("-N")) {
     const parts = (forward ?? "").split(":");
     const local = Number(parts[1]);
     const remote = Number(parts[3]);
+    const silent = join(dir, `silent-${process.pid}`);
+    const channels = new Set<ReturnType<typeof connect>>();
     const server = createServer((from) => {
+        if (existsSync(silent)) {
+            for (const channel of channels) channel.pause();
+            from.on("error", () => from.destroy());
+            from.resume();
+            return;
+        }
         const to = connect(remote, "127.0.0.1");
+        channels.add(to);
         const end = () => {
+            channels.delete(to);
             from.destroy();
             to.destroy();
         };

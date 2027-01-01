@@ -134,6 +134,8 @@ interface Grant {
     machine: string;
     client?: string;
     expires: number;
+    /** A desktop can offer its own random token over SSH. Only the digest goes in the command. */
+    offered?: string;
     /** A token's own text, so it stops being redacted once it's no good. */
     secret?: string;
 }
@@ -156,12 +158,12 @@ export class MachineSignIns implements SignIns {
     }
 
     /** A code that signs `machine` in, once, within two minutes. `client`: which of its connections asks. */
-    pair(machine: string, client?: string): string {
+    pair(machine: string, client?: string, offered?: string): string {
         this.prune();
         // Each is made by someone already signed in over SSH; the oldest go so they can't pile up.
         while (this.codes.size >= MAX_CODES) this.codes.delete(this.codes.keys().next().value!);
         const code = randomBytes(24).toString("base64url");
-        this.codes.set(digest(code), { machine, client, expires: this.now() + CODE_TTL_MS });
+        this.codes.set(digest(code), { machine, client, offered, expires: this.now() + CODE_TTL_MS });
         return code;
     }
 
@@ -171,19 +173,33 @@ export class MachineSignIns implements SignIns {
         const grant = this.codes.get(key);
         if (!grant) return undefined;
         this.codes.delete(key);
-        while (this.tokens.size >= MAX_TOKENS) this.drop(this.tokens.keys().next().value!);
         const token = randomBytes(32).toString("hex");
+        this.signIn(grant, token);
+        return token;
+    }
+
+    private signIn(grant: Grant, token: string) {
+        while (this.tokens.size >= MAX_TOKENS) this.drop(this.tokens.keys().next().value!);
         // Kept out of transcripts and tool output, like the desktop app's own token.
         registerSecret(token, "sign-in");
         this.tokens.set(digest(token), { machine: grant.machine, client: grant.client, expires: this.now() + TOKEN_TTL_MS, secret: token });
-        return token;
     }
 
     check(token: string): { machine: string; client?: string } | undefined {
         if (!/^[0-9a-f]{64}$/.test(token)) return undefined;
         const key = digest(token);
         const grant = this.tokens.get(key);
-        if (!grant) return undefined;
+        if (!grant) {
+            // Redeem the very same grant with the first WebSocket. Until then it
+            // has the code's short lifetime and counts against the same limit.
+            for (const [id, pending] of this.codes) {
+                if (pending.offered !== key || pending.expires < this.now()) continue;
+                this.codes.delete(id);
+                this.signIn(pending, token);
+                return { machine: pending.machine, client: pending.client };
+            }
+            return undefined;
+        }
         if (grant.expires < this.now()) {
             this.drop(key);
             return undefined;
@@ -421,7 +437,8 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
             if (path === "/pair") {
                 if (!machine) return Response.json({ error: "A machine id is 32 hex digits." }, { status: 400 });
                 noteMachine(machine, cleanLabel(body.label));
-                return Response.json({ code: signIns.pair(machine, client), port: srv.port, run, gui: Boolean(staticDir), ...hostVersion() });
+                const offered = client && typeof body.offered === "string" && /^[a-f0-9]{64}$/.test(body.offered) ? body.offered : undefined;
+                return Response.json({ code: signIns.pair(machine, client, offered), ...(offered && { admitted: true }), port: srv.port, run, gui: Boolean(staticDir), ...hostVersion() });
             }
             if (path === "/revoke") {
                 if (!machine) return Response.json({ error: "A machine id is 32 hex digits." }, { status: 400 });
@@ -657,7 +674,7 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
     if (sub === "pair") {
         const machine = flag("--machine");
         if (!machine || !MACHINE_ID.test(machine)) die("pair needs --machine <id>");
-        const r = await control<Record<string, unknown>>("/pair", { machine, label: flag("--label"), client: flag("--client") });
+        const r = await control<Record<string, unknown>>("/pair", { machine, label: flag("--label"), client: flag("--client"), offered: flag("--token-hash") });
         if (!r) return NOT_RUNNING;
         print(r);
         return 0;

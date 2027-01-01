@@ -195,6 +195,20 @@ describe("servers, from a window", () => {
         remote.ws.close();
     });
 
+    test("back online with a silent tunnel, a verified replacement takes its place once", async () => {
+        const before = fake.calls().filter((c) => c.forward).length;
+        here.events.length = 0;
+        fake.silenceTunnel();
+        mine.engine.networkReturned();
+        mine.engine.networkReturned();
+        await until("the replacement to answer", () => here.events.some((e) => e.type === "servers.link" && e.state === "connected"));
+        expect(fake.calls().filter((c) => c.forward).length).toBe(before + 1);
+        expect(await here.call("servers.connect", { name: "box" })).toEqual(there);
+        const remote = new Window(there.url, there.token);
+        expect(await remote.opened.promise).toBe(true);
+        remote.ws.close();
+    });
+
     test("a sign-in the server no longer takes (it ran out, or was taken away) is replaced when the window says it opened nothing", async () => {
         // As a sign-in that has run out: taken away there, while the connection stays up.
         await revokeOverSsh({ name: "box", destination: "dev@box.example", addedAt: "" } as ServerEntry, thisDesktop().id);

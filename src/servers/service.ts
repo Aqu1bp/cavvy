@@ -23,6 +23,7 @@
 // An update is a trial: the new build is started, and if it isn't answering
 // as itself within the wait, the build before it is put back and started.
 
+import { createHash, randomBytes } from "crypto";
 import { agentCli } from "../backends/defs";
 import { ServerError, type ServerEntry } from "./store";
 import { hostOf, printable, remoteSh, ssh, shQuote } from "./ssh";
@@ -329,18 +330,27 @@ exit 45
  * Starts it if it isn't running, and signs machine $1 (called $2) in: prints `pair=` with the code. $3 is
  * `resume` for a connection coming back by itself, which doesn't start a server that was stopped on purpose
  * (exit 47): only someone asking to connect does. $4, when there is one, names which of the machine's
- * connections asks.
+ * connections asks. $5 is a desktop's proposed token digest.
  */
 const CONNECT = `${LIB}
 [ -x "$bin" ] || exit 46
-if ! status >/dev/null; then
-    if [ "$3" = "resume" ] && [ -f "$d/stopped" ]; then exit 47; fi
-    rm -f "$d/stopped"
-    start
-    wait_up "" || exit 45
-fi
-if [ -n "$4" ]; then p=$("$bin" host pair --machine "$1" --label "$2" --client "$4") || exit 45
-else p=$("$bin" host pair --machine "$1" --label "$2") || exit 45; fi
+pair() {
+    if [ -n "$5" ]; then "$bin" host pair --machine "$1" --label "$2" --client "$4" --token-hash "$5"
+    elif [ -n "$4" ]; then "$bin" host pair --machine "$1" --label "$2" --client "$4"
+    else "$bin" host pair --machine "$1" --label "$2"; fi
+}
+# A running service can answer in one invocation. Only a missing service needs starting.
+p=$(pair "$@")
+case $? in
+    0) echo "pair=$p"; exit 0 ;;
+    ${NOT_RUNNING}) ;;
+    *) exit 45 ;;
+esac
+if [ "$3" = "resume" ] && [ -f "$d/stopped" ]; then exit 47; fi
+rm -f "$d/stopped"
+start
+wait_up "" || exit 45
+p=$(pair "$@") || exit 45
 echo "pair=$p"
 `;
 
@@ -609,6 +619,8 @@ export async function previousBuild(e: ServerEntry, signal?: AbortSignal): Promi
 export interface Pairing {
     /** Good once, for two minutes. */
     code: string;
+    /** Only when both ends understand a desktop bringing its token with its first request. */
+    token?: string;
     /** The server's own port. */
     port: number;
     /** Which run of the server made it: a different one means every earlier sign-in is gone. */
@@ -635,8 +647,10 @@ export class StoppedThere extends ServerError {}
  * connection coming back by itself, which leaves a server that was stopped on purpose stopped. `client`: which
  * of this machine's connections the sign-in is for, so it can be taken away alone.
  */
-export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: string; client?: string }, o: { signal?: AbortSignal; resume?: boolean } = {}): Promise<Pairing> {
-    const r = await ssh(e, remoteSh(timed(CONNECT), [machine.id, machine.label, o.resume ? "resume" : "start", machine.client ?? ""]), { timeoutMs: (serviceTiming.startWaitSeconds + 30) * 1000, signal: o.signal });
+export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: string; client?: string }, o: { signal?: AbortSignal; resume?: boolean; desktop?: boolean } = {}): Promise<Pairing> {
+    const token = o.desktop && machine.client ? randomBytes(32).toString("hex") : undefined;
+    const offered = token ? createHash("sha256").update(token).digest("hex") : "";
+    const r = await ssh(e, remoteSh(timed(CONNECT), [machine.id, machine.label, o.resume ? "resume" : "start", machine.client ?? "", offered]), { timeoutMs: (serviceTiming.startWaitSeconds + 30) * 1000, signal: o.signal });
     if (r.code === 46) throw new NotSetUp(`Cavvy isn't set up on ${hostOf(e)}.`);
     if (r.code === 47) throw new StoppedThere(`Cavvy on ${e.name} was stopped.`);
     const p = json<Record<string, unknown>>(value(r.stdout, "pair"));
@@ -655,7 +669,12 @@ export async function pairOverSsh(e: ServerEntry, machine: { id: string; label: 
         typeof p.build === "string" &&
         BUILD_ID.test(p.build);
     if (!ok) throw new ServerError(`Cavvy didn't start on ${hostOf(e)}${said(r.stderr) ? `: ${said(r.stderr)}` : "."}`);
-    return { code: p.code as string, port: p.port as number, run: p.run as string, gui: p.gui === true, build: p.build as string, ...(typeof p.builtAt === "number" && Number.isSafeInteger(p.builtAt) && p.builtAt > 0 ? { builtAt: p.builtAt } : {}), version: printable(String(p.version ?? ""), 40), protocol: count(p.protocol) };
+    return {
+        code: p.code as string, ...(token && p.admitted === true && { token }),
+        port: p.port as number, run: p.run as string, gui: p.gui === true, build: p.build as string,
+        ...(typeof p.builtAt === "number" && Number.isSafeInteger(p.builtAt) && p.builtAt > 0 ? { builtAt: p.builtAt } : {}),
+        version: printable(String(p.version ?? ""), 40), protocol: count(p.protocol),
+    };
 }
 
 /** What runs there: undefined when nothing does. Throws NotSetUp when Cavvy isn't there at all. */

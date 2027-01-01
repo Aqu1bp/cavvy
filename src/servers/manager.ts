@@ -496,7 +496,7 @@ export class ServerLinks {
             if (!o.renew && Date.now() - (had.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS)) return connectedTo(had);
             try {
                 const pairing = await had.link.pair();
-                had.token = await exchangeCode(had.localPort!, pairing.code);
+                had.token = pairing.token ?? await exchangeCode(had.localPort!, pairing.code);
                 had.run = pairing.run;
                 had.signedAt = Date.now();
                 return connectedTo(had);
@@ -547,7 +547,7 @@ export class ServerLinks {
         await this.revoking.get(name);
         let linked!: Linked;
         const open = async (): Promise<ConnectResult> => {
-            const made: Linked = { entry, link: new ServerLink(entry, { onState: (s) => void this.linkChanged(name, made, s), resume }), opening: true };
+            const made: Linked = { entry, link: new ServerLink(entry, { onState: (s) => void this.linkChanged(name, made, s), resume, desktop: true }), opening: true };
             linked = made;
             this.links.set(name, made);
             await made.link.start();
@@ -589,11 +589,11 @@ export class ServerLinks {
         }
     }
 
-    /** Trades the connection's one-time code for a sign-in, once per run of the server's Cavvy. */
+    /** One sign-in per run of the server's Cavvy. Older servers need a separate exchange. */
     private async signIn(linked: Linked, s: Extract<LinkState, { state: "connected" }>) {
         linked.localPort = s.localPort;
         if (linked.token && linked.run === s.pairing.run) return;
-        linked.token = await exchangeCode(s.localPort, s.pairing.code);
+        linked.token = s.pairing.token ?? await exchangeCode(s.localPort, s.pairing.code);
         linked.run = s.pairing.run;
         linked.signedAt = Date.now();
     }
@@ -627,6 +627,14 @@ export class ServerLinks {
         // Whoever waits on it hears now, not when their wait runs out: it says nothing more once it's out of the list.
         for (const told of [...(l.waiting ?? [])]) told();
         await l.link.stop({ signOut }).catch(() => undefined);
+    }
+
+    /** Back from sleep or online again. A server we haven't reached yet may have only a watch. */
+    networkReturned() {
+        for (const { link } of this.links.values()) link.networkReturned();
+        for (const [name, watch] of this.watches) {
+            if (!this.links.has(name) && !this.apart.has(name)) watch.poke();
+        }
     }
 
     /** Closes this Cavvy's connection to a server and signs it out there. Work there keeps running. */

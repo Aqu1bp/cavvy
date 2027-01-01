@@ -4682,6 +4682,10 @@ export class Engine {
     }
 
     private serverLinks?: import("../servers/manager").ServerLinks;
+
+    networkReturned() {
+        this.serverLinks?.networkReturned();
+    }
     /** The window a server's progress is told to: the one that last asked for something slow of it. */
     private serverAskers = new Map<string, EngineClient>();
 

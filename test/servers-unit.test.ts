@@ -3,6 +3,7 @@
 // is signed in, and what a settings copy carries.
 
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { FAKE, isolate, tempDir } from "./helpers/isolate";
@@ -427,6 +428,30 @@ describe("signing a machine in", () => {
         expect(s.redeem(late)).toBeUndefined();
         expect(s.check(token)?.machine).toBe(M);
         now += 12 * 3600_000;
+        expect(s.check(token)).toBeUndefined();
+    });
+
+    test("a token offered over SSH takes the same single grant as the browser code", () => {
+        let now = 100;
+        const s = new MachineSignIns(() => now);
+        const client = "aaaaaaaaaaaaaaaa";
+        const token = "b".repeat(64);
+        const offer = () => s.pair(M, client, createHash("sha256").update(token).digest("hex"));
+        const code = offer();
+        expect(s.check("a".repeat(64))).toBeUndefined();
+        expect(s.check(token)).toEqual({ machine: M, client });
+        expect(s.redeem(code)).toBeUndefined();
+        now += 120_001;
+        expect(s.check(token)?.machine).toBe(M);
+        now += 12 * 3600_000;
+        expect(s.check(token)).toBeUndefined();
+        expect(s.redeem(offer())).toBeDefined();
+        expect(s.check(token)).toBeUndefined();
+        offer();
+        now += 120_001;
+        expect(s.check(token)).toBeUndefined();
+        offer();
+        s.revoke(M, client);
         expect(s.check(token)).toBeUndefined();
     });
 

@@ -165,6 +165,8 @@ addEventListener("DOMContentLoaded", sayGround);
 /** Counts the switches asked for: the last one is the one that loads the window. */
 let leaving = 0;
 
+window.addEventListener("online", () => ipcRenderer.send("network_returned"));
+
 contextBridge.exposeInMainWorld("cavvyDesktop", {
     /** Loads the window again, keeping its picture on screen until the new page is ready (showHeld). */
     reloadHeld: () => {

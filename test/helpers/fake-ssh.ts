@@ -59,6 +59,8 @@ export interface FakeServer {
     calls(): { opts: Record<string, string>; flags: string[]; separated: boolean; dest: string; command?: string; forward?: string; dynamic?: string }[];
     /** Ends the tunnel that's up, as a dropped connection would. */
     dropTunnel(): boolean;
+    /** The running ssh still accepts connections but no more bytes arrive from it. */
+    silenceTunnel(): void;
     /**
      * Connections made from now on cross a slow network (none: a fast one again): `rttMs` round trip, `kbps` each way
      * shared by a connection's channels, `handshakeRtts` round trips to connect (8), `queueBytes` buffered each way
@@ -268,6 +270,10 @@ export function fakeSsh(o: { systemd?: boolean; mac?: boolean } = {}): FakeServe
                       .filter(Boolean)
                       .map((l) => JSON.parse(l))
                 : [],
+        silenceTunnel() {
+            const pid = readFileSync(join(dir, "tunnel.pid"), "utf-8");
+            writeFileSync(join(dir, `silent-${pid}`), "");
+        },
         dropTunnel() {
             try {
                 process.kill(Number(readFileSync(join(dir, "tunnel.pid"), "utf-8")), "SIGKILL");
