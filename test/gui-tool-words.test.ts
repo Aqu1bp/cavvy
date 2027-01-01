@@ -15,15 +15,15 @@ test("Cavvy's browser tools, however they're called, are one kind", () => {
 test("theme calls say which theme and what of it, so a list and a theme's layers don't fold into one row", () => {
     for (const [list, set] of [["mcp__cavvy__theme_list", "mcp__cavvy__theme_set"], ["ThemeList", "ThemeSet"]]) {
         expect(toolLabel(call({ name: list, title: list, input: {} }))).toEqual({ verb: "List themes", arg: undefined });
-        expect(toolLabel(call({ name: list, title: list, input: { id: "night-rain" } }))).toEqual({ verb: "Read theme", arg: "night-rain" });
-        expect(toolLabel(call({ name: list, title: list, input: { id: "night-rain", layer: "dark.7" } }))).toEqual({ verb: "Read layer of", arg: "night-rain" });
+        expect(toolLabel(call({ name: list, title: list, input: { id: "fireflies" } }))).toEqual({ verb: "Read theme", arg: "fireflies" });
+        expect(toolLabel(call({ name: list, title: list, input: { id: "fireflies", layer: "dark.7" } }))).toEqual({ verb: "Read layer of", arg: "fireflies" });
         expect(toolLabel(call({ name: set, title: set, input: { id: "tokyo-rain", theme: { name: "Tokyo" } } }))).toEqual({ verb: "Save theme", arg: "tokyo-rain" });
-        expect(toolLabel(call({ name: set, title: set, input: { id: "night-rain" } }))).toEqual({ verb: "Show theme", arg: "night-rain" });
+        expect(toolLabel(call({ name: set, title: set, input: { id: "fireflies" } }))).toEqual({ verb: "Show theme", arg: "fireflies" });
         expect(toolLabel(call({ name: set, title: set, input: { id: "tokyo-rain", file: "/tmp/tokyo.json" } }))).toEqual({ verb: "Save theme", arg: "tokyo-rain" });
         expect(toolLabel(call({ name: set, title: set, input: { id: "none" } }))).toEqual({ verb: "Turn the theme off", arg: undefined });
     }
     // The session that asked: list, read the theme, then four of its layers. Only the layers fold.
-    const steps = [{}, { id: "night-rain" }, ...["dark.7", "dark.16", "dark.9", "dark.1"].map((layer) => ({ id: "night-rain", layer }))].map((input, n) => call({ id: `t${n}`, name: "mcp__cavvy__theme_list", title: "mcp__cavvy__theme_list", input }));
+    const steps = [{}, { id: "fireflies" }, ...["dark.7", "dark.16", "dark.9", "dark.1"].map((layer) => ({ id: "fireflies", layer }))].map((input, n) => call({ id: `t${n}`, name: "mcp__cavvy__theme_list", title: "mcp__cavvy__theme_list", input }));
     const { more, joined } = sameInARow(steps);
     expect(more.get("t2")?.map((t: { id: string }) => t.id)).toEqual(["t3", "t4", "t5"]);
     expect([...joined]).toEqual(["t3", "t4", "t5"]);
