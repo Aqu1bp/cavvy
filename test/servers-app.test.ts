@@ -406,6 +406,32 @@ describe("servers, from a window", () => {
         }
     });
 
+    test("a quick quit keeps the last remote row available before the next login", async () => {
+        const { ServerLinks } = await import("../src/servers/manager");
+        const links = new ServerLinks({ source });
+        const next = new ServerLinks({ source });
+        try {
+            const server = await links.connect("box");
+            if (server.status !== "connected") throw new Error("not connected");
+            const remote = new Window(server.url, server.token);
+            await remote.opened.promise;
+            const cwd = join(iso.home, "returning-project");
+            mkdirSync(cwd);
+            const { state: { id } } = await remote.call("session.create", { cwd });
+            await remote.call("session.send", { id, text: "Remember this conversation" });
+            remote.ws.close();
+            const listed = (app: typeof links) =>
+                app.watchAll().some((m) => m.name === "box" && m.sessions.some((s) => s.id === id));
+            await until("the new session in the sidebar", () => listed(links));
+            links.stopWatching();
+            fake.fail("dns");
+            expect(listed(next)).toBe(true);
+        } finally {
+            await next.stopAll();
+            await links.stopAll();
+        }
+    });
+
     test("stopped there, the windows are told; opening it starts it again, with a new sign-in", async () => {
         here.events.length = 0;
         await here.call("servers.stop", { name: "box" });
