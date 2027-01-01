@@ -1,5 +1,5 @@
 import type { Tool } from "./types";
-import type { ToolSchema } from "../providers/types";
+import type { ProviderClient, ToolSchema } from "../providers/types";
 import type { Settings } from "../config/settings";
 import { ReadTool, WriteTool, EditTool, MultiEditTool, NotebookEditTool } from "./file-tools";
 import { BashTool, BashOutputTool, KillShellTool } from "./bash";
@@ -8,7 +8,7 @@ import { BROWSER_TOOLS } from "./browser-tools";
 import { SIMULATOR_TOOLS } from "./simulator-tools";
 import { COMPUTER_TOOLS } from "./computer-tools";
 import { GlobTool, GrepTool, LSTool } from "./search-tools";
-import { WebFetchTool, WebSearchTool } from "./web-tools";
+import { searchMode, WebFetchTool, WebSearchTool } from "./web-tools";
 import { GitCommitTool, GitPushTool, CreatePullRequestTool, WatchPullRequestTool, UnwatchPullRequestTool } from "./git-tools";
 import { GITHUB_TOOLS } from "./github-tools";
 import { TodoWriteTool, ExitPlanModeTool, AskUserQuestionTool, RequestSecretTool, TaskTool, TaskStatusTool, ListModelsTool } from "./meta-tools";
@@ -54,6 +54,12 @@ export const BUILTIN_TOOLS: Tool<any>[] = [
 /** Whether a tool is offered under these settings (WebSearch needs a backend, the Browser tools a browser). */
 export function offered(t: Tool<any>, settings: Settings): boolean {
     return t.enabled?.({ settings }) !== false;
+}
+
+/** Print and SDK runs have nobody at a prompt to answer a question. */
+export function builtinsFor(settings: Settings, client: ProviderClient | undefined, interactive = true) {
+    const search = searchMode(settings, client);
+    return BUILTIN_TOOLS.filter((t) => (interactive || t !== AskUserQuestionTool) && (t !== WebSearchTool || search === "tool") && offered(t, settings));
 }
 
 /** Tools a read-only "explore" sub-agent may use. */

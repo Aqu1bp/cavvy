@@ -26,7 +26,7 @@ import { basename, dirname, join, resolve } from "path";
 import type { HiddenReason, Tool } from "../tools/types";
 import type { PermissionMode } from "./modes";
 import { sandboxAllowedHosts, sandboxExcludedCommands, type Settings } from "../config/settings";
-import { findMatch, EDIT_TOOLS, READ_TOOLS, toolPath, workingBashRules, type RuleTarget } from "./rules";
+import { bashGrantLabel, domainGrantLabel, EDIT_TOOLS, findMatch, parseRule, READ_TOOLS, toolPath, type RuleTarget, workingBashRules } from "./rules";
 import { accountTarget, ANALYSIS_LIMIT, analyzeCommand, commandsWithDirs, configTarget, dangerousReason, effectiveArgv, expandWord, type CommandAnalysis, CAVVY_FILES, cavvyHomeReads, isReadOnlyCommand, programNames, pushesDefaultBranch, sensitiveTarget, sensitiveWord, shellVars, type ShellEnv, TOUCHES_CREDENTIALS, withoutHeredocData } from "./bash-safety";
 import { accessNeeded, looksDestructive, sandboxEnabled, sandboxKind, sandboxPolicy, type SandboxKind, type SandboxPolicy } from "./sandbox";
 import { stableStringify, type ApprovedAction } from "./classifier";
@@ -170,6 +170,15 @@ export class PermissionChecker {
         private server: () => boolean = onServer,
     ) {}
 
+    /** The provider runs its own search without returning control for a permission prompt.
+     * Don't offer it when we'd need to stop or ask. Never silently move the query to another service. */
+    allowsNativeSearch(mode: PermissionMode): boolean {
+        const rules = this.settings().permissions;
+        const target = { toolName: "WebSearch" };
+        if (rules?.deny && findMatch(rules.deny, target, this.root, "deny")) return false;
+        return mode === "bypassPermissions" || !rules?.ask || !findMatch(rules.ask, target, this.root, "deny");
+    }
+
     sandboxAvailable(): boolean {
         return this.sandbox() !== undefined;
     }
@@ -244,9 +253,12 @@ export class PermissionChecker {
         this.approvals = [];
     }
 
-    /** `own.memoryDir`: a sub-agent's memory folder (src/agent/agents.ts), which isn't configuration for that agent. */
-    check(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, own?: { memoryDir?: string }): Decision {
-        const d = this.decide(tool, input, mode, cwd, own?.memoryDir);
+    /**
+     * `own.memoryDir`: a sub-agent's memory folder (src/agent/agents.ts), which isn't configuration for that agent.
+     * `own.cli`: an agent CLI runs it, never in Cavvy's sandbox, so nothing is allowed, refused or remembered for that.
+     */
+    check(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, own?: { memoryDir?: string; cli?: boolean }): Decision {
+        const d = this.decide(tool, input, mode, cwd, own);
         if (d.behavior !== "ask") return d;
         // Rules that ask every time keep asking; an action the user allowed for the session runs.
         if (!d.rule && this.grantedActions.has(this.actionKey(tool, input, cwd, d.sandbox))) return { behavior: "allow", remembered: true, reason: "allowed for the session", ...(d.sandbox ? { sandbox: true } : {}), ...(d.hosts ? { hosts: d.hosts } : {}) };
@@ -329,11 +341,11 @@ export class PermissionChecker {
             }
             if (d.listedHosts?.length) return { label: d.listedHosts.join(", "), hosts: d.listedHosts };
             const rules = d.suggestions ?? [];
-            return rules.length ? { label: rules.map((r) => r.replace(/^Bash\((.*?)(:\*)?\)$/, "$1")).join(", "), rules } : undefined;
+            return rules.length ? { label: bashGrantLabel(rules), rules } : undefined;
         }
         const rules = d.suggestions ?? [];
         if (!rules.length) return undefined;
-        if (tool.name === "WebFetch" || tool.name === "BrowserNavigate") return { label: rules[0]!.replace(/^WebFetch\(domain:(.*)\)$/, "$1"), rules };
+        if (tool.name === "WebFetch" || tool.name === "BrowserNavigate") return { label: domainGrantLabel(rules[0]!), rules };
         if (tool.name === "SimulatorControl") return { label: SIMULATOR_CONTROL_NOUNS[String(input?.action)] ?? rules[0]!, rules };
         if (isComputerTool(tool.name)) return { label: appOf(input)?.name ?? "this app", rules };
         return { label: toolNoun(tool.name), rules };
@@ -453,13 +465,35 @@ export class PermissionChecker {
         return { behavior: "ask", suggestions: [`Computer(${app.bundleId})`] };
     }
 
+    /**
+     * What the user set for a call an agent CLI's own mode has let through (Agent.prepare): their deny and ask rules, and
+     * Plan mode. The mode itself has been applied by the CLI. What's refused in every mode but Bypass (a terminal's
+     * window, whose commands no rule or reviewer would see) stays refused.
+     */
+    usersOwn(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string): Decision {
+        if (mode === "bypassPermissions") return this.check(tool, input, mode, cwd);
+        // A command (Monitor's) is run by Cavvy, not in the CLI's sandbox: it keeps Auto's, and a catastrophic one asks.
+        if (mode === "auto" && isShellTool(tool.name)) {
+            const a = this.check(tool, input, mode, cwd);
+            return a.behavior === "ask" && !a.rule && !a.dangerous ? { ...a, behavior: "allow", needsClassifier: undefined } : a;
+        }
+        const d = this.check(tool, input, mode === "plan" ? "plan" : "default", cwd);
+        return d.behavior === "deny" || (d.behavior === "ask" && d.rule) ? d : { behavior: "allow" };
+    }
+
+    /** Whether a rule allows every call of this tool, by any of its names (one with a specifier covers only some). */
+    allowsTool(...names: string[]): boolean {
+        const rules = [...(this.settings().permissions?.allow ?? []), ...this.sessionAllow];
+        return names.some((toolName) => findMatch(rules.filter((r) => !parseRule(r).spec), { toolName }, this.root, "allow") !== undefined);
+    }
+
     /** Does a user-scope exclusion cover the whole call? Every command in a chain must match. */
     private excluded(cmd: string): boolean {
         const rules = sandboxExcludedCommands(this.settings()).map((r) => (/^Bash(\(|$)/.test(r.trim()) ? r.trim() : `Bash(${r.trim()})`));
         return rules.length > 0 && findMatch(rules, { toolName: "Bash", command: cmd }, this.root, "allow") !== undefined;
     }
 
-    private decide(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, memoryDir?: string): Decision {
+    private decide(tool: Tool<any>, input: any, mode: PermissionMode, cwd: string, { memoryDir, cli }: { memoryDir?: string; cli?: boolean } = {}): Decision {
         const s = this.settings();
         const allow = [...(s.permissions?.allow ?? []), ...this.sessionAllow, ...this.grants(cwd).rules];
         const deny = s.permissions?.deny ?? [];
@@ -590,7 +624,7 @@ export class PermissionChecker {
                     const suggestions = workingBashRules(cmd);
                     const access = accessNeeded(judged, cwd);
                     const listed = allowedHostsOf(input);
-                    const kind = mode === "auto" && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;
+                    const kind = mode === "auto" && !cli && input?.dangerouslyDisableSandbox !== true && !this.excluded(cmd) ? this.sandbox() : undefined;
                     // Seatbelt can open hosts for a command (through its proxy); bubblewrap can't, so
                     // there a command that wants the network runs outside, after review.
                     const sandbox = kind !== undefined && !access.host && (kind === "seatbelt" || (!access.network && !listed.length));
@@ -630,7 +664,8 @@ export class PermissionChecker {
                         if (opensHosts) return { behavior: "ask", needsClassifier: true, sandbox, ...open, listedHosts: needReview, reason: `This command opens network access to ${needReview.join(", ")}.`, suggestions };
                         return { behavior: "allow", sandbox, ...open, reason: "sandboxed" };
                     }
-                    return { behavior: "ask", needsClassifier: true, suggestions };
+                    const discards = cli && !isReadOnlyCommand(cmd) ? looksDestructive(judged, cwd) : undefined;
+                    return { behavior: "ask", needsClassifier: true, ...(discards ? { reason: `This command deletes or discards work (${discards}).` } : {}), suggestions };
                 }
                 // What a page does is the page's: clicking and typing run its scripts and can submit its forms. Hovering,
                 // scrolling and waiting change nothing, so they go unasked; the rest asks once, then "don't ask again" allows the tool.
@@ -643,13 +678,12 @@ export class PermissionChecker {
                     const d = this.forApp(t.app, input);
                     return d.behavior === "ask" && asks ? { ...d, reason: asks } : d;
                 }
-                // A merge can't be taken back and each one is its own decision: asked every time. Only a rule someone wrote themselves (above) allows it.
-                if (tool.name === "MergePullRequest") return { behavior: "ask", everyTime: true, ...(mode === "auto" ? { reason: "Merging always asks in auto mode." } : {}) };
+                // A merge can't be taken back and each one is its own decision: no "don't ask again". Only a rule someone wrote themselves (above) allows it.
+                if (tool.name === "MergePullRequest") return { behavior: "ask", everyTime: true, ...(mode === "auto" ? { needsClassifier: true } : {}) };
                 // GitCommit, GitPush, CreatePullRequest and the like: "don't ask again" allows the tool in this project.
                 const suggestions = [tool.name === "SimulatorControl" ? `SimulatorControl(${t.action})` : tool.name];
-                // Publishing reaches other people and can't be taken back: auto mode's reviewer doesn't decide it, the user does.
-                if (tool.name === "GitPush" || tool.name === "CreatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Pushing to the remote always asks in auto mode." } : {}) };
-                if (tool.name === "CommentOnPullRequest" || tool.name === "UpdatePullRequest") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Changing a pull request always asks in auto mode." } : {}) };
+                // Which branch a push goes to isn't in the call, so the reviewer can't tell main from another: the user decides.
+                if (tool.name === "GitPush") return { behavior: "ask", suggestions, ...(mode === "auto" ? { everyTime: true, reason: "Pushing to the remote always asks in auto mode." } : {}) };
                 return mode === "auto" ? { behavior: "ask", needsClassifier: true, suggestions } : { behavior: "ask", suggestions };
             }
             case "network": {

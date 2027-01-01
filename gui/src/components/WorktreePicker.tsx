@@ -3,11 +3,11 @@ import { ChevronDown, FolderGit2, GitBranch } from "lucide-solid";
 import type { GitBranchList, WorktreeInfo } from "@shared/protocol";
 import { app, homeInspected, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, rpcFor, pickStart, setHomeDirect, startPicked } from "../state/app";
 import { openProject } from "../state/actions";
-import { openGit, requestComposerFocus } from "../state/ui";
+import { requestComposerFocus } from "../state/ui";
+import { openGit } from "./git-dialogs";
 import { basename } from "../lib/format";
 import { machine } from "../lib/platform";
-import { branchName } from "../lib/home-project";
-import type { UsualStart } from "../lib/start-rows";
+import { branchName, usualStart } from "../lib/home-project";
 import type { NewWorktreeRequest, RemoveWorktreeRequest } from "./WorktreeDialogs";
 
 /** Not in the startup bundle: fetched as the picker opens, before either is asked for. */
@@ -52,11 +52,7 @@ export function WorktreePicker(p: { /** For a team: always a worktree of its own
     const current = () => here()?.worktrees.find((w) => w.current);
     /** On no branch: a worktree is known by its folder. */
     const elsewhere = () => (current() && !current()!.main ? basename(current()!.path) : undefined);
-    /** What a worktree made for the next chat starts from with no branch picked. */
-    const usual = (): UsualStart =>
-        p.base ? { name: p.base, note: "Default", is: `refs/remotes/${p.base}` }
-        : p.branch ? { name: p.branch, note: "Current branch", is: `refs/heads/${p.branch}` }
-        : { name: elsewhere() ?? current()?.head?.slice(0, 7) ?? "HEAD", note: "Current commit" };
+    const usual = () => usualStart(p.base, p.branch, () => elsewhere() ?? current()?.head?.slice(0, 7) ?? "HEAD");
     const start = () => startPicked(p.cwd, homeOn());
     /** The sessions on Home's machine: which worktrees were worked in last. */
     const sessions = () => [...app.sessions, ...app.archived].filter((s) => s.machine === (homeOn() === undefined ? machine : homeOn() || undefined));

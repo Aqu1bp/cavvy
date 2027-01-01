@@ -4,7 +4,8 @@
 // and an image's size read from its header.
 
 import { describe, expect, test } from "bun:test";
-import { canZoom, fitScale, fitSize, flipFrom, imageSize, pathScale, stepKey, viewBox, zoomScroll } from "../gui/src/lib/image-view";
+import { canZoom, fitScale, fitSize, flipFrom, imageSize, stepKey, viewBox, zoomScroll } from "../gui/src/lib/image-view";
+import { densitySuffix, pathScale } from "../src/util/image-scale";
 
 const box = { width: 1000, height: 800 };
 
@@ -99,6 +100,16 @@ describe("an image's size from its header", () => {
         expect(imageSize(png)).toEqual({ width: 3024, height: 1964 });
     });
 
+    test("a header in a larger buffer uses only its own bytes and needs a valid signature", () => {
+        const png = bytes([5, 0, 137, 80, 78, 71, 13, 10, 26, 10], be32(13), "IHDR", be32(63), be32(29)).subarray(2);
+        expect(imageSize(png)).toEqual({ width: 63, height: 29 });
+        expect(imageSize(png.subarray(0, 23))).toBeUndefined();
+        png[4] = 0;
+        expect(imageSize(png)).toBeUndefined();
+        expect(imageSize(bytes("GIF88a", le16(100), le16(20)))).toBeUndefined();
+        expect(imageSize(bytes("GIF89a", le16(100), le16(0)))).toBeUndefined();
+    });
+
     test("GIF: the logical screen", () => {
         expect(imageSize(bytes("GIF89a", le16(640), le16(480), [0, 0, 0]))).toEqual({ width: 640, height: 480 });
     });
@@ -157,4 +168,10 @@ describe("a file's pixels per CSS pixel, from its name", () => {
     test("@2x and @1.5x as Cavvy's screenshots are named; 1 otherwise, or for a number that can't be", () => {
         expect(["/Users/me/.cavvy/screenshots/a-1f2e3d4c@2x.png", "/tmp/b@1.5x.jpg", "/tmp/c.png", "/tmp/@2x/c.png", "/tmp/d@0.5x.png", "/tmp/e@9x.png", "/tmp/f@2x.PNG"].map(pathScale)).toEqual([2, 1.5, 1, 1, 1, 1, 2]);
     });
+});
+
+test("the transcript recovers the screenshot scale written by the browser", () => {
+    for (const scale of [1, 1.25, 1.5, 2, 3, 4]) {
+        expect(pathScale(`screenshot${densitySuffix(800 * scale, 800)}.png`)).toBe(scale);
+    }
 });

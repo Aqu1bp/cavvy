@@ -22,7 +22,7 @@ const { toOpenAIMessages } = await import("../src/providers/openai-compat");
 const { getProvider } = await import("../src/providers/registry");
 const { IMAGE_BASE64, IMAGE_PIXELS, IMAGE_SIDE, fitContent, fitImage, imageFits } = await import("../src/providers/images");
 const { forkSession } = await import("../src/agent/fork");
-const { imageSize } = await import("../src/ui/images");
+const { imageSize } = await import("../src/util/image-header");
 import type { ImagePart, Message, UserContent } from "../src/providers/types";
 
 afterAll(iso.cleanup);

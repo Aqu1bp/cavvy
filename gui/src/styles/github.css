@@ -497,6 +497,9 @@ button.gh-merge-text:hover { color: var(--fg); text-decoration: underline; text-
 
 .gh-finish { display: flex; flex-direction: column; gap: calc(10 * var(--sp)); }
 .gh-finish-note { font-size: calc(12 * var(--sp)); }
+.gh-finish-comment { border-top: 1px solid var(--line); padding-top: calc(6 * var(--sp)); font-size: calc(13 * var(--sp)); overflow-wrap: anywhere; }
+.gh-finish-comment > div { display: flex; align-items: center; justify-content: space-between; gap: calc(8 * var(--sp)); font-size: calc(12 * var(--sp)); }
+.gh-finish-comment p { white-space: pre-wrap; }
 .gh-verdicts { display: grid; grid-template-columns: repeat(3, 1fr); gap: calc(4 * var(--sp)); }
 .gh-verdicts button { height: calc(30 * var(--sp)); border-radius: var(--radius-s); background: var(--fill-1); color: var(--fg-2); font-size: calc(12.5 * var(--sp)); }
 .gh-verdicts button[aria-checked="true"] { background: var(--fill-3); color: var(--fg); font-weight: 500; }

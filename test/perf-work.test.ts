@@ -5,7 +5,7 @@ import { withinBudget } from "./helpers/perf-budget";
 import { MarkdownRenderer } from "../gui/src/lib/markdown";
 import { offStep, onStep } from "../gui/src/lib/stream-clock";
 import { STREAM_DEMO } from "../scripts/mock-llm";
-import { Lexer, Marked } from "../gui/node_modules/marked/lib/marked.esm.js";
+import { Lexer, Marked } from "marked";
 
 test("a turn in a real server stays within its budgets", async () => {
     const fixture = fileURLToPath(new URL("./fixtures/perf-server.ts", import.meta.url));

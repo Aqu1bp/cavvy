@@ -4,20 +4,24 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { spawnSync } from "bun";
 import type { App, QueuedDraft } from "../ui/app";
-import type { Draft } from "../ui/editor";
+import { type Draft, withoutImageLabels } from "../ui/editor";
 import { describeTask } from "../agent/background";
-import { askedHeading, askedText } from "../agent/asked";
+import { followUpFor, stepTarget } from "../agent/queue";
+import { sessionMarkdown } from "../agent/export";
 import { renderTodos } from "../ui/app";
 import { InputDialog, MessageDialog, SelectDialog } from "../ui/dialogs";
 import { bold, padEnd, termCols, theme, truncate, width } from "../ui/ansi";
 import { formatDuration, type SelectItem } from "../ui/components";
 import { renderMarkdown } from "../ui/markdown";
-import { notificationMode, notifyAfterMs } from "../ui/notify";
 import { APP_TITLE, APP_VERSION, paths } from "../config/paths";
 import { localFolderOf } from "../config/shared-local";
-import { EFFORT_LEVELS, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
+import { effortPreferences, listedEfforts } from "../config/effort";
+import { NOTIFICATION_MODES, notificationMode, notifyAfterMs, effortFor, isEffort, JsonFileError, loadScope, removePermissionRule, addPermissionRule, settingsPath, updateSettings, readJson, readJsonForUpdate, sandboxSwitch, hookConfigWarnings, type Effort, type SettingsScope, type Settings } from "../config/settings";
+import { IDLE_COMPACTION, idleChoice, savedIdleCompaction } from "../config/idle-compaction";
+import { WEB_SEARCH_ORDER } from "../config/web-search";
 import { agentProjectConfig, isTrusted, trustedByUser, trustFolder } from "../config/trust";
-import { MODE_INFO, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
+import { modeStyle } from "../ui/mode-style";
+import { modeAllowed, modesFor, nextMode, PERMISSION_MODES, parseMode, type PermissionMode } from "../permissions/modes";
 import { parseRule } from "../permissions/rules";
 import { sandboxEnabled, sandboxKind } from "../permissions/sandbox";
 import {
@@ -26,9 +30,7 @@ import {
     readAgentConfig,
     readProvidersFileForUpdate,
     readVertexConfig,
-    removeVertexConfig,
     resolveBaseUrl,
-    saveAgentConfig,
     saveVertexConfig,
     SEARCH_PROVIDERS,
     validVertexLocation,
@@ -39,16 +41,16 @@ import {
     type VertexConfig,
     type WireKind,
 } from "../providers/registry";
-import { turnOffAgent } from "../providers/agent-env";
 import { GcloudError } from "../providers/vertex";
 import { checkVertex, enableVertexApi, gcloudAccounts, gcloudProjects, type VertexCheck } from "../auth/gcloud";
 import { forgetClient, defaultModelFrom, type ProviderListing } from "../providers/models";
 import { forgetRemovedProvider, resetNote } from "../providers/model-refs";
-import { continuationGroups, modelRef, parseModelRef, textOf, type ModelInfo } from "../providers/types";
+import { DEFAULT_REVIEW_NAME, reviewerFilter } from "../providers/review-model";
+import { modelRef, parseModelRef, type ModelInfo } from "../providers/types";
 import { formatCost, formatPrice, formatTokens, formatUsd } from "../providers/pricing";
-import { attachmentsNote } from "../providers/files";
-import { getKey, removeKey, setKey, storageDescription } from "../auth/credentials";
-import { detectKeyProvider, validateKey } from "../auth/detect";
+import { getKey, storageDescription } from "../auth/credentials";
+import { addProviderKey, keyProblem, keyTarget, removeProviderAccess, storeProviderKey } from "../auth/provider-key";
+import { reportedAge } from "../util/age";
 import { maskKey, redact } from "../util/redact";
 import { listSessions, findSession, type Session } from "../agent/session";
 import { forkSession, forkTargets } from "../agent/fork";
@@ -63,30 +65,34 @@ import { toSchema } from "../tools/index";
 import { displayPath, expandPath } from "../util/files";
 import { gitRoot } from "../util/git";
 import { childEnv } from "../util/env";
-import { expandCommand, pluginCommandFor, type CustomCommand } from "./custom";
+import { commandSources, expandCommand, pluginCommandFor, type CustomCommand } from "../agent/custom-commands";
+import { INIT_PROMPT, reviewPrompt, sessionCommands, type SessionCommand } from "../agent/commands";
+import { slashCommand, slashDraft } from "../agent/command-text";
 import { pluginCommand } from "./plugins";
 import { runsPluginCommand } from "../plugins/native";
 import { formatSkill, loadSkills, sameSkills, skillRoots, type Skill } from "../agent/skills";
 import { cliRunsSkill } from "../backends/native-skills";
 import { rewindCommand } from "./rewind";
-import { GoalController, goalClearedNotice, goalSummary, parseGoalCommand } from "../agent/goal";
-import { checkAgentCli, vendorOf, type AgentCliStatus } from "../backends/index";
+import { type GoalController, goalAction, goalSummary, parseGoalCommand } from "../agent/goal";
+import { checkAgentCli, cliStatusCommand, vendorOf, type AgentCliStatus } from "../backends/index";
 import { findCli } from "../backends/cli";
 import { agentCli, baseCli } from "../backends/defs";
-import { acpAgent } from "../backends/acp/agents";
-import { account, accountSharingWarning, addAccount, holdLogin, listAccounts } from "../providers/accounts";
+import { cliActivation } from "../backends/activate";
+import { ACCOUNT_PROVIDERS, account, accountSharingWarning, addAccount, holdLogin, isAccountProvider, listAccounts } from "../providers/accounts";
 import { loginCommand as accountLoginCommand } from "../backends/account-login";
 import { clockTime, limitLines, limitPlanTitle } from "../backends/limits";
 import { reportedOf } from "../server/plan-meter";
 import { planLimitKey } from "../server/protocol";
 import { describeJob, shortTime } from "../agent/schedule";
+import { scheduleControls, schedulePhase } from "../agent/schedule-info";
 import { NO_SCHEDULES } from "../agent/schedule-host";
 import { approvalMeaning, maskConfigValues, McpApprovalError, visible } from "../mcp/approval";
+import { mcpChoices, offerCounts, offers, transportName } from "../mcp/presentation";
 import type { McpServerInfo } from "../mcp/info";
 import { mayStart } from "../mcp/manager";
 import { ACTIONS, CONTEXTS, KEYBINDINGS_DOCS } from "../keybindings/core";
 import { ensureKeybindingsFile } from "../keybindings/file";
-import { isWebUrl } from "../mcp/oauth";
+import { openInBrowser } from "../util/open-browser";
 import { stoppedMonitorNote } from "../tools/monitor";
 import { onServer } from "../servers/role";
 
@@ -112,14 +118,6 @@ export interface Command {
 
 // ---------------------------------------------------------------------------
 // Helpers
-
-function ago(ms: number): string {
-    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-    if (s < 60) return `${s}s ago`;
-    if (s < 3600) return `${Math.round(s / 60)}m ago`;
-    if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-    return `${Math.round(s / 86400)}d ago`;
-}
 
 /** Names only: the values never reach the screen. */
 function secretsCommand(app: App, args: string) {
@@ -203,18 +201,21 @@ function addDescription(p: ProviderDef): string {
     return "add an API key";
 }
 
-async function modelItems(app: App): Promise<SelectItem<string>[]> {
+async function modelItems(app: App, setting?: "smallModel" | "reviewModel"): Promise<SelectItem<string>[]> {
+    const eligible = setting === "reviewModel" ? reviewerFilter(allProviders()) : undefined;
     const items: SelectItem<string>[] = [];
     const listings = [...app.listings].sort((a, b) => providerOrder(a.provider.id) - providerOrder(b.provider.id));
     for (const l of listings) {
         const p = l.provider;
         if (l.status === "offline") continue; // local server not running
-        const group = `${p.name}${l.status === "cached" && l.fetchedAt ? theme.subtle(`  · cached ${ago(l.fetchedAt)}`) : ""}`;
+        const group = `${p.name}${l.status === "cached" && l.fetchedAt ? theme.subtle(`  · cached ${reportedAge(l.fetchedAt, Date.now(), "seconds")}`) : ""}`;
         if (l.status === "error") {
+            if (setting) continue;
             items.push({ label: theme.error(`⚠ ${truncate(l.error ?? "could not list models", 90)}`), value: "", disabled: true, group: p.name });
             continue;
         }
         for (const m of l.models) {
+            if (eligible && !eligible(m)) continue;
             const named = m.name && m.name !== m.id;
             items.push({
                 label: named ? m.name! : m.id,
@@ -226,6 +227,7 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
             });
         }
     }
+    if (setting) return items;
     // Providers without a key: picking one starts /login for it.
     const have = new Set(listings.map((l) => l.provider.id));
     const missing = allProviders().filter((p) => p.requiresKey && !have.has(p.id));
@@ -233,15 +235,14 @@ async function modelItems(app: App): Promise<SelectItem<string>[]> {
     return items;
 }
 
-function effortLine(app: App): string {
-    const e = app.settings.effort;
-    const m = app.model;
-    const levels = m?.effortLevels?.length ? m.effortLevels : EFFORT_LEVELS;
+function effortLine(m: ModelInfo | undefined, effort: Effort | undefined): string {
+    const e = effortFor(m, effort);
+    const levels = listedEfforts(m);
     return `${theme.muted("Effort:")} ${e ? theme.permission(`◀ ${e} ▶`) : theme.permission("◀ model default ▶")}${m?.effortLevels?.length ? theme.subtle(`  (${m.id} supports ${levels.join(", ")})`) : ""}`;
 }
 
-function cycleEffort(cur: Effort | undefined, dir: 1 | -1): Effort | undefined {
-    const order: (Effort | undefined)[] = [undefined, ...EFFORT_LEVELS];
+function cycleEffort(m: ModelInfo | undefined, cur: Effort | undefined, dir: 1 | -1): Effort | undefined {
+    const order: (Effort | undefined)[] = [undefined, ...effortPreferences(m)];
     const idx = order.indexOf(cur);
     return order[(idx + dir + order.length) % order.length];
 }
@@ -281,11 +282,15 @@ async function modelCommand(app: App, args: string) {
         return;
     }
     const current = app.model ? modelRef(app.model) : undefined;
-    const initialEffort = app.settings.effort;
+    /** As picked here: nothing runs at it until the dialog closes. */
+    let effort = app.settings.effort;
     let refreshing = false;
+    /** The model of the row it's on: that's the one Enter picks. */
+    const listed = (ref: string | undefined) => app.listings.flatMap((l) => l.models).find((x) => modelRef(x) === ref) ?? app.model;
     const d: SelectDialog<string> = new SelectDialog<string>({
         title: "Select model",
-        header: [theme.muted("All models from every provider you have a key for. Type to filter."), effortLine(app)],
+        header: [theme.muted("All models from every provider you have a key for. Type to filter.")],
+        about: (on) => effortLine(listed(on), effort),
         items,
         initial: Math.max(0, items.findIndex((i) => i.value === current)),
         searchable: true,
@@ -294,8 +299,8 @@ async function modelCommand(app: App, args: string) {
         hint: "↑↓ select · type to filter · ←→ effort · ctrl+r refresh · enter confirm · esc cancel",
         onExtraKey: (k, dlg) => {
             if (k.name === "left" || k.name === "right") {
-                app.settings.effort = cycleEffort(app.settings.effort, k.name === "right" ? 1 : -1);
-                dlg.header[1] = effortLine(app);
+                const m = listed(dlg.list.current()?.value);
+                effort = cycleEffort(m, effortFor(m, effort), k.name === "right" ? 1 : -1);
                 return true;
             }
             if (k.ctrl && k.name === "r" && !refreshing) {
@@ -325,9 +330,11 @@ async function modelCommand(app: App, args: string) {
         app.renderLive();
     });
     const choice = (await app.showDialog(d)) as string | undefined;
-    const effortChanged = app.settings.effort !== initialEffort;
+    // As the row picked showed it. Closed without picking: as cycled to, if the model it stays on takes it.
+    const e = effortFor(choice ? listed(choice) : app.model, effort);
+    const effortChanged = effort !== app.settings.effort && (e === effort || choice !== undefined) && e !== app.settings.effort;
     if (effortChanged) {
-        const e = app.settings.effort;
+        app.settings.effort = e;
         updateSettings("user", app.cwd, (s) => (s.effort = e));
         app.print(["", `${theme.success("✔")} Effort set to ${bold(e ?? "model default")}`]);
     }
@@ -345,7 +352,7 @@ async function modelCommand(app: App, args: string) {
 
 async function loginCommand(app: App, args: string) {
     const accountArgs = args.trim().split(/\s+/);
-    if ((accountArgs[0] === "claude-code" || accountArgs[0] === "codex") && accountArgs.length > 1) {
+    if (isAccountProvider(accountArgs[0]) && accountArgs.length > 1) {
         const provider = accountArgs[0];
         if (accountArgs[1] === "add" && accountArgs.length === 2) return addCliAccount(app, provider);
         if (accountArgs.length === 2) return signInCliAccount(app, provider, accountArgs[1]!);
@@ -353,21 +360,17 @@ async function loginCommand(app: App, args: string) {
     }
     let providerId: string | undefined = args.trim().toLowerCase() || undefined;
     if (providerId === "custom") return addCustomProvider(app);
-    if (providerId && getProvider(providerId)?.auth === "gcloud") return vertexLogin(app);
-    if (providerId && getProvider(providerId)?.auth === "cli") return agentLogin(app, providerId);
-    const known = (id: string) => getProvider(id) ?? SEARCH_PROVIDERS.find((s) => s.id === id);
-    if (providerId && !known(providerId)) {
-        app.notice(`Unknown provider "${providerId}". Known: ${[...allProviders().map((p) => p.id), ...SEARCH_PROVIDERS.map((s) => s.id)].join(", ")}, or "custom".`, "error");
+    const explicit = providerId ? getProvider(providerId) : undefined;
+    if (explicit?.auth === "gcloud") return vertexLogin(app);
+    if (explicit?.auth === "cli") return agentLogin(app, explicit.id);
+    if (explicit?.local && !explicit.requiresKey) {
+        app.notice(`${explicit.name} runs locally and needs no key. Start it, then pick a model with /model.`);
         return;
     }
+    const target = providerId ? keyTarget(providerId, true) : undefined;
     const storage = await storageDescription();
-    const target = providerId ? known(providerId)! : undefined;
-    if (target && "local" in target && target.local && !target.requiresKey) {
-        app.notice(`${target.name} runs locally and needs no key. Start it, then pick a model with /model.`);
-        return;
-    }
     const header = target
-        ? [theme.muted(`Create one at ${(target as { keyUrl?: string }).keyUrl ?? "your provider's dashboard"}.`)]
+        ? [theme.muted(`Create one at ${target.keyUrl ?? "your provider's dashboard"}.`)]
         : [
               theme.muted("Paste a key from any supported provider; it's recognized automatically:"),
               theme.muted("  Anthropic · OpenAI · Google Gemini · OpenRouter · Groq · DeepSeek · xAI · Mistral"),
@@ -382,16 +385,12 @@ async function loginCommand(app: App, args: string) {
             header,
             secret: true,
             placeholder: "Paste the key (input is hidden)",
-            validate: (v) => (v.trim() ? (/\s/.test(v.trim()) ? "That doesn't look like a single key (it contains spaces)." : undefined) : "Paste a key, or press esc to cancel."),
+            validate: keyProblem,
         }),
     );
     if (!key) return;
-    const value = key.trim();
-
-    if (!providerId) {
-        const guesses = detectKeyProvider(value);
-        if (guesses.length === 1) providerId = guesses[0]!.id;
-        else {
+    const saved = await addProviderKey(providerId, key, {
+        choose: async (guesses, masked) => {
             const ids = new Set(guesses.map((g) => g.id));
             const items: SelectItem<string>[] = [
                 ...guesses.map((g) => ({ label: g.name, value: g.id, description: "matches this key's format" })),
@@ -400,35 +399,20 @@ async function loginCommand(app: App, args: string) {
                     .map((p) => ({ label: p.name, value: p.id, description: p.custom ? "custom" : undefined })),
                 ...SEARCH_PROVIDERS.filter((s) => !ids.has(s.id)).map((s) => ({ label: s.name, value: s.id, description: "web search" })),
             ];
-            const pick = (await app.showDialog(
-                new SelectDialog<string>({ title: "Which provider is this key for?", header: [theme.muted(`Key: ${maskKey(value)}`)], items, searchable: true }),
+            return (await app.showDialog(
+                new SelectDialog<string>({ title: "Which provider is this key for?", header: [theme.muted(`Key: ${masked}`)], items, searchable: true }),
             )) as string | undefined;
-            if (!pick) return;
-            providerId = pick;
-        }
-    }
-    const def = getProvider(providerId);
-    const name = def?.name ?? SEARCH_PROVIDERS.find((s) => s.id === providerId)?.name ?? providerId;
-
-    if (def) {
-        const res = await withProgress(app, [theme.permission(bold(`Checking the key with ${name}…`)), theme.muted(`GET ${resolveBaseUrl(def)} (model listing)`)], (signal) => validateKey(def, value, signal));
-        if (!res) return;
-        if (!res.ok) {
-            if (res.definitive) {
-                app.notice(`${name} rejected this key: ${redact(res.reason)}. Nothing was saved.`, "error");
-                return;
-            }
-            const save = await confirm(app, "Couldn't verify the key", [theme.warning(redact(res.reason)), "", "Save it anyway?"], "Save anyway", "Cancel");
-            if (!save) return;
-        }
-    }
-    const source = await setKey(providerId, value);
-    forgetClient(providerId);
+        },
+        checking: (def, check) => withProgress(app, [theme.permission(bold(`Checking the key with ${def.name}…`)), theme.muted(`GET ${resolveBaseUrl(def)} (model listing)`)], check),
+        confirmUnverified: (reason) => confirm(app, "Couldn't verify the key", [theme.warning(reason), "", "Save it anyway?"], "Save anyway", "Cancel"),
+    });
+    if (!saved) return;
+    providerId = saved.provider;
+    const { name, source } = saved;
     await app.keyChanged(providerId);
-    app.print(["", `${theme.success("✔")} Saved ${bold(name)} key ${theme.muted(maskKey(value))} to ${source === "keychain" ? (await storageDescription()) : `${paths.credentialsFile()} (chmod 600)`}`]);
-    const effective = await getKey(providerId);
-    if (effective?.source === "env") app.notice(`Note: $${effective.envVar} is set in your environment and takes precedence over the saved key.`, "warn");
-    if (!def) {
+    app.print(["", `${theme.success("✔")} Saved ${bold(name)} key ${theme.muted(saved.masked)} to ${source === "keychain" ? (await storageDescription()) : `${paths.credentialsFile()} (chmod 600)`}`]);
+    if (saved.overriddenBy) app.notice(`Note: $${saved.overriddenBy} is set in your environment and takes precedence over the saved key.`, "warn");
+    if (saved.search) {
         app.notice(`${name} will be used by the WebSearch tool.`);
         return;
     }
@@ -451,40 +435,35 @@ async function loginCommand(app: App, args: string) {
  */
 async function agentLogin(app: App, providerId: string) {
     const def = getProvider(providerId)!;
-    const agent = agentCli(providerId)!;
-    const cli = agent.cli;
-    // How it's asked: its own status command, or (an ACP agent) whether it answers initialize.
-    // An ACP agent with a status of its own (Grok: `grok models`) is asked that instead.
-    const acpHow = agent.protocol === "acp" ? (acpAgent(providerId).status ? `${cli.command} models` : `${cli.command} ${(agent.acpArgs ?? []).join(" ")} · initialize`) : undefined;
-    const how = acpHow ?? (baseCli(providerId) === "codex" ? "codex app-server · account/read" : "claude auth status");
     let st: AgentCliStatus | undefined;
     try {
-        st = await withProgress(app, [theme.permission(bold(`Checking ${def.name}…`)), theme.muted(how)], (signal) => checkAgentCli(providerId, signal));
+        st = await withProgress(app, [theme.permission(bold(`Checking ${def.name}…`)), theme.muted(cliStatusCommand(providerId))], (signal) => checkAgentCli(providerId, signal));
     } catch (e) {
         if ((e as Error).message !== "aborted") app.notice(`Couldn't check ${def.name}: ${redact((e as Error).message)}`, "error");
         return;
     }
     if (!st) return;
     if (st.plan) app.accountPlans.set(planLimitKey(providerId, "default"), st.plan);
-    if (!st.installed) {
+    const use = cliActivation(providerId, st);
+    if (use.code === "not_installed") {
+        const cli = agentCli(providerId)!.cli;
         app.notice(`${def.name} isn't installed (no \`${cli.command}\` on your PATH). ${st.installHint}, sign in with \`${st.signIn}\`, then /login ${providerId} again.`, "warn");
         return;
     }
-    if (st.problem) {
-        app.notice(st.problem, "warn");
+    if (use.code === "cli_failed") {
+        app.notice(use.message, "warn");
         return;
     }
-    if (!st.signedIn) {
+    if (use.code === "not_signed_in") {
         app.notice(`${def.name} isn't signed in. In a terminal, run \`${st.signIn}\` (${vendorOf(providerId)}'s own sign-in), then /login ${providerId} again.`, "warn");
         return;
     }
     try {
-        saveAgentConfig(providerId);
+        use.enable();
     } catch (e) {
         app.notice(redact((e as Error).message), "error");
         return;
     }
-    forgetClient(providerId);
     await app.keyChanged(providerId);
     app.print([
         "",
@@ -492,7 +471,7 @@ async function agentLogin(app: App, providerId: string) {
         theme.muted(`  Each turn runs in your ${def.name}, with its own tools; ${APP_TITLE} shows it and asks you when it needs permission.`),
         theme.muted(`  Its sign-in stays in ${def.name}: ${APP_TITLE} never reads or stores it.`),
     ]);
-    if (st.apiKey) app.notice(`${def.name} is signed in with an API key, so its usage is billed to that key, not a subscription. \`${st.signIn}\` switches it to your account.`, "warn");
+    if (use.warning) app.notice(`${use.warning} \`${st.signIn}\` switches it to your account.`, "warn");
     // It loads this folder's own configuration (hooks, skills, MCP servers) only if you trust the folder.
     const projectConfig = [...agentProjectConfig(app.cwd, providerId), ...(baseCli(providerId) === "claude-code" && existsSync(paths.projectMcp(app.cwd)) ? [".mcp.json"] : [])];
     if (projectConfig.length && !trustedByUser(app.cwd)) {
@@ -569,17 +548,16 @@ async function addCliAccount(app: App, provider: string) {
 
 async function accountCommand(app: App, args: string) {
     const parts = args.trim().split(/\s+/).filter(Boolean);
-    const providers = ["claude-code", "codex"];
     if (parts.length) {
-        const provider = providers.includes(parts[0]!) ? parts.shift()! : app.model?.provider;
-        if (!provider || !providers.includes(provider) || parts.length > 1) throw new Error("Use /account [claude-code|codex] [account-id].");
+        const provider = isAccountProvider(parts[0]) ? parts.shift()! : baseCli(app.model?.provider);
+        if (!isAccountProvider(provider) || parts.length > 1) throw new Error("Use /account [claude-code|codex] [account-id].");
         if (parts.length) return app.setAccount(provider, parts[0]!);
         return pickAccount(app, [provider]);
     }
-    return pickAccount(app, providers);
+    return pickAccount(app, ACCOUNT_PROVIDERS);
 }
 
-async function pickAccount(app: App, providers: string[]) {
+async function pickAccount(app: App, providers: readonly string[]) {
     const items = providers.flatMap((provider) => listAccounts(provider).map((a) => ({
         label: a.name, value: `${provider}:${a.id}`, group: getProvider(provider)!.name,
         description: a.folder || "The CLI's normal configuration", detail: app.session.accountId(provider) === a.id ? "current" : undefined,
@@ -800,8 +778,8 @@ async function addCustomProvider(app: App) {
             .filter(Boolean),
     });
     writeProvidersFile(pf);
-    if (key.trim()) await setKey(id, key.trim());
-    forgetClient(id);
+    if (key.trim()) await storeProviderKey(id, key.trim());
+    else forgetClient(id);
     await app.keyChanged(id);
     app.print(["", `${theme.success("✔")} Added provider ${bold(nameIn.trim())} (${id}) → ${baseUrl.trim()}`]);
     const listings = await withProgress(app, [theme.permission(bold("Loading models…"))], () => app.refreshListings());
@@ -853,16 +831,7 @@ async function logoutCommand(app: App, args: string) {
         app.notice(`The ${row.name} key comes from $${row.envVar}. Unset it in your shell (and any .env loaded by ${APP_TITLE}) to remove it.`, "warn");
         return;
     }
-    if (row.source === "gcloud" || row.source === "cli") {
-        try {
-            if (row.source === "gcloud") removeVertexConfig();
-            else await turnOffAgent(id);
-        } catch (e) {
-            app.notice(redact((e as Error).message), "error");
-            return;
-        }
-    } else await removeKey(id);
-    forgetClient(id);
+    await removeProviderAccess(id);
     const signOut = agentCli(id)?.cli.signOut ?? "";
     app.print([
         "",
@@ -931,7 +900,7 @@ async function permissionsCommand(app: App) {
         type V = { action: "add" } | { action: "remove"; scope: SettingsScope | "session"; rule: string } | { action: "mode" };
         const items: SelectItem<V>[] = [
             { label: theme.success("+ Add a rule…"), value: { action: "add" } },
-            { label: `Mode: ${MODE_INFO[app.mode].color(MODE_INFO[app.mode].label)}`, value: { action: "mode" }, description: "change the permission mode" },
+            { label: `Mode: ${modeStyle[app.mode].color(modeStyle[app.mode].label)}`, value: { action: "mode" }, description: "change the permission mode" },
         ];
         for (const list of ["deny", "ask", "allow"] as const) {
             for (const scope of ["local", "project", "user"] as SettingsScope[]) {
@@ -1023,18 +992,22 @@ async function modeCommand(app: App, args: string) {
             app.notice(`Unknown mode "${args}". Modes: manual, acceptEdits, plan, auto, bypass.`, "error");
             return;
         }
+        if (!modesFor(app.model?.provider).includes(mode)) {
+            app.notice(`${getProvider(app.model!.provider)?.name} has no ${modeStyle[mode].label} mode.`, "error");
+            return;
+        }
     } else {
         mode = (await app.showDialog(
             new SelectDialog<PermissionMode>({
                 title: "Permission mode",
                 header: [theme.muted("shift+tab cycles through these from the prompt.")],
-                items: PERMISSION_MODES.map((m) => ({
-                    label: MODE_INFO[m].color(MODE_INFO[m].label),
+                items: modesFor(app.model?.provider).map((m) => ({
+                    label: modeStyle[m].color(modeStyle[m].label),
                     value: m,
-                    description: m === "bypassPermissions" && !allowBypass ? "start with --dangerously-skip-permissions to enable" : MODE_INFO[m].description,
-                    disabled: m === "bypassPermissions" && !allowBypass,
+                    description: modeAllowed(m, allowBypass) !== m ? "start with --dangerously-skip-permissions to enable" : modeStyle[m].description,
+                    disabled: modeAllowed(m, allowBypass) !== m,
                 })),
-                initial: PERMISSION_MODES.indexOf(app.mode),
+                initial: modesFor(app.model?.provider).indexOf(app.mode),
                 current: (v) => v === app.mode,
                 numbers: true,
             }),
@@ -1042,7 +1015,7 @@ async function modeCommand(app: App, args: string) {
         if (!mode) return;
     }
     if (!app.setMode(mode)) return;
-    app.print(["", `${MODE_INFO[mode].color(MODE_INFO[mode].symbol || "●")} ${bold(MODE_INFO[mode].label)} ${theme.muted(MODE_INFO[mode].description)}`]);
+    app.print(["", `${modeStyle[mode].color(modeStyle[mode].symbol || "●")} ${bold(modeStyle[mode].label)} ${theme.muted(modeStyle[mode].description)}`]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1065,7 +1038,7 @@ async function resumeCommand(app: App, args: string) {
         file = (await app.showDialog(
             new SelectDialog<string>({
                 title: "Resume a session",
-                items: sessions.map((s) => ({ label: truncate(s.title, 70), value: s.file, detail: `${ago(s.updatedAt)} · ${s.messages} msgs`, keywords: s.id })),
+                items: sessions.map((s) => ({ label: truncate(s.title, 70), value: s.file, detail: `${reportedAge(s.updatedAt, Date.now(), "seconds")} · ${s.messages} msgs`, keywords: s.id })),
                 searchable: true,
                 maxRows: 14,
             }),
@@ -1090,7 +1063,7 @@ function forkCommand(app: App) {
     app.resume(fork);
     // Resume creates a new agent; tell it the current mode, as GUI forks do.
     if (app.mode === "plan") app.agent?.noteModeChange("default", "plan");
-    else app.agent?.addReminder(`The permission mode is "${MODE_INFO[app.mode].label}": ${MODE_INFO[app.mode].description}`);
+    else app.agent?.addReminder(`The permission mode is "${modeStyle[app.mode].label}": ${modeStyle[app.mode].description}`);
     app.notice(`Forked into "${fork.title}" (${fork.meta.id}). /resume ${origin.meta.id} goes back to the original.`);
 }
 
@@ -1201,9 +1174,9 @@ async function statusCommand(app: App) {
             : kv("API key", key ? `${maskKey(key.value)} ${theme.muted(`from ${key.source === "env" ? `$${key.envVar}` : key.source}`)}` : def?.requiresKey === false ? theme.muted("not needed") : "—"),
         kv("Context window", m?.contextWindow ? formatTokens(m.contextWindow) : theme.muted("unknown")),
         kv("Fast mode", m?.supportsFastMode ? ((app.session.fastMode ?? app.settings.fastMode) ? "on (higher usage/cost)" : "off") : "not supported"),
-        kv("Effort", app.settings.effort ?? theme.muted("model default")),
+        kv("Effort", effortFor(m, app.settings.effort) ?? theme.muted("model default")),
         kv("Thinking text", app.settings.showThinking ? "shown" : theme.muted("hidden (summaries only)")),
-        kv("Permission mode", MODE_INFO[app.mode].color(MODE_INFO[app.mode].label)),
+        kv("Permission mode", modeStyle[app.mode].color(modeStyle[app.mode].label)),
         kv("MCP servers", servers.length ? servers.map((s) => `${s.name} ${s.status === "connected" ? theme.success("✔") : s.status === "failed" ? theme.error("✘") : theme.muted(s.status)}`).join(", ") : theme.muted("none")),
         kv("Memory files", memory.length ? memory.map((f) => displayPath(f.path, app.cwd)).join(", ") : theme.muted("none (/init creates CAVVY.md)")),
         kv("Settings", (["user", "project", "local"] as SettingsScope[]).filter((s) => existsSync(settingsPath(s, app.cwd))).map((s) => displayPath(settingsPath(s, app.cwd), app.cwd)).join(", ") || theme.muted("defaults")),
@@ -1221,9 +1194,13 @@ function contextCommand(app: App) {
     const measured = app.agent?.contextTokens ?? 0;
     const total = measured || sys + tools + msgs;
     const lines = ["", heading("Context usage")];
-    if (win) {
+    // Measured to where it compacts, as the footer is.
+    const at = app.compactAt();
+    const full = win && Math.min(at || win, win);
+    if (full) {
+        const scale = Math.max(full, total);
         const W = Math.min(50, termCols() - 20);
-        const cell = (n: number) => Math.round((n / win) * W);
+        const cell = (n: number) => Math.round((n / scale) * W);
         const parts = [
             { n: sys, c: theme.accent, label: "System prompt" },
             { n: tools, c: theme.info, label: "Tool definitions" },
@@ -1232,10 +1209,13 @@ function contextCommand(app: App) {
         let bar = "";
         for (const p of parts) bar += p.c("█".repeat(cell(p.n)));
         bar += theme.subtle("░".repeat(Math.max(0, W - width(bar))));
-        lines.push(`  ${bar}  ${bold(`${Math.round((total / win) * 100)}%`)} ${theme.muted(`of ${formatTokens(win)}`)}`);
+        lines.push(`  ${bar}  ${bold(`${Math.round(Math.min(1, total / full) * 100)}%`)} ${theme.muted(`of ${formatTokens(full)}`)}`);
         for (const p of parts) lines.push(`  ${p.c("█")} ${padEnd(p.label, 18)}${formatTokens(p.n)}`);
-        const threshold = app.settings.autoCompactThreshold ?? 0.92;
-        lines.push(theme.muted(`  Auto-compact ${app.settings.autoCompact === false ? "off" : `at ~${Math.round(threshold * 100)}%`} · /compact to summarize now`));
+        const cli = agentCli(m.provider);
+        // An agent CLI compacts by itself, whatever Cavvy's setting says: where, when that's known.
+        const auto = at !== undefined ? `Auto-compact at ~${formatTokens(at)}` : cli ? undefined : "Auto-compact off";
+        const now = cli?.caps.compact === "none" ? undefined : "/compact to summarize now";
+        if (auto || now) lines.push(theme.muted(`  ${[auto, now].filter(Boolean).join(" · ")}`));
         const due = app.idleCompact.due;
         if (due !== undefined) lines.push(theme.muted(`  Left idle, it compacts in ${Math.max(1, Math.ceil((due - Date.now()) / 60_000))}m, before the prompt cache expires`));
     } else lines.push(kv("Estimated", formatTokens(total)), theme.muted("  (this model's context window is unknown)"));
@@ -1245,26 +1225,7 @@ function contextCommand(app: App) {
 }
 
 async function exportCommand(app: App, args: string) {
-    const out: string[] = [`# ${APP_TITLE} session ${app.session.meta.id}`, "", `- Directory: ${app.cwd}`, `- Model: ${app.session.model ?? "?"}`, `- Exported: ${new Date().toISOString()}`, ""];
-    for (const group of continuationGroups(app.session.messages)) {
-        const msg = group[0]!;
-        if (msg.role === "user") {
-            const kind = msg.meta?.kind ?? "prompt";
-            if (kind === "tool_results") {
-                for (const p of msg.content) if (p.type === "tool_result") out.push(`<details><summary>Result: ${p.toolName}${p.isError ? " (error)" : ""}</summary>`, "", "```", truncate(typeof p.content === "string" ? p.content : "", 4000), "```", "</details>", "");
-                continue;
-            }
-            const asked = askedText(msg);
-            const t = asked ?? (msg.meta?.display ?? textOf(msg)).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
-            const note = attachmentsNote(msg.content);
-            if (t || note) out.push(asked !== undefined ? `## ${askedHeading(msg)}` : kind === "summary" ? "## Summary of earlier conversation" : "## User", "", ...(t ? [t] : []), ...(note ? [`*${note}*`] : []), "");
-        } else {
-            const t = group.map(textOf).join("").trim();
-            if (t) out.push("## Assistant", "", t, "");
-            for (const part of group) for (const p of part.content) if (p.type === "tool_call") out.push(`**${p.name}** \`${truncate(JSON.stringify(p.input), 300)}\``, "");
-        }
-    }
-    const text = redact(out.join("\n"));
+    const text = sessionMarkdown(app.session, app.cwd, `${APP_TITLE} session ${app.session.meta.id}`);
     if (args.trim() === "--copy" || args.trim() === "clipboard") {
         app.notice(`Copied the conversation to the ${await copyToClipboard(text)}.`);
         return;
@@ -1303,8 +1264,9 @@ async function effortCommand(app: App, args: string) {
     if (args) {
         const a = args.trim().toLowerCase();
         if (["default", "auto", "none", "unset"].includes(a)) return set(undefined);
-        if ((EFFORT_LEVELS as string[]).includes(a)) return set(a as Effort);
-        app.notice(`Effort must be one of ${EFFORT_LEVELS.join(", ")} or default.`, "error");
+        if (a === "persistent" && !effortFor(app.model, a)) return app.notice(`${app.model?.name ?? app.model?.id ?? "This model"} doesn't have persistent effort.`, "error");
+        if (isEffort(a)) return set(a);
+        app.notice(`Effort must be one of ${effortPreferences(app.model).join(", ")} or default.`, "error");
         return;
     }
     const desc: Record<Effort, string> = {
@@ -1313,6 +1275,7 @@ async function effortCommand(app: App, args: string) {
         high: "thorough reasoning; good for most coding",
         xhigh: "extra reasoning for hard problems",
         max: "maximum reasoning; slowest and most expensive",
+        persistent: "keeps at long tasks; higher usage",
     };
     type V = Effort | "default";
     const levels = app.model?.effortLevels;
@@ -1320,7 +1283,7 @@ async function effortCommand(app: App, args: string) {
         new SelectDialog<V>({
             title: "Reasoning effort",
             header: [theme.muted(levels?.length ? `${app.model!.id} supports: ${levels.join(", ")}` : "Applies to models that support reasoning; others ignore it.")],
-            items: [{ label: "Model default", value: "default" as V, description: "let the provider decide" }, ...EFFORT_LEVELS.map((e) => ({ label: e, value: e as V, description: desc[e], disabled: Boolean(levels?.length && !levels.includes(e)) }))],
+            items: [{ label: "Model default", value: "default" as V, description: "let the provider decide" }, ...effortPreferences(app.model).map((e) => ({ label: e, value: e as V, description: desc[e], disabled: !listedEfforts(app.model).includes(e) }))],
             current: (x) => (x === "default" ? !app.settings.effort : x === app.settings.effort),
             numbers: true,
         }),
@@ -1375,9 +1338,11 @@ async function queueCommand(app: App) {
                 return true;
             }
             if ((k.name === "up" || k.name === "down") && (k.shift || k.meta)) {
-                const i = app.queueEntries().findIndex((q) => q.draft === cur);
+                const queue = app.queueEntries();
+                const i = queue.findIndex((q) => q.draft === cur);
+                const to = stepTarget(i, k.name, queue.length);
                 if (i < 0) gone();
-                else if (app.moveQueued(cur, i + (k.name === "up" ? -1 : 1))) refresh(cur);
+                else if (to !== undefined && app.moveQueued(cur, to)) refresh(cur);
                 return true;
             }
             const text = k.name === "text" ? k.text : undefined;
@@ -1395,7 +1360,7 @@ async function queueCommand(app: App) {
 
 async function stashCommand(app: App) {
     if (!app.editor.stashes.length) return app.notice(`Nothing is stashed. ${app.keys.label("chat:stash") ?? "The stash key"} puts the prompt away, for later.`);
-    const items = () => app.editor.stashes.map((text, i): SelectItem<number> => ({ label: truncate(text || "(images)", 70), value: i }));
+    const items = () => app.editor.stashes.map((text, i): SelectItem<number> => ({ label: truncate(text || "(images)", 70), value: app.editor.stashKey(i) }));
     const d = new SelectDialog<number>({
         title: "Stashed prompts",
         items: items(),
@@ -1404,7 +1369,7 @@ async function stashCommand(app: App) {
         onExtraKey: (k, dlg) => {
             const cur = dlg.list.current()?.value;
             if (cur === undefined || !(k.name === "delete" || k.name === "backspace" || (k.name === "text" && k.text === "x"))) return false;
-            app.editor.dropStash(cur);
+            app.editor.dropStash(app.editor.stashIndex(cur));
             const next = items();
             if (!next.length) return dlg.choose(undefined), true;
             dlg.list.items = next;
@@ -1414,7 +1379,7 @@ async function stashCommand(app: App) {
         },
     });
     const picked = await app.showDialog(d);
-    if (typeof picked === "number") app.takeStash(picked);
+    if (typeof picked === "number") app.takeStash(app.editor.stashIndex(picked));
     app.renderLive();
 }
 
@@ -1423,24 +1388,26 @@ async function configCommand(app: App) {
     for (;;) {
         type K = "showThinking" | "autoCompact" | "idleCompaction" | "webSearch" | "notifications" | "followUpBehavior" | "defaultMode" | "allowBypass" | "smallModel" | "reviewModel" | "verbose";
         const s = app.settings;
+        const idle = idleChoice(s);
         const onOff = (b: boolean | undefined) => (b ? theme.success("on") : theme.muted("off"));
         const items: SelectItem<K>[] = [
             { label: "Show thinking text", value: "showThinking", detail: onOff(s.showThinking), description: "full reasoning text when the provider returns it" },
-            { label: "Auto-compact", value: "autoCompact", detail: onOff(s.autoCompact !== false), description: "summarize the conversation near the context limit" },
+            { label: "Auto-compact", value: "autoCompact", detail: onOff(s.autoCompact !== false), description: "summarize an API model's conversation near its context limit" },
             {
                 label: "Compact while idle",
                 value: "idleCompaction",
-                detail: s.autoCompact === false || s.idleCompaction === false ? theme.muted("off") : s.idleCompaction === "always" ? theme.success("after 5 min too") : theme.success("after an hour"),
+                disabled: !idle,
+                detail: !idle || idle === "off" ? theme.muted("off") : idle === "always" ? theme.success("after 5 min too") : theme.success("after an hour"),
                 description: "summarize a long conversation before its prompt cache expires (needs auto-compact)",
             },
-            { label: "Web search backend", value: "webSearch", detail: s.webSearch ?? "auto", description: "auto · anthropic · brave · tavily · duckduckgo · off" },
+            { label: "Web search backend", value: "webSearch", detail: s.webSearch ?? "auto", description: WEB_SEARCH_ORDER.join(" · ") },
             { label: "Notifications", value: "notifications", detail: notificationMode(s), description: `auto · terminal · bell · system · off (prompts, turns over ${notifyAfterMs(s) / 1000}s)` },
-            { label: "Messages sent while working", value: "followUpBehavior", detail: s.followUpBehavior === "queue" ? "queue" : "steer", description: "steer joins the turn at its next step · queue waits for it to end (tab does the other)" },
-            { label: "Default permission mode", value: "defaultMode", detail: MODE_INFO[s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default")].label, description: "mode at startup" },
+            { label: "Messages sent while working", value: "followUpBehavior", detail: followUpFor(s.followUpBehavior), description: "steer joins the turn at its next step · queue waits for it to end (tab does the other)" },
+            { label: "Default permission mode", value: "defaultMode", detail: modeStyle[s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default")].label, description: "mode at startup" },
             // On one of the user's servers it always is, and there's nothing to turn.
             ...(onServer() ? [] : [{ label: "Bypass in shift+tab cycle", value: "allowBypass" as const, detail: onOff(s.permissions?.allowBypass), description: "lets shift+tab reach bypass permissions" }]),
             { label: "Small model", value: "smallModel", detail: s.smallModel ?? "auto", description: "for session titles and summaries" },
-            { label: "Auto-mode reviewer", value: "reviewModel", detail: s.reviewModel ?? "auto", description: "checks actions in auto mode (auto: Sonnet 5.5 with an Anthropic key)" },
+            { label: "Auto-mode reviewer", value: "reviewModel", detail: s.reviewModel ?? "auto", description: `checks actions in auto mode (auto: ${DEFAULT_REVIEW_NAME} with an Anthropic key)` },
             { label: "Verbose output", value: "verbose", detail: onOff(app.verbose), description: "this session only (ctrl+o)" },
         ];
         const d = new SelectDialog<K>({ title: "Settings", header: [theme.muted(`Saved to ${displayPath(settingsPath("user", app.cwd), app.cwd)}. Enter to change.`)], items, initial: index, numbers: true });
@@ -1459,29 +1426,28 @@ async function configCommand(app: App) {
                 save((x) => (x.autoCompact = s.autoCompact === false));
                 break;
             case "idleCompaction": {
-                // On (one-hour caches) → five-minute ones too → off → on.
-                const next = s.idleCompaction === false ? undefined : s.idleCompaction === "always" ? false : "always";
-                save((x) => (x.idleCompaction = next));
+                if (!idle) break;
+                const i = IDLE_COMPACTION.findIndex((c) => c.value === idle);
+                const next = IDLE_COMPACTION[(i + 1) % IDLE_COMPACTION.length]!;
+                save((x) => (x.idleCompaction = savedIdleCompaction(next.setting)));
                 break;
             }
             case "webSearch": {
-                const order = ["auto", "anthropic", "brave", "tavily", "duckduckgo", "off"] as const;
+                const order = WEB_SEARCH_ORDER;
                 const next = order[(order.indexOf(s.webSearch ?? "auto") + 1) % order.length]!;
                 save((x) => (x.webSearch = next));
-                if (app.agent) app.agent.options.nativeWebSearch = app.tools().every((t) => t.name !== "WebSearch") && next !== "off";
                 break;
             }
             case "notifications": {
-                const order = ["auto", "terminal", "bell", "system", "off"] as const;
+                const order = NOTIFICATION_MODES;
                 const next = order[(order.indexOf(notificationMode(s)) + 1) % order.length]!;
                 save((x) => (x.notifications = next));
                 break;
             }
             case "defaultMode": {
                 // On one of the user's servers Bypass is where it starts, so it's one of the choices there.
-                const order: PermissionMode[] = ["default", "acceptEdits", "plan", "auto", ...(onServer() ? (["bypassPermissions"] as const) : [])];
                 const cur = s.permissions?.defaultMode ?? (onServer() ? "bypassPermissions" : "default");
-                const next = order[(order.indexOf(cur) + 1) % order.length]!;
+                const next = nextMode(cur, onServer());
                 save((x) => ((x.permissions ??= {}).defaultMode = next));
                 break;
             }
@@ -1489,18 +1455,16 @@ async function configCommand(app: App) {
                 save((x) => ((x.permissions ??= {}).allowBypass = !s.permissions?.allowBypass));
                 break;
             case "followUpBehavior":
-                save((x) => (x.followUpBehavior = s.followUpBehavior === "queue" ? undefined : "queue"));
+                save((x) => (x.followUpBehavior = followUpFor(s.followUpBehavior) === "queue" ? undefined : "queue"));
                 break;
             case "smallModel": {
-                const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: "the cheapest model from the current provider" }, ...(await modelItems(app)).filter((i) => !i.value.startsWith("login:") && !i.disabled)];
+                const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: "the cheapest model from the current provider" }, ...(await modelItems(app, "smallModel"))];
                 const pick = (await app.showDialog(new SelectDialog<string>({ title: "Small model", items: items2, searchable: true, current: (v) => v === (s.smallModel ?? "") }))) as string | undefined;
                 if (pick !== undefined) save((x) => (x.smallModel = pick || undefined));
                 break;
             }
             case "reviewModel": {
-                // Claude Code and Codex run whole turns: they can't answer a one-off request.
-                const api = (ref: string) => getProvider(ref.split(":")[0] ?? "")?.kind !== "agent";
-                const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: "Claude Sonnet 5.5 with an Anthropic key, else the session's model" }, ...(await modelItems(app)).filter((i) => !i.value.startsWith("login:") && !i.disabled && api(i.value))];
+                const items2: SelectItem<string>[] = [{ label: "Auto", value: "", description: `Claude ${DEFAULT_REVIEW_NAME} with an Anthropic key, else the session's model` }, ...(await modelItems(app, "reviewModel"))];
                 const pick = (await app.showDialog(new SelectDialog<string>({ title: "Auto-mode reviewer", items: items2, searchable: true, current: (v) => v === (s.reviewModel ?? "") }))) as string | undefined;
                 if (pick !== undefined) save((x) => (x.reviewModel = pick || undefined));
                 break;
@@ -1519,7 +1483,7 @@ function mcpCardLines(app: App, info: McpServerInfo): string[] {
     if (info.why) out.push(theme.warning(info.why));
     out.push("");
     if (info.transport !== "stdio") {
-        out.push(row("URL", `${info.url ?? ""}${info.transport !== "http" ? theme.muted(` (${info.transport === "sse" ? "SSE" : "WebSocket"})`) : ""}`));
+        out.push(row("URL", `${info.url ?? ""}${info.transport !== "http" ? theme.muted(` (${transportName(info.transport)})`) : ""}`));
         out.push(row("Headers", info.headerNames?.length ? `${info.headerNames.join(", ")} ${theme.muted("(values not shown)")}` : theme.muted("none")));
     } else {
         out.push(row("Command", info.command ?? ""));
@@ -1597,28 +1561,6 @@ async function approveMcp(app: App, name: string): Promise<boolean> {
     }
 }
 
-/** What a connected server offers, in a few words. */
-function offered(s: { tools: unknown[]; resources?: unknown[]; templates?: unknown[]; prompts?: unknown[] }): string {
-    const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
-    const parts = [n(s.tools.length, "tool")];
-    const res = (s.resources?.length ?? 0) + (s.templates?.length ?? 0);
-    if (res) parts.push(n(res, "resource"));
-    if (s.prompts?.length) parts.push(n(s.prompts.length, "prompt"));
-    return parts.join(" · ");
-}
-
-/** Open a link in the user's browser; the link is printed too, for when this can't. */
-export function openInBrowser(url: string) {
-    if (!isWebUrl(url)) return;
-    // Not cmd /c start: cmd would take the URL's & as a command separator.
-    const argv = process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler", url] : ["xdg-open", url];
-    try {
-        Bun.spawn(argv, { stdout: "ignore", stderr: "ignore", stdin: "ignore", env: childEnv() }).exited.catch(() => undefined);
-    } catch {
-        // printed above
-    }
-}
-
 async function mcpCommand(app: App, args: string) {
     const [sub, name] = args.split(/\s+/);
     const guarded = async (fn: () => Promise<unknown>) => {
@@ -1654,7 +1596,7 @@ async function mcpCommand(app: App, args: string) {
         const statusText = (s: (typeof servers)[number]) => {
             switch (s.status) {
                 case "connected":
-                    return theme.success(`✔ connected · ${offered(s)}${s.era ? ` · ${s.era}` : ""}`);
+                    return theme.success(`✔ connected · ${offers(offerCounts(s))}${s.era ? ` · ${s.era}` : ""}`);
                 case "needs-auth":
                     return theme.warning("needs sign-in");
                 case "failed":
@@ -1685,26 +1627,26 @@ async function mcpCommand(app: App, args: string) {
         const actions: SelectItem<A>[] = [];
         const project = st.source === "project";
         const approval = st.approval?.state;
-        const offInFile = st.config.disabled === true;
-        if (project && !offInFile && (approval === "needs-approval" || approval === "rejected")) actions.push({ label: approval === "rejected" ? "Enable (review and approve)…" : "Review and approve…", value: "approve", description: "saved to this folder's local settings" });
-        if (project && (approval === "needs-approval" || approval === "approved")) actions.push({ label: "Reject", value: "reject", description: "keeps it off until you approve it again" });
-        if (st.status === "needs-auth") actions.push({ label: "Sign in…", value: "signin", description: "opens your browser" });
+        const choices = mcpChoices(info);
+        if (choices.approve) actions.push({ label: approval === "rejected" ? "Enable (review and approve)…" : "Review and approve…", value: "approve", description: "saved to this folder's local settings" });
+        if (choices.reject) actions.push({ label: "Reject", value: "reject", description: "keeps it off until you approve it again" });
+        if (choices.signin) actions.push({ label: "Sign in…", value: "signin", description: "opens your browser" });
         if (st.status === "connected") {
             actions.push({ label: "Show tools", value: "tools" });
-            if (st.resources?.length || st.templates?.length) actions.push({ label: "Show resources", value: "resources", description: "attach one with @" });
-            if (st.prompts?.length) actions.push({ label: "Show prompts", value: "prompts", description: "run one as /mcp__…" });
+            if (info.resources) actions.push({ label: "Show resources", value: "resources", description: "attach one with @" });
+            if (info.prompts) actions.push({ label: "Show prompts", value: "prompts", description: "run one as /mcp__…" });
             actions.push({ label: "Reconnect", value: "reconnect" }, { label: "Disable for this session", value: "disable" });
         }
-        if (info.transport !== "stdio" && app.mcp.signedIn(st.name)) actions.push({ label: "Sign out", value: "signout", description: "forgets the stored token" });
+        if (choices.signout) actions.push({ label: "Sign out", value: "signout", description: "forgets the stored token" });
         if (st.status === "failed") actions.push({ label: "Show error", value: "error" }, { label: "Reconnect", value: "reconnect" });
         // A rejected project server is enabled through the card above, never straight away.
         if (st.status === "disabled" && (!project || mayStart(st))) actions.push({ label: "Enable", value: "enable", description: "for this session" });
-        if (project && approval === "approved" && !st.approval?.viaAll) actions.push({ label: "Revoke approval", value: "revoke", description: "stops it; it asks again" });
+        if (choices.revoke) actions.push({ label: "Revoke approval", value: "revoke", description: "stops it; it asks again" });
         const header = project
             ? mcpCardLines(app, info)
-            : [theme.muted(info.transport !== "stdio" ? `${info.url ?? ""}${info.transport !== "http" ? ` (${info.transport === "sse" ? "SSE" : "WebSocket"})` : ""}` : [info.command, ...(info.args ?? []).map((a) => `‹${a}›`)].join(" ")), theme.muted(st.config.plugin ? `source: plugin ${st.config.plugin}` : "source: settings")];
-        if (st.status === "needs-auth") header.unshift(theme.warning("This server needs you to sign in. Choose Sign in to open the sign-in page in your browser."));
-        if (project && offInFile) header.unshift(theme.muted('Turned off in .mcp.json ("disabled": true).'));
+            : [theme.muted(info.transport !== "stdio" ? `${info.url ?? ""}${info.transport !== "http" ? ` (${transportName(info.transport)})` : ""}` : [info.command, ...(info.args ?? []).map((a) => `‹${a}›`)].join(" ")), theme.muted(st.config.plugin ? `source: plugin ${st.config.plugin}` : "source: settings")];
+        if (choices.signin) header.unshift(theme.warning("This server needs you to sign in. Choose Sign in to open the sign-in page in your browser."));
+        if (info.disabledInFile) header.unshift(theme.muted('Turned off in .mcp.json ("disabled": true).'));
         if (approval === "rejected") header.unshift(theme.muted("You rejected this server."));
         const a = (await app.showDialog(new SelectDialog<A>({ title: info.label, header, items: actions, numbers: true }))) as A | undefined;
         if (!a) continue;
@@ -2018,12 +1960,15 @@ async function schedulesCommand(app: App, args: string) {
         const dialog = new SelectDialog<ScheduleAction>({
             title: "Schedules",
             header: [theme.muted("They run in this session while it's idle. Recurring ones stop after 7 days.")],
-            items: jobs.map((j, i) => ({
-                label: truncate(j.prompt.replace(/\s+/g, " "), 48),
-                value: { do: "pause", id: j.id, index: i },
-                description: describeJob(j) + (j.durable ? theme.subtle(" · saved") : ""),
-                detail: j.paused ? theme.warning("paused") : j.due ? theme.accent("due") : j.nextAt ? `next ${shortTime(j.nextAt, now)}` : "",
-            })),
+            items: jobs.map((j, i) => {
+                const phase = schedulePhase(j);
+                return {
+                    label: j.kind === "resume" ? "Continue after the usage limit resets" : truncate(j.prompt.replace(/\s+/g, " "), 48),
+                    value: { do: "pause" as const, id: j.id, index: i },
+                    description: describeJob(j) + (j.durable ? theme.subtle(" · saved") : ""),
+                    detail: phase === "due" ? theme.accent("due") : phase === "paused" ? theme.warning("paused") : phase === "next" ? `next ${shortTime(j.nextAt!, now)}` : "",
+                };
+            }),
             initial: Math.min(index, jobs.length - 1),
             numbers: false,
             hint: "enter pause or resume · r run now · d delete · esc close",
@@ -2042,7 +1987,12 @@ async function schedulesCommand(app: App, args: string) {
         index = pick.index;
         const job = jobs.find((j) => j.id === pick.id);
         if (!job) continue;
-        const verb = pick.do === "pause" ? (job.paused ? "resume" : "pause") : pick.do;
+        const controls = scheduleControls(job);
+        const verb = pick.do === "pause" ? controls.toggle : pick.do;
+        if (!verb || (verb === "run" && !controls.canRun)) {
+            app.notice(job.kind === "resume" ? "Press d to cancel the automatic resume." : "That schedule is already due.");
+            continue;
+        }
         const r = app.schedules.manage(`${verb} ${job.id}`);
         if (r) app.notice(r.text, r.level ?? "info");
         // Running one closes the list: its turn starts.
@@ -2070,32 +2020,11 @@ async function addDirCommand(app: App, args: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Prompts
-
-export const INIT_PROMPT = `Please analyze this codebase and create a CAVVY.md file at the repository root. It will be loaded into your context in future sessions in this repository.
-
-What to include:
-1. Commands that are commonly used: how to build, lint, run the tests, and run a single test.
-2. High-level architecture and code structure: the "big picture" that takes reading several files to understand.
-
-Guidelines:
-- If a CAVVY.md, CLAUDE.md or AGENTS.md already exists, suggest improvements to it instead of starting over.
-- Don't repeat yourself, and don't include obvious instructions ("write clean code", "handle errors") or generic advice.
-- Don't list every file or component; those are easy to discover.
-- Include important parts of the README, and of any Cursor rules (.cursor/rules/, .cursorrules) or Copilot rules (.github/copilot-instructions.md).
-- Don't make up information that isn't backed by the files you read.
-- Start the file with a one-line title and a short note that this file guides coding agents working in this repository.`;
-
-export function reviewPrompt(args: string): string {
-    if (/^#?\d+$/.test(args.trim())) {
-        const n = args.trim().replace("#", "");
-        return `Review pull request #${n}. Use \`gh pr view ${n}\` and \`gh pr diff ${n}\` to read it. Look for bugs, security problems, missing error handling, behavior changes the description doesn't mention, and missing tests. For each finding give the file and line, why it's a problem, and a concrete fix. Verify each finding against the code before reporting it; leave out style nits. Do not modify any files.`;
-    }
-    return `Review the changes in this repository${args ? ` (focus: ${args})` : ""}. Start with \`git status\`, \`git diff\` and \`git diff --staged\`; if the working tree is clean, review the current branch against its base (\`git log --oneline main..HEAD\`, \`git diff main...HEAD\`, adapting the base branch name). Look for bugs, regressions, security problems, missing error handling, and missing tests. For each finding give the file and line, why it's a problem, and a concrete fix. Verify each finding against the code before reporting it; leave out style nits. Do not modify any files.`;
-}
-
-// ---------------------------------------------------------------------------
 // Registry
+
+function sessionEntry({ noAttachments, ...command }: SessionCommand) {
+    return { ...command, images: !noAttachments };
+}
 
 const BUILTIN: Command[] = [
     { name: "help", aliases: ["?"], description: "Show commands and shortcuts", whileBusy: true, run: (app) => helpCommand(app) },
@@ -2116,7 +2045,7 @@ const BUILTIN: Command[] = [
         images: true,
         run: async (app, args, draft) => {
             app.setMode("plan");
-            app.print(["", `${MODE_INFO.plan.color(MODE_INFO.plan.symbol)} ${bold("Plan mode")} ${theme.muted(MODE_INFO.plan.description)}`]);
+            app.print(["", `${modeStyle.plan.color(modeStyle.plan.symbol)} ${bold("Plan mode")} ${theme.muted(modeStyle.plan.description)}`]);
             if (args) await app.startTurn(args, { draft });
         },
     },
@@ -2127,15 +2056,12 @@ const BUILTIN: Command[] = [
         noEcho: true,
         run: (app) => {
             app.newSession();
-            app.lastResponse = "";
             app.screen.clearScreen();
             app.printWelcome();
         },
     },
     {
-        name: "compact",
-        description: "Summarize the conversation to free up context",
-        args: "[instructions]",
+        ...sessionEntry(sessionCommands.compact),
         run: async (app, args) => {
             if (!app.agent) return app.notice("No model configured.", "error");
             if (app.session.messageCount < 2) return app.notice("Nothing to compact yet.");
@@ -2172,9 +2098,9 @@ const BUILTIN: Command[] = [
         whileBusy: true,
         run: async (app) => (app.lastResponse ? app.notice(`Copied the last response to the ${await copyToClipboard(app.lastResponse)}.`) : app.notice("Nothing to copy yet.")),
     },
-    { name: "goal", description: "Keep working until a condition holds (/goal clear stops)", args: "[condition]", whileBusy: true, noEcho: true, images: true, run: goalCommand },
-    { name: "init", description: "Create a CAVVY.md with notes about this codebase", noEcho: true, images: true, run: (app, _args, draft) => app.startTurn(INIT_PROMPT, { display: "/init", kind: "command", draft }) },
-    { name: "review", description: "Review the current changes (or a PR number) for bugs", args: "[pr-number|focus]", noEcho: true, images: true, run: (app, args, draft) => app.startTurn(reviewPrompt(args), { display: `/review${args ? " " + args : ""}`, kind: "command", draft }) },
+    { ...sessionEntry(sessionCommands.goal), whileBusy: true, noEcho: true, run: goalCommand },
+    { ...sessionEntry(sessionCommands.init), noEcho: true, run: (app, _args, draft) => app.startTurn(INIT_PROMPT, { display: "/init", kind: "command", draft }) },
+    { ...sessionEntry(sessionCommands.review), args: "[pr-number|focus]", noEcho: true, run: (app, args, draft) => app.startTurn(reviewPrompt(args), { display: `/review${args ? " " + args : ""}`, kind: "command", draft }) },
     { name: "memory", description: "Edit memory files (CAVVY.md)", run: memoryCommand },
     { name: "config", aliases: ["settings"], description: "Change settings", run: configCommand },
     { name: "thinking", description: "Toggle showing the model's thinking text", whileBusy: true, run: (app) => {
@@ -2188,15 +2114,16 @@ const BUILTIN: Command[] = [
     { name: "skills", description: "List skills (and pick up new ones)", args: "[filter]", whileBusy: true, run: skillsCommand },
     { name: "keybindings", description: "Customize keyboard shortcuts (keybindings.json)", args: "[edit]", whileBusy: true, run: keybindingsCommand },
     { name: "hooks", description: "List configured hooks", whileBusy: true, run: (app) => hooksCommand(app) },
-    { name: "trust", description: "Trust this folder (MCP approvals, diagnostics after edits)", run: (app) => trustCommand(app) },
+    { ...sessionEntry(sessionCommands.trust), description: "Trust this folder (MCP approvals, diagnostics after edits)", run: (app) => trustCommand(app) },
     { name: "todos", description: "Show the current todo list", whileBusy: true, run: (app) => {
             const todos = app.toolState.todos.map((t) => ({ ...t }));
             if (!todos.length) return app.notice("No todos.");
-            app.print((cols) => ["", heading("Todos"), ...renderTodos(todos, cols)]);
+            const working = app.agentBusy;
+            app.print((cols) => ["", heading("Todos"), ...renderTodos(todos, cols, working)]);
         } },
     { name: "bashes", aliases: ["monitors"], description: "List and stop background shells and monitors", run: bashesCommand },
-    { name: "loop", description: "Run a prompt now and then every interval (default 10m); /loop stop stops it", args: "[interval] <prompt>", whileBusy: true, run: (app, args) => loopCommand(app, args) },
-    { name: "schedules", description: "This session's schedules: pause, resume, run now or delete", args: "[pause|resume|delete|run <id>]", run: schedulesCommand },
+    { ...sessionEntry(sessionCommands.loop), whileBusy: true, run: (app, args) => loopCommand(app, args) },
+    { ...sessionEntry(sessionCommands.schedules), description: "This session's schedules: pause, resume, run now or delete", run: schedulesCommand },
     { name: "secrets", description: "List the secrets this session holds (names only), or forget one", args: "[forget NAME]", whileBusy: true, run: secretsCommand },
     { name: "sign-in", description: "Go back to a sign-in you put off", args: "[which]", whileBusy: true, run: (app, args) => { const no = app.resumeSignIn(args.trim() || undefined); if (no) app.notice(no); } },
     { name: "add-dir", description: "Allow working in another directory", args: "<path>", run: addDirCommand },
@@ -2278,12 +2205,7 @@ function promptToCommand(p: ReturnType<App["mcp"]["promptCommands"]>[number]): C
 
 /** Built-ins, then custom commands, then skills, then MCP prompts: a name the one before has is taken. */
 function allCommands(app: App): Command[] {
-    const names = new Set(BUILTIN.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
-    const custom = app.customCommands.filter((c) => !names.has(c.name));
-    for (const c of custom) names.add(c.name);
-    const skills = (app.skills ?? []).filter((s) => s.userInvocable && !names.has(s.name));
-    for (const sk of skills) names.add(sk.name);
-    const prompts = (app.mcp?.promptCommands() ?? []).filter((p) => !names.has(p.command));
+    const { custom, skills, prompts } = commandSources(BUILTIN, app.customCommands, app.skills ?? [], app.mcp?.promptCommands() ?? []);
     return [...BUILTIN, ...custom.map(customToCommand), ...skills.map(skillToCommand), ...prompts.map(promptToCommand)];
 }
 
@@ -2295,20 +2217,24 @@ function findCommand(app: App, name: string): Command | undefined {
     const all = allCommands(app);
     // A bare name finds a plugin's command only when nothing else has it, the agent CLI's own commands included.
     const cli = app.cliCommands?.provider === app.model?.provider ? app.cliCommands?.names : undefined;
-    const plugin = () => (cli?.has(name) ? undefined : pluginCommandFor(app.customCommands, name));
-    return all.find((c) => c.name === name) ?? all.find((c) => c.aliases?.includes(name)) ?? (plugin() && customToCommand(plugin()!));
-}
-
-function parseCommand(text: string): { name: string; args: string } | undefined {
-    const m = text.match(/^\/(\S+)\s*([\s\S]*)$/);
-    return m ? { name: m[1]!.toLowerCase(), args: m[2]!.trim() } : undefined;
+    const own = all.find((c) => c.name === name) ?? all.find((c) => c.aliases?.includes(name));
+    if (own || cli?.has(name)) return own;
+    const plugin = pluginCommandFor(app.customCommands, name);
+    return plugin && customToCommand(plugin);
 }
 
 /** The name of the command `text` runs when that command can't take images; undefined for prompts and commands that can. */
 export function commandRefusesImages(app: App, text: string): string | undefined {
-    const p = text.startsWith("//") ? undefined : parseCommand(text);
+    const p = slashDraft(text) ? slashCommand(text) : undefined;
     const cmd = p && findCommand(app, p.name);
     return cmd && !cmd.images ? cmd.name : undefined;
+}
+
+export function commandImageProblem(app: App, text: string, draft: Draft): string | undefined {
+    const name = commandRefusesImages(app, text);
+    if (name) return `/${name} can't take images, so it wasn't run. Remove the images to run it.`;
+    const cmd = slashDraft(text) ? slashCommand(withoutImageLabels(draft)) : undefined;
+    if (cmd?.name === "goal" && goalAction(cmd.args, true, false) === "refuse") return "Only /goal <condition> takes images.";
 }
 
 /**
@@ -2317,18 +2243,16 @@ export function commandRefusesImages(app: App, text: string): string | undefined
  * run, and the draft goes back to the prompt.
  */
 export async function runCommand(app: App, text: string, draft?: Draft): Promise<boolean> {
-    const p = parseCommand(text);
+    const p = slashDraft(text) ? slashCommand(text) : undefined;
     if (!p) return false;
     const { name, args } = p;
     let cmd = findCommand(app, name);
-    if (!cmd && !name.includes("/") && !name.includes(".")) {
+    if (!cmd) {
         // A skill added since startup.
         app.skills = sameSkills(app.skills ?? [], loadSkills(app.cwd, app.init?.trusted ?? false));
         cmd = findCommand(app, name);
     }
     if (!cmd) {
-        // "/usr/bin/foo is broken" is a prompt, not a command.
-        if (name.includes("/") || name.includes(".")) return false;
         // One the session's agent CLI runs itself (Claude Code's /code-review, its skills and plugins).
         // Until it has listed them (before the first turn), let Claude Code resolve the name.
         const cli = app.cliCommands?.provider === app.model?.provider ? app.cliCommands?.names : undefined;
@@ -2343,17 +2267,20 @@ export async function runCommand(app: App, text: string, draft?: Draft): Promise
         if (draft?.attachments.size) app.editor.restore([draft]);
         return true;
     }
-    if (draft?.attachments.size && !cmd.images) {
-        app.notice(`/${cmd.name} can't take images, so it wasn't run. Remove the images to run it.`, "warn");
-        app.editor.restore([draft]);
-        return true;
+    if (draft?.attachments.size) {
+        const problem = commandImageProblem(app, text, draft);
+        if (problem) {
+            app.notice(problem, "warn");
+            app.editor.restore([draft]);
+            return true;
+        }
     }
     // A command means the user is back: an idle compaction gives way to it (and to /goal, which may start or steer a turn).
     if (app.busy && (!cmd.whileBusy || cmd.name === "goal")) await app.yieldIdleCompaction?.();
-    // On Claude Code and Codex, /goal is theirs: it goes to them (src/ui/app.ts nativeGoalCommand).
-    if (cmd.name === "goal" && app.nativeGoals()) return app.nativeGoalCommand(text.trim(), args);
-    // A new goal waits its turn in the queue like a prompt (with its images); the rest of /goal answers at once.
-    if (app.busy && cmd.name === "goal" && parseGoalCommand(args).kind === "set") return false;
+    if (cmd.name === "goal") {
+        if (goalAction(args, false, app.busy) === "queue") return false;
+        if (app.nativeGoals()) return app.nativeGoalCommand(text.trim(), args);
+    }
     if (app.busy && !cmd.whileBusy) {
         // Turn-starting commands queue like a prompt (by the caller); a bare /plan only switches mode, so it can't wait.
         if (cmd.custom || cmd.skill || cmd.mcpPrompt || cmd.name === "init" || cmd.name === "review" || (cmd.name === "plan" && args)) return false;
@@ -2377,34 +2304,21 @@ async function goalCommand(app: App, args: string, draft?: Draft) {
     if (!goal) return app.notice("No session yet.", "error");
     const c = parseGoalCommand(args);
     if (c.kind !== "set") app.print(["", theme.muted(`> /goal${args.trim() ? " " + args.trim() : ""}`)]);
-    if (draft?.attachments.size && c.kind !== "set") {
-        app.editor.restore([draft]);
-        return app.notice("Only /goal <condition> takes images.", "warn");
-    }
     switch (c.kind) {
         case "invalid":
             return app.notice(c.message, "error");
         case "status":
             return app.print(() => goalStatusLines(goal));
-        case "clear": {
-            const was = goal.clear();
-            // A new goal sent mid-turn waits in the queue: cleared with it, not set after.
-            return app.notice(goalClearedNotice(was, app.dropQueuedGoals()));
-        }
+        case "clear":
         case "pause":
-            if (!goal.active) return app.notice("No goal set");
-            goal.pause("Paused with /goal pause. /goal resume continues it.");
-            return app.notice(app.busy ? "Goal paused: the current turn finishes, then it waits for you. /goal resume continues it." : "Goal paused. /goal resume continues it.");
         case "resume":
-            if (!goal.active) return app.notice("No goal set. /goal <condition> sets one.");
-            goal.resume();
-            if (app.busy) app.notice("Goal resumed: it's checked when the current turn ends.");
-            return;
+            return app.controlGoal(c.kind);
         case "set": {
             if (!app.agent) return app.notice("No model is selected. Pick one with /model (or add an API key with /login).", "error");
             const { prompt, display } = goal.set(c.condition);
-            if (!app.helperAnswers()) app.notice(`No model besides ${app.model?.name ?? "this one"} can check the goal, so it reports for itself each turn. Set smallModel (/config) to another provider's model for an independent check.`, "info");
-            await app.startTurn(prompt, { display, kind: "command", draft, goal: true });
+            const note = goal.selfCheckNotice(app.model?.name, "Set smallModel (/config) to another provider's model for an independent check.");
+            if (note) app.notice(note, "info");
+            await app.startTurn(prompt, { display, kind: "command", draft, goal: "set" });
             return;
         }
     }
@@ -2454,7 +2368,7 @@ function helpLines(app: App, cmds: ReturnType<typeof commandList>, custom: numbe
         ...keyHelp(app, cols),
         "",
         heading("Permission modes"),
-        ...PERMISSION_MODES.map((m) => `  ${padEnd(MODE_INFO[m].color(MODE_INFO[m].label), 22)}${theme.muted(truncate(MODE_INFO[m].description, cols - 26))}`),
+        ...PERMISSION_MODES.map((m) => `  ${padEnd(modeStyle[m].color(modeStyle[m].label), 22)}${theme.muted(truncate(modeStyle[m].description, cols - 26))}`),
     );
     return lines;
 }

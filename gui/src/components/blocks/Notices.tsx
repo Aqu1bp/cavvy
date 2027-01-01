@@ -1,23 +1,23 @@
+import { currentLimitAccount } from "../../lib/account-pick";
+import { baseCli } from "../../../../src/backends/cli-id";
 // A notice, drawn as what it is (#426): the UI explains, not words. An account switch is one centred line between
 // turns; a CLI's compaction is a rule across the column; info is one quiet line (a CLI's logo as its icon); a warning
 // is an amber pill with its title, what the CLI said folded under it; an error is a red card with one short sentence
-// and what to do (a plan's limit, with when it picks up again). lib/notices.ts says what each reads as (find counts
+// and what to do (a plan's limit, with when it picks up again). src/transcript/notices.ts says what each reads as (find counts
 // that), here is how it's drawn.
 
 import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { AlertCircle, AlertTriangle, BellRing, ChevronRight, CircleStop, ExternalLink, Hourglass, Info } from "lucide-solid";
 import { stoppedTasksTip, switchMeaning, switchWord, type AccountInfo, type NoticeBlock, type SessionState, type StoppedTask } from "@shared/protocol";
-import { codeRuns, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, untilLabel, waitingResume, warnParts } from "../../lib/notices";
-import { limitAlternatives, until } from "../../lib/limits";
+import { cliName, codeRuns, GOAL_MARK, COMPACTED_LABEL, errorParts, isLatestLimitCard, noticeKind, continuationLabel, waitingResume, warnParts } from "../../../../src/transcript/notices";
+import { limitAlternatives } from "../../lib/limits";
 import { now } from "../../lib/clock";
 import { copyText, openExternal } from "../../lib/platform";
 import { app, handleFor, reportError, rpc, toast } from "../../state/app";
+import { changeSchedule, continueAfterLimit, scheduleBusy } from "../../state/schedules";
 import { findReveal } from "../../state/ui";
 import { ProviderIcon } from "../ui/ProviderIcon";
 import { Answers } from "./Answers";
-
-const CLI_NAMES: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
-const cliName = (id: string) => CLI_NAMES[id] ?? app.providers.find((p) => p.id === id)?.name ?? id;
 
 /** Text with `code` in it, as code. */
 function Runs(p: { text: string }) {
@@ -44,9 +44,6 @@ function useCut(el: () => HTMLElement | undefined) {
 function onFound(id: () => string, open: () => void) {
     createEffect(on(findReveal, (r) => r?.part === id() && open()));
 }
-
-/** A /goal verdict starts with its own mark (src/agent/goal.ts): shown as an icon instead. */
-const GOAL_MARK = /^([◎✓✗]) /;
 
 /** Info: one quiet line, the CLI's logo its icon. Cut short, it opens on click (or when find lands in it). */
 function InfoLine(p: { block: NoticeBlock; leaving?: boolean; row?: boolean }) {
@@ -77,7 +74,7 @@ function InfoLine(p: { block: NoticeBlock; leaving?: boolean; row?: boolean }) {
                 <Show
                     when={!p.block.source && !p.block.wake && mark()}
                     fallback={
-                        <span class={`ic ${p.block.source ? "logo" : ""}`} title={p.block.source ? cliName(p.block.source) : undefined}>
+                        <span class={`ic ${p.block.source ? "logo" : ""}`} title={p.block.source ? cliName(p.block.source, app.providers) : undefined}>
                             <Show when={p.block.source} fallback={p.block.wake ? <BellRing size={13} aria-hidden="true" /> : <Info size={13} />}>
                                 {(s) => <ProviderIcon id={s()} size={13} />}
                             </Show>
@@ -143,9 +140,9 @@ function WarnPill(p: { block: NoticeBlock }) {
             </span>
             <Show when={p.block.source}>
                 {(s) => (
-                    <span class="nw-src" title={cliName(s())} data-find-skip>
+                    <span class="nw-src" title={cliName(s(), app.providers)} data-find-skip>
                         <ProviderIcon id={s()} size={13} />
-                        <span class="sr-only">{` · ${cliName(s())}`}</span>
+                        <span class="sr-only">{` · ${cliName(s(), app.providers)}`}</span>
                     </span>
                 )}
             </Show>
@@ -218,12 +215,7 @@ function ErrorCard(p: { block: NoticeBlock; state?: SessionState }) {
                 </span>
             </div>
             <Show when={resume()}>
-                {(r) => (
-                    <p class="errcard-detail" data-find-skip>
-                        Continues at {untilLabel(r().nextAt, now())}
-                        <Show when={r().nextAt - now() >= 60_000}> · in {until(r().nextAt, now())}</Show>
-                    </p>
-                )}
+                {(r) => <p class="errcard-detail" data-find-skip>{continuationLabel(r(), now(), true)}</p>}
             </Show>
             <Show when={parts().body}>
                 {(b) => (
@@ -269,14 +261,13 @@ function ErrorCard(p: { block: NoticeBlock; state?: SessionState }) {
 function LimitActions(p: { provider: string; accountId: string; resetsAt?: number; state?: SessionState; latest: boolean; resume?: string }) {
     const [accounts, setAccounts] = createSignal<AccountInfo[]>([]);
     const [switching, setSwitching] = createSignal(false);
-    const [toggling, setToggling] = createSignal(false);
-    const current = () => p.state && (p.state.accounts?.[p.provider] ?? "default") === p.accountId && p.state.model?.provider === p.provider;
+    const current = () => currentLimitAccount(p.state, p.provider, p.accountId);
     // A memo: it reads the clock, and what follows should run when its answer changes, not at each tick.
     const live = createMemo(() => p.latest && Boolean(current()) && (p.resetsAt === undefined || p.resetsAt > now()));
     // The CLI's accounts as the app lists them, once it has (a named instance, codex@work, has its CLI's): one added or
     // signed in while the card is up (Settings) is offered too.
     // (JSON.stringify gives undefined for a list not there yet.)
-    const listed = createMemo(() => JSON.stringify(app.providers.find((x) => x.id === p.provider.split("@")[0])?.agentCli?.accounts?.map((a) => [a.id, a.name, a.signedIn])));
+    const listed = createMemo(() => JSON.stringify(app.providers.find((x) => x.id === baseCli(p.provider))?.agentCli?.accounts?.map((a) => [a.id, a.name, a.signedIn])));
     // Asked each time the card has something to offer, and when those accounts change (as the plan meter asks once a
     // limit is reached): only a signed-in account helps. A window that has just loaded asks once it has them.
     createEffect(
@@ -305,17 +296,9 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
     }
     // A reset time to wait for, on the account that's out: the server checks it all again (Runtime.resumeAfterLimit).
     const canResume = () => !p.resume && live() && p.resetsAt !== undefined;
-    async function toggleResume() {
+    function toggleResume() {
         if (!p.state) return;
-        setToggling(true);
-        try {
-            if (p.resume) await rpc.call("session.schedule", { id: p.state.id, scheduleId: p.resume, action: "delete" });
-            else await rpc.call("session.resumeAfterLimit", { id: p.state.id });
-        } catch (error) {
-            reportError(error);
-        } finally {
-            setToggling(false);
-        }
+        return p.resume ? changeSchedule(p.state.id, p.resume, "delete") : continueAfterLimit(p.state.id);
     }
     return (
         <Show when={others().length || p.resume || canResume()}>
@@ -328,7 +311,7 @@ function LimitActions(p: { provider: string; accountId: string; resetsAt?: numbe
                     )}
                 </For>
                 <Show when={p.resume || canResume()}>
-                    <button class="btn btn-sm" disabled={toggling()} title={p.resume ? "Wait for your next message instead" : "Pick up where it left off once the limit resets"} onClick={() => void toggleResume()}>
+                    <button class="btn btn-sm" disabled={p.state && scheduleBusy(p.state.id)} title={p.resume ? "Wait for your next message instead" : "Pick up where it left off once the limit resets"} onClick={() => void toggleResume()}>
                         {p.resume ? "Don't continue" : "Continue after the limit resets"}
                     </button>
                 </Show>
@@ -409,7 +392,7 @@ function CompactedLine(p: { block: NoticeBlock; leaving?: boolean }) {
     );
 }
 
-/** A notice block, drawn as what it is (lib/notices.ts noticeKind). */
+/** A notice block, drawn as what it is (src/transcript/notices.ts noticeKind). */
 /**
  * `leaving`: a compaction or a wake, fading out with the work it folds away with (TurnView). `row`: it folds with
  * the work, so a wake is a line among its steps: their edge, their size, no icon.

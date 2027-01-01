@@ -64,6 +64,19 @@ test("escape on a prompt's question declines it without cancelling the prompt", 
     }
 });
 
+test("a question keeps the terminal list order and puts a written answer last", async () => {
+    const { app, type } = appForTest(async () => ({ text: "", images: [] }));
+    const reply = app.askQuestion("Which?", [{ label: "A" }, { label: "B" }], true);
+    try {
+        for (const key of ["2", "1", "3", "\r"]) type(key); // Both options, then Type something else.
+        await Bun.sleep(0);
+        type("C\r");
+        expect(await reply).toEqual(["A", "B", "C"]);
+    } finally {
+        for (const d of [...app.dialogs, ...app.dialogQueue]) d.cancel();
+    }
+});
+
 test("a dialog unrelated to the prompt still waits its turn behind other dialogs", async () => {
     const { app } = appForTest(async () => ({ text: "", images: [] }));
     const first = app.askQuestion("First", [{ label: "a" }], false);

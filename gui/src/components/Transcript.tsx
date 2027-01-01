@@ -2,15 +2,15 @@ import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, onMou
 import { ArrowDown, ArrowUpLeft, GitFork } from "lucide-solid";
 import type { Turn, WorkView } from "@shared/protocol";
 import { fork, forkAnchor } from "../state/actions";
-import { activate, app, earlierArriving, fillGap, forgetEarlier, loadEarlier, loadEarlierTo, loadTurn, onRenew, onReset, rpc, toast, transcriptMounted, type SessionHandle } from "../state/app";
+import { activate, earlierArriving, fillGap, forgetEarlier, loadEarlier, loadEarlierTo, onRenew, onReset, rowOf, toast, transcriptMounted, type SessionHandle } from "../state/app";
 import { findOpen, jumpTarget, openFind, panelHold, setFindQuery, rewindTarget, setJumpTarget, setRewindOpen, shellLayout, takeDockGlide } from "../state/ui";
 import { GROW_EASE, GROW_MS } from "../lib/composer-size";
 import { prefs } from "../state/prefs";
-import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, transcriptPositions, TURN_PAGE as PAGE, type ScrollAnchor, type TranscriptPosition } from "../lib/transcript-scroll";
-import { turnAt } from "../lib/find";
+import { AGAIN, anchoredTop, atBottom, BAR_ROOM, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, transcriptPositions, TURN_PAGE as PAGE, type ScrollAnchor, type TranscriptPosition } from "../lib/transcript-scroll";
+import { sessionFind } from "../state/find-session";
 import { FOLLOW_ROOM, ROOM_KEPT, ROOM_WRITTEN_MS, roomFor, roomLeft } from "../lib/follow";
-import { GLIDE_MAX, glideFrom, heldTurns, liveLine, specialActivity } from "../lib/live-line";
-import { isLive } from "../lib/tool-words";
+import { GLIDE_MAX, glideFrom, liveLine, specialActivity } from "../lib/live-line";
+import { createSteering } from "../state/steering";
 import { BuiltFromEnd, DrawnAgain, revealing, wordsFlowing } from "../lib/reveal";
 import { onStep } from "../lib/stream-clock";
 import { observeWorkRendering } from "../lib/work-rendering";
@@ -21,7 +21,8 @@ import { TurnView } from "./TurnView";
 import { LiveLine, motionMs } from "./LiveLine";
 import { CardFoldsProvider } from "./blocks/Activity";
 import { Spinner } from "./ui/bits";
-import { BAR_ROOM, FindBar, type FindAnchor } from "./FindBar";
+import { FindBar } from "./FindBar";
+import type { FindAnchor } from "../state/conversation-find";
 import { keysHere, usePane } from "../state/split";
 
 /** How long new content takes to glide into place at the end, before Settings → Motion scales it. */
@@ -38,8 +39,6 @@ const GLIDE_EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 /** The end of a turn settling (settle()): one longer, softer move than a glide. */
 const SETTLE_MS = 380;
 const SETTLE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
-/** How long a finished turn's work fades before it folds (TurnView). */
-const FOLD_WAIT_MS = 200;
 /** How long the reader is back at the end, with nothing coming, before what's above its first page is let go of. */
 const LET_GO_MS = 5000;
 /**
@@ -54,11 +53,6 @@ const TURN_HEIGHTS_KEPT = 8;
 const openedAwayIn = new Set<string>();
 /** What a turn put in again went in skipped with is let go of this long after it first comes near (as work-rendering's rows). */
 const AGAIN_MS = 2000;
-/**
- * Turns fetched for a jump far up (Find, ⌘K): about a screen from the one jumped to; those after come as they're read
- * down to (LaterTurns). A page of 40 there took the server 52 ms of the jump's 124 (a 100,000-item session, Linux).
- */
-const JUMP_PAGE = 12;
 /**
  * Turns drawn at most while reading far up: as "Show earlier" puts a page in above, those far below the place read are
  * held back (they go in again a page at a time as they're read down to). Every turn drawn costs each frame something
@@ -294,15 +288,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         });
     };
     const turns = () => p.handle.view.turns;
-    /** The turns the window holds a gap for, between two of its own (Find searches them where they are). */
-    const findGap = createMemo(() => {
-        const g = p.handle.view.gap;
-        if (!g) return undefined;
-        const t = turns();
-        const at = t.findIndex((x) => x.id === g.after);
-        const next = at >= 0 ? t[at + 1]?.id : undefined;
-        return next ? { after: g.after, before: next } : undefined;
-    }, undefined, { equals: (a, b) => a?.after === b?.after && a?.before === b?.before });
+    const find = sessionFind(() => p.handle);
     const visible = createMemo(() => {
         const t = turns();
         return t.slice(Math.max(0, t.length - shown()), t.length - trimmed());
@@ -542,35 +528,22 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         roomBase = roomLast = h;
         roomMade = roomLeft(left, scroller.clientHeight);
         setRoom(roomMade);
-        if (left < 0) live ? pin(before) : toBottom();
-        else if (left > roomMade) toBottom();
+        // A window resize can move the end even when the footer fits.
+        if (live && left < 0) pin(before);
+        else toBottom();
     };
-    /** Read elsewhere, the room goes where nothing on screen moves for it: wholly below the view. */
-    const dropRoomUnseen = () => {
-        if (!scroller || !room()) return;
-        if (scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - room() - 1) return;
+    /** Once the reader has scrolled past the room, it can go without moving anything on screen. */
+    const dropRoomUnseen = (gap?: number) => {
+        if (!scroller || !room() || (gap ?? gapOf(scroller)) <= room()) return;
+        if (turns().at(-1)?.status === "running" || revealing()) return;
         setRoom(0);
         roomBase = roomLast = undefined;
-        written = [];
-        wordsPx = 0;
-        columnWas = undefined;
+        wordsStopped();
     };
 
-    /** The room goes (the reply's done): nothing kept under it any more. */
-    const dropRoom = () => {
-        setRoom(0);
-        roomBase = roomLast = undefined;
-        written = [];
-        wordsPx = 0;
-        columnWas = undefined;
-    };
-    /** The turn's over and its last words are out: the room under it can go. */
-    const settled = () => turns().at(-1)?.status !== "running" && !revealing();
     /**
-     * Something changes above the end at the end of a turn (its work folding into "Worked for", the room under its
-     * reply going): following the end, each part in sight glides from where it was drawn to where it is now, in one
-     * move. A turn's parts and its reply's are each their own, as they move by different amounts (the answer comes
-     * down by the room, what's above it by the work as well).
+     * Work folding into "Worked for" moves the prompt and earlier turns down. Measure the parts separately
+     * so the answer stays where it was, including any glide still in progress.
      */
     const settle = (change: () => void) => {
         const ms = motionMs(SETTLE_MS);
@@ -595,11 +568,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             if (from !== undefined) folds.push({ el, anim: el.animate([{ transform: `translateY(${from}px)` }, { transform: "none" }], { duration: ms, easing: SETTLE_EASE }) });
         });
     };
-    /**
-     * A finished turn's work folds into "Worked for" (TurnView, once it has faded out). The answer stays put and what's
-     * above it comes down by what folded away, unless the room under the answer goes too: then all of it comes down,
-     * in the one move. While the last words still come out, the fold waits for them, so it's one move, not two.
-     */
+    /** Wait for the last words before folding so the two moves don't compete. */
     const fold = (turn: HTMLElement, run: () => void) => {
         if (!turn.isConnected) return run();
         if (revealing()) return onStep(() => fold(turn, run));
@@ -607,19 +576,8 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             run();
             // What folded is above the answer: not the end's to give to the room.
             roomAbove();
-            if (settled()) dropRoom();
         });
     };
-    /** The reply's done: a moment for its work to fold (which takes the room with it), then the room goes if it's still there. */
-    let roomGoing: ReturnType<typeof setTimeout> | undefined;
-    const settleRoom = () => {
-        clearTimeout(roomGoing);
-        roomGoing = setTimeout(() => {
-            roomGoing = undefined;
-            if (ready && room() > 0 && settled()) settle(dropRoom);
-        }, motionMs(FOLD_WAIT_MS) + 50);
-    };
-    onCleanup(() => clearTimeout(roomGoing));
 
     /**
      * How far running glides and folds draw this element from its place (the moves on it and on what it's in):
@@ -973,9 +931,9 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
             // turn (its footer, the composer settling) lands at once. Its work folding away glides (fold()).
             else if (stick()) {
                 const live = (running || revealing()) && !above;
-                // Room only while words come out: what lands between them (a tool's row) glides in, and the room
-                // isn't left standing empty under a wait.
-                if (FOLLOW_ROOM && live && (revealing() || wordsFlowing())) follow();
+                // Once the turn ends, the last words and footer use what's left. Opening fresh room
+                // for them would scroll the answer up just as the reader gets to the last line.
+                if (FOLLOW_ROOM && running && !above && (revealing() || wordsFlowing())) follow();
                 // Growth above the view as a reply runs (or with room left): the end stays where it is, and the room is still all there.
                 else if (FOLLOW_ROOM && above && (running || revealing() || room() > 0)) {
                     roomAbove();
@@ -986,7 +944,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                 else live ? pin() : toBottom();
             }
             else {
-                if (FOLLOW_ROOM && !(running || revealing())) dropRoomUnseen();
+                if (FOLLOW_ROOM) dropRoomUnseen();
                 restore();
                 // Nothing left to scroll (something folded until it all fits): no scroll event will come to say the
                 // end is in view, so it's followed again here.
@@ -1185,15 +1143,10 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         reading = capture();
     };
 
-    // The words stop (a tool, the reply's end): what they write next is counted afresh. The room stays while the turn
-    // runs (taken back, it would move the conversation down, and up again as the words go on); once it's over, it goes.
+    // Count the next burst afresh. Keep the space below the answer for the footer and next message:
+    // taking it back here or during the fold would slide the prose back down.
     createEffect(on(wordsFlowing, (flowing, was) => {
-        if (!FOLLOW_ROOM || !was || flowing) return;
-        wordsStopped();
-        settleRoom();
-    }, { defer: true }));
-    createEffect(on(() => turns().at(-1)?.status === "running", (running, was) => {
-        if (FOLLOW_ROOM && was && !running) settleRoom();
+        if (FOLLOW_ROOM && was && !flowing) wordsStopped();
     }, { defer: true }));
 
     // The composer opening or closing its large size (Composer.tsx): following the end, the end stays just above it,
@@ -1274,6 +1227,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         // that moved is the reader going somewhere else. One that didn't is our own write's, a frame later: what's above
         // may have grown since (an image getting its size), so the place read is put back before it's read again.
         if (!stick()) {
+            if (FOLLOW_ROOM) dropRoomUnseen(gap);
             if (!moved) {
                 restore();
                 recapture();
@@ -1424,13 +1378,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         }
     };
 
-    /** Finished turns a steer carried on, while the chain still runs: they stay open until it ends. */
-    const held = createMemo(() => heldTurns(turns()));
-    /** A call still under way in one of them: its row says what it is, so the live line under the last turn doesn't again. */
-    const heldLive = createMemo(() => {
-        const ids = held();
-        return ids.size > 0 && turns().some((t) => ids.has(t.id) && t.blocks.some((b) => b.t === "tool" && isLive(b)));
-    });
+    const { held, rowsLive: heldLive } = createSteering(turns);
     const running = () => Boolean(p.handle.view.state.busy && turns().at(-1)?.status === "running");
 
     const forkFrom = (t: Turn) => {
@@ -1534,6 +1482,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         });
     };
     const jump = (j: { role: FindAnchor["role"]; query: string }, turn: Turn | undefined) => {
+        if (disposed) return;
         if (!turn) return toast("That message isn't here any more.");
         setAnchor({ turnId: turn.id, role: j.role });
         setFindQuery(j.query);
@@ -1546,12 +1495,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         if (!j || j.sessionId !== p.handle.id || !turns().length) return;
         untrack(() => {
             setJumpTarget(undefined);
-            const found = turnAt(turns(), j.seg, j.index);
-            // The last before a gap may be it, or one of those the gap stands for: the page is fetched again from it.
-            const gap = p.handle.view.gap;
-            if (gap ? found && found.id !== gap.after : found || !p.handle.view.earlier) return jump(j, found);
-            // Before the turns the session opened with: those back to it come first.
-            void loadEarlier(p.handle, { through: { seg: j.seg, index: j.index }, upTo: JUMP_PAGE }).then(() => untrack(() => jump(j, turnAt(turns(), j.seg, j.index))));
+            find.target(j, (t) => jump(j, t));
         });
     });
 
@@ -1626,7 +1570,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                         <For each={(p.handle.view.state.planLinks ?? []).filter((l) => l.role === "from")}>
                             {(l) => (
                                 <button class="origin-link" title="Open the planning session" onClick={() => void activate(l.session)}>
-                                    <ArrowUpLeft size={13} /> Plan from <span class="truncate">“{app.sessions.find((s) => s.id === l.session)?.title ?? app.archived.find((s) => s.id === l.session)?.title ?? l.title ?? "another session"}”</span>
+                                    <ArrowUpLeft size={13} /> Plan from <span class="truncate">“{rowOf(l.session)?.title ?? l.title ?? "another session"}”</span>
                                 </button>
                             )}
                         </For>
@@ -1667,9 +1611,10 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                 <div class="transcript-room" style={{ height: room() ? `${room()}px` : undefined }} />
                 </div>
             </div>
+            <div class="transcript-fade" aria-hidden="true" style={{ "--dock-h": dock() }} />
             </div>
             <Show when={finding()}>
-                <FindBar turns={turns} earlier={() => p.handle.view.earlier ?? 0} gap={findGap} elsewhere={(query, before, folded, gap) => rpc.call("session.find", { id: p.handle.id, query, before, ...(folded.length ? { turns: folded } : {}), ...(gap ? { gap } : {}) }).then((r) => r.matches)} bring={(m) => loadEarlier(p.handle, m.pos ? { through: m.pos, upTo: JUMP_PAGE } : { all: true }).then(() => undefined)} whole={(turnId) => loadTurn(p.handle, turnId)} scroller={() => scroller} dock={() => p.dock ?? 0} col={() => content} show={show} anchor={anchor} clearAnchor={() => setAnchor(undefined)} onNavigate={navigated} />
+                <FindBar {...find} scroller={() => scroller} dock={() => p.dock ?? 0} col={() => content} show={show} anchor={anchor} clearAnchor={() => setAnchor(undefined)} onNavigate={navigated} />
             </Show>
             <Show when={!stick() && !scrolledDown()}>
                 {/* It has the dock's height itself (it isn't inherited). */}

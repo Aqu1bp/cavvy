@@ -234,20 +234,20 @@ describe("permissions", () => {
     test("reading never asks", () => {
         for (const m of ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const) expect(check(ReadPullRequestTool, m).behavior).toBe("allow");
     });
-    test("commenting and updating ask, can be allowed for good, and are refused in plan mode; auto still asks the user", () => {
+    test("commenting and updating ask, can be allowed for good, and are refused in plan mode; in auto they go to the reviewer", () => {
         for (const t of [CommentOnPullRequestTool, UpdatePullRequestTool]) {
             expect(check(t, "default")).toMatchObject({ behavior: "ask", suggestions: [t.name] });
-            expect(check(t, "auto")).toMatchObject({ behavior: "ask", everyTime: true });
-            expect(check(t, "auto").needsClassifier).toBeUndefined();
+            expect(check(t, "auto")).toMatchObject({ behavior: "ask", needsClassifier: true });
             expect(check(t, "plan").behavior).toBe("deny");
             expect(check(t, "bypassPermissions").behavior).toBe("allow");
             expect(check(t, "default", { permissions: { allow: [t.name] } }).behavior).toBe("allow");
         }
     });
-    test("merging asks every time and offers no 'don't ask again'", () => {
+    test("merging asks every time and offers no 'don't ask again'; in auto it goes to the reviewer", () => {
         for (const m of ["default", "acceptEdits", "auto"] as const) {
             expect(check(MergePullRequestTool, m)).toMatchObject({ behavior: "ask", everyTime: true });
             expect(check(MergePullRequestTool, m).suggestions).toBeUndefined();
+            expect(Boolean(check(MergePullRequestTool, m).needsClassifier)).toBe(m === "auto");
         }
         expect(check(MergePullRequestTool, "plan").behavior).toBe("deny");
         expect(check(MergePullRequestTool, "bypassPermissions").behavior).toBe("allow");

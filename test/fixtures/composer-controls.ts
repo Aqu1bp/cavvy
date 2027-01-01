@@ -1,19 +1,25 @@
 // Exercise Composer's actual reactive markup and handlers with a small in-memory renderer.
+import * as catalog from "../../gui/src/lib/model-catalog";
+import { answerText, composerFileProblem, takesPdf } from "../../gui/src/lib/card-input";
+import { createComparison, enoughModels, comparisonAttachmentProblem } from "../../gui/src/lib/comparison";
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { transformSync } from "../../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
+import { useSessionDraft } from "../../gui/src/state/session-draft";
 import { createComposerDraft } from "../../gui/src/lib/composer-draft";
 import { composerStorage, createComposerStorage } from "../../gui/src/lib/drafts";
 import { composingKey, revealMenuOption } from "../../gui/src/lib/composer-menu";
-import { argsHint, matchSkills, skillToken, textPieces } from "../../gui/src/lib/commands";
+import { completionEdit, completionToken, createCompletions } from "../../gui/src/lib/completions";
+import { argsHint, textPieces } from "../../gui/src/lib/commands";
 import { createRunSheet, type RunRequest } from "../../gui/src/lib/run-sheet";
-import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../../gui/src/lib/queue";
+import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp } from "../../gui/src/lib/queue";
 import { canStop } from "../../gui/src/lib/session-status";
-import { splitComments, takesComments, withComments } from "../../gui/src/lib/review-comments";
+import { takesComments, withComments } from "../../src/transcript/review-comments";
 import { plural } from "../../gui/src/lib/format";
-import { aroundOf, createReviewCommentStore } from "../../gui/src/state/review-comments";
+import { modeOn } from "../../gui/src/lib/permission-modes";
+import { createReviewCommentStore } from "../../gui/src/state/review-comments";
 import type { RunResult } from "../../src/server/protocol";
 import { applyKeybindingsFile, keymap, matchKey, shortcut, shortcutHint, withShortcut } from "../../gui/src/state/keybindings";
 import { eventStrokes } from "../../gui/src/lib/keystrokes";
@@ -50,16 +56,31 @@ const renderer = {
 };
 const sourceOf = (name: string) => readFileSync(new URL(`../../gui/src/components/${name}.tsx`, import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
 /** With its menu, which the app loads when one first opens. */
-const source = sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
+const queueActions = readFileSync(new URL("../../gui/src/state/queue.ts", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
+const source = queueActions + readFileSync(new URL("../../gui/src/state/completions.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace("export function", "function") + sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
 const compiled = transformSync(source, { filename: "Composer.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
 const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;").replace("export function Composer", "function Composer");
 const [session, setSession] = solid.createSignal<string | undefined>("a");
-const [comparePicks, setComparePicks] = solid.createSignal<string[]>();
+const available = ["a", "b", "text"].map((id) => ({ provider: "mock", id, ref: `mock:${id}`, name: id, supportsImages: id !== "text" }));
+const comparison = createComparison(() => "home", () => [{ provider: "mock", models: available }] as any, () => {});
+const comparePicks = comparison.picks;
+function setComparePicks(refs?: string[]) {
+    comparison.enable(Boolean(refs), refs?.[0]);
+    for (const ref of refs?.slice(1) ?? []) comparison.toggle(ref);
+}
 const runs: { request: RunRequest; response: ReturnType<typeof Promise.withResolvers<{ results: RunResult[] }>> }[] = [];
-const runSheet = createRunSheet({
+const runSheet = createRunSheet(() => ({
     start: (request) => { const response = Promise.withResolvers<{ results: RunResult[] }>(); runs.push({ request, response }); return response.promise; },
     trust: async () => {}, refresh: () => {},
-});
+}));
+let waitingForSheet: Promise<void> | undefined;
+const startRun = async (request: RunRequest, current: () => boolean) => {
+    if (waitingForSheet) {
+        await waitingForSheet;
+        if (!current()) return false;
+    }
+    return runSheet.startRun(request);
+};
 const replies: ReturnType<typeof Promise.withResolvers<string[]>>[] = [];
 /** The branch picked in Home's "Starts from". */
 let startsFrom: string | undefined;
@@ -75,6 +96,7 @@ const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab",
 /** The box as the request card over it sees it (lib/card-answer.ts): the card stands in for the dock. */
 const ComposerBoxContext = solid.createContext<any>();
 let cardBox: any;
+let chips: { blocked?: string; readsPdf: boolean; onRemove: (i: number) => void };
 const InteractionTab = () => void (cardBox = solid.useContext(ComposerBoxContext));
 /** What the Steps strip was given: the session it's in and that session's view (StepsTray.tsx decides when it shows). */
 const stepsTrays: { sessionId: string; view: any }[] = [];
@@ -90,37 +112,43 @@ const [model, setModel] = solid.createSignal<any>({});
 const sessionState = { cwd: "/workspace", queued: ["joins", "waits"], queueIds: [1, 2], queuedModes: ["steer", "queue"], get interactions() { return asks(); }, get model() { return model(); }, get activity() { return activity(); }, get busy() { return working(); }, get goal() { return goal(); } };
 let interrupts = 0;
 /** What the server hands back to the box (a "draft" event). */
+const [opened, setOpened] = solid.createSignal(false);
 const [handedBack, setHandedBack] = solid.createSignal<any>();
 const sent: { text: string; followUp?: string }[] = [];
 /** What went with each message sent. */
 const sentAttachments: unknown[][] = [];
 const calls: { method: string; params: any }[] = [];
 const [homeCwd, setHomeCwd] = solid.createSignal("/workspace");
-const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [] };
+const appState = { conn: "open", get homeCwd() { return homeCwd(); }, settings: {} as { followUpBehavior?: string }, models: [{ provider: "mock", models: available }] };
 /** The composer opening or closing its large size told the conversation to glide with it. */
 let dockGlides = 0;
+const [parked, setParked] = solid.createSignal(false);
 const [composerAdd, setComposerAdd] = solid.createSignal<any>();
-const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, matchSkills, skillToken, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
-    comparePicks, setComparePicks, startRun: runSheet.startRun,
-    splitComments, takesComments, withComments, plural, setReview: noop,
-    aroundOf, reviewComments: commentStore, newCommentId: () => crypto.randomUUID(),
+const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxContext, InteractionTab, StepsTray, stepsTrayShown: () => false, expandedDown, expandedHeight, grow, GROW_MS, motionMs: () => 0, glideDock: () => void dockGlides++, shellLayout: () => ({ column: { h: 800 } }), renderer, createComposerDraft, composerStorage, composingKey, revealMenuOption, completionEdit, completionToken, createCompletions, textPieces, argsHint, firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, canStop, now: () => Date.now(), turnDuration: (ms: number) => `${Math.round(ms / 1000)}s`, keymap, matchKey, withShortcut, shortcut, shortcutHint, eventStrokes,
+    ...catalog, comparison, enoughModels, comparisonAttachmentProblem, startRun,
+    takesComments, withComments, plural, setReview: noop,
+    useSessionDraft, reviewComments: commentStore,
     createLifetimeGuard: () => (fn: any) => fn, wasDeleted: () => false, showSending: () => () => undefined,
     fitComposerBar: () => noop,
     app: appState,
-    handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack }) : undefined,
+    handleFor: (id?: string) => id ? ({ id, view: { state: sessionState, turns }, draft: handedBack, setDraft: setHandedBack, ready: opened }) : undefined,
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
-    usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
-    setModelPickerOpen: noop, setModePickerOpen: noop, blockedBy: () => false,
-    readAttachment: async (f: { name: string }) => ({ kind: "image", name: f.name, size: 3, mediaType: "image/png", data: "cG5n" }),
+    usePane: () => ({ focused: () => !parked(), parked, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
+    setModelPickerOpen: noop, setModePickerOpen: noop, answerText, composerFileProblem, takesPdf,
+    AttachmentChips: (p: typeof chips) => void (chips = p),
+    readAttachment: async (f: { name: string }) => f.name.endsWith(".pdf")
+        ? { kind: "pdf", name: f.name, size: 3, data: "cGRm" }
+        : { kind: "image", name: f.name, size: 3, mediaType: "image/png", data: "cG5n" },
     prefs: { enterSends: true }, mod: "⌘", isMod: (e: any) => e.metaKey, interrupt: () => void interrupts++, far: {},
     send: async (text: string, attachments: unknown[], opts: { accepted: (id: string) => void; followUp?: string }) => { sends++; sent.push({ text, followUp: opts.followUp }); sentAttachments.push(attachments); if (holdSend) await holdSend; opts.accepted(session()); return true; }, toast: noop, reportError: noop,
     // A session of another machine asks over its own connection (state/app.ts rpcFor): here, all are this one, and
     // which asked through it is noted.
     get rpcFor() { return (sessionId?: string) => ({ call: (method: string, params: unknown) => (askedFor.push([sessionId, session()]), this.rpc.call(method, params)) }); },
-    connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
+    modeOn, connFor: () => appState.conn, awayMachine: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", modelsFor: () => appState.models ?? [], providersFor: () => appState.providers ?? [], limitsFor: () => appState.limits ?? {}, homeSettings: () => appState.settings ?? {}, homeModeOf: () => appState.homeMode, homeShownMode: () => appState.homeMode, homeDraftKey: () => "home", serversUi: async () => ({}),
     // Home's "Starts from".
-    homeStartsFrom: () => startsFrom, pickStart: (_cwd: string, _on: string | undefined, ref?: string) => { startsFrom = ref; },
-    rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
+    homeStartsFrom: () => startsFrom, startPicked: () => startsFrom,
+    clearHomeChoice: (_cwd: string, _on: string | undefined, sent: { start?: string }) => { if (startsFrom === sent.start) startsFrom = undefined; },
+    rpc: { call: async (method: string, params: any) => { calls.push({ method, params }); if (method === "session.draft") return; if (method === "suggestions.find") return []; if (method === "commands.list") { commandLists++; if (holdCommands) return new Promise(() => {}); return [{ name: "help", description: "Help" }, { name: "pdf", description: "Read PDFs", skill: true }, { name: "compact", description: "Summarize", noAttachments: true }]; } const reply = Promise.withResolvers<string[]>(); replies.push(reply); return reply.promise; } },
     window: { innerHeight: 800, matchMedia: () => ({ matches: narrow }) },
     document: { get activeElement() { return focused; }, querySelector: () => modal ? {} : undefined, documentElement: { getBoundingClientRect: () => ({ top: 0, bottom: 800 }) } },
     requestAnimationFrame: (fn: () => void) => { frames.push(fn); return frames.length; }, cancelAnimationFrame: noop,
@@ -134,6 +162,33 @@ const input = (text: string) => { ta.selectionStart = text.length; ta.selectionE
 const key = (key: string, extra = {}) => { const event = { key, isComposing: false, keyCode: 0, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}, ...extra }; ta.props.onKeyDown(event); return event; };
 tick();
 assert.equal(focused, ta);
+// A mouse press can start the focus fade before the click parks the pane. The transition event can also
+// arrive after parking. Only the box's own shadow should be cancelled in either order.
+{
+    const box = nodes.find((n) => n.props.class === "composer-box card-surface");
+    const cancelled: string[] = [];
+    const fade = (name: string, target = box, propertyName = "box-shadow") => box.props.onTransitionRun({
+        type: "transitionrun", target, propertyName, animation: { playState: "finished", cancel: () => cancelled.push(name) },
+    });
+    fade("before");
+    fade("child", ta);
+    fade("other", box, "opacity");
+    assert.deepEqual(cancelled, []);
+    setParked(true);
+    assert.deepEqual(cancelled, ["before"]);
+    fade("after");
+    assert.deepEqual(cancelled, ["before", "after"]);
+    focused = undefined;
+    setParked(false);
+    tick();
+    assert.equal(focused, ta);
+    fade("visible");
+    box.props.onTransitionEnd({ type: "transitionend", target: box, propertyName: "box-shadow" });
+    setParked(true);
+    assert.deepEqual(cancelled, ["before", "after"]);
+    setParked(false);
+    tick();
+}
 // Its top is faded only while it's scrolled (composer.css: [data-scrolled]); where it's scrolled to isn't read as it
 // mounts, when that would lay the page out.
 assert.equal(ta.topReads, 0);
@@ -462,7 +517,7 @@ setSession(undefined);
     const before = calls.length;
     input("@READ");
     await Bun.sleep(80);
-    assert.deepEqual(calls.slice(before).map((c) => [c.method, c.params]), [["fs.mentions", { cwd: "/workspace", query: "READ" }]]);
+    assert.deepEqual(calls.slice(before).map((c) => [c.method, c.params]), [["fs.mentions", { cwd: "/workspace", query: "READ" }], ["suggestions.find", { cwd: "/workspace", query: "READ" }]]);
     // Over the session's own connection: its machine's files, when it's another machine's.
     assert.ok(askedFor.length > 0, "fs.mentions asked over rpcFor");
     // Each over the connection of the session on screen, sessions' and Home's alike.
@@ -477,6 +532,33 @@ setSession(undefined);
     input("");
 }
 const models = ["mock:a", "mock:b"];
+for (const picks of [[], models.slice(0, 1)]) {
+    setComparePicks(picks);
+    input("Wait for another model");
+    key("Enter");
+    assert.equal(ta.props.value, "Wait for another model");
+    assert.equal(runs.length, 0);
+    assert.equal(sends, sessionSends);
+}
+// The view loads on first use. A request delayed by a slow connection is valid only for the Home that made it.
+for (const change of ["draft", "models", "branch", "folder"]) {
+    const ready = Promise.withResolvers<void>();
+    waitingForSheet = ready.promise;
+    setComparePicks(models);
+    startsFrom = "release/2";
+    input("Wait for the comparison view");
+    key("Enter");
+    if (change === "draft") input("This is a new draft");
+    if (change === "models") comparison.toggle("mock:b");
+    if (change === "branch") startsFrom = "main";
+    if (change === "folder") setHomeCwd("/elsewhere");
+    ready.resolve();
+    await Bun.sleep(0);
+    assert.equal(runs.length, 0, change);
+    assert.equal(ta.props.value, change === "draft" ? "This is a new draft" : "Wait for the comparison view");
+    setHomeCwd("/workspace");
+    waitingForSheet = undefined;
+}
 const success: RunResult = { ok: true, model: models[0]!, modelName: "A", sessionId: "run-a", branch: "run-a", path: "/workspace/run-a" };
 const failure: RunResult = { ok: false, model: models[1]!, modelName: "B", error: "Unavailable" };
 for (const results of [[failure, failure], [success, success], [success, failure]]) {
@@ -510,16 +592,39 @@ for (const results of [[failure, failure], [success, success], [success, failure
 assert.equal(sends, sessionSends); // Multi-model sends never use session.send.
 await Bun.sleep(2);
 setComparePicks(models);
+startsFrom = "release/2";
 input("Pending comparison");
 key("Enter");
 input("Newer Home draft");
+startsFrom = "picked-later";
 runs.at(-1)!.response.resolve({ results: [success] });
 await Bun.sleep(0);
 runSheet.close();
 await Bun.sleep(0);
 assert.equal(ta.props.value, "Newer Home draft", "late run completion preserves the textarea");
+assert.equal(startsFrom, "picked-later", "late run completion preserves a newer worktree choice");
 assert.equal(persisted().draft("home"), "Newer Home draft", "late run completion preserves storage");
 assert.equal(persisted().history("home").at(-1), "Pending comparison");
+// A known mismatch stops every model. Change the selection and resend the same draft.
+setComparePicks(["mock:a", "mock:text"]);
+const beforeImage = runs.length;
+input("Compare these screenshots");
+ta.props.onPaste({ clipboardData: { files: [{ name: "image.png" }], getData: () => "" }, preventDefault: noop });
+await Bun.sleep(0);
+key("Enter");
+assert.equal(runs.length, beforeImage);
+assert.equal(sends, sessionSends);
+assert.equal(ta.props.value, "Compare these screenshots");
+assert.deepEqual(comparePicks(), ["mock:a", "mock:text"]);
+comparison.toggle("mock:text");
+comparison.toggle("mock:b");
+key("Enter");
+assert.equal(runs.length, beforeImage + 1);
+assert.deepEqual(runs.at(-1)!.request.attachments.map((a) => a.name), ["image.png"]);
+runs.at(-1)!.response.resolve({ results: [success, success] });
+await Bun.sleep(0);
+runSheet.close();
+await Bun.sleep(0);
 const list = { scrollTop: 20, getBoundingClientRect: () => ({ top: 100, bottom: 200 }) };
 revealMenuOption(list as any, { getBoundingClientRect: () => ({ top: 190, bottom: 220 }) } as any);
 assert.equal(list.scrollTop, 40);
@@ -613,7 +718,7 @@ assert.equal(list.scrollTop, 20);
     await Bun.sleep(0);
     assert.ok(cardBox, "the card gets the box");
     const answered: string[] = [];
-    const offer = (id: string) => cardBox.offer({ id, placeholder: "Type your own answer…", send: "Answer", attach: false, answer: async (t: string) => (answered.push(t), true) });
+    const offer = (id: string, formText = false) => cardBox.offer({ id, formText, placeholder: "Type your own answer…", send: "Answer", attach: false, answer: async (t: string) => (answered.push(t), true) });
     let end = offer("q1");
     assert.equal(ta.props.placeholder, "Type your own answer…");
     assert.equal(ta.props.value, "", "an unfinished prompt waits under the card's answer");
@@ -623,6 +728,10 @@ assert.equal(list.scrollTop, 20);
     await Bun.sleep(0);
     assert.deepEqual(answered, [], "nothing went to the card");
     const before = sends;
+    input("   ");
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, [], "spaces alone leave an ordinary question unanswered");
     input("!green tea");
     key("Enter");
     await Bun.sleep(0);
@@ -633,8 +742,14 @@ assert.equal(list.scrollTop, 20);
     input("for q1 only");
     setAsks([{ kind: "question", id: "q2" }]);
     end();
-    end = offer("q2");
+    end = offer("q2", true);
     assert.equal(ta.props.value, "", "the next card starts empty");
+    input("   ");
+    key("Enter");
+    await Bun.sleep(0);
+    assert.deepEqual(answered, ["!green tea", "   "], "a literal form can ask for spaces");
+    assert.equal(sends, before, "form text stays out of chat");
+    assert.equal(ta.props.value, "");
     // A queued message handed back to edit isn't put in the answer: it's in the session's draft, under the card's.
     setHandedBack({ text: "queued one" });
     await Bun.sleep(0);
@@ -646,6 +761,61 @@ assert.equal(list.scrollTop, 20);
     assert.equal(ta.props.value, "queued one\nhalf a prompt", "the prompt as it was, with the handed-back message");
     input("");
 }
+// A question accepts a PDF for the agent to open. The same PDF in an ordinary message still needs model support.
+{
+    const attach = async () => {
+        ta.props.onPaste({ clipboardData: { files: [{ name: "one.pdf" }], getData: () => "" }, preventDefault: noop });
+        await Bun.sleep(0);
+    };
+    setModel({ supportsPdf: false });
+    await attach();
+    assert.match(chips.blocked ?? "", /can't read PDFs/);
+    assert.equal(chips.readsPdf, false);
+    setAsks([{ kind: "question", id: "pdf" }]);
+    await Bun.sleep(0);
+    const answers: string[][] = [];
+    const end = cardBox.offer({ id: "pdf", placeholder: "Type your answer…", send: "Answer", attach: true,
+        answer: async (_text: string, files: { name: string }[]) => (answers.push(files.map((f) => f.name)), true) });
+    await attach();
+    assert.equal(chips.blocked, undefined);
+    assert.equal(chips.readsPdf, true);
+    await cardBox.send();
+    assert.deepEqual(answers, [["one.pdf"]]);
+    end();
+    setAsks([]);
+    assert.match(chips.blocked ?? "", /can't read PDFs/);
+    chips.onRemove(0);
+    setModel({});
+}
+// Mid-sentence, a file selection advances past the separator. Enter sends
+// the resulting message instead of taking the very same file again.
+setSession("files");
+tick();
+input("see @fo please");
+ta.selectionStart = ta.selectionEnd = "see @fo".length;
+ta.props.onClick();
+await Bun.sleep(85);
+replies.at(-1)!.resolve(["foo.ts"]);
+await Bun.sleep(0);
+key("Enter");
+tick();
+assert.equal(ta.props.value, "see @foo.ts please");
+assert.equal(ta.selectionStart, "see @foo.ts ".length);
+await Bun.sleep(85);
+assert.equal(ta.props["aria-expanded"], false);
+key("Enter");
+await Bun.sleep(0);
+assert.equal(sent.at(-1)!.text, "see @foo.ts please");
+// A path already in a draft doesn't open a menu as the session changes.
+input("see @foo.ts");
+const lookupCount = replies.length;
+setSession("another");
+setSession("files");
+tick();
+assert.equal(ta.props.value, "see @foo.ts");
+await Bun.sleep(85);
+assert.equal(replies.length, lookupCount);
+input("");
 // Home switches folders without replacing its draft or waiting for commands.list.
 setSession(undefined);
 holdCommands = true;
@@ -680,5 +850,24 @@ assert.equal(ta.props.value, "!half a command");
 // Added to what's written, otherwise.
 setComposerAdd({ text: "from the terminal" });
 assert.equal(ta.props.value, "!half a command\n\nfrom the terminal");
+
+// Only announce a change of presence. Switching sessions leaves the old
+// session clear, and reconnecting restores a draft on the new connection.
+setSession("draft-first");
+setOpened(true);
+const notices = () => calls.filter((c) => c.method === "session.draft").map((c) => [c.params.id, c.params.present]);
+input("  ");
+for (let i = 1; i <= 31; i++) input("x".repeat(i));
+input("");
+assert.deepEqual(notices(), [["draft-first", true], ["draft-first", false]]);
+input("keep this");
+setSession("draft-second");
+assert.equal(ta.props.value, "");
+input("and this");
+assert.deepEqual(notices().slice(2), [["draft-first", true], ["draft-first", false], ["draft-second", true]]);
+setOpened(false);
+input("and this too");
+setOpened(true);
 dispose();
+assert.deepEqual(notices().slice(5), [["draft-second", true], ["draft-second", false]]);
 composerStorage.flush();

@@ -15,12 +15,13 @@ import { github, onGithub, openGithub, agentFocus, railFree, requestComposerFocu
 import { frameDrag } from "../lib/drag";
 import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
 import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
-import { awayOf, sessionStatus } from "../lib/session-status";
+import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, usualBranch } from "../state/session-row";
+import { rowNews, sessionStatus } from "../lib/session-status";
 import { groupCounts, inFront, needsRowLine, needsYou } from "../lib/rail";
 import { railSelection, setRailSelection, setSidebarOrder } from "../state/sidebar";
 import { bulkPlan, clickKind, clickSelect, extendSelect, pruneSelection, railTargets, selectAll, sessionCount, type BulkPlan, type RailList } from "../lib/rail-select";
 import { now } from "../lib/clock";
-import { isDesktop, machine, os } from "../lib/platform";
+import { isDesktop, os } from "../lib/platform";
 import { Menu } from "./ui/Menu";
 import { rowMenuKey } from "../lib/menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -44,20 +45,6 @@ export function Monogram(p: { name: string; cwd?: string; label?: string; size?:
             {p.label ?? monogram(p.name)}
         </span>
     );
-}
-
-/** main or master: most sessions are on it, so the row doesn't say it. */
-const usualBranch = (branch: string | undefined) => branch === "main" || branch === "master";
-
-function branchOf(s: SessionSummary): string | undefined {
-    if (s.id === app.activeId) return handleFor(s.id)?.view.state.branch;
-    // The projects are the window's machine's: a folder at the same path on another isn't one of them.
-    return handleFor(s.id)?.view.state.branch ?? (s.machine === machine ? app.projects.find((p) => p.path === s.cwd)?.branch : undefined);
-}
-
-/** The model it last used: the open session's own, else the one it was saved with. */
-function modelOf(s: SessionSummary): string | undefined {
-    return handleFor(s.id)?.view.state.model?.ref ?? s.model;
 }
 
 function useRename(s: () => SessionSummary) {
@@ -163,26 +150,11 @@ function useRowMenu(more: () => HTMLElement | undefined) {
     return { menu, setMenu, contextMenu, contextKey, toggleMenu, returnFocus: () => returnTo };
 }
 
-/** A row's session was at work when its machine was last heard from, and can't be heard now (awayOf). */
-const away = (s: SessionSummary) => awayOf(s, app.conn === "open", s.machine === machine);
-const AWAY_WORDS = { reconnecting: "Reconnecting", offline: "Offline" } as const;
-
 /** What a screen reader hears for a row: its title, then how it's doing, and whether it's selected. */
 function rowLabel(s: SessionSummary, unread: boolean, picked = false): string {
     const off = away(s);
     const word = off ? AWAY_WORDS[off].toLowerCase() : s.making ? "forking" : sessionStatus(s, now())?.text;
     return [s.run ? `${runModelName(s.run)} · ${s.title}` : s.title, s.machine && `on ${s.machine}`, s.status === "idle" && !s.making && !off ? (unread ? (s.stopped ? "stopped, unread" : "unread") : undefined) : word, s.pinned ? "pinned" : undefined, picked ? "selected" : undefined].filter(Boolean).join(", ");
-}
-
-/** How a row's session is doing, as the design's status glyph says it. */
-function rowStatus(s: SessionSummary, unread?: boolean): "away" | "working" | "needs" | "failed" | "stopped" | "done" | "idle" {
-    if (away(s)) return "away";
-    if (s.making || s.status === "running") return "working";
-    if (s.status === "waiting") return "needs";
-    if (s.status === "error") return "failed";
-    if (s.team?.paused || s.team?.problems) return "stopped";
-    if (s.stopped && (unread || s.messages > 0)) return "stopped";
-    return s.messages > 0 || unread || s.woke ? "done" : "idle";
 }
 
 /** A row's start: how it's doing (a glyph; working, a dot that pulses, the rail's one loop), or a box while rows are being picked, ticked when it's one. */
@@ -216,7 +188,7 @@ function RowMeta(p: { s: SessionSummary; unread: boolean }) {
     // Set again only when it changes, not at each tick of the clock it's worked out from.
     const off = () => away(p.s);
     const word = createMemo(() =>
-        off() ? AWAY_WORDS[off()!] : p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : p.s.status === "error" ? "Stopped" : p.s.status !== "waiting" && p.unread ? (p.s.stopped ? "Stopped" : "Done") : p.s.woke ? "Woke" : undefined,
+        off() ? AWAY_WORDS[off()!] : p.s.making ? "Forking" : p.s.status === "running" ? sessionStatus(p.s, now())?.text : rowNews(p.s, p.unread),
     );
     const tone = () => (off() ? undefined : p.s.making || p.s.status === "running" ? "working" : p.s.status === "error" ? "failed" : p.s.status === "waiting" ? "needs" : word() && word() !== "Stopped" ? "done" : undefined);
     return (
@@ -469,7 +441,7 @@ export function SidebarFrame(p: { children: any; class?: string; tools?: JSX.Ele
         const dragStart = e.clientX;
         const widthStart = prefs.sidebarWidth;
         // Shown once a frame (the window's --rail-w), saved to the preferences on release.
-        const drag = frameDrag({
+        const drag = frameDrag<number>({
             show: setRailDrag,
             commit: (w) => batch(() => {
                 if (w !== undefined) setPrefs("sidebarWidth", w);

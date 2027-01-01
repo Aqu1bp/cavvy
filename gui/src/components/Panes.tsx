@@ -3,8 +3,8 @@
 // While a session is dragged from the rail, the stage shows where it would go. The one shown before stays, out of sight
 // (parked): switched back to, it's there as it was, nothing built or laid out again.
 
-import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
-import { activate, app, handleFor, type SessionHandle } from "../state/app";
+import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack } from "solid-js";
+import { activate, app, handleFor, rowOf, type SessionHandle } from "../state/app";
 import { paneDock, shellLayout } from "../state/ui";
 import { canDrop, draggedSession, dropSession, endPaneOpen, focusPane, openPane, paneOpening, paneAgent, PaneContext, saveSplitRatio, setDraggedSession, setSplitDrag, split, splitDrag, splitIds, splitRatio, usePane, SESSION_DRAG, type Side } from "../state/split";
 import { columnSteps, splitShare, BAR_RAIL_ROOM, BAR_RUN_ROOM, PANE_NARROW } from "../lib/layout";
@@ -14,11 +14,12 @@ import { frameDrag } from "../lib/drag";
 import { ErrorCards } from "./ErrorCards";
 import { Header } from "./Header";
 import { Transcript } from "./Transcript";
-import { FloatingBrowser } from "./FloatingBrowser";
 import { Composer } from "./Composer";
 import { AgentView } from "./Agents";
 
-const titleOf = (id: string) => (app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id))?.title;
+const FloatingScreens = lazy(() => import("./FloatingScreens").then((m) => ({ default: m.FloatingScreens })));
+
+const titleOf = (id: string) => rowOf(id)?.title;
 
 /** A session: the conversation, and the composer floating over its end. (Its inspector is the sheet's other column.) */
 function SessionView(p: { handle: SessionHandle }) {
@@ -45,10 +46,12 @@ function SessionView(p: { handle: SessionHandle }) {
             <Header handle={p.handle} />
             <div class="stage">
                 <Transcript handle={p.handle} dock={dockH()} />
-                {/* One page shows at a time: the focused session's. */}
-                <Show when={pane.focused()}>
-                    <FloatingBrowser handle={p.handle} />
-                </Show>
+                {/* One shows at a time: the focused session's. Its own boundary: the conversation doesn't wait for it to load. */}
+                <Suspense>
+                    <Show when={pane.focused()}>
+                        <FloatingScreens handle={p.handle} />
+                    </Show>
+                </Suspense>
                 <div class="composer-dock" ref={dock}>
                     <div class="composer-col">
                         {/* What the app tells you shows once, by the composer you're using. */}
@@ -255,7 +258,7 @@ function SplitBar(p: { left: number }) {
         document.body.classList.add("resizing");
         // Esc (or the system taking the pointer) puts it back as it was.
         let cancelled = false;
-        const drag = frameDrag({
+        const drag = frameDrag<number>({
             show: setSplitDrag,
             commit: (r) => batch(() => {
                 if (r !== undefined && !cancelled) saveSplitRatio(r);

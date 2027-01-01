@@ -1,7 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Socket } from "./helpers/gui-socket";
-import { Rpc } from "../gui/src/lib/rpc";
+import { ConnectionLost, Rpc, RpcError } from "../gui/src/lib/rpc";
+import { RpcError as LocalError } from "../src/server/rpc-error";
 import { RequestAges, requestNoticeMs } from "../gui/src/lib/request-age";
+import { quickRetry } from "../src/util/quick-retry";
 
 test("request notices use 15s / 60s thresholds and clear only when the last slow reply arrives", () => {
     const ages = new RequestAges();
@@ -68,6 +70,85 @@ function setup() {
         },
     };
 }
+
+test("an unreadable error settles just its own call, even with other replies outstanding", async () => {
+    const { client } = setup();
+    await client.connect();
+    const ws = Socket.instances[0]!;
+    ws.open();
+    const bad = client.call("settings.get", {}).catch((e) => e);
+    const good = client.call("settings.get", {});
+    const id = ws.sent[0]!.id;
+    ws.message({ id, error: null });
+    ws.message({ id, result: "too late" });
+    ws.message(null);
+    ws.message({ id: ws.sent[1]!.id, result: { ok: true } });
+    expect(await good).toEqual({ ok: true });
+    expect(await bad).toBeInstanceOf(RpcError);
+    expect((await bad).message).toBe("The server couldn't complete the request.");
+});
+
+test("a server's error keeps its details and is distinct from losing the connection", async () => {
+    const { client } = setup();
+    await client.connect();
+    const ws = Socket.instances[0]!;
+    ws.open();
+    const fail = (error: unknown) => {
+        const answer = client.call("settings.get", {}).catch((e) => e);
+        ws.message({ id: ws.sent.at(-1)!.id, error });
+        return answer;
+    };
+    const folder = "/a folder/with  two spaces";
+    const trust = await fail({ message: "Trust this folder", code: "needs_trust", folder });
+    expect(trust).toBeInstanceOf(RpcError);
+    expect(trust).not.toBeInstanceOf(LocalError);
+    expect(trust).toMatchObject({ message: "Trust this folder", code: "needs_trust", folder });
+    expect((await fail({ message: "Old", code: "unknown_method" })).message).toContain("Update it first");
+    const malformed = await fail({ message: 3, code: [], folder: {} });
+    expect(malformed.message).toBe("The server couldn't complete the request.");
+    expect(malformed.code).toBeUndefined();
+    expect(malformed.folder).toBeUndefined();
+    const answered = await fail({ code: "disconnected", message: "Another machine stopped" });
+    expect(answered).toMatchObject({ message: "Another machine stopped", code: "disconnected" });
+    expect(answered).not.toBeInstanceOf(ConnectionLost);
+    const lost = client.call("settings.get", {}).catch((e) => e);
+    ws.close();
+    expect(await lost).toBeInstanceOf(ConnectionLost);
+});
+
+test("one quick retry per connection, even if a flapping line keeps completing handshakes", () => {
+    const { advance } = setup();
+    const chat = quickRetry(), list = quickRetry();
+    expect(chat()).toBe(true);
+    expect(list()).toBe(true);
+    expect(chat()).toBe(false);
+    advance(9999);
+    expect(chat()).toBe(false);
+    advance(1);
+    expect(chat()).toBe(true);
+});
+
+test("switching chats during the handshake can't hand the old chat's updates to the next", async () => {
+    const { client } = setup();
+    let id = "one";
+    client.resume = () => ({ id, since: { epoch: "live", seq: 10 } });
+    let opened: Promise<unknown> | undefined;
+    client.onState((s) => { if (s === "open") opened = client.call("session.open", client.resume!()!); });
+    await client.connect();
+    const old = Socket.instances[0]!;
+    id = "two";
+    old.open();
+    await Promise.resolve();
+    expect(old.readyState).toBe(3);
+    expect(old.sent).toEqual([]);
+    const fresh = Socket.instances[1]!;
+    fresh.open();
+    old.message({ id: 0, result: "old" });
+    expect(fresh.sent).toHaveLength(1);
+    expect(fresh.sent[0]).toMatchObject({ method: "session.open", params: { id: "two" } });
+    fresh.message({ id: fresh.sent[0]!.id, result: "new" });
+    expect(await opened).toBe("new");
+});
 
 test("slow feedback never cancels work and clears on replies, errors, and disconnect", async () => {
     const { client, advance } = setup();
@@ -272,3 +353,20 @@ for (const [what, answers, expected] of [["a link that's down", false, "reconnec
         }
     });
 }
+
+test("restore from this machine's trash stays here even when Undo would go elsewhere", async () => {
+    const { client } = setup();
+    await client.connect();
+    const ws = Socket.instances[0]!;
+    ws.open();
+    let routed = 0;
+    client.route = async () => { routed++; return null; };
+    const local = client.call("session.restore", { id: "same" }, "here");
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.sent[0]).toMatchObject({ method: "session.restore", params: { id: "same" } });
+    ws.message({ id: ws.sent[0]!.id, result: null });
+    await local;
+    expect(routed).toBe(0);
+    await client.call("session.restore", { id: "same" });
+    expect(routed).toBe(1);
+});

@@ -5,11 +5,14 @@
 // turn folds away and what it says then ("Worked for 2m 5s"), the glide's arithmetic, and the
 // pace at which rows that land together come in.
 
-import type { Block, Interaction, ThinkingBlock, ToolBlock, Turn } from "@shared/protocol";
+import { createMemo } from "solid-js";
+import type { AgentRun, Block, Interaction, ThinkingBlock, ToolBlock, Turn } from "@shared/protocol";
 import { sleepSeconds, tildify, turnDuration } from "./format";
-import { firstStep, liveCommand } from "./command-row";
-import { commandDescription, isLive, runningVerb, toolLabel } from "./tool-words";
-import { staysInTurn } from "./cards";
+import { firstStep, liveCommand } from "../../../src/transcript/command-row";
+import { toolLive } from "@shared/timeline";
+import { commandDescription, runningVerb, toolLabel } from "../../../src/transcript/tool-words";
+import { endingText } from "../../../src/transcript/response";
+import { staysInTurn } from "../../../src/transcript/cards";
 
 export type LiveKind = "think" | "tool" | "wait" | "bg" | "special" | "work";
 
@@ -157,9 +160,71 @@ function toolState(t: ToolBlock, where: Where): LiveLineState {
         const label = t.status === "queued" ? runningVerb(t) : wait ? "Waiting" : (description ?? "Running");
         return { ...base, label, detail: liveCommand(t), mono: true, meta: wait ? `of ${turnDuration(wait * 1000)}` : undefined, opens: t.status === "running" ? t : undefined };
     }
+    // How long it rests at most: a message wakes it sooner.
+    if (t.name === "Sleep") return { ...base, label: runningVerb(t), meta: arg ? `of ${arg}` : undefined };
     // A search's query is words, not code. A call that may say what it's at (a server being set up) is handed over
     // for that: its steps aren't read here, where reading them would have every one redo this over the whole turn.
     return { ...base, label: runningVerb(t), detail: arg, mono: !t.agent && !WORDS.has(t.name), steps: t.status === "running" && t.name !== "Task" && t.name !== "Agent" && !t.agent ? t : undefined, title: whole };
+}
+
+/** First awaiting input, otherwise the latest running call, then one still arriving or queued. */
+function currentTool(blocks: Block[]): ToolBlock | undefined {
+    let current: ToolBlock | undefined;
+    for (const block of blocks) {
+        if (block.t !== "tool" || !toolLive(block)) continue;
+        if (block.status === "awaiting") return block;
+        if (block.status === "running" || current?.status !== "running") current = block;
+    }
+    return current;
+}
+
+/** A note after the answer leaves the caret where it was. Starting a tool ends that answer. */
+export function writingId(blocks: readonly Block[], activity: LiveInput["activity"]): string | undefined {
+    return activity?.label === "Writing" ? endingText(blocks)?.id : undefined;
+}
+
+export function unfinishedThought(b: Block | undefined): ThinkingBlock | undefined {
+    return b?.t === "thinking" && b.durationMs === undefined ? b : undefined;
+}
+
+/** A generic Thinking label can outlast the block. Only move the live thought out of history. */
+export function liveThoughtId(line: LiveLineState | undefined, blocks: readonly Block[] | undefined): string | undefined {
+    if (line?.kind !== "think") return;
+    return unfinishedThought(blocks?.at(-1))?.id;
+}
+
+/** A thought or command can keep changing while the same call stays current.
+ * Only a change to the list or a tool status should require another scan. */
+export function createLiveLine(blocks: () => Block[] | undefined, context: () => Omit<LiveInput, "blocks">) {
+    const tool = createMemo(() => {
+        const list = blocks();
+        return list && currentTool(list);
+    });
+    // Let the view handle a bad tool input. A memo that throws can stay
+    // stale and miss the correction, even when the view handles its error.
+    const line = createMemo(() => {
+        try {
+            const list = blocks();
+            return list && liveLine({ blocks: list, ...context() }, tool);
+        } catch (error) {
+            return { error };
+        }
+    });
+    return () => {
+        const current = line();
+        if (current && "error" in current) throw current.error;
+        return current;
+    };
+}
+
+/** A sub-agent has its own waiting state, even when another agent has the first request. */
+export function createAgentLine(run: () => AgentRun | undefined, context: () => Pick<LiveInput, "showThinking" | "cwd" | "home">) {
+    const active = createLiveLine(() => {
+        const a = run();
+        return a?.status === "running" ? a.blocks ?? [] : undefined;
+    }, () => ({ interactions: [], ...context() }));
+    const wait: LiveLineState = { key: "wait", kind: "wait", label: "Waiting for you" };
+    return () => run()?.status === "waiting" ? wait : active();
 }
 
 /**
@@ -167,7 +232,7 @@ function toolState(t: ToolBlock, where: Where): LiveLineState {
  * In order: a request waiting for the user; a special state (a retry, a compaction, a wait on background work);
  * the call under way (one waiting for approval first); the thought being written; else the session's activity.
  */
-export function liveLine(o: LiveInput): LiveLineState | undefined {
+export function liveLine(o: LiveInput, selected?: () => ToolBlock | undefined): LiveLineState | undefined {
     const pending = o.interactions[0];
     if (pending && !(pending.kind === "question" && pending.nonblocking)) {
         const w = waitLabel(pending, o);
@@ -184,16 +249,12 @@ export function liveLine(o: LiveInput): LiveLineState | undefined {
     const last = o.blocks.at(-1);
     // A command the user ran ("!ls") has its own card, running.
     if (last?.t === "shell" && last.running) return undefined;
-    const tools = o.blocks.filter((b): b is ToolBlock => b.t === "tool" && isLive(b));
-    const asking = tools.find((t) => t.status === "awaiting");
-    if (asking) return toolState(asking, o);
-    // The latest call under way: running before one still arriving or waiting for it.
-    const current = tools.findLast((t) => t.status === "running") ?? tools.at(-1);
+    const current = selected ? selected() : currentTool(o.blocks);
     if (current) return toolState(current, o);
     if (last?.t === "text" && a?.label === "Writing") return undefined;
-    if (last?.t === "thinking" && last.durationMs === undefined && (!a || a.label === "Thinking")) {
-        const b = last as ThinkingBlock;
-        return { key: "think", kind: "think", label: "Thinking", detail: o.showThinking ? latestLine(b.text) : undefined, since: b.startedAt ?? a?.since };
+    const thought = unfinishedThought(last);
+    if (thought && (!a || a.label === "Thinking")) {
+        return { key: "think", kind: "think", label: "Thinking", detail: o.showThinking ? latestLine(thought.text) : undefined, since: thought.startedAt ?? a?.since };
     }
     if (!a) return { key: "work", kind: "work", label: "Working" };
     // Writing, but the text hasn't arrived yet: the caret will say so in a moment.

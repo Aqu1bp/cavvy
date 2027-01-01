@@ -3,7 +3,7 @@ import { watchCodeMetrics } from "./lib/code-metrics";
 import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
 import { PanelRight, Unplug } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
-import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
+import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rowOf, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
@@ -29,11 +29,12 @@ import { AgentView } from "./components/Agents";
 import { ProjectPanel, ReviewTabs, RightPanel } from "./components/RightPanel";
 import { preloadTerminal, TerminalPanel, terminalOpenedEarly } from "./components/TerminalPanel";
 import { terminalOpen, setTerminalOpen } from "./state/terminal";
-import { openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog, gitModule, openGit } from "./state/ui";
+import { openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalActions, mcpOpen, planDialog, rewindOpen, viewedImage, commitRequest, archiveRequest, folderPickerOpen, deletedOpen, gitDialog } from "./state/ui";
+import { gitModule, openGit } from "./components/git-dialogs";
 import { Home } from "./components/Home";
 import { CommandPalette } from "./components/CommandPalette";
 import { TrustDialog } from "./components/TrustDialog";
-import { RunSheet } from "./components/RunSheet";
+import { RunSheetSlot } from "./components/RunSheetSlot";
 import { askAuto } from "./state/orchestrate";
 import { Mark, Spinner } from "./components/ui/bits";
 
@@ -749,7 +750,7 @@ export function App() {
                                     >
                                         <Match when={!split() && openingScreen() && app.opening}>
                                             {(opening) => <>
-                                                <Header title={(app.sessions.find((s) => s.id === opening().id) ?? app.archived.find((s) => s.id === opening().id))?.title} />
+                                                <Header title={rowOf(opening().id)?.title} />
                                                 <div class="session-opening" aria-busy={!opening().error}>
                                                     <Show when={opening().error} fallback={<Show when={opening().visible}><div role="status"><Spinner size={16} /> Opening session…</div><div class="session-skeleton" aria-hidden="true"><i /><i /><i /></div></Show>}>
                                                         <p role="alert" class="selectable">Couldn't open this session: {opening().error}</p>
@@ -830,7 +831,7 @@ export function App() {
             <Show when={askAuto()}><AskAuto /></Show>
             <Show when={archiveShown()}><ArchiveDialog /></Show>
             <Show when={deletedShown()}><RecentlyDeleted /></Show>
-            <RunSheet />
+            <RunSheetSlot />
             <Show when={commitShown()}><CommitDialog /></Show>
             <Show when={gitDialog()}><GitDialogs /></Show>
             <Show when={imageShown()}><ImageViewer /></Show>

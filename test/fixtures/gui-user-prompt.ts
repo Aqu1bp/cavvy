@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
-import { plural, promptTime, shortPrompt } from "../../gui/src/lib/format";
-import { linesLabel, linesPhrase, splitComments } from "../../gui/src/lib/review-comments";
+import { plural, promptTime, longPrompt, shellPrompt, shortPrompt } from "../../gui/src/lib/format";
+import { linesLabel, linesPhrase, splitComments } from "../../src/transcript/review-comments";
+import { commandLead } from "../../gui/src/lib/commands";
+import { formatSize, messageFileSize } from "../../gui/src/lib/attachments";
 import { tip } from "../../gui/src/lib/tip";
 
 // The real UserPrompt (compiled from TurnView.tsx); icons, Copy and the image fetch are stand-ins.
@@ -17,8 +19,8 @@ let wholeOf: (id: string, pos: unknown, key: string) => Promise<Img[]> = async (
 const viewed: { images: { name: string; full: unknown; preview?: string }[]; index: number }[] = [];
 const toasts: string[] = [];
 const UserPrompt = component(source, "UserPrompt", {
-    tagsFor: () => undefined, splitComments, linesLabel, linesPhrase, plural, promptTime, shortPrompt,
-    formatSize: (n: number) => `${n} B`,
+    tagsFor: () => undefined, commandLead, splitComments, linesLabel, linesPhrase, plural, promptTime, longPrompt, shellPrompt, shortPrompt,
+    formatSize, messageFileSize,
     findReveal: () => undefined,
     imagesReady: () => imagesReady,
     promptImages: () => thumbsOf(),
@@ -35,9 +37,9 @@ const classOf = (n: Node) => String(n.props.class ?? "").split(/\s+/).filter(Boo
 const find = (root: Node, cls: string) => all(root).find((n) => classOf(n).includes(cls));
 /** The element children (Show leaves empty text nodes where it renders nothing). */
 const kids = (n: Node) => n.children.filter((c) => c.tag !== "#text");
-const mount = (turn: Record<string, unknown>, onRewind?: (i: number) => void) => {
+const mount = (turn: Record<string, unknown>, onRewind?: (i: number) => void, sideOf?: string) => {
     const root = node("root");
-    const dispose = renderer.render(() => UserPrompt({ turn: { id: "t1", blocks: [], status: "done", ...turn }, sessionId: "s1", onRewind }), root);
+    const dispose = renderer.render(() => UserPrompt({ turn: { id: "t1", blocks: [], status: "done", ...turn }, sessionId: "s1", sideOf, onRewind }), root);
     return { root, dispose, row: kids(root)[0]! };
 };
 const at = new Date(2026, 9, 22, 9, 41).getTime();
@@ -104,6 +106,20 @@ test("a message that's only attachments (a side chat's answer brought back) has 
     dispose();
 });
 
+test("a sent file shows its size, or the line count of an answer from a side chat", () => {
+    const files = [
+        { name: "One", kind: "text", size: 9, lines: 1, from: "side-chat" },
+        { name: "Empty", kind: "text", size: 0, lines: 0, from: "side-chat" },
+        { name: "Older", kind: "text", size: 20, from: "side-chat" },
+        { name: "notes.txt", kind: "text", size: 2048, lines: 5 },
+    ];
+    const { row, dispose } = mount({ prompt: { text: "", files } });
+    const chips = all(row).filter((n) => classOf(n).includes("msg-file"));
+    expect(chips.map((n) => text(find(n, "dim")!))).toEqual(["1 line", "0 lines", "20 B", "2 KB"]);
+    expect(chips[3]!.props.title).toBe("notes.txt · 2 KB · 5 lines");
+    dispose();
+});
+
 test("a prompt's images keep their places, at their shapes, from the first frame; the count when they can't be had", async () => {
     const sizes: [number, number][] = [[1280, 800], [600, 800], [0, 0]];
     const waiting = mount({ pos: { seg: 0, index: 1 }, prompt: { text: "these", images: 3, imagesKey: "k", imageSizes: sizes, index: 1 } });
@@ -166,9 +182,19 @@ test("each kind keeps its look: a shell line, a command, a long prompt clamped w
     expect(text(kids(shell.row)[0]!)).toContain("ls -la");
     expect(all(shell.row).some((n) => n.tag === "icon:terminal")).toBe(true);
     shell.dispose();
+    const side = mount({ prompt: { text: "!echo example" } }, undefined, "parent");
+    expect(text(kids(side.row)[0]!)).toContain("!echo example");
+    expect(all(side.row).some((n) => n.tag === "icon:terminal")).toBe(false);
+    side.dispose();
 
-    const command = mount({ prompt: { text: "/review", command: true, index: 1 } });
-    expect(classOf(kids(command.row)[0]!)).toEqual(expect.arrayContaining(["bubble", "bubble-command", "short"]));
+    // A command's name in the composer's color, what it was given as words; one sent as words is all words.
+    const command = mount({ prompt: { text: "/autocompact 300k", command: true, index: 1 } });
+    expect(text(find(command.row, "hl-cmd")!)).toBe("/autocompact");
+    expect(text(find(command.row, "user-text")!)).toBe("/autocompact 300k");
+    const literal = mount({ prompt: { text: "/autocompact 300k", index: 1 } });
+    expect(find(literal.row, "hl-cmd")).toBeUndefined();
+    expect(text(find(literal.row, "user-text")!)).toBe("/autocompact 300k");
+    literal.dispose();
     command.dispose();
 
     const long = mount({ prompt: { text: Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n"), index: 1 } });

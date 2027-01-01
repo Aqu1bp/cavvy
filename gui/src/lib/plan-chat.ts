@@ -2,27 +2,11 @@
 // agent's to-do list) and the card a proposed plan gets in its turn. What
 // they say and when they show, pure, so the rules are tested without a browser.
 
+import type { SessionView } from "@shared/timeline";
 import type { TodoEntry, ToolBlock } from "@shared/protocol";
-import { planTitle } from "@shared/plan-title";
+export { planBody, planTitle } from "../../../src/transcript/plan";
 
-export { planTitle };
-
-/** The Steps strip's one line: how far along, and the step under way (or "All steps done"). `working` false (the
- * turn has ended): a step left under way is named as a step still to do, not as something happening now. */
-export interface StepsLine {
-    done: number;
-    total: number;
-    now: string;
-    all: boolean;
-}
-
-export function stepsLine(todos: readonly TodoEntry[], working = true): StepsLine {
-    const done = todos.filter((t) => t.status === "completed").length;
-    const all = todos.length > 0 && done === todos.length;
-    const under = todos.find((t) => t.status === "in_progress");
-    const now = all ? "All steps done" : under ? ((working ? under.activeForm : undefined) ?? under.content) : (todos.find((t) => t.status === "pending")?.content ?? "");
-    return { done, total: todos.length, now, all };
-}
+export { stepsLine, stepText, type StepsLine } from "../../../src/transcript/steps";
 
 /** The list as it stands (each step's words and status): hiding the strip lasts until this changes. */
 export function stepsKey(todos: readonly TodoEntry[]): string {
@@ -43,14 +27,11 @@ export function stepsStale(todos: readonly TodoEntry[], turns: readonly { blocks
     return earlier > 0 && turns.length > 0;
 }
 
-/** The plan under its title: what the card's preview shows (the title's own line isn't repeated). */
-export function planBody(plan: string): string {
-    const lines = plan.split("\n");
-    const trimmed = lines.map((l) => l.trim());
-    let at = trimmed.findIndex((l) => /^#{1,6}\s+\S/.test(l));
-    if (at < 0) at = trimmed.findIndex(Boolean);
-    if (at >= 0) lines.splice(at, 1);
-    return lines.join("\n").trim();
+/** A pending request takes the tray's place. Only build a comparison key
+ * if the user has actually hidden this session's list. */
+export function showSteps(view: SessionView, hidden?: string): boolean {
+    const todos = view.state.todos;
+    return todos.length > 0 && !view.state.interactions.length && (hidden === undefined || hidden !== stepsKey(todos)) && !stepsStale(todos, view.turns, view.earlier);
 }
 
 /** What the card says about where the plan stands: waiting on you (amber), approved (green), or set aside. */

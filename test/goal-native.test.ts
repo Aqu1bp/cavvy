@@ -152,6 +152,23 @@ describe("Claude Code", () => {
         expect(g).toHaveLength(3);
     });
 
+    test("a CLI starting in Plan receives the mode itself and no second instruction in the prompt", async () => {
+        const a = await makeAgent("claude-code");
+        a.setMode("plan");
+        a.agent.modeChosen("bypassPermissions", "plan");
+        a.agent.addReminder("Keep this convention.");
+        expect(await a.run("/goal the tests pass")).toBe("done");
+        const argv: string[] = fakeLog(LOG).find((l: any) => l.argv)?.argv ?? [];
+        expect(argv).toContain("--permission-mode");
+        expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("plan");
+        expect(await a.run("go on")).toBe("done");
+        const sent = received().filter((m) => m.type === "user").map((m) => m.message.content.map((c: any) => c.text ?? "").join("\n"));
+        expect(sent[0]).toBe("/goal the tests pass");
+        expect(sent[1]).toContain("Keep this convention.");
+        expect(sent[1]).not.toContain("Plan mode is now active.");
+        expect(sent[1]).not.toContain("ExitPlanMode");
+    });
+
     test("/goal stays the whole prompt: Cavvy's notes wait, and an earlier conversation goes beside it", async () => {
         const session = Session.create(cwd, { persist: false });
         session.push({ role: "user", content: [{ type: "text", text: "the API is in src/api" }] });
@@ -745,7 +762,7 @@ describe("Codex", () => {
 });
 
 describe("in the app's server", () => {
-    async function session(provider: "claude-code" | "codex", o: { live?: boolean } = {}) {
+    async function session(provider: string, o: { live?: boolean } = {}) {
         writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ model: `${provider}:default`, permissions: { allowBypass: true }, ...(o.live === false ? { agentCli: { liveSessions: false } } : {}) }));
         const engine = new Engine({ listModels: async () => [] });
         const rt = await engine.createSession(cwd, { mode: "bypassPermissions" });
@@ -760,6 +777,33 @@ describe("in the app's server", () => {
             await Bun.sleep(10);
         }
     }
+
+    test("a named Codex runs the native goal, shows its reports, and finishes once", async () => {
+        const { addInstance, removeInstance } = await import("../src/providers/instances");
+        const provider = await addInstance("codex", { name: "Studio", path: codexBin });
+        process.env.FAKE_GOAL_TURNS = "1";
+        process.env.FAKE_TURN_MS = "200";
+        const { engine, rt } = await session(provider);
+        try {
+            const reports: any[] = [];
+            const orig = (rt as any).setState.bind(rt);
+            (rt as any).setState = (patch: any) => {
+                if (patch.goal) reports.push(patch.goal);
+                return orig(patch);
+            };
+            await rt.send("/goal the docs build");
+            expect(rt.goal.active).toBe(false);
+            await until(() => !rt.busy && shown(rt).some((n: string) => n.startsWith("✓ Goal achieved")));
+            expect(received().some((m) => m.method === "thread/goal/set")).toBe(true);
+            expect(reports).toContainEqual(expect.objectContaining({ condition: "the docs build", judge: "native", by: "Codex · Studio" }));
+            expect(shown(rt).filter((n: string) => n.startsWith("✓ Goal achieved"))).toEqual(["✓ Goal achieved: the docs build"]);
+            expect(rt.snapshot().state.goal).toBeUndefined();
+        } finally {
+            await engine.stop();
+            forgetClient(provider);
+            await removeInstance(provider);
+        }
+    }, 20_000);
 
     test("Codex: the goal shows active while a goal turn Codex started runs, not paused as between turns (#431)", async () => {
         process.env.FAKE_GOAL_TURNS = "4";
@@ -787,9 +831,12 @@ describe("in the app's server", () => {
         }
     }, 30_000);
 
-    test("Claude Code: /goal runs as a turn of its own, the tab follows its reports, and the loop here stays out of it", async () => {
+    for (const named of [false, true]) test(`Claude Code${named ? " instance" : ""}: /goal runs as a turn of its own, the tab follows its reports, and the loop here stays out of it`, async () => {
+        const { addInstance, removeInstance } = await import("../src/providers/instances");
+        const provider = named ? await addInstance("claude-code", { name: "Draft", path: claudeBin }) : "claude-code";
+        const by = named ? "Claude Code · Draft" : "Claude Code";
         process.env.FAKE_GOAL_HOLD = "1";
-        const { engine, rt } = await session("claude-code");
+        const { engine, rt } = await session(provider);
         try {
             const seen: (string | undefined)[] = [];
             const orig = (rt as any).setState.bind(rt);
@@ -799,11 +846,11 @@ describe("in the app's server", () => {
             };
             await rt.send("/goal the tests pass");
             await until(() => rt.snapshot().state.goal?.turns === 1);
-            expect(rt.snapshot().state.goal).toMatchObject({ condition: "the tests pass", state: "active", judge: "native", by: "Claude Code", canPause: false });
+            expect(rt.snapshot().state.goal).toMatchObject({ condition: "the tests pass", state: "active", judge: "native", by, canPause: false });
             expect(rt.goal.active).toBe(false);
             // Mid-turn: status answers from what it reported; pause isn't Claude Code's.
             await rt.send("/goal");
-            expect(shown(rt).at(-1)).toStartWith("◎ Goal (Claude Code): the tests pass");
+            expect(shown(rt).at(-1)).toStartWith(`◎ Goal (${by}): the tests pass`);
             await rt.send("/goal pause");
             expect(shown(rt).at(-1)).toStartWith("Claude Code's goals don't pause");
             // Clear mid-turn: the turn stops, then Claude Code gets the clear.
@@ -811,9 +858,13 @@ describe("in the app's server", () => {
             await until(() => !rt.busy && rt.snapshot().state.goal === undefined);
             const prompts = rt.snapshot().turns.filter((t: any) => t.prompt).map((t: any) => t.prompt.text);
             expect(prompts).toEqual(["/goal the tests pass", "/goal clear"]);
-            expect(seen).toContain("active:Claude Code");
+            expect(seen).toContain(`active:${by}`);
         } finally {
             await engine.stop();
+            if (named) {
+                forgetClient(provider);
+                await removeInstance(provider);
+            }
         }
     }, 20_000);
 
@@ -852,7 +903,8 @@ describe("in the app's server", () => {
             process.env.FAKE_SCENARIO = "cmd";
             process.env.FAKE_GOAL_TURNS = "1";
             fakeEnv.write();
-            await (rt as any).runScheduled("Your usage limit has reset. Continue where you left off.", { kind: "resume", prompt: "", at: Date.now() }, "Resuming after the usage limit reset");
+            rt.schedules.scheduler.add({ kind: "resume", prompt: "Your usage limit has reset. Continue where you left off.", at: Date.now() });
+            rt.schedules.poke();
             await until(() => !rt.busy && shown(rt).some((n: string) => n.startsWith("✓ Goal achieved")));
             const sets = received().filter((m) => m.method === "thread/goal/set").map((m) => m.params.status);
             expect(sets.at(-1)).toBe("active");

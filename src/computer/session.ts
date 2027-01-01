@@ -6,6 +6,7 @@ import { outlineDiff } from "../browser/diff";
 import { neverUsed, rememberApp, type AppIdentity } from "./apps";
 import { askForAccess, callHelper, computerAccess, ComputerError, controlName, HELPER_NAME, helperRun, tellHelper, type ComputerAccess, type Reply } from "./helper";
 import { nodeName, outlineText, type OutlineNode } from "./outline";
+import { Settling, STARTS_MS, type Look } from "./settle";
 
 export { ComputerError };
 
@@ -23,11 +24,14 @@ interface Seen {
     window: number;
     text: string;
     nodes: Map<string, OutlineNode>;
+    look: Look;
     windows: WindowInfo[];
     /** The helper it came from (helperRun). */
     run: number;
     /** The model was given it, so what changes can be told against it. */
     told: boolean;
+    /** Where text looked for is, when it's scrolled out of view: the ref it's in ("" for the window), and which way. */
+    found?: { in: string; side: string };
 }
 
 /** Who is using an app, so two sessions don't work against each other in it. A session's own sub-agents aren't others. */
@@ -41,11 +45,49 @@ const SHOT_PIXELS = 1_150_000;
 
 const CAVVY_PAGE = "That window shows Cavvy's own page, where the user answers agents: agents can't use it.";
 
-const GONE = "That window has been closed, so nothing was done. Take a new ComputerSnapshot, without window.";
+const GONE = "That window has been closed, so nothing was done. Take a new snapshot, without window.";
+
+interface Off {
+    ref: string;
+    sides: string[];
+}
+
+/** Which parts have more out of view, and which way: one with a ref can be read whole by it. */
+function outOfView(off: Off[], nodes: Map<string, OutlineNode>): string {
+    const parts = off.filter((o) => nodes.has(o.ref)).slice(0, 5);
+    const rest = off.find((o) => !o.ref);
+    const said = [...(rest ? [`the window ${rest.sides.join(" and ")}`] : []), ...parts.map((o) => `${nodeName(nodes.get(o.ref)!)} [${o.ref}] ${o.sides.join(" and ")}`)];
+    return `(More is scrolled out of view${said.length ? `: ${said.join("; ")}` : ""}.${parts.length ? " A part's ref gives all of it." : ""})`;
+}
 
 let counter = 0;
 
+const CHOOSABLE = new Set(["AXMenuItem", "AXButton", "AXLink", "AXCheckBox", "AXRadioButton"]);
+/** What can be chosen in the menus and lists among what's new in a window: never a heading there, or something else of that name. */
+function inMenus(nodes: OutlineNode[], from: Map<string, OutlineNode>): OutlineNode[] {
+    const out: OutlineNode[] = [];
+    let box = Infinity, list = false;
+    for (const n of nodes) {
+        if (n.depth <= box) box = Infinity;
+        if (from.has(n.ref)) continue;
+        // A list's options come as plain text.
+        if (n.label && (n.role === "AXMenuItem" || (box !== Infinity && (CHOOSABLE.has(n.role) || n.opens || (list && n.role === "AXStaticText"))))) out.push(n);
+        if (box === Infinity && (n.role === "AXMenu" || n.role === "AXList")) [box, list] = [n.depth, n.role === "AXList"];
+    }
+    return out;
+}
+
+/** Between two reads of a window that's being watched. */
+const AGAIN_MS = 40;
+/** How long an action that shows at once, if at all, is given to: what's typed, a scroll. */
+const AT_ONCE_MS = 250;
+/** A pause right after an action whose change was already given ends this soon, when nothing more comes. */
+const NO_MORE_MS = 1000;
+
+const MENU_SHUT = "A menu opened and was closed again. To choose in it, do the same with menu, the item's name: any name lists what it has.";
+
 const USED = "The user has used this window since you last looked.";
+const USED_SINCE = "The user has used this window since you last looked, so nothing was done. Take a new snapshot and go on from what it shows. If they keep using it, leave it to them and say so.";
 
 export class ComputerSession {
     private readonly id = `s${++counter}-${process.pid}`;
@@ -55,6 +97,8 @@ export class ComputerSession {
     /** The refs the model was given, and by which helper: another one's start from e1 again. */
     private given = { run: 0, refs: new Set<string>() };
     private used = false;
+    /** What was in parts of windows read by their ref, out of view too: as good to act on. A helper gives each ref once. */
+    private parts = { run: 0, nodes: new Map<string, OutlineNode>() };
 
     /** `session`: the one this is a sub-agent's part of (fork). */
     constructor(private readonly session: object = {}) {}
@@ -70,6 +114,14 @@ export class ComputerSession {
     private telling?: number;
     /** Asks the user for a macOS permission that's missing, and waits for it: false when they won't, or no one's there. */
     askAccess?: (missing: keyof ComputerAccess, signal: AbortSignal) => Promise<boolean>;
+
+    private line: Promise<unknown> = Promise.resolve();
+    /** Runs one call once those before it are done. */
+    inTurn<T>(fn: () => Promise<T>): Promise<T> {
+        const mine = this.line.then(fn, fn);
+        this.line = mine.catch(() => undefined);
+        return mine;
+    }
 
     private async call(command: Reply, signal?: AbortSignal): Promise<Reply> {
         this.used = true;
@@ -154,88 +206,163 @@ export class ComputerSession {
         return w.id;
     }
 
-    private async read(app: OpenApp, window: number | undefined, o: { window?: string; aim?: boolean }, signal: AbortSignal): Promise<Reply> {
-        const go = (id?: number) => this.withAccess(signal, () => this.call({ cmd: "snapshot", pid: app.pid, ...(id ? { window: id } : {}), ...(o.aim ? { aim: true } : {}) }, signal));
+    private async read(app: OpenApp, window: number | undefined, o: { window?: string; only?: boolean; aim?: boolean; find?: string }, signal: AbortSignal): Promise<Reply> {
+        const go = (id?: number) => this.withAccess(signal, () => this.call({ cmd: "snapshot", pid: app.pid, ...(id ? { window: id } : {}), ...(o.aim ? { aim: true } : {}), ...(o.find ? { find: o.find } : {}) }, signal));
         try {
             return await go(window);
         } catch (e) {
             // The window it worked in was closed (a dialog answered, say): the one the app has now. Not for one asked for by name.
-            if ((e as Error).message === "That window is gone." && !o.window) return go();
+            if ((e as Error).message === "That window is gone." && !o.window && !o.only) return go();
             if ((e as Error).message === "That window is gone.") throw new ComputerError(GONE);
             if ((e as Error).message === "CAVVY_PAGE") throw new ComputerError(CAVVY_PAGE);
-            if ((e as Error).message === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with ComputerAct action=open, or from its menus.`);
+            if ((e as Error).message === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with action open, or from its menus.`);
             throw e;
         }
     }
 
-    /** The app's window as text. `diff`: only what changed since the last one, where that's shorter. `between`: a read the model doesn't get; `aim`: one made only to act in that window. */
-    async snapshot(app: OpenApp, o: { window?: string; diff?: boolean; between?: boolean; aim?: boolean } = {}, signal: AbortSignal): Promise<string> {
+    /** Reads the app's window, for the model or on the way there. `between`: a read the model doesn't get; `aim`: one made only to act in that window; `find`: text to look for out of view too (whereIs); `only`: that window, and no other when it's gone. */
+    private async look(app: OpenApp, o: { window?: string; only?: boolean; between?: boolean; aim?: boolean; find?: string }, signal: AbortSignal): Promise<{ r: Reply; now: Seen; left: number }> {
         this.claim(app);
         // Its windows aren't known yet: a first look says which there are.
-        if (o.window && !this.seen.has(app.pid)) await this.snapshot(app, { between: true, aim: o.aim }, signal);
-        const before = this.seen.get(app.pid);
+        if (o.window && !this.seen.has(app.pid)) await this.look(app, { between: true, aim: o.aim }, signal);
         const r = await this.read(app, this.windowOf(app, o.window), o, signal);
-        const { text, left } = outlineText(r.nodes as OutlineNode[]);
-        const windows = r.windows as WindowInfo[];
-        const now: Seen = { window: Number(r.window), text, nodes: new Map((r.nodes as OutlineNode[]).map((n) => [n.ref, n])), windows, run: helperRun(), told: !o.between };
+        const nodes = r.nodes as OutlineNode[], { text, left } = outlineText(nodes);
+        const now: Seen = {
+            window: Number(r.window),
+            text,
+            nodes: new Map(nodes.map((n) => [n.ref, n])),
+            look: { nodes, ...(typeof r.reload === "string" ? { reload: r.reload } : {}), ...(typeof r.page === "number" ? { page: r.page } : {}) },
+            windows: r.windows as WindowInfo[],
+            run: helperRun(),
+            told: !o.between,
+            ...((r.found as Reply | undefined)?.side ? { found: r.found as Seen["found"] } : {}),
+        };
         this.seen.set(app.pid, now);
-        const same = before && before.window === now.window;
         if (r.used) this.touched.add(now.window);
+        if (r.shut) this.shut = true;
+        return { r, now, left };
+    }
+
+    /** What the model is told of a read. `before`: what it last saw, for only what changed since, where that's shorter. */
+    private tell(app: OpenApp, { r, now, left }: { r: Reply; now: Seen; left: number }, before: Seen | undefined, diff: boolean): string {
+        now.told = true;
+        const same = before && before.window === now.window;
         const head = [`${app.name}, window ${JSON.stringify(r.title || "(no title)")}${r.front ? ". The user has this app in front" : ""}`];
-        if (before && !same && o.diff) head.push("This is another window than before.");
-        if (!o.between && this.touched.has(now.window)) {
+        if (before && !same && diff) head.push("This is another window than before.");
+        if (this.touched.has(now.window)) {
             head.push(USED);
             this.telling = now.window;
         }
+        if (this.shut) head.push(MENU_SHUT);
+        this.shut = false;
         if (r.under) head.push("Another window of the app covers it whole, so a page in it may be missing or old here.");
-        if (r.minimized) head.push("It's minimized: ComputerAct action=open brings it back.");
-        const others = windows.filter((w) => w.id !== now.window && w.title);
+        if (r.minimized) head.push("It's minimized: open brings it back.");
+        const others = now.windows.filter((w) => w.id !== now.window && w.title);
         if (others.length) head.push(`Its other windows: ${others.map((w) => JSON.stringify(w.title)).join(", ")}.`);
-        const changed = o.diff && same ? outlineDiff(before.text, text) : undefined;
+        const changed = diff && same ? outlineDiff(before.text, now.text, { once: true }) : undefined;
         if (!changed && (r.menus as string[]).length) head.push(`Menus: ${(r.menus as string[]).join(", ")}.`);
         const tail: string[] = [];
         if (!changed && (left || r.cut)) tail.push("… There's more than fits here: scroll, or read one part with its ref.");
-        else if (!changed && Number(r.hidden)) tail.push(`(${r.hidden} more elements are scrolled out of view.)`);
-        const body = changed?.replace("The page's outline", "The outline") ?? (text || "(The window's content can't be read as text. Take a screenshot, and act at x and y.)");
+        else if (!changed && Number(r.hidden)) tail.push(outOfView((r.off as Off[]) ?? [], now.nodes));
+        const body = changed?.replace("The page's outline", "The outline") ?? (now.text || "(The window's content can't be read as text. Take a screenshot, and act at x and y.)");
         return redact([...head, "", body, ...tail].join("\n"));
     }
 
-    /**
-     * What an action changed, read once the window is still: when two reads in a row agree. An action can take a moment
-     * to start showing, so the first read waits for one. `window`: the one to end up in.
-     */
-    async settled(app: OpenApp, waitMs: number, signal: AbortSignal, window?: string): Promise<string> {
+    /** The app's window as text. */
+    async snapshot(app: OpenApp, o: { window?: string }, signal: AbortSignal): Promise<string> {
         const before = this.seen.get(app.pid);
-        const until = Date.now() + waitMs;
-        await Bun.sleep(120);
-        let last = "";
-        for (;;) {
-            await this.snapshot(app, { between: true }, signal);
-            const now = this.seen.get(app.pid)!.text;
-            if (now === last || Date.now() > until) break;
-            last = now;
-            await Bun.sleep(200);
+        this.showed = undefined;
+        return this.tell(app, await this.look(app, o, signal), before, false);
+    }
+
+    /** The app whose last action's result had something change: a pause right after it has less to wait for. */
+    private showed?: number;
+    /** A menu was closed that nobody has been told of yet. */
+    private shut = false;
+
+    /** Reads the window again and again until `end` says so, and gives the last read. */
+    private async watch(app: OpenApp, o: { window?: string; find?: string; aim?: boolean; latest?: boolean }, signal: AbortSignal, end: (now: Seen) => boolean) {
+        for (let window = o.window; ; window = undefined) {
+            // Named once: its title can change while it's watched.
+            // The app's window as it is by now: a file's can come after the first look.
+            if (o.latest) this.seen.delete(app.pid);
+            const read = await this.look(app, { ...o, window, between: true, ...(o.window ? { only: true } : {}) }, signal);
+            if (end(read.now)) return read;
+            await Bun.sleep(AGAIN_MS);
             if (signal.aborted) throw new ComputerError("Interrupted by user.");
         }
-        // Told against what the model last saw, not against the reads in between.
-        // Just opened: the window it ends with, as a file's can come after the first look.
-        if (!before) this.seen.delete(app.pid);
-        if (!before?.told) return this.snapshot(app, { window }, signal);
-        this.seen.set(app.pid, before);
-        return this.snapshot(app, { diff: true }, signal);
+    }
+
+    /**
+     * What an action changed, read once the window is done with it (Settling). `atOnce`: it shows at once, or not at all;
+     * `opened`: the app was just opened, on the window called that.
+     */
+    async settled(app: OpenApp, o: { atOnce?: boolean; opened?: { window?: string; file?: boolean } }, signal: AbortSignal): Promise<string> {
+        const before = this.seen.get(app.pid), from = Date.now();
+        const s = new Settling(app.pid, before?.look, from);
+        const last = await this.watch(app, { latest: Boolean(o.opened) }, signal, (now) => {
+            const t = Date.now();
+            s.take(now.look, t);
+            return s.done(t, o.atOnce ? AT_ONCE_MS : STARTS_MS) && (!o.opened?.file || t - from >= STARTS_MS);
+        });
+        this.showed = s.changed && !s.unfinished ? app.pid : undefined;
+        if (o.opened) return this.tell(app, o.opened.window ? await this.look(app, o.opened, signal) : last, undefined, false);
+        const text = this.tell(app, last, before?.told ? before : undefined, Boolean(before?.told));
+        return s.unfinished ? `${text}\n\n(It's still loading.)` : text;
+    }
+
+    /**
+     * Waits for text to show (or be found out of view), or without any, for the window to change and be still. `ms` is
+     * the longest. Gives what changed since the model last saw it.
+     */
+    async wait(app: OpenApp, o: { window?: string; text?: string; ms: number }, signal: AbortSignal): Promise<{ text: string; missed: boolean; away?: string; early: boolean }> {
+        const before = this.seen.get(app.pid), from = Date.now(), until = from + o.ms;
+        const shown = this.showed === app.pid && !o.window, none = shown ? Math.min(NO_MORE_MS, o.ms) : o.ms;
+        // Never looked at: what changes from here on.
+        let s = before && new Settling(app.pid, before.look, from, shown ? "none" : "any");
+        this.showed = undefined;
+        let turned = !o.window;
+        let missed = false, away: string | undefined, early = false;
+        const last = await this.watch(app, { window: o.window, find: o.text }, signal, (now) => {
+            const t = Date.now();
+            if (o.text) {
+                const want = o.text.toLowerCase(), has = (t?: string) => Boolean(t?.toLowerCase().includes(want));
+                // In what the window says, not in what's said of it here.
+                const shows = now.look.nodes.some((n) => has(n.label) || has(n.value));
+                away = shows ? undefined : this.whereIs(app);
+                missed = !shows && !away;
+                return !missed || t >= until;
+            }
+            // Another window than the last: what changes in it, not what's different about it.
+            if (!s || (before && before.window !== now.window && !turned)) s = new Settling(app.pid, now.look, from, "any");
+            turned = true;
+            s.take(now.look, t);
+            early = t < until && s.done(t, none);
+            return early || t >= until;
+        });
+        const told = before?.told ? before : undefined;
+        return { text: this.tell(app, last, told, Boolean(told)), missed, away, early: early && !s?.changed };
     }
 
     /** All the text of one element. */
     async textOf(app: OpenApp, ref: string, signal: AbortSignal): Promise<string> {
         this.claim(app);
         const r = await this.command(app, { cmd: "snapshot", ref }, signal);
+        if (Array.isArray(r.nodes)) {
+            const nodes = r.nodes as OutlineNode[], { text, left } = outlineText(nodes);
+            // Its refs are good to act on, out of view or not.
+            if (this.parts.run !== helperRun() || this.parts.nodes.size > 5000) this.parts = { run: helperRun(), nodes: new Map() };
+            for (const n of nodes) this.parts.nodes.set(n.ref, n);
+            return redact(`${text}${left || r.cut ? "\n… There's more than fits here: read a smaller part with its ref." : ""}`);
+        }
+        if (r.secure) return `password field ${JSON.stringify(redact(String(r.label)))} (${r.filled ? "filled in" : "looks empty"}; what's in it isn't shown)`;
         const text = String(r.text);
         return redact(`${nodeName({ role: String(r.role), label: String(r.label) })}${Number(r.length) > text.length ? `, its first ${text.length} of ${String(r.length)} characters` : ""}:\n${text || "(no text)"}`);
     }
 
     async screenshot(app: OpenApp, window: string | undefined, signal: AbortSignal): Promise<{ png: string; width: number; height: number; scale: number }> {
         this.claim(app);
-        if (window || !this.seen.has(app.pid)) await this.snapshot(app, { window }, signal);
+        if (window || !this.seen.has(app.pid)) await this.look(app, { window, between: true }, signal);
         // Another read of the app may move `seen` on meanwhile.
         const id = this.seen.get(app.pid)!.window;
         const r = await this.command(app, { cmd: "screenshot", side: SHOT_SIDE, pixels: SHOT_PIXELS }, signal);
@@ -249,18 +376,62 @@ export class ComputerSession {
         this.claim(app);
         const last = this.seen.get(app.pid);
         // A new helper can't tell what the user has done there since.
-        if (last && last.run !== helperRun()) throw new ComputerError(`It's been a while since you looked at ${app.name}, so nothing was done. Take a new ComputerSnapshot first.`);
+        if (last && last.run !== helperRun()) throw new ComputerError(`It's been a while since you looked at ${app.name}, so nothing was done. Take a new snapshot first.`);
         // A ref from before this (a resumed session's) could be another element's now.
-        if (command.ref && !(this.given.run === helperRun() && this.given.refs.has(command.ref))) throw new ComputerError(`${command.ref} isn't from an outline you have, so nothing was done. Take a ComputerSnapshot first.`);
+        if (command.ref && !(this.given.run === helperRun() && this.given.refs.has(command.ref))) throw new ComputerError(`${command.ref} isn't from an outline you have, so nothing was done. Take a snapshot first.`);
         // Never looked at, or another window than the last: a place or "the window" would be a guess.
-        if (!last || (window && this.windowOf(app, window) !== last.window)) await this.snapshot(app, { window, between: true, aim: true }, signal);
+        if (!last || (window && this.windowOf(app, window) !== last.window)) await this.look(app, { window, between: true, aim: true }, signal);
         const places = (["x", "y", "toX", "toY"] as const).filter((n) => typeof command[n] === "number");
+        // What it's called decides how it's done (a password isn't said again): one that isn't known isn't used.
+        if (command.ref && !this.nodeOf(app.pid, command.ref)) throw new ComputerError(`${command.ref} isn't there any more: nothing was done. Take a new snapshot.`);
+        // Used by the user while another window was read: the model hasn't been told.
+        if (this.touched.has(this.seen.get(app.pid)!.window)) throw new ComputerError(USED_SINCE);
         const k = this.shots.get(this.seen.get(app.pid)!.window);
-        if (places.length && !k) throw new ComputerError("x and y are a screenshot's pixels, and you have none of this window yet, so nothing was done. Take a ComputerSnapshot with screenshot first.");
+        if (places.length && !k) throw new ComputerError("x and y are a screenshot's pixels, and you have none of this window yet, so nothing was done. Take a snapshot with screenshot first.");
         const at = Object.fromEntries(places.map((n) => [n, command[n]! / k!]));
         const r = await this.command(app, { ...command, ...at, cmd: "act" }, signal);
         this.claim(app);
         return typeof r.note === "string" ? { note: r.note } : {};
+    }
+
+    /** Whether a ref is a page's button for a menu the page draws itself. */
+    opensOwn = (app: OpenApp, ref: string): boolean => Boolean(this.nodeOf(app.pid, ref)?.opens);
+    private nodeOf(pid: number, ref: string): OutlineNode | undefined {
+        const s = this.seen.get(pid), run = helperRun();
+        return (s?.run === run ? s.nodes.get(ref) : undefined) ?? (this.parts.run === run ? this.parts.nodes.get(ref) : undefined);
+    }
+
+    /** Clicks a page's menu button, and the item in what opens: its own menu isn't one of the app's, so it's found in the window. */
+    async actInDrawn(app: OpenApp, ref: string, path: string[], window: string | undefined, signal: AbortSignal): Promise<{ note?: string }> {
+        // What's new is told from what that window had.
+        const last = this.seen.get(app.pid);
+        if (!last || (window && this.windowOf(app, window) !== last.window)) await this.look(app, { window, between: true, aim: true }, signal);
+        const seen = this.seen.get(app.pid);
+        let from = seen?.nodes ?? new Map<string, OutlineNode>();
+        // The window is the one just read: its title can have changed since.
+        await this.act(app, { action: "click", ref }, undefined, signal);
+        const plain = (t: string | undefined) => (t ?? "").toLowerCase().replaceAll("…", "...").replace(/\s+/g, " ").trim();
+        for (const name of path) {
+            const until = Date.now() + 1500;
+            let item: OutlineNode | undefined, news: OutlineNode[] = [];
+            // Not shown to the model, so the user's own use of the window meanwhile still stops the next click.
+            const { now } = await this.watch(app, { aim: true }, signal, (now) => {
+                news = inMenus(now.look.nodes, from);
+                const called = news.filter((n) => plain(n.label) === plain(name));
+                // A list's heading can be called the same as something to click in it.
+                item = called.find((n) => n.role !== "AXStaticText") ?? called[0];
+                return Boolean(item) || Date.now() >= until;
+            });
+            // What was opened stays open, and the model is shown it.
+            if (!item && seen) this.seen.set(app.pid, seen);
+            if (!item) return { note: news.length ? `Nothing called ${JSON.stringify(name)} opened, so nothing was chosen: click what you want of what's new.` : "Nothing opened there, so nothing was chosen." };
+            from = now.nodes;
+            this.given.refs.add(item.ref);
+            await this.act(app, { action: "click", ref: item.ref }, undefined, signal);
+        }
+        // Told against what the model saw, not what was read on the way.
+        if (seen) this.seen.set(app.pid, seen);
+        return {};
     }
 
     private async command(app: OpenApp, command: Reply, signal: AbortSignal): Promise<Reply> {
@@ -269,13 +440,13 @@ export class ComputerSession {
             return await this.withAccess(signal, () => this.call({ ...command, pid: app.pid, ...(window ? { window } : {}) }, signal));
         } catch (e) {
             const why = (e as Error).message;
-            if (why === "STALE") throw new ComputerError(`${String(command.ref)} isn't there any more: nothing was done. Take a new ComputerSnapshot.`);
+            if (why === "STALE") throw new ComputerError(`${String(command.ref)} isn't there any more: nothing was done. Take a new snapshot.`);
             if (why === "USER_BUSY") throw new ComputerError(`The user is typing or clicking in ${app.name}, so nothing was done: it would have got in their way. Wait a little and try again, or do it by an element's ref (a click or typing by ref mostly works beside them).`);
-            if (why === "USER_USED") throw new ComputerError(`The user has used this window since you last looked, so nothing was done. Take a new ComputerSnapshot and go on from what it shows. If they keep using it, leave it to them and say so.`);
-            if (why === "USER_STOPPED") throw new ComputerError(`The user started using this window, so it stopped partway. Take a new ComputerSnapshot to see how far it got. If they keep using it, leave it to them and say so.`);
+            if (why === "USER_USED") throw new ComputerError(USED_SINCE);
+            if (why === "USER_STOPPED") throw new ComputerError(`The user started using this window, so it stopped partway. Take a new snapshot to see how far it got. If they keep using it, leave it to them and say so.`);
             if (why === "CAVVY_PAGE") throw new ComputerError(CAVVY_PAGE);
             if (why === "That window is gone.") throw new ComputerError(GONE);
-            if (why === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with ComputerAct action=open, or from its menus.`);
+            if (why === "NO_WINDOW") throw new ComputerError(`${app.name} has no window open. Open one with action open, or from its menus.`);
             if (why === "CANCELLED") throw new ComputerError("Interrupted by user.");
             throw e;
         }
@@ -286,18 +457,21 @@ export class ComputerSession {
         if (this.given.run !== helperRun()) this.given = { run: helperRun(), refs: new Set() };
         for (const m of text.matchAll(/\[(e\d+)\]/g)) this.given.refs.add(m[1]!);
         if (this.telling !== undefined && text.includes(USED)) this.touched.delete(this.telling);
+        this.telling = undefined;
     }
 
-    /** Whether the window it last read shows this text. */
-    shows(app: OpenApp, text: string): boolean {
-        return Boolean(this.seen.get(app.pid)?.text.toLowerCase().includes(text.toLowerCase()));
+    /** Where text the last read looked for is, when it's there but scrolled out of view. */
+    private whereIs(app: OpenApp): string | undefined {
+        const seen = this.seen.get(app.pid);
+        if (!seen?.found) return undefined;
+        const { in: ref, side } = seen.found, box = seen.nodes.get(ref);
+        return redact(`scrolled out of view, further ${side}${box ? ` in ${nodeName(box)} [${ref}]` : ""}`);
     }
 
     /** What a ref was called in the last outline, for the approval card and the result. */
     nameOf(pid: number | undefined, ref: string): string | undefined {
-        const seen = pid === undefined ? [...this.seen.values()] : [this.seen.get(pid)];
-        for (const s of seen) {
-            const n = s?.nodes.get(ref);
+        for (const p of pid === undefined ? this.seen.keys() : [pid]) {
+            const n = this.nodeOf(p, ref);
             if (n) return redact(nodeName(n));
         }
         return undefined;
@@ -309,6 +483,7 @@ export class ComputerSession {
 
     /** Its turn is over: the apps it worked in are free for other sessions, and no longer shown as used. What it knows of them stays. */
     letGo() {
+        this.showed = undefined;
         this.free();
         if (this.used) tellHelper({ cmd: "rest", session: this.id });
     }

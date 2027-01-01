@@ -55,10 +55,11 @@ async function until(what: string, ok: () => boolean, ms = 10_000) {
 }
 
 test("a session a server describes is taken apart and put together again: its own fields, cut to size", () => {
-    expect(heardSession({ id: "20261113-101010-abc123", title: "Fix it", cwd: "/srv/app", projectName: "app", status: "waiting", updatedAt: 5, createdAt: 1, messages: 2, archived: false, settled: false, live: true, pinned: true, model: "x:y", extra: { big: "x".repeat(1000) } })).toEqual({
+    expect(heardSession({ id: "20261113-101010-abc123", title: "Fix it", cwd: "/srv/app/.claude/worktrees/fix", from: "/srv/app", projectName: "app", status: "waiting", updatedAt: 5, createdAt: 1, messages: 2, archived: false, settled: false, live: true, pinned: true, model: "x:y", extra: { big: "x".repeat(1000) } })).toEqual({
         id: "20261113-101010-abc123",
         title: "Fix it",
-        cwd: "/srv/app",
+        cwd: "/srv/app/.claude/worktrees/fix",
+        from: "/srv/app",
         projectName: "app",
         status: "waiting",
         updatedAt: 5,
@@ -73,6 +74,9 @@ test("a session a server describes is taken apart and put together again: its ow
     });
     // What it waits for, only when it waits, and only a kind there is.
     expect(heardSession({ id: "s1", status: "waiting", waitingKind: "plan" })!.waitingKind).toBe("plan");
+    // That its last turn didn't finish, while nothing runs: it isn't "Done".
+    expect(heardSession({ id: "s1", status: "idle", stopped: true })!.stopped).toBe(true);
+    expect(heardSession({ id: "s1", status: "running", stopped: true })!.stopped).toBeUndefined();
     expect([heardSession({ id: "s1", status: "running", waitingKind: "plan" })!.waitingKind, heardSession({ id: "s1", status: "waiting", waitingKind: "x".repeat(999) })!.waitingKind]).toEqual([undefined, undefined]);
     const odd = heardSession({ id: "s1", title: "x".repeat(5000), cwd: 7, status: "made-up", updatedAt: "now" })!;
     expect([odd.title.length, odd.cwd, odd.status, odd.updatedAt]).toEqual([200, "", "idle", 0]);
@@ -124,6 +128,23 @@ test("a server whose sessions change faster than sessions ever do is told as its
     // A few by themselves, then the rest as "the list changed" (which whoever tells the windows does only so often).
     expect(each.length).toBeLessThanOrEqual(40);
     expect(listed).toBeGreaterThan(400);
+});
+
+test("unreadable errors from another machine stay refusals, with the same checks on trust folders", async () => {
+    const folder = "/a folder/with  two spaces";
+    const replies = [
+        { error: null },
+        { error: { code: "needs_trust", folder: [] } },
+        { error: { code: "needs_trust", message: "Trust it", folder } },
+        { result: null },
+    ];
+    const { watch } = serverSaying([], undefined, [], () => replies.shift());
+    await until("it to be connected", () => watch.overview().state === "connected");
+    const archive = () => watch.call("session.archive", { id: "s1" });
+    await expect(archive()).rejects.toMatchObject({ message: "It didn't work.", theirs: true });
+    await expect(archive()).rejects.toThrow("The folder to trust couldn't be read.");
+    await expect(archive()).rejects.toMatchObject({ code: "needs_trust", folder, theirs: true });
+    expect(await archive()).toBeNull();
 });
 
 test("what a session's row offers is asked of the server for a window that isn't on it: answered, refused in its words, or given up", async () => {
@@ -396,6 +417,33 @@ test("a server's sessions as last heard stay listed, none at work, where it can'
         ["busy", "idle", false, false],
         ["old", "idle", false, true],
     ]);
+});
+
+test("a pending snooze needs a time, and a queued archive takes precedence", async () => {
+    const wake = Date.now() + 3600_000;
+    const saved = { id: "s", title: "Saved", cwd: "/srv/app", projectName: "app", status: "idle", updatedAt: 2, createdAt: 1, messages: 2, pinned: false, settled: false, archived: false, live: false, snoozedUntil: wake };
+    let queue: unknown;
+    const pending = { read: () => [{ method: "session.snooze", params: { id: "s" } }], write: (v: unknown) => { queue = v; } };
+    const away = new MachineWatch("box", {
+        reach: async () => ({ status: "failed", problem: { message: "no route" } }) as never,
+        changed: () => {}, notice: () => {}, retryMs: [60_000], kept: { read: () => [saved], write: () => {} }, pending,
+    });
+    stops.push(() => away.stop());
+    away.start();
+    await until("it to be unreachable", () => away.overview().state === "unreachable");
+    const row = () => away.overview().sessions[0]!;
+    expect(row().snoozedUntil).toBe(wake);
+    await expect(away.call("session.snooze", { id: "s", until: NaN })).rejects.toThrow("date");
+    expect(row().snoozedUntil).toBe(wake);
+    await away.call("session.snooze", { id: "s", until: null });
+    expect(row().snoozedUntil).toBeUndefined();
+    expect(queue).toEqual([{ method: "session.snooze", params: { id: "s", until: null } }]);
+    await away.call("session.snooze", { id: "s", until: wake });
+    expect(row().snoozedUntil).toBe(wake);
+    await away.call("session.archive", { id: "s", archived: true });
+    await expect(away.call("session.snooze", { id: "s", until: wake })).rejects.toThrow("archived");
+    expect(row().snoozedUntil).toBeUndefined();
+    expect(queue).toHaveLength(3);
 });
 
 test("what a row offers is done here while the server can't be reached, kept through a restart, and sent there in order once it's back", async () => {

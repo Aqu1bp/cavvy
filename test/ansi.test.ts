@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { stripAnsi as displayed } from "../gui/src/lib/format";
 import { bold, colorEnabled, padEnd, padStart, sanitizeLine, stripAnsi, truncate, width, wrapLine, wrapText } from "../src/ui/ansi";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 
@@ -85,6 +86,7 @@ describe("stripAnsi", () => {
         ["ESC ESC", "\x1b\x1b[31mx", "x"],
     ])("removes %s", (_name, input, expected) => {
         expect(stripAnsi(input)).toBe(expected);
+        expect(displayed(input)).toBe(expected);
     });
 
     test("an incomplete CSI drops only the introducer", () => {
@@ -405,7 +407,7 @@ describe("wrapLine", () => {
 
     test("styled text that starts with a space does not produce a visually empty line", () => {
         const lines = wrapLine("\x1b[31m 日日日日日", 4);
-        expect(lines.map(stripAnsi).every((l) => l.trim() !== "")).toBe(true);
+        expect(lines.map(stripAnsi)).toEqual([" 日", "日日", "日日"]);
     });
 
     test("with an indent, no continuation line is wider than cols", () => {

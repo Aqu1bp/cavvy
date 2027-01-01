@@ -13,8 +13,7 @@ import { PERMISSION_MODES, startMode, type PermissionMode } from "../permissions
 import { BUILTIN_TOOLS } from "../tools/index";
 import type { Tool } from "../tools/types";
 import { isAgentBackend } from "../backends/types";
-import { expandMentions } from "../ui/mentions";
-import { expandMcpMentions } from "../mcp/mentions";
+import { promptParts } from "../agent/prompt";
 import { createRunAgent, endRun, setupRun, startRun, SetupError, type RunSetup } from "../run-setup";
 import { messageOf, TurnTally, type MapOptions, type SDKMessage } from "./messages";
 import { CavvySdkError } from "./errors";
@@ -279,7 +278,7 @@ export function startQuery(params: QueryParams, sink: Sink): RunControl {
                 const from = mode;
                 mode = m;
                 // As the terminal does: a backend's running turn takes it, and the model hears of it.
-                agent?.noteModeChange(from, m);
+                agent?.modeChosen(from, m);
             };
 
             const custom = (o.tools ?? []).map(toAgentTool);
@@ -304,6 +303,7 @@ export function startQuery(params: QueryParams, sink: Sink): RunControl {
                     askPermission: ask ? (req) => askVia(ask, req, turn?.signal ?? closed.signal, emit, (name) => tally?.denials.push(name)) : undefined,
                     ui: {
                         askQuestion: async () => undefined,
+                        unattended: true,
                         approvePlan: async () => ({ approved: false, unattended: true, feedback: "This run can't approve plans. Give the complete plan as your final answer." }),
                     },
                     // Their UserPromptSubmit hooks run while they're still here: stopped meanwhile, they start the next turn.
@@ -339,11 +339,10 @@ export function startQuery(params: QueryParams, sink: Sink): RunControl {
                 tally = new TurnTally();
                 let reason: TurnEndReason;
                 try {
-                    const { parts, notices } = await expandMentions(prompt, s.toolState, [cwd, ...(s.settings.permissions?.additionalDirectories ?? [])], s.checker);
-                    // @server:resource mentions, as in `cavvy -p`; nobody answers a server's form here, so those are declined.
-                    const mcp = await expandMcpMentions(prompt, s.mcp, {}, turn.signal);
-                    parts.push(...mcp.parts);
-                    for (const n of [...notices, ...mcp.notices]) warn(n);
+                    const parts = await promptParts(s, prompt, {
+                        signal: turn.signal,
+                        say: (message, level) => { if (level === "warn") warn(message); },
+                    });
                     reason = await agent.run(parts, { signal: turn.signal, display: prompt });
                 } catch (e) {
                     reason = turn.signal.aborted ? "aborted" : "error";

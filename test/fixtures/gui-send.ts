@@ -46,7 +46,7 @@ function submit() {
     }).then((ok) => { if (ok) draft.clearSent(submitted, ok === "command"); return ok; });
 }
 mock.module("../../gui/src/state/app", () => ({
-    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, unmadeWorktree: noop, startPicked: () => picked, clearHomeChoice: (_cwd: string, _on: unknown, sent: { start?: string }) => { assert.equal(app.activeId, "created"); if (sent.start === picked) picked = undefined; }, startGone: noop, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
+    app, rpc, rpcFor: () => rpc, modelsFor: () => app.models, providersFor: () => app.providers, limitsFor: () => app.limits, refreshModelsFor: noop, connFor: () => app.conn, awayMachine: () => undefined, overLink: () => false, machineFor: () => undefined, machineOf: () => undefined, homeCwdAfter: () => app.homeCwd, awayUnopened: () => false, homeHere: () => {}, homeOnMachine: () => false, homeModeOf: () => app.homeMode, homeShownMode: () => "plan", homeAt: () => ({}), homeDraftKey: () => "home", homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, asksOwnWorktree: () => true, unmadeWorktree: noop, startPicked: () => picked, clearHomeChoice: (_cwd: string, _on: unknown, sent: { start?: string }) => { assert.equal(app.activeId, "created"); if (sent.start === picked) picked = undefined; }, startGone: noop, setHomeDirect: () => {}, setHomeMaking: () => {}, setHomeAwayMode: () => false, updateHomeSettings: () => undefined, homeOn: () => undefined, homeSettings: () => app.settings, reportError: (e: unknown) => errors.push(e),
     toast: (text: string, _level: string, action: any) => notices.push({ text, action }),
     createSession: async (_cwd: string, at: { mode?: string }, own?: { from?: string }) => { created++; createdAt = at; createdFrom = own?.from; return { id: "created" }; }, setApp: (key: string, value: any) => {
         Object.assign(app, { [key]: value });
@@ -55,11 +55,11 @@ mock.module("../../gui/src/state/app", () => ({
             composer = mount(value ?? "home");
         }
     },
-    activate: noop, agentReady: async () => {}, dropHandle: noop, forkMakingOf: () => undefined, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
+    activate: noop, agentReady: async () => {}, dropHandle: noop, rowOf: noop, forkMakingOf: () => undefined, forkSession: noop, handleFor: noop, importCliSession: noop, markSeen: noop, noModel: () => false, refreshModels: noop, refreshProjects: noop,
     refreshProviders: noop, refreshSessions: noop, refreshSettings: noop, requestTrust: noop, revealBackground: noop, serversUi: noop,
 }));
 // No servers here: the window is on this computer.
-mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, electron: undefined }));
+mock.module("../../gui/src/lib/platform", () => ({ copyText: noop, pickFolder: noop, machine: undefined, isPhone: false, electron: undefined }));
 mock.module("../../gui/src/state/prefs", () => ({ prefs: {}, setPrefs: noop }));
 mock.module("../../gui/src/state/ui", () => ({
     setContextCardOpen: (open: boolean) => contextOpenings.push(open),
@@ -111,8 +111,9 @@ assert.deepEqual(calls.at(-1), { method: "session.send", params: {
 
 failure = new RpcError("Disconnected", "disconnected");
 assert.equal(await send("/oops"), false);
-assert.deepEqual(errors, [failure]);
-assert.equal(notices.length, 1);
+// The message is back in the box: a notice that goes by itself, not an error that stays once the link is back.
+assert.deepEqual(errors, []);
+assert.deepEqual(notices.slice(1), [{ text: "Connection lost. It may not have been sent.", action: undefined }]);
 
 // Home checks before creating a session. Exercise actual drafts and cleanup,
 // including typing while a literal retry's RPC is still pending.
@@ -241,7 +242,7 @@ commandFailure = new RpcError("Disconnected", "disconnected");
 const beforeFailure = created;
 assert.equal(await send("/oops"), false);
 assert.equal(created, beforeFailure);
-assert.equal(errors.at(-1), commandFailure);
+assert.equal(notices.at(-1)?.text, "Connection lost. It may not have been sent.");
 
 // Local commands do not send files. They keep the attachment draft even when
 // /new unmounts its composer, while removing the handled command text.

@@ -2,28 +2,25 @@
 // reconnecting with backoff (asking for fresh credentials each time, so a
 // restarted desktop sidecar with a new port and token is picked up).
 
+import { RequestError as RpcError, replyError } from "../../../src/server/rpc-error";
+import { socketProtocols, STREAM_PATH, type Credentials } from "../../../src/server/socket-wire";
 import type { Method, ParamsOf, ResultOf, ServerEvent, ServerMessage } from "@shared/protocol";
 import { decodeBrowserFrame, decodeSimulatorFrame, type BrowserImageFrame, type SimulatorImageFrame } from "../../../src/server/browser-wire";
+import { quickRetry } from "../../../src/util/quick-retry";
+import { resumeProtocol } from "../../../src/server/resume-wire";
+import { isPhone } from "./platform";
 import { reportProblem } from "./problems";
 import { RequestAges } from "./request-age";
 
-export interface Credentials {
-    /** ws:// URL of the server's /ws endpoint. */
-    url: string;
-    token: string;
-}
+export type { Credentials };
 
 export type ConnectionState = "connecting" | "open" | "reconnecting" | "unauthorized" | "unavailable";
 
-export class RpcError extends Error {
-    constructor(
-        message: string,
-        readonly code?: string,
-        /** With "needs_trust": the folder to trust. */
-        readonly folder?: string,
-    ) {
-        super(message);
-    }
+export { RpcError };
+
+/** Our socket went away. A server's answer with the same error code is still an answer. */
+export class ConnectionLost extends RpcError {
+    constructor(message: string) { super(message, "disconnected"); }
 }
 
 interface Pending {
@@ -32,7 +29,7 @@ interface Pending {
 }
 
 export class Rpc {
-    private ws?: WebSocket;
+    private ws?: WebSocket & { waiting?: () => boolean; rowSeq?: number; checkAfterIdle?: (expectChange: boolean) => void; uploading?: <T>(answer: Promise<T>) => Promise<T> };
     private frameListeners = new Set<(frame: BrowserImageFrame) => void>();
     private simulatorFrameListeners = new Set<(frame: SimulatorImageFrame) => void>();
     private next = 1;
@@ -45,8 +42,12 @@ export class Rpc {
     private slowListeners = new Set<(slow: boolean) => void>();
     private noticeTimer?: ReturnType<typeof setTimeout>;
     private retryTimer?: ReturnType<typeof setTimeout>;
+    private retryDropped = isPhone ? quickRetry() : undefined;
     private connecting = false;
     private generation = 0;
+    /** The phone's first call on reconnect, if the session on screen still has a position. */
+    resume?: () => ParamsOf<"session.open"> | undefined;
+    private first?: string;
     state: ConnectionState = "connecting";
 
     /** `windowKey`: this window's, presented on every connection; the server's terminals belong to it. */
@@ -59,7 +60,7 @@ export class Rpc {
             const credentials = await this.credentials(true);
             if (!credentials) return;
             const url = new URL(credentials.url);
-            url.pathname = "/browser-stream";
+            url.pathname = STREAM_PATH;
             return { ...credentials, url: url.toString() };
         }, this.windowKey);
         stream.retriesCredentials = this.retriesCredentials;
@@ -92,6 +93,15 @@ export class Rpc {
         for (const fn of this.listeners) fn(e);
     }
 
+    /** The phone can notice activity on a chat even before it sends its next request. */
+    checkAfterIdle(seq?: number) {
+        const ws = this.ws;
+        // The same row goes to both sockets. If this window got it first,
+        // there's nothing to wait for. A new socket starts with no sequence.
+        if (!ws || this.state !== "open" || (seq !== undefined && ws.rowSeq !== undefined && ws.rowSeq >= seq)) return;
+        ws.checkAfterIdle?.(seq !== undefined);
+    }
+
     onState(fn: (s: ConnectionState, attempt: number) => void): () => void {
         this.stateListeners.add(fn);
         return () => this.stateListeners.delete(fn);
@@ -116,13 +126,13 @@ export class Rpc {
     }
 
     private rejectPending() {
-        for (const p of this.pending.values()) p.reject(new RpcError("Disconnected from Cavvy server", "disconnected"));
+        for (const p of this.pending.values()) p.reject(new ConnectionLost("Disconnected from Cavvy server"));
         this.pending.clear();
         this.ages.clear();
         this.updateNotice();
     }
 
-    async connect(): Promise<void> {
+    async connect(allowResume = true): Promise<void> {
         if (this.closed || this.connecting || this.ws) return;
         clearTimeout(this.retryTimer);
         this.connecting = true;
@@ -144,15 +154,31 @@ export class Rpc {
             return;
         }
         const key = this.windowKey?.();
-        const ws = new WebSocket(creds.url, ["cavvy.v1", `auth.${creds.token}`, ...(key ? [`window.${key}`] : [])]);
+        const protocols = socketProtocols(creds.token, key);
+        // Hand the server just the resume request with the upgrade. Reserve 0 for its
+        // answer so that a change of session can never give another call that answer.
+        const first = allowResume && this.resume ? resumeProtocol(this.resume()) : undefined;
+        if (first) protocols.push(first);
+        const ws = new WebSocket(creds.url, protocols);
         this.ws = ws;
+        if (isPhone) this.ws.waiting = () => this.pending.size > 0;
         ws.binaryType = "arraybuffer";
         let opened = false;
         ws.onopen = () => {
             if (this.ws !== ws || this.closed) return;
+            // The person left that conversation mid-handshake. Its subscription and
+            // any events already on their way belong to that socket. Try once without a hint.
+            if (first && first !== resumeProtocol(this.resume?.())) {
+                this.ws = undefined;
+                ws.close();
+                void this.connect(false);
+                return;
+            }
             opened = true;
             this.attempt = 0;
+            this.first = first;
             this.setState("open");
+            this.first = undefined;
         };
         ws.onmessage = (m) => {
             if (this.ws !== ws || this.closed) return;
@@ -182,17 +208,17 @@ export class Rpc {
                 });
                 return;
             }
-            this.retry();
+            this.retry(opened && this.retryDropped?.());
         };
     }
 
-    private retry() {
+    private retry(now = false) {
         if (this.closed) return;
         this.listenForReturn();
         clearTimeout(this.retryTimer);
         this.attempt++;
         this.setState(this.attempt > 8 ? "unavailable" : "reconnecting");
-        const delay = Math.min(10_000, 250 * 2 ** Math.min(this.attempt, 6)) * (0.8 + Math.random() * 0.4);
+        const delay = now ? 0 : Math.min(10_000, 250 * 2 ** Math.min(this.attempt, 6)) * (0.8 + Math.random() * 0.4);
         this.retryTimer = setTimeout(() => void this.connect(), delay);
     }
 
@@ -229,7 +255,9 @@ export class Rpc {
         } catch {
             return;
         }
+        if (!msg || typeof msg !== "object") return;
         if ("event" in msg) {
+            if (isPhone && this.ws && msg.event?.type === "sessions.upsert") this.ws.rowSeq = msg.event.seq;
             for (const fn of this.listeners) {
                 try {
                     fn(msg.event);
@@ -246,30 +274,37 @@ export class Rpc {
         this.updateNotice();
         // Events put off a moment (state/app.ts upsertSoon) are in before what an answer is awaited for reads.
         this.beforeAnswer?.();
-        if ("error" in msg) p.reject(new RpcError(msg.error.message, msg.error.code, msg.error.folder));
-        else p.resolve(msg.result);
+        if ("error" in msg) {
+            p.reject(replyError(msg.error, "The server couldn't complete the request.", "The Cavvy there is too old for this. Update it first."));
+        } else p.resolve(msg.result);
     }
 
     /**
      * Where a call goes when it isn't this connection's to answer: one about a session on another machine, in a
-     * window that lists every machine's (components/OtherMachines.tsx). Undefined: here.
+     * window that lists every machine's (state/other-machines.ts). Undefined: here.
      */
     route?: (method: string, params: unknown) => Promise<unknown> | undefined;
 
-    /** Never wait for reconnect: an offline action must not run later without the user. */
-    async call<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
-        const elsewhere = this.route?.(method, params);
+    /** Never wait for reconnect: an offline action must not run later without the user.
+     * Use "here" for a row known to belong to this connection even if its id also occurs elsewhere. */
+    async call<M extends Method>(method: M, params: ParamsOf<M>, where?: "here"): Promise<ResultOf<M>> {
+        const elsewhere = where !== "here" && this.route?.(method, params);
         if (elsewhere) return elsewhere as Promise<ResultOf<M>>;
-        if (this.closed || this.state !== "open") throw new RpcError("Not connected", "disconnected");
+        if (this.closed || this.state !== "open") throw new ConnectionLost("Not connected");
         const ws = this.ws;
-        if (!ws || ws.readyState !== WebSocket.OPEN) throw new RpcError("Not connected", "disconnected");
-        const id = this.next++;
-        return new Promise<ResultOf<M>>((resolve, reject) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) throw new ConnectionLost("Not connected");
+        // Send it normally too. Older servers, or one that no longer has the
+        // conversation in memory, answer here. A server that did skips the duplicate.
+        const first = this.first;
+        this.first = undefined;
+        const id = first && method === "session.open" && first === resumeProtocol(params) ? 0 : this.next++;
+        const frame = JSON.stringify({ id, method, params });
+        const answer = new Promise<ResultOf<M>>((resolve, reject) => {
             this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
             this.ages.add(id, method, performance.now());
             this.updateNotice();
             try {
-                ws.send(JSON.stringify({ id, method, params }));
+                ws.send(frame);
             } catch (e) {
                 this.pending.delete(id);
                 this.ages.remove(id);
@@ -277,6 +312,9 @@ export class Rpc {
                 reject(e);
             }
         });
+        // The phone's loopback socket can accept a whole paste or attachment
+        // while the link is still sending it. Its actual answer ends that wait.
+        return isPhone && frame.length >= 8192 && ws.uploading ? ws.uploading(answer) : answer;
     }
 
     /** Back online (the browser says so): tried at once rather than at the backoff's next turn. */
@@ -284,6 +322,9 @@ export class Rpc {
     private listenForReturn() {
         if (this.returned || typeof window === "undefined") return;
         this.returned = () => {
+            // The phone hears about both a path change and traffic coming back on it.
+            // The second mustn't throw away a handshake already on its way.
+            if (isPhone && !this.idle) return;
             if (this.state === "reconnecting" || this.state === "unavailable") this.reconnectNow();
         };
         window.addEventListener("online", this.returned);

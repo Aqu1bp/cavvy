@@ -1,20 +1,25 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, lazy, on, onCleanup, onMount, Show, Suspense, type JSX } from "solid-js";
 import { isMod, machine, mod } from "../lib/platform";
 import { ArrowUp, CornerDownRight, KeyRound, ListEnd, Maximize2, Minimize2, Square, SquareTerminal, Plus, X } from "lucide-solid";
-import type { CommandInfo, FollowUpMode, McpResourceInfo, PermissionModeId } from "@shared/protocol";
-import { app, awayMachine, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, overLink, pickStart, reportError, rpc, rpcFor, serversUi, showSending, toast, wasDeleted } from "../state/app";
+import type { CommandInfo, FollowUpMode, PermissionModeId } from "@shared/protocol";
+import { app, awayMachine, clearHomeChoice, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, reportError, rpc, rpcFor, serversUi, showSending, startPicked, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
 import { prefs } from "../state/prefs";
-import { comparePicks, setComparePicks, composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
+import { composerAdd, setComposerAdd, focusComposer,modePickerOpen, modelPickerOpen, setModePickerOpen, setModelPickerOpen, setReview, settingsTab, columnHeight, glideDock, shellLayout } from "../state/ui";
 import { keymap, matchKey, shortcut, shortcutHint, withShortcut } from "../state/keybindings";
 import { eventStrokes } from "../lib/keystrokes";
 import type { MatchResult } from "../../../src/keybindings/core";
-import { ModelPicker, refLabel, type CompareOption } from "./ModelPicker";
-import { startRun } from "./RunSheet";
-import { ModePicker, nextMode } from "./ModePicker";
+import { comparison } from "../state/comparison";
+import { comparisonAttachmentProblem, enoughModels, type CompareOption } from "../lib/comparison";
+import { defaultRef, listedModel } from "../lib/model-catalog";
+import { ModelPicker } from "./ModelPicker";
+import { startRun } from "./RunSheetSlot";
+import { ModePicker } from "./ModePicker";
+import { modeOn, nextMode } from "../lib/permission-modes";
 import { keysHere, usePane } from "../state/split";
 import { InteractionTab } from "./InteractionDock";
 import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
+import { answerText, composerFileProblem, takesPdf } from "../lib/card-input";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
@@ -23,45 +28,35 @@ import { ComposerMeter } from "./ComposerMeter";
 import { refModel } from "../lib/limits";
 import { AttachmentChips } from "./AttachmentChips";
 import { ReviewCommentChips } from "./ReviewCommentChips";
-import { splitComments, takesComments, withComments } from "../lib/review-comments";
+import { takesComments, withComments } from "../../../src/transcript/review-comments";
 import { fitComposerBar } from "../lib/composer-fit";
 import { plural } from "../lib/format";
 import { putOffSignIn, signInCardFor, signInMark, signInPressed } from "../lib/card-keys";
-import { aroundOf, newCommentId, reviewComments } from "../state/review-comments";
-import { blockedBy, fromWire, isLongPaste, pastedText, readAttachment, type Attachment } from "../lib/attachments";
+import { reviewComments } from "../state/review-comments";
+import { isLongPaste, pastedText, readAttachment, type Attachment } from "../lib/attachments";
 import { createLifetimeGuard } from "../lib/lifetime";
+import { useSessionDraft } from "../state/session-draft";
 import { createComposerDraft } from "../lib/composer-draft";
 import { expandedDown, expandedHeight, grow, GROW_MS } from "../lib/composer-size";
 import { motionMs } from "./LiveLine";
 
 import { composerStorage } from "../lib/drafts";
 import { composingKey, revealMenuOption } from "../lib/composer-menu";
-import { argsHint, matchSkills, skillToken, textPieces } from "../lib/commands";
-import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp, restoreWaits, withDraft } from "../lib/queue";
+import { argsHint, textPieces } from "../lib/commands";
+import { firstSendable, FOLLOW_UP_WORDS, followUpFor, followUpLabels, otherFollowUp } from "../lib/queue";
 import { canStop } from "../lib/session-status";
-import { listedSchedules } from "../lib/notices";
+import { listedSchedules } from "../../../src/transcript/notices";
 import { QueueTab } from "./QueueTab";
+import { sendQueuedNow } from "../state/queue";
 import { StashTray } from "./StashTray";
 import { StepsTray, stepsTrayShown } from "./StepsTray";
-import { tagText } from "../../../src/agent/suggestion-tags";
+import { completionSource } from "../state/completions";
 import { tagsFor } from "../lib/tags-slot";
 import type { TagPlace } from "../lib/tags";
-import type { MenuItem, MenuStatus } from "./ComposerMenu";
+import { completionEdit, completionToken, createCompletions, type MenuItem, type MenuStatus } from "../lib/completions";
 
 const TeamTray = lazy(() => import("./TeamTray"));
 const ComposerMenu = lazy(() => import("./ComposerMenu"));
-
-/** Whether `query`'s characters are in `path` in order, as any file the @ search finds has them (ignoring case). */
-function inOrder(query: string, path: string): boolean {
-    const p = path.toLowerCase();
-    let at = 0;
-    for (const c of query.toLowerCase()) {
-        at = p.indexOf(c, at);
-        if (at < 0) return false;
-        at++;
-    }
-    return true;
-}
 
 /** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
 const CARD = "#card:";
@@ -76,7 +71,7 @@ const SIZED_BY_CSS = typeof CSS !== "undefined" && typeof CSS.supports === "func
  */
 export interface ComposerAside {
     of: string;
-    open?: (text: string, attachments: Attachment[]) => Promise<boolean>;
+    open?: (text: string, attachments: Attachment[], settled: (id: string, sent: boolean) => void) => Promise<boolean>;
 }
 
 export function Composer(p: { sessionId?: string; placeholder?: string; autofocus?: boolean; variant?: "home" | "session"; aside?: ComposerAside; /** A row at the top of the card (Home: trusting the folder). */ lead?: JSX.Element; /** Under the card, at its far end (Home: the composer's prefixes). */ under?: JSX.Element; /** Home: sending to several models at once. */ compare?: CompareOption; /** Home: told what's in the box each time it changes. */ onText?: (text: string) => void }) {
@@ -125,13 +120,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     let menuList: HTMLDivElement | undefined;
     const [menuStatus, setMenuStatus] = createSignal<MenuStatus>();
     const menuOpen = () => menu().length > 0 || !!menuStatus();
-    let commands: CommandInfo[] = [];
-    /** The same list, for what's drawn from it: the commands and skills marked in the text. */
+    /** Commands and skills to highlight in the draft. */
     const [known, setKnown] = createSignal<CommandInfo[]>([]);
-    /** The list came back (not still loading, not failed), so an empty one means there are none. */
-    let commandsLoaded = false;
-    /** Asks for the commands again (a skill added since): set while the composer has a project. */
-    let refetchCommands: (() => void) | undefined;
 
     const h = () => handleFor(p.sessionId);
     const st = () => h()?.view.state;
@@ -140,9 +130,17 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const busy = () => Boolean(st()?.busy);
     // Home's are its machine's (another's, in a folder of its).
     const settings = () => (p.sessionId ? app.settings : homeSettings());
+    /**
+     * The model a new session starts on: the saved default, or what's picked with none (Automatic) when there's none or
+     * it names a provider that was removed or turned off. A session's own comes from it.
+     */
+    const savedRef = () => defaultRef(settings(), modelsFor(p.sessionId));
+    /** Whose modes it offers: its model's, or every one for a comparison of several. */
+    const provider = () => (!p.sessionId && p.compare && comparison.picks() ? undefined : (st()?.model?.provider ?? savedRef()?.split(":")[0]));
     // Home's: the one picked there, else what its server says a session in that folder starts in (an older one: the default).
-    const mode = (): PermissionModeId => st()?.mode ?? (p.sessionId ? undefined : homeShownMode()) ?? settings().defaultMode ?? "default";
-    const bypassAllowed = () => Boolean(st()?.bypassAllowed || settings().allowBypass);
+    const mode = (): PermissionModeId => st()?.mode ?? modeOn((p.sessionId ? undefined : homeShownMode()) ?? settings().defaultMode ?? "default", provider());
+    // An open session reports its own machine's policy, which can differ from this window's.
+    const bypassAllowed = () => Boolean(p.sessionId ? st()?.bypassAllowed : settings().allowBypass);
     // A side chat runs no shell lines: what's written is what's asked.
     const shell = () => !p.aside && !answering() && text().startsWith("!");
     /** Review comments left in this session's diff; they go with the next message. */
@@ -150,7 +148,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** A command or a shell line doesn't take them: they wait for the next message. */
     const holdsComments = () => !takesComments(text());
     /** Compare is only available on Home in a Git project. */
-    const runPicks = () => (!p.sessionId && p.compare?.available ? comparePicks() : undefined);
+    const runPicks = () => (!p.sessionId && p.compare ? comparison.picks() : undefined);
+    const runProblem = createMemo(() => runPicks() && comparison.problem(p.compare!));
     /** The text runs past the box's modest height (composer.css), so it scrolls: the expand button shows. */
     const [overflows, setOverflows] = createSignal(false);
     /** Opened large (the expand button or its key) until it's closed, sent, or another draft is shown. */
@@ -196,7 +195,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     // selection, typing and spellcheck stay the textarea's.
     let mirror: HTMLDivElement | undefined;
     /** Where what's tagged is looked up. */
-    const place: TagPlace = { key: () => `${onId() ?? ""}\n${cwd()}`, call: (m, q) => rpcFor(onId()).call(m, { ...q, cwd: cwd()! }) };
+    const place: TagPlace = { key: () => `${onId() ?? homeDraftKey()}\n${cwd()}`, call: (m, q) => rpcFor(onId()).call(m, { ...q, cwd: cwd()! }) };
     const marked = createMemo(() => {
         if (shell()) return undefined;
         const tags = tagsFor(text());
@@ -266,14 +265,6 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
             cancelAnimationFrame(frame);
         });
     });
-    // A message being written means the user is back: the server holds off compacting while idle. Told when that
-    // changes, not at each key: read through the text, it was told twice a key (61 requests for 31 keys).
-    const writing = createMemo(() => Boolean(text().trim() || attachments().length));
-    createEffect(on([() => p.sessionId, writing, () => h()?.ready?.()], ([id, present, ready]) => {
-        if (!id || !ready) return;
-        void rpc.call("session.draft", { id, present }).catch(() => undefined);
-        if (present) onCleanup(() => void rpc.call("session.draft", { id, present: false }).catch(() => undefined));
-    }));
     // A message is held because the session's CLI account was removed (#410): the model picker opens on its accounts.
     createEffect(on(() => st()?.accountNeeded, (provider, was) => {
         if (!provider || provider === was) return;
@@ -282,26 +273,13 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (away !== undefined) return toast(`Pick its account on ${away || "this computer"}`, "warn", { label: "Go there", run: () => void serversUi().then((m) => m.switchMachine(away || undefined, p.sessionId), reportError) });
         setModelPickerOpen(true);
     }, { defer: true }));
-    // What the server hands back (interrupted queue, rewound prompt, a steer the turn never took).
-    createEffect(() => {
-        const d = h()?.draft();
-        if (d === undefined) return;
-        // A steer waits for a send under way to clear what it sent, and for a command being typed to go.
-        if (d.after && !answering() && restoreWaits(text(), sending())) return;
-        h()!.setDraft(undefined);
-        // Comments sent with it come back as comments, not as their markup.
-        const back = splitComments(d.text);
-        if (back.comments.length) reviewComments.restore(h()!.id, back.comments.map((c) => ({ ...c, ...aroundOf(h()!.id, c), id: newCommentId(), created: Date.now() })));
-        // It's a message, not the answer of a card that's up: it goes in the session's own draft, under the card's.
-        if (back.text || d.images?.length || d.files?.length) {
-            const files = d.images?.length || d.files?.length ? fromWire(d.images, d.files) : [];
-            draft.edit(baseKey(), (now) => ({ text: back.text ? withDraft(now.text, back.text, d.after) : now.text, attachments: [...now.attachments, ...files] }));
-        }
-        // Restored without focus while Settings covers it: that would take focus from what's typed there.
-        requestAnimationFrame(() => {
+    useSessionDraft({
+        handle: h, draft, answering, sending, rpc, reviewComments,
+        // Restoring a message shouldn't steal focus from Settings.
+        restored: () => requestAnimationFrame(() => {
             resize();
             if (!settingsTab() && pane.focused()) ta?.focus();
-        });
+        }),
     });
     // Not while Settings covers it (App.tsx keeps it mounted there).
     createEffect(on(focusComposer, () => requestAnimationFrame(() => !settingsTab() && pane.focused() && ta?.focus()), { defer: true }));
@@ -328,7 +306,22 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     // Back from Settings, which keeps this mounted under it, or shown again after being kept out of sight (Panes.tsx):
     // focused as when it opened.
     createEffect(on(settingsTab, (tab, was) => { if (was && !tab) focusSoon(); }, { defer: true }));
-    createEffect(on(pane.parked, (parked, was) => { if (was && !parked) focusSoon(); }, { defer: true }));
+    // Chromium can keep ticking a focus fade under content-visibility: hidden, even one marked finished.
+    // A switch can park the pane on either side of transitionrun. Keep the fade until transitionend so
+    // switching never has to ask the page for its animations.
+    let focusFade: Animation | undefined;
+    const onFade = (e: TransitionEvent & { animation?: Animation }) => {
+        if (e.target !== box || e.propertyName !== "box-shadow") return;
+        if (e.type === "transitionend") focusFade = undefined;
+        else if (pane.parked()) e.animation?.cancel();
+        else focusFade = e.animation;
+    };
+    createEffect(on(pane.parked, (parked, was) => {
+        if (parked) {
+            focusFade?.cancel();
+            focusFade = undefined;
+        } else if (was) focusSoon();
+    }, { defer: true }));
     createEffect(() => {
         const selected = menuSel();
         const items = menu();
@@ -338,199 +331,52 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         });
         onCleanup(() => cancelAnimationFrame(frame));
     });
-    createEffect(
-        on(
-            // MCP prompts are commands too: the list is read again when a server's prompts come or go.
-            // Its machine's: a session of another machine's (or Home on one) reads that machine's commands and skills.
-            // A side chat takes no commands: no / or $ menu.
-            [() => (connFor(p.sessionId) === "open" && !p.aside ? cwd() : undefined), () => st()?.model?.provider, () => (st()?.mcp ?? []).map((m) => `${m.name}:${m.prompts ?? 0}`).join("\0")],
-            ([cwd, provider]) => {
-                let current = true;
-                onCleanup(() => { current = false; });
-                commands = [];
-                setKnown([]);
-                commandsLoaded = false;
-                // A reply from the previous project or provider must not replace this menu.
-                const fetch = () => {
-                    if (cwd) void rpcFor(p.sessionId).call("commands.list", { cwd, provider, home: !p.sessionId }).then((c) => {
-                        if (!current) return;
-                        commands = c;
-                        setKnown(c);
-                        commandsLoaded = true;
-                        // Typed while it loaded: the open menu shows the new list.
-                        if (menuOpen() || /^\/\S*$/.test(text()) || skillAtCursor()) updateMenu(false);
-                    }).catch(() => undefined);
-                };
-                fetch();
-                refetchCommands = fetch;
-                onCleanup(() => { if (refetchCommands === fetch) refetchCommands = undefined; });
-            },
-        ),
-    );
-
     // ---- menus: /commands at the start, @files and $skills at the cursor
-    const skillAtCursor = () => (ta ? skillToken(text().slice(0, ta.selectionStart ?? text().length)) : undefined);
-    /** Words after an @ that no suggested task's title has: nor has what's typed on from them. */
-    let noTask: { start: number; words: string } | undefined;
-    const token = (): { query: string; start: number; words?: string } | undefined => {
-        if (!ta) return undefined;
-        const upto = text().slice(0, ta.selectionStart ?? text().length);
-        const m = upto.match(/(?:^|\s)@("?[^\s"]*)$/);
-        if (m) return { query: m[1]!.replace(/^"/, ""), start: upto.length - m[1]!.length - 1 };
-        // Words after it: a suggested task's title, typed on. Not after a path, nor once no title has them.
-        const words = upto.match(/(?:^|\s)@("?[^\s"@./]+ [^"@\n]{0,60})$/)?.[1];
-        const start = upto.length - (words?.length ?? 0) - 1;
-        return words && !(noTask?.start === start && words.startsWith(noTask.words)) ? { query: words.replace(/^"/, ""), start, words } : undefined;
-    };
-    let mentionTimer: ReturnType<typeof setTimeout> | undefined;
-    let slowTimer: ReturnType<typeof setTimeout> | undefined;
-    let mentionVersion = 0;
-    /** The folder the @ menu's rows are from: only there do they stay while you type on. */
-    let rowsFrom: string | undefined;
-    /** A newer search makes the one going stale: its answer is dropped. */
-    const staleSearch = () => {
-        mentionVersion++;
-        clearTimeout(mentionTimer);
-        clearTimeout(slowTimer);
-    };
-    const dismissMenu = () => {
-        staleSearch();
-        setMenu([]);
-        setMenuStatus(undefined);
-    };
-    /** `refresh`: a menu that just opened asks the server again, which reads new skills. */
-    const updateMenu = (refresh = true) => {
-        // A card's answer is words, not a command or a file: Enter sends it.
-        if (answering()) return dismissMenu();
-        // Typing on in an open menu: its rows stay until the next ones come, so it doesn't blink empty at each key
-        // (and pop open again). The @ menu's come from a search; the / and $ menus' at once, below.
-        const files = Boolean(token()) && rowsFrom === cwd() && menu().some((m) => m.kind !== "command");
-        const names = (/^\/\S*$/.test(text()) || Boolean(skillAtCursor())) && menu().some((m) => m.kind === "command");
-        const typingOn = (files || names) && menuDismissedFor() !== text();
-        if (typingOn) staleSearch();
-        else dismissMenu();
-        const version = mentionVersion;
-        const t = text();
-        if (menuDismissedFor() === t) return setMenu([]);
-        const skill = skillAtCursor();
-        if (refresh && (t === "/" || (skill && !skill.query))) refetchCommands?.();
-        if (skill && !(/^\/\S*$/.test(t))) {
-            const items = matchSkills(commands, skill.query).map((cmd) => ({ kind: "command" as const, cmd, mention: true }));
-            setMenu(items.length === 1 && items[0]!.cmd.name === skill.query ? [] : items);
+    const completions = createCompletions({
+        // Local file lists can be large. A typing burst needs just its last lookup.
+        mode: "debounce",
+        known: setKnown,
+        show({ items, status, resources }) {
+            setMenu(items);
+            setMenuStatus(status);
+            setSearchedResources(!!resources);
             setMenuSel(0);
-            // A lone $ asks for skills; with none, say how to add one (a price like $5 just closes the menu).
-            if (!items.length && t.trim() === "$" && commandsLoaded && !commands.some((c) => c.skill)) setMenuStatus("no-skills");
-            return;
-        }
-        if (/^\/\S*$/.test(t)) {
-            const q = t.slice(1).toLowerCase();
-            const items = commands
-                .filter((c) => c.name.startsWith(q) || (q.length > 1 && c.name.includes(q)))
-                // The menu scrolls: skills and custom commands after the built-ins stay reachable.
-                .slice(0, 100)
-                .map((cmd) => ({ kind: "command" as const, cmd }));
-            setMenu(items.length === 1 && `/${items[0]!.cmd.name}` === t ? [] : items);
-            setMenuSel(0);
-            return;
-        }
-        const tok = token();
-        const folder = cwd();
-        // Home (no session yet) searches its folder's files.
-        if (tok && folder) {
-            // Across a network the answer is a round trip away: meanwhile, the rows shown that still match narrow as
-            // you type (the answer then puts in what's best). None left: they stay, as before, rather than blink shut.
-            if (files && overLink(onId())) {
-                const narrowed = menu().filter((m) => m.kind !== "file" || inOrder(tok.query, m.path));
-                if (narrowed.length < menu().length && narrowed.some((m) => m.kind === "file")) {
-                    setMenu(narrowed);
-                    setMenuSel(0);
-                }
-            }
-            // Words after a space are a task's or none's: a file's row isn't what Enter takes any more.
-            if (tok.words) setMenu(menu().filter((m) => m.kind === "task"));
-            // "Searching…" only for a search that's slow: a quick answer opens the menu with its rows.
-            if (!typingOn && !tok.words) slowTimer = setTimeout(() => version === mentionVersion && !menu().length && setMenuStatus("loading"), 180);
-            const sid = p.sessionId;
-            // Only a session whose servers offer resources is asked for them.
-            const hasResources = Boolean(sid) && (st()?.mcp ?? []).some((m) => m.status === "connected" && m.resources);
-            mentionTimer = setTimeout(async () => {
-                try {
-                    const [found, tasks, resources] = await Promise.all([
-                        // Of the folder on the session's machine (another machine's, opened here: rpcFor).
-                        tok.words ? [] : rpcFor(onId()).call("fs.mentions", { cwd: folder, query: tok.query }),
-                        tok.query ? import("../lib/tags").then((m) => m.findTasks(place, tok.query)).catch(() => []) : [],
-                        hasResources && tok.query && !tok.words ? rpc.call("session.mcpResources", { id: sid!, query: tok.query }).catch(() => [] as McpResourceInfo[]) : Promise.resolve([] as McpResourceInfo[]),
-                    ]);
-                    if (version !== mentionVersion) return;
-                    clearTimeout(slowTimer);
-                    rowsFrom = folder;
-                    const files = found.map((path) => ({ kind: "file" as const, path }));
-                    if (tok.words && !tasks.length) noTask = { start: tok.start, words: tok.words };
-                    const res = resources.map((r) => ({ kind: "resource" as const, res: r }));
-                    // "server:" asks for that server's resources first; otherwise files lead.
-                    // Tasks before files whose names don't have what's typed, after a few that do.
-                    const lead = found[0]?.split("/").at(-1)?.toLowerCase().includes(tok.query.toLowerCase()) ? 4 : 0;
-                    const both = [...files.slice(0, lead), ...tasks.slice(0, 4).map((task) => ({ kind: "task" as const, task })), ...files.slice(lead)];
-                    setMenu(tok.query.includes(":") ? [...res, ...both].slice(0, 12) : [...both.slice(0, Math.max(6, 12 - res.length)), ...res].slice(0, 12));
-                    setMenuSel(0);
-                    setMenuStatus(menu().length || tok.words ? undefined : "empty");
-                    setSearchedResources(hasResources && Boolean(tok.query));
-                } catch {
-                    if (version !== mentionVersion) return;
-                    clearTimeout(slowTimer);
-                    setMenu([]);
-                    setMenuStatus("error");
-                }
-            }, 60);
-            return;
-        }
-        setMenu([]);
-    };
-    onCleanup(dismissMenu);
-    // Home keeps its draft while switching projects. Invalidate both displayed
-    // suggestions and in-flight replies immediately, independently of commands.list.
-    createEffect(on(cwd, () => ((noTask = undefined), updateMenu(false)), { defer: true }));
+        },
+    });
+    const dismissMenu = completions.dismiss;
+    const token = () => ta && completionToken(text(), ta.selectionStart ?? text().length);
+    const updateMenu = (refresh = true) => completions.update(answering() || menuDismissedFor() === text() ? undefined : token(), refresh);
+    onCleanup(completions.dispose);
+    // Home retains the draft while changing projects or machines. Retire old
+    // suggestions immediately, even if commands.list has not answered.
+    createEffect(on(() => completionSource(p.sessionId, p.aside?.of), (source) => {
+        const active = completions.active();
+        if (completions.connect(source) && (active || token()?.kind !== "mention")) updateMenu(false);
+    }));
 
     const apply = (item: MenuItem, run: boolean) => {
-        if (item.kind === "command" && item.mention) {
-            const tok = skillAtCursor();
-            if (!tok || !ta) return;
-            const end = ta.selectionStart ?? text().length;
-            const ins = `$${item.cmd.name} `;
-            setText(text().slice(0, tok.start) + ins + text().slice(end));
-            const pos = tok.start + ins.length;
+        const t = token();
+        if (!ta || !t) return;
+        const { insert, at } = completionEdit(item, t, text());
+        // On Home it's a switch: the prompt is written as any other.
+        if (item.kind === "command" && !item.mention && item.cmd.name === "orchestrate" && !p.sessionId && !p.aside) {
+            setText("");
             dismissMenu();
-            requestAnimationFrame(() => ta!.setSelectionRange(pos, pos));
-        } else if (item.kind === "command") {
-            // Typed in full, Enter runs one that takes nothing. Picked from part of its name, it's filled in with room
-            // to write after it (a skill's or a command's prompt), and Enter again sends it.
-            const whole = text().trim() === `/${item.cmd.name}`;
-            const runs = run && whole && !item.cmd.args;
-            // On Home it's a switch: the prompt is written as any other.
-            if (item.cmd.name === "orchestrate" && !p.sessionId && !p.aside) {
-                setText("");
-                dismissMenu();
-                return void setTeamOn(true);
-            }
-            setText(`/${item.cmd.name}${runs ? "" : " "}`);
-            dismissMenu();
-            if (runs) void submit();
-        } else {
-            const tok = token();
-            if (!tok || !ta) return;
-            const end = ta.selectionStart ?? text().length;
-            const task = item.kind === "task" && tagText(item.task.title);
-            const ins = task ? `${task} ` : item.kind === "resource" ? `@${item.res.mention} ` : item.kind === "file" ? `@${item.path.includes(" ") ? `"${item.path}"` : item.path}${item.path.endsWith("/") ? "" : " "}` : "";
-            tagsFor("@")?.picked(place, ins);
-            const next = text().slice(0, tok.start) + ins + text().slice(end);
-            setText(next);
-            const pos = tok.start + ins.length;
+            return void setTeamOn(true);
+        }
+        // Enter can run a complete command with no arguments. A click fills it in.
+        const runs = run && item.kind === "command" && !item.mention && !item.cmd.args && text() === `/${item.cmd.name}`;
+        if (t.kind === "mention") tagsFor("@")?.picked(place, insert);
+        dismissMenu();
+        if (runs) void submit();
+        else {
+            setText(text().slice(0, t.start) + insert + text().slice(t.end));
             requestAnimationFrame(() => {
-                ta!.setSelectionRange(pos, pos);
-                updateMenu();
+                ta?.setSelectionRange(at, at);
+                if (t.kind === "mention") updateMenu();
             });
         }
-        ta?.focus();
+        ta.focus();
     };
 
     // ---- sending
@@ -557,9 +403,9 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         if (!canSend() || sending()) return;
         // The card that's up takes what's in the box as its answer, not the agent.
         const card = answering();
-        if (card && attachments().length && !card.attach) return toast("This answer can't take files", "warn");
+        if (card && blocked()) return toast(blocked()!, "warn");
         const picks = runPicks();
-        if (picks && (picks.length < 2 || !app.homeCwd)) return toast(picks.length < 2 ? "Pick 2–4 models" : "Choose a project folder first", "warn");
+        if (runProblem()) return toast(runProblem()!, "warn");
         setSending(true);
         const submitted = draft.capture();
         const { attachments: atts } = submitted.draft;
@@ -588,11 +434,16 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const quick = !card && !picks && sessionId && !busy() && !atts.length && !sentComments.length && !message.trimStart().startsWith("/") && !shell() ? showSending(sessionId, message) : undefined;
         if (quick) sent();
         const opening = p.aside && !sessionId ? p.aside.open : undefined;
+        // Compare is offered on the window's own Home. Keep a later choice when its sheet closes.
+        const start = picks ? startPicked(home, undefined) : undefined;
         const ran = picks && { path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode(), from: homeStartsFrom() };
         const typed = !card && !p.aside ? message.match(/^\s*\/orchestrate(?:\s+([\s\S]*))?$/) : undefined;
         const team = typed ? (typed[1]?.trim() ?? "") : !card && !sessionId && !p.aside && teamOn() && !message.trimStart().startsWith("/") ? message : undefined;
         if (team === "") return finish(false), toast("Add what to build after /orchestrate", "warn");
-        const ok = card ? await card.answer(t.trim(), [...atts]).catch(() => false) : ran ? await startRun(ran) : opening ? await opening(message, atts) : team !== undefined ? await startTeam(team, [...atts]) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId }, literal: true } : {}), sent, accepted: (id) => {
+        // A first comparison can still be loading its view. Don't send the old prompt or selection after leaving Home.
+        const currentRun = () => Boolean(ran && draft.holds(submitted) && picks === runPicks() && !runProblem() && canSend()
+            && app.homeCwd === home && homeStartsFrom() === ran.from && mode() === ran.mode && connFor(onId()) === "open");
+        const ok = card ? await card.answer(t, [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : team !== undefined ? await startTeam(team, [...atts]) : opening ? await opening(message, atts, (id, sent) => draft.openedChat(submitted, id, sent)) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId } } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
             // project's Home gone to meanwhile.
@@ -607,12 +458,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         }
         if (ok) {
             if (ran) {
-                composerStorage.remember(submitted.key, t);
-                setComparePicks(undefined);
-                pickStart(ran.path, undefined);
+                comparison.sent(submitted.key, picks!, t);
+                clearHomeChoice(ran.path, undefined, { start });
             }
             collapseSent();
-            draft.clearSent(submitted, ok === "command");
+            if (ran) draft.clearHome(submitted);
+            else draft.clearSent(submitted, ok === "command");
             if (ok === "command" && t.trim() && !atts.length) {
                 if (!wasDeleted(submitted.key)) composerStorage.remember(submitted.key, t);
             }
@@ -697,7 +548,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 e.preventDefault();
                 // A side chat not opened yet has no mode to change.
                 if (p.aside && !p.sessionId) return;
-                void setMode(nextMode(mode(), bypassAllowed()), p.sessionId);
+                void setMode(nextMode(mode(), bypassAllowed(), provider()), p.sessionId);
                 return;
             case "chat:submit":
                 e.preventDefault();
@@ -795,44 +646,22 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         requestAnimationFrame(() => (resize(), ta?.focus()));
     }));
     /** The model this message goes to: the session's, or (Home) the one a new session starts with. */
-    /**
-     * The model a new session starts on: the saved default, or what's picked with none (Automatic) when there's none or
-     * it names a provider that was removed or turned off. A session's own comes from it.
-     */
-    const savedRef = () => {
-        const ref = settings().model;
-        const listed = modelsFor(p.sessionId);
-        return ref && (!listed.length || !refLabel(ref, listed).unavailable) ? ref : (settings().autoModel ?? ref);
-    };
-    const model = () => st()?.model ?? modelsFor(p.sessionId).flatMap((g) => g.models).find((m) => m.ref === savedRef());
-    // Run members are validated separately by the server; the default model is irrelevant.
-    const readsPdf = () => Boolean(runPicks()) || model()?.supportsPdf !== false;
-    // Unknown isn't text-only: only a model known to take no images is refused them.
-    const readsImages = () => Boolean(runPicks()) || model()?.supportsImages !== false;
-    const blocked = createMemo(() => blockedBy(attachments(), readsPdf(), readsImages()));
-
-    /** A queued message back into the box, out of the queue. */
-    // By the message's id, so a queue that moved on meanwhile doesn't lose a different one. Edited, it
-    // comes back with its images and files, into this session's draft (even if another is shown by then).
-    const dequeue = async (i: number, edit: boolean) => {
-        const queueId = st()?.queueIds[i];
-        const handle = h();
-        if (queueId === undefined || !p.sessionId || !handle) return;
-        try {
-            const r = await rpc.call("session.dequeue", { id: p.sessionId, queueId, edit });
-            if (!r.removed) toast("Already sent", "info");
-            else if (edit) handle.addDraft({ text: r.text ?? "", images: r.images, files: r.files });
-        } catch (e) {
-            reportError(e);
-        }
-    };
+    const model = createMemo(() => st()?.model ?? listedModel(savedRef(), modelsFor(p.sessionId)));
+    // A comparison checks the selected models instead of the default.
+    const readsPdf = () => Boolean(runPicks()) || takesPdf(model(), answering());
+    const blocked = createMemo(() => {
+        const files = attachments();
+        if (!files.length) return;
+        const refs = runPicks();
+        return refs ? comparisonAttachmentProblem(files, refs, modelsFor(undefined)) : composerFileProblem(files, model(), answering());
+    });
 
     const sendFirstQueued = () => {
         const s = st();
         const i = s && p.sessionId ? firstSendable(s.queuedModes ?? s.queued.map(() => "steer" as const), busy()) : -1;
         const queueId = i >= 0 ? s!.queueIds[i] : undefined;
         if (queueId === undefined) return;
-        void rpc.call("session.sendQueuedNow", { id: p.sessionId!, queueId }).catch(reportError);
+        void sendQueuedNow(p.sessionId!, queueId).catch(reportError);
     };
 
     const placeholder = () => {
@@ -845,7 +674,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         return p.placeholder ?? "Ask, plan, or describe a change…";
     };
     // Review comments don't go with a card's answer: alone, they're no answer.
-    const hasContent = () => Boolean(text().trim() || attachments().length || (!answering() && comments().length));
+    const hasContent = () => Boolean(answerText(text(), answering()) || attachments().length || (!answering() && comments().length));
     /** While a turn runs: what Enter does now and what the steer-or-queue key does, in the box and on the send button. */
     const labels = () => followUpLabels({ mode: followUp(), steers: steers(), send: prefs.enterSends ? "Enter" : `${mod}+Enter`, other: shortcut("chat:submitOtherWay"), click: `${mod}-click`, who: st()?.model?.providerName });
     const sendTitle = () => answering()?.send ?? labels().title;
@@ -868,7 +697,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const otherKey = shortcutHint("chat:submitOtherWay");
         return [[enter, FOLLOW_UP_WORDS[shown()]], [otherKey || `${mod}-click`, FOLLOW_UP_WORDS[other]]];
     };
-    // An answer's files are the card's to judge (a question's PDF goes as a file whichever the model).
+    // An answer can also be sent from its card. Explain a blocked file the same way from either button.
     const canSend = createMemo(() => hasContent() && (Boolean(answering()) || !blocked()));
     // The pickers open from their own button, left-aligned with it (design/glass placePop), above it: the composer is
     // at the column's foot, on Home too. Each flips if there's no room.
@@ -900,7 +729,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 sessionId={p.sessionId} ownOnly={Boolean(p.aside)} current={st()?.model} currentRef={savedRef()} open={modelOpen()} setOpen={setModelPickerOpen} placement={menuSide()} compare={p.sessionId ? undefined : p.compare}
                 effort={st() ? st()!.effort : settings().effort} fast={st() ? st()!.fastMode : settings().fastMode} busy={st()?.busy && !st()?.activity?.idle}
             />
-            <ModePicker sessionId={p.sessionId} mode={mode()} bypassAllowed={bypassAllowed()} open={modeOpen()} setOpen={setModePickerOpen} placement={menuSide()} />
+            <ModePicker sessionId={p.sessionId} mode={mode()} bypassAllowed={bypassAllowed()} provider={provider()} open={modeOpen()} setOpen={setModePickerOpen} placement={menuSide()} />
         </Show>
     );
     // The model a turn would use: listed, else the configured reference's id (a model not in the list yet).
@@ -959,7 +788,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 <Show when={teamTray() ? st() : undefined}>{(s) => <Suspense><TeamTray state={s()} /></Suspense>}</Show>
                 <Show when={p.sessionId ? h() : undefined}>{(handle) => <StepsTray sessionId={p.sessionId!} view={handle().view} />}</Show>
                 <Show when={p.sessionId && st()?.queued.length}>
-                    <QueueTab sessionId={p.sessionId!} state={st()!} dequeue={(i, edit) => void dequeue(i, edit)} />
+                    <QueueTab sessionId={p.sessionId!} state={st()!} />
                 </Show>
                 {/* Sign-ins put off with Later: a tray each above the box, until each is signed in or dismissed. Not the one whose card is up. */}
                 <For each={laterSignIns()}>
@@ -990,7 +819,8 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     }}
                 </For>
             </div>
-            <div class="composer-box card-surface" classList={{ composer: true, "composer-attached": attached() }} data-dropping={dragging() || undefined} ref={box}>
+            <div class="composer-box card-surface" classList={{ composer: true, "composer-attached": attached() }} data-dropping={dragging() || undefined} ref={box}
+                onTransitionRun={onFade} onTransitionEnd={onFade}>
                 {p.lead}
                 <Show when={p.sessionId ? st()?.goal : undefined}>
                     {(goal) => <GoalTab sessionId={p.sessionId!} goal={goal()} />}
@@ -1123,14 +953,14 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         when={canStop(st()) && !hasContent()}
                         fallback={
                             <button
-                                class={`send-btn ${(runPicks()?.length ?? 0) >= 2 ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
-                                disabled={connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runPicks() && runPicks()!.length < 2)}
+                                class={`send-btn ${runPicks() && enoughModels(runPicks()!) ? "send-wide" : ""} ${busy() && !answering() ? `mid-${shown()}` : ""}`}
+                                disabled={connFor(onId()) !== "open" || !canSend() || sending() || Boolean(runProblem())}
                                 onClick={(e) => void submit(busy() && isMod(e))}
-                                title={connFor(onId()) !== "open" ? "Not connected" : runPicks() ? "Each model gets a new worktree" : busy() ? undefined : withShortcut("Send", "chat:submit")}
+                                title={connFor(onId()) !== "open" ? "Not connected" : runPicks() ? (runProblem() ?? "Each model gets a new worktree") : busy() ? undefined : withShortcut("Send", "chat:submit")}
                                 aria-description={connFor(onId()) !== "open" ? "Not connected" : busy() ? sendTitle() : undefined}
                                 aria-label={runPicks() ? `Send to ${runPicks()!.length} ${runPicks()!.length === 1 ? "model" : "models"}` : answering() ? answering()!.send : busy() ? (shown() === "steer" ? "Steer the current turn" : "Queue for after this turn") : "Send"}
                             >
-                                <Show when={(runPicks()?.length ?? 0) >= 2}><span>Send to {runPicks()!.length} models</span></Show>
+                                <Show when={runPicks() && enoughModels(runPicks()!)}><span>Send to {runPicks()!.length} models</span></Show>
                                 {/* Answering the card that's up: a plain send, not a steer or a queue. */}
                                 <Show when={busy() && !answering()} fallback={shell() ? <SquareTerminal size={16} stroke-width={2.2} /> : <ArrowUp size={16} stroke-width={2.2} />}>
                                     {shown() === "steer" ? <CornerDownRight size={16} stroke-width={2.2} /> : <ListEnd size={16} stroke-width={2.2} />}

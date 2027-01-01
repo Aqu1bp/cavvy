@@ -3,24 +3,8 @@
 import { createSignal, type JSX } from "solid-js";
 import { tagKey } from "../../../src/agent/suggestion-tags";
 import type { SuggestionMatch } from "@shared/protocol";
+import { sentTags, tagsIn, type Tag } from "./message-tags";
 import type { TextPiece } from "./commands";
-
-export interface Tag {
-    start: number;
-    end: number;
-    /** What it names: no @, no quotes. */
-    name: string;
-    /** Written with quotes, as a task's is, and a path with spaces. */
-    quoted: boolean;
-}
-
-export function tagsIn(text: string): Tag[] {
-    return [...text.matchAll(/(^|\s)@(?:"([^"\n]{1,200})"|([^\s"]+))/g)].flatMap((m) => {
-        const start = m.index! + m[1]!.length;
-        const name = m[2] ?? m[3]!.replace(/[.,;:!?)]+$/, "");
-        return name ? [{ start, end: start + 1 + name.length + (m[2] === undefined ? 0 : 2), name, quoted: m[2] !== undefined }] : [];
-    });
-}
 
 /** Where a message box's names are looked up: a folder on a machine. */
 export interface TagPlace {
@@ -67,14 +51,11 @@ export function liveTags(text: string, place: TagPlace): Tag[] {
 export const drawTag = (text: string, live?: boolean): JSX.Element =>
     text[1] === '"' ? <span class="hl-tag">@{live && <i>"</i>}{text.slice(2, -1)}{live && <i>"</i>}</span> : <span class="hl-tag">{text}</span>;
 
-/** A message sent or waiting, its tags drawn as such: a quoted one (nothing else is written so), and a file its turn says was attached ("Attached a.ts"). */
+/** Such a message, its tags drawn. */
 export function sentText(text: string, said: readonly string[]): JSX.Element {
-    const attached = said.flatMap((s) => (s.startsWith("Attached ") ? [s.slice(9)] : [])).join(", ").replace(/“[^”]*”/g, "");
-    const has = (name: string) => `, ${attached}, `.replaceAll("/, ", ", ").includes(`, ${name.replace(/^\.\//, "").replace(/\/$/, "")}, `);
     const out: (JSX.Element | string)[] = [];
     let from = 0;
-    for (const t of tagsIn(text)) {
-        if (!t.quoted && !has(t.name)) continue;
+    for (const t of sentTags(text, said)) {
         out.push(text.slice(from, t.start), drawTag(text.slice(t.start, t.end)));
         from = t.end;
     }

@@ -9,7 +9,8 @@ const CAVVY_HOME = mkdtempSync(join(tmpdir(), "cavvy-test-"));
 process.env.CAVVY_HOME = CAVVY_HOME;
 
 const modes = await import("../src/permissions/modes");
-const { parseMode, nextMode, PERMISSION_MODES, MODE_INFO } = modes;
+const { parseMode, nextMode, PERMISSION_MODES, MODE_INFO, modeOn, modesFor } = modes;
+const { AGENT_CLIS } = await import("../src/backends/defs");
 
 afterAll(() => {
     if (prevCavvyHome === undefined) delete process.env.CAVVY_HOME;
@@ -46,6 +47,23 @@ describe("parseMode", () => {
 
     test("every canonical mode name round-trips", () => {
         for (const m of PERMISSION_MODES) expect(parseMode(m)).toBe(m);
+    });
+});
+
+describe("a CLI without a reviewer has no Auto", () => {
+    test("as its definition says, for every CLI", () => {
+        for (const cli of AGENT_CLIS) expect([cli.id, modesFor(cli.id).includes("auto")]).toEqual([cli.id, cli.caps.autoReviewer]);
+        expect(modesFor(undefined)).toEqual(PERMISSION_MODES);
+        expect(modesFor("anthropic")).toEqual(PERMISSION_MODES);
+    });
+
+    test("Auto runs as Accept edits there, and Shift+Tab passes it by", () => {
+        expect(modeOn("auto", "opencode")).toBe("acceptEdits");
+        expect(modeOn("auto", "opencode@work")).toBe("acceptEdits");
+        expect(modeOn("auto", "claude-code")).toBe("auto");
+        for (const m of PERMISSION_MODES) if (m !== "auto") expect(modeOn(m, "opencode")).toBe(m);
+        expect(nextMode("plan", false, "opencode")).toBe("default");
+        expect(nextMode("plan", true, "opencode")).toBe("bypassPermissions");
     });
 });
 
@@ -193,4 +211,30 @@ describe("the mode sessions start in", () => {
         expect(asked(own, { CAVVY_SERVER_PROGRAM: installed })).toBe("false");
         rmSync(home, { recursive: true, force: true });
     });
+});
+
+test("the server, clients and terminal share the same mode choices and bypass gate", async () => {
+    const { canEnterMode, modeAllowed } = modes;
+    const { modeStyle } = await import("../src/ui/mode-style");
+    const { MODE_LABELS } = await import("../src/server/protocol");
+    const menu = await import("../gui/src/lib/permission-modes");
+    expect(Object.keys(MODE_LABELS)).toEqual([...PERMISSION_MODES]);
+    for (const from of PERMISSION_MODES) {
+        expect(modeStyle[from]).toMatchObject(MODE_INFO[from]);
+        expect(typeof modeStyle[from].color("test")).toBe("string");
+        for (const allow of [false, true]) {
+            expect(menu.nextMode(from, allow)).toBe(nextMode(from, allow));
+            const rows = menu.permissionModes(allow);
+            for (const to of PERMISSION_MODES) {
+                let reads = 0;
+                const allowed = canEnterMode(from, to, () => { reads++; return allow; });
+                const entering = to === "bypassPermissions" && from !== to;
+                expect(reads).toBe(Number(entering));
+                expect(allowed).toBe(!entering || allow);
+                const row = rows.find((r) => r.id === to)!;
+                expect(row.name).toBe(MODE_LABELS[to].label);
+                expect(!row.off).toBe(modeAllowed(to, allow) === to);
+            }
+        }
+    }
 });

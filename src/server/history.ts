@@ -9,16 +9,19 @@ import { createHash } from "crypto";
 import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { chmod, mkdir, open, rename, unlink } from "fs/promises";
 import { dirname, join } from "path";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { isEffort } from "../config/settings";
+import { toolStatus } from "../permissions/outcome";
+import type { ToolResult } from "../tools/types";
 import type { Message, ToolCallPart, ToolResultPart, UserMessage } from "../providers/types";
-import { textOf, toolCallsOf } from "../providers/types";
+import { toolCallsOf } from "../providers/types";
 import { redact, redactedJson } from "../util/redact";
 import { attachedPrompt } from "./attachments";
 import { fileDiff, trimInput, truncateText } from "./diffs";
 import type { AgentRun, Block, EffortLevel, FileDiff, NoticeBlock, NoticeData, PermissionModeId, ToolBlock, ToolCategoryId, Turn, TurnStatus } from "./protocol";
+import { toolLive, unfinishedAgent } from "./timeline";
 import { DELEGATE_TOOL } from "../agent/delegation";
 import { shownCompactSummary } from "../agent/compact";
-import { STEERING } from "../agent/history-digest";
+import { promptText, STEERING } from "../agent/history-digest";
 import { addNotice, noticesUpTo, savingRetry, turnNotice, type Session, type TurnNotice } from "../agent/session";
 import { eachLine, linesFromEnd } from "../util/lines";
 import { nextSlice } from "../util/slices";
@@ -28,18 +31,11 @@ import { agentCli } from "../backends/defs";
 /** Tool output sent inline; longer output is fetched when the row is opened. */
 export const INLINE_OUTPUT = 4000;
 
-export { STEERING };
-
-const REMINDERS = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+export { promptText, STEERING };
 
 /** Tells one prompt from another, the same words sent again too (each has its own checkpoint), without keeping its text again. */
 export function promptKey(m: UserMessage): string {
     return createHash("sha256").update(JSON.stringify([m.content, m.meta?.checkpoint ?? null])).digest("hex").slice(0, 16);
-}
-
-export function promptText(m: UserMessage): string {
-    const first = m.content.find((p) => p.type === "text" && !/^<system-reminder>/.test(p.text));
-    return (m.meta?.display ?? (first?.type === "text" ? first.text : textOf(m))).replace(REMINDERS, "").trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -705,11 +701,10 @@ function diffFromInput(call: ToolCallPart): FileDiff | undefined {
 }
 
 /** `agent`: a sub-agent's call, whose report can end with a backend's actions note (for models, not the reader), dropped before it's clipped. */
-export function resultPatch(text: string, isError: boolean | undefined, agent = false): Partial<ToolBlock> {
-    const denied = /^The user declined/.test(text);
+export function resultPatch(result: ToolResult, agent = false, text = result.content): Partial<ToolBlock> {
     const out = truncateText(agent ? withoutActionsNote(text) : text, INLINE_OUTPUT);
     return {
-        status: denied ? "denied" : isError ? "error" : "ok",
+        status: toolStatus(result),
         output: out.text,
         ...(out.truncated ? { outputTruncated: true } : {}),
     };
@@ -737,7 +732,7 @@ export function agentFromCall(b: ToolBlock, turnId: string, ownModel?: string): 
         description: text(i.description) ?? (b.name === "Skill" ? text(i.skill) : undefined) ?? b.title,
         agentType: text(i.subagent_type) ?? text(i.agent) ?? "general-purpose",
         model: model && model !== ownModel ? model : undefined,
-        effort: EFFORT_LEVELS.includes(i.effort as Effort) ? i.effort as Effort : undefined,
+        effort: isEffort(i.effort) ? i.effort : undefined,
         prompt: text(i.prompt) ?? text(i.task),
         status: "running",
         startedAt: b.startedAt ?? Date.now(),
@@ -807,7 +802,7 @@ export function agentsFromTurns(turns: Turn[], ownModel?: string, recorded?: Map
 
 /** A logged sub-agent as it comes back: nothing of it runs any more, and there's no task to stop. */
 function restoredAgent(rec: AgentRun, t: Turn): AgentRun {
-    const live = rec.status === "running" || rec.status === "waiting";
+    const live = unfinishedAgent(rec);
     return { ...rec, turnId: t.id, taskId: undefined, activity: undefined, replayed: true, blocks: rec.blocks.map(ended), ...(live ? { status: "stopped", endedAt: rec.endedAt ?? t.endedAt } : {}) };
 }
 
@@ -1066,7 +1061,7 @@ export function replay(o: ReplayInput): Turn[] {
                 const rec = o.ui.turn(si, index) ?? (index === 1 && before >= 0 ? o.ui.turn(si - 1, before) : undefined);
                 const imported = Boolean(m.meta?.imported);
                 // A wake (a watched PR, a monitor) isn't a prompt to rewind to.
-                const t = start({ text: promptText(m), ...attachedPrompt(m.content), ...(kind === "command" ? { command: true } : {}), ...(m.meta?.steered ? { steered: true } : {}), ...(kind === "wake" ? { wake: true, ...(m.meta?.from ? { from: m.meta.from } : {}), ...(m.meta?.background ? { background: true as const } : {}) } : archived || imported ? {} : { index }) }, rec?.at, index);
+                const t = start({ text: promptText(m), ...attachedPrompt(m.content), ...(kind === "command" || m.meta?.cliCommand ? { command: true } : {}), ...(m.meta?.steered ? { steered: true } : {}), ...(kind === "wake" ? { wake: true, ...(m.meta?.from ? { from: m.meta.from } : {}), ...(m.meta?.background ? { background: true as const } : {}) } : archived || imported ? {} : { index }) }, rec?.at, index);
                 t.snapshotId = m.meta?.checkpoint;
                 if (imported) t.imported = true;
                 if (rec?.end) t.endedAt = rec.end;
@@ -1127,13 +1122,13 @@ function restoredBlock(b: Block, o: ReplayInput): Block {
 
 /** A call that was still open when the log last saw it: nothing runs after a reopen. */
 function ended<B extends Block>(b: B): B {
-    return b.t === "tool" && (b.status === "running" || b.status === "streaming" || b.status === "queued" || b.status === "awaiting") ? { ...b, status: "error" } : b;
+    return b.t === "tool" && toolLive(b) ? { ...b, status: "error" } : b;
 }
 
 function applyResult(b: ToolBlock | undefined, p: ToolResultPart, ui: UiLog) {
     if (!b) return;
     const rec = ui.tools.get(p.toolCallId);
-    Object.assign(b, resultPatch(p.content, p.isError, b.agent));
+    Object.assign(b, resultPatch(p, b.agent));
     // A diff built from the call's input is of an edit that never happened when the call failed.
     // A declined one keeps it: that's what the user was shown and said no to.
     if (b.status === "error" && !rec?.diff) delete b.diff;

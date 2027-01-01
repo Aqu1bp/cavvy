@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import type { AgentEvent } from "../src/agent/agent";
 import { JsonLinesProcess } from "../src/backends/cli";
 import { agentCli, type AgentCliDef } from "../src/backends/defs";
-import { LiveCliPool, type PoolOptions } from "../src/backends/live/pool";
+import { LiveCliPool, macPressure, type PoolOptions } from "../src/backends/live/pool";
 import { CliEnded, EXIT_DRAIN_MS, LiveCliSession, spawnFingerprint } from "../src/backends/live/session";
 import { BackgroundTasks } from "../src/backends/live/tasks";
 import type { AgentCliAdapter, CliConnection, CliEvent, CliEventSink, LiveClock, LiveSettings, SessionHost, SpawnConfig, SpawnSpec, TurnInput } from "../src/backends/live/types";
@@ -197,11 +197,11 @@ function sink() {
     return { texts, emit: (e: AgentEvent) => void (e.type === "text" && texts.push(e.text)) };
 }
 
-async function turn(s: LiveCliSession, text: string, o: { system?: string; model?: string; signal?: AbortSignal; sink?: ReturnType<typeof sink>; mark?: string } = {}) {
+async function turn(s: LiveCliSession, text: string, o: { system?: string; model?: string; signal?: AbortSignal; sink?: ReturnType<typeof sink>; mark?: string; held?: Promise<unknown> } = {}) {
     const k = o.sink ?? sink();
     const spawn: SpawnConfig = { cwd: tmpdir(), model, mode: "default", additionalDirectories: [], trusted: true, rules: { deny: [], ask: [], root: tmpdir() }, appendSystemPrompt: o.system, processMark: o.mark };
     const settings: LiveSettings = { model: o.model ? backendModel("fake", o.model) : model, mode: "default" };
-    const r = await s.runTurn({ text, images: [] }, k, o.signal ?? new AbortController().signal, { spawn, settings, host });
+    const r = await s.runTurn({ text, images: [] }, k, o.signal ?? new AbortController().signal, { spawn, settings, host, held: o.held });
     return { ...r, texts: k.texts, pid: pidOf(k.texts[0] ?? "") };
 }
 
@@ -242,6 +242,49 @@ test("nothing starts until the first turn, then one process serves every turn", 
     expect(s.sessionId).toBe(`s-${one.pid}`);
     expect(pool.session("a", "fake")).toBe(s);
     expect(pool.session("b", "fake")).not.toBe(s);
+});
+
+test("a held prompt goes once what it waits for is done; its process starts meanwhile", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    const sent: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const running = turn(s, "one", { held });
+    await until(() => fake.connections.length === 1 && s.state === "idle");
+    const conn = fake.connections[0]!, prompt = conn.prompt.bind(conn);
+    conn.prompt = async (input) => (sent.push(input.text), prompt(input));
+    await Bun.sleep(30);
+    expect(sent).toEqual([]);
+    release();
+    expect(await running).toMatchObject({ reason: "done", texts: [`echo one (pid ${s.pid})`] });
+    expect(sent).toEqual(["one"]);
+});
+
+test("stopped while its prompt is held: nothing is sent, and the process takes the next", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    const stop = new AbortController();
+    const running = turn(s, "one", { held: new Promise(() => {}), signal: stop.signal });
+    await until(() => fake.connections.length === 1 && s.state === "idle");
+    const pid = s.pid;
+    stop.abort();
+    expect(await running).toMatchObject({ reason: "aborted", refused: true, texts: [] });
+    expect((await turn(s, "two")).texts).toEqual([`echo two (pid ${pid})`]);
+});
+
+test("its process gone while the prompt is held: another is started for it", async () => {
+    const { fake, pool } = setup();
+    const s = pool.session("a", "fake");
+    let release!: () => void;
+    const running = turn(s, "one", { held: new Promise<void>((resolve) => (release = resolve)) });
+    await until(() => fake.connections.length === 1 && s.state === "idle");
+    const first = s.pid;
+    await s.restart();
+    release();
+    const r = await running;
+    expect(r.texts).toEqual([`echo one (pid ${s.pid})`]);
+    expect(r.pid).not.toBe(first);
 });
 
 test("an idle process is reaped after idleMs, and the next turn resumes its session in a new one", async () => {
@@ -310,6 +353,52 @@ test("past maxIdle, with the machine short of memory, the cap doesn't wait", asy
     await turn(b, "hi");
     await until(() => a.state === "dead");
     expect(b.state).toBe("idle");
+});
+
+test("with the machine short of memory, any process idle a minute goes, within the cap too", async () => {
+    let short = false;
+    const { clock, fake, pool } = setup({ maxIdle: 6, keepRecentMs: 5 * 60_000, shortKeepMs: 60_000, idleMs: 15 * 60_000, memoryShort: () => short });
+    const [a, b, c] = ["a", "b", "c"].map((k) => pool.session(k, "fake")) as [LiveCliSession, LiveCliSession, LiveCliSession];
+    await turn(c, "bg t1");
+    await turn(a, "hi");
+    // Memory to spare: kept, however long past the minute.
+    clock.advance(3 * 60_000);
+    await turn(b, "hi");
+    expect([a.state, b.state, c.state]).toEqual(["idle", "idle", "idle"]);
+    // It runs short with nothing else happening: seen within a minute, and both have been idle one. The one with a task stays.
+    short = true;
+    clock.advance(60_000);
+    await until(() => a.state === "dead" && b.state === "dead");
+    clock.advance(10 * 60_000);
+    expect(c.state).toBe("idle");
+    // Its next message starts it again, in the same CLI session.
+    const pid = fake.connections[1]!.proc.pid;
+    await turn(a, "again");
+    expect(fake.connections.at(-1)!.opens).toEqual([{ resumeId: `s-${pid}`, fork: false }]);
+    // Still short: each is kept its own minute.
+    clock.advance(30_000);
+    await turn(b, "again");
+    clock.advance(30_000);
+    await until(() => a.state === "dead");
+    expect(b.state).toBe("idle");
+    clock.advance(30_000);
+    await until(() => b.state === "dead");
+});
+
+test("a provider that doesn't ask for it has none stopped sooner than the cap says, even with memory short", async () => {
+    const { clock, pool } = setup({ maxIdle: 6, keepRecentMs: 5 * 60_000, idleMs: 15 * 60_000, memoryShort: () => true });
+    const a = pool.session("a", "fake");
+    await turn(a, "hi");
+    clock.advance(14 * 60_000);
+    expect(a.state).toBe("idle");
+    clock.advance(60_000);
+    await until(() => a.state === "dead");
+});
+
+test.if(process.platform === "darwin")("a Mac's memory pressure is read from the system", () => {
+    const level = Number(Bun.spawnSync(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"]).stdout.toString());
+    expect(level).toBeGreaterThan(0);
+    expect(macPressure()).toBe(level);
 });
 
 test("new spawn settings restart an idle process, and wait while background work runs", async () => {

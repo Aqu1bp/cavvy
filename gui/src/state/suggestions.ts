@@ -5,12 +5,15 @@
 //
 // Machines are named as session rows name them (SessionSummary.machine): undefined, this computer; a server's name.
 
+import { SERVER_NAME } from "../../../src/servers/name";
+import { peerHome } from "../../../src/agent/peer-address";
 import type { EffortLevel, GuiSettings, ModelSummary, ProviderModels, SuggestionStarted, SuggestionState, StartTaskParams, StartTaskResult } from "@shared/protocol";
-import { activate, app, linkFor, machineOf, machinesInside, refreshModels, reportError, requestTrust, restoredFrom, rpc } from "./app";
+import { activate, app, knownMachineOf, linkFor, machineOf, machinesInside, refreshModels, reportError, requestTrust, restoredFrom, rpc } from "./app";
 import { createStore } from "solid-js/store";
 import { machine, os } from "../lib/platform";
 import { RpcError, type Rpc } from "../lib/rpc";
-import { effortLevels, takesEffort } from "../lib/effort";
+export { chooseEffort, chooseModel } from "../../../src/agent/suggest-start";
+export { START_LIMITS } from "../../../src/agent/suggest-limits";
 import { tildify } from "../lib/format";
 
 /** What this computer is called among the machines (as Servers.tsx's HERE, without loading it). */
@@ -19,12 +22,10 @@ export const HERE = os === "macos" ? "This Mac" : "This computer";
 /** A machine's name for the user. */
 export const boxName = (on: string | undefined) => on ?? HERE;
 
-/** What a server can be called (src/servers/store.ts): anything else names this computer. */
-const SERVER_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** Machine `on` as a suggestion's record names it: this computer by its name for the user, which no server can have (an empty one isn't kept). */
 const recordName = (on: string | undefined) => on ?? HERE;
 /** Machine `on` as the machine a task starts on calls it (src/server/far-peers.ts HOME_NAME: the user's computer is "mac" on its servers). */
-const peerName = (on: string | undefined) => on ?? (os === "macos" ? "mac" : "desktop");
+const peerName = (on: string | undefined) => on ?? peerHome(os === "macos");
 /** Back from a record's name: a server's, or this computer. */
 const fromRecord = (name: string) => (SERVER_NAME.test(name) ? name : undefined);
 
@@ -34,14 +35,6 @@ export const awayKey = (on: string | undefined): string | undefined => (on === m
 /** The connection to machine `on`: the window's own, or one made to it. */
 export const linkOn = (on: string | undefined): Promise<Rpc> => (on === machine ? Promise.resolve(rpc) : linkFor(on));
 
-/** The machine `id` is on, if the window knows (opened here from it, or its row listed); null if it doesn't. */
-export function knownMachineOf(id: string): string | undefined | null {
-    const { awayOn, restoredOn } = machinesInside;
-    if (awayOn.has(id)) return awayOn.get(id) || undefined;
-    const at = [...app.sessions, ...app.archived].find((s) => s.id === id);
-    if (at) return at.machine;
-    return restoredOn.has(id) ? restoredOn.get(id) || undefined : null;
-}
 /** Machine `k`'s models (awayMachine's names; undefined: the window's own). Another's are there once asked for (loadMachine). */
 export const modelsOn = (k: string | undefined): ProviderModels[] => (k === undefined ? app.models : (machinesInside.machineModels[k] ?? []));
 /** The machines whose models are being asked for here. */
@@ -135,24 +128,6 @@ export function whyLine(s: Pick<SuggestionState, "title" | "why">): string | und
 // ---------------------------------------------------------------------------
 // What the card starts with
 
-/**
- * The model a task starts on: the user's pick; else the agent's hint, then the suggesting session's model, where the
- * target has it; else the target's default. With the target's models not listed (yet), the first of those named.
- */
-export function chooseModel(o: { picked?: string; hint?: string; suggester?: string; targetDefault?: string; models: ModelSummary[] }): string | undefined {
-    const has = (ref: string | undefined): ref is string => Boolean(ref) && o.models.some((m) => m.ref === ref);
-    if (!o.models.length) return o.picked ?? o.hint ?? o.suggester ?? o.targetDefault;
-    for (const ref of [o.picked, o.hint, o.suggester]) if (has(ref)) return ref;
-    return o.targetDefault;
-}
-
-/** The effort it starts with: the first of these the model takes (the user's, the agent's, the suggester's on that model, the target's default). */
-export function chooseEffort(model: ModelSummary | undefined, o: { picked?: EffortLevel; hint?: EffortLevel; suggester?: EffortLevel; targetDefault?: EffortLevel }): EffortLevel | undefined {
-    if (!model || !takesEffort(model)) return undefined;
-    const levels = effortLevels(model).map((e) => e.id);
-    return [o.picked, o.hint, o.suggester, o.targetDefault].find((e): e is EffortLevel => Boolean(e) && levels.includes(e!));
-}
-
 /** The models listed for machine `on`. */
 export const modelsOf = (on: string | undefined): ModelSummary[] => modelsOn(awayKey(on)).flatMap((g) => g.models.filter((m) => !m.deprecated));
 /** Machine `on`'s default model and effort, once its settings are known here. */
@@ -165,8 +140,8 @@ export const defaultsOf = (on: string | undefined) => settingsOn(awayKey(on));
 export interface StartPick {
     /** The suggesting session. */
     sessionId: string;
-    /** Its title and machine. */
-    from: { title: string; on: string | undefined };
+    /** Its title and machine; `peer`: what another machine calls that one, where its key here isn't it (a phone's). */
+    from: { title: string; on: string | undefined; peer?: string };
     suggestion: SuggestionState;
     on: string | undefined;
     cwd: string;
@@ -197,9 +172,6 @@ function modelLabel(ref: string, models: ModelSummary[]): string {
 
 /** The connection dropped or never came up: the machine didn't answer. */
 const noAnswer = (e: unknown) => !(e instanceof RpcError) || e.code === "disconnected" || e.code === "unavailable";
-
-/** What tasks.start takes (src/server/engine.ts startTaskOnce): a title is cut at this, a longer prompt is refused. */
-export const START_LIMITS = { title: 80, prompt: 100_000 };
 
 /** What a failed tasks.start says on the card (its codes: StartTaskCode). */
 export function startProblem(e: unknown, pick: Pick<StartPick, "on" | "cwd" | "model" | "effort">, models: ModelSummary[] = []): { message: string; retry?: boolean } {
@@ -313,7 +285,7 @@ export async function startSuggestion(pick: StartPick, calls: StartCalls = windo
             session: sessionId,
             title: pick.from.title,
             // As the target names the suggesting session's machine: the new session's agent is told to message it there.
-            ...(pick.on !== suggesterOn ? { machine: peerName(suggesterOn) } : {}),
+            ...(pick.on !== suggesterOn ? { machine: pick.from.peer ?? peerName(suggesterOn) } : {}),
         },
     };
     let result: StartTaskResult;

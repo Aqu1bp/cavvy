@@ -4,35 +4,13 @@
 import { createSignal, For, Show } from "solid-js";
 import { CalendarClock, Clock, CornerDownRight, Pause, Play, Repeat, RotateCw, Trash2, X } from "lucide-solid";
 import type { ScheduleInfo } from "@shared/protocol";
-import { reportError, rpc, toast } from "../state/app";
+import { scheduleControls, type ScheduleAction } from "../../../src/agent/schedule-info";
+import { changeSchedule, scheduleBusy } from "../state/schedules";
 import { now } from "../lib/clock";
-import { until } from "../lib/limits";
+import { nextText, resumeText } from "../lib/session-progress";
 
 /** Shown before "Show all": more than this and the tab would crowd the transcript. */
 const SHOWN = 3;
-
-/** "10:08 AM" today, "Thu 10:08 AM" on another day. */
-function timeText(ms: number, at: number): string {
-    const d = new Date(ms);
-    const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    return d.toDateString() === new Date(at).toDateString() ? time : `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
-}
-
-function nextText(s: ScheduleInfo, at: number): string {
-    if (s.paused) return "Paused";
-    if (s.due) return "Runs when this turn ends";
-    if (s.nextAt === undefined) return "";
-    return s.nextAt - at < 60_000 ? `Next ${timeText(s.nextAt, at)}` : `Next ${timeText(s.nextAt, at)} · in ${until(s.nextAt, at)}`;
-}
-
-/**
- * The resume after a usage limit, in a few words: when it picks up again (its prompt is for the agent, not the user).
- * Listed only where no limit card shows it (lib/notices.ts listedSchedules).
- */
-function resumeText(s: ScheduleInfo, at: number): string {
-    if (s.due || s.nextAt === undefined) return "Continues when this turn ends";
-    return `Continues after the limit resets · ${timeText(s.nextAt, at)}${s.nextAt - at >= 60_000 ? `, in ${until(s.nextAt, at)}` : ""}`;
-}
 
 function KindIcon(p: { s: ScheduleInfo }) {
     return p.s.kind === "loop" ? <Repeat size={14} /> : p.s.kind === "resume" ? <RotateCw size={14} /> : p.s.recurring ? <CalendarClock size={14} /> : <Clock size={14} />;
@@ -40,19 +18,9 @@ function KindIcon(p: { s: ScheduleInfo }) {
 
 export function ScheduleTab(p: { sessionId: string; items: ScheduleInfo[] }) {
     const [all, setAll] = createSignal(false);
-    const [busy, setBusy] = createSignal<string>();
     const shown = () => (all() ? p.items : p.items.slice(0, SHOWN));
-    const act = async (s: ScheduleInfo, action: "pause" | "resume" | "run" | "delete") => {
-        setBusy(s.id);
-        try {
-            const r = await rpc.call("session.schedule", { id: p.sessionId, scheduleId: s.id, action });
-            if (!r.found) toast("That schedule has already finished", "info");
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setBusy(undefined);
-        }
-    };
+    const act = (s: ScheduleInfo, action: ScheduleAction) => changeSchedule(p.sessionId, s.id, action);
+    const busy = (s: ScheduleInfo) => scheduleBusy(p.sessionId, s);
     return (
         <div class="crow-list" role="list" aria-label="Schedules">
             <For each={shown()}>
@@ -78,22 +46,22 @@ export function ScheduleTab(p: { sessionId: string; items: ScheduleInfo[] }) {
                             >
                                 {(text) => <span class="crow-text">{text()}</span>}
                             </Show>
-                            <Show when={s.kind !== "resume"}>
+                            <Show when={scheduleControls(s).toggle}>
                                 <button
                                     class="icon-btn icon-btn-sm"
-                                    disabled={busy() === s.id}
+                                    disabled={busy(s)}
                                     title={s.paused ? "Resume" : "Pause"}
                                     aria-label={s.paused ? "Resume schedule" : "Pause schedule"}
-                                    onClick={() => void act(s, s.paused ? "resume" : "pause")}
+                                    onClick={() => void act(s, scheduleControls(s).toggle!)}
                                 >
                                     {s.paused ? <Play size={13} /> : <Pause size={13} />}
                                 </button>
                                 {/* Not the resume: before the reset it would only hit the limit again. */}
-                                <button class="icon-btn icon-btn-sm" disabled={busy() === s.id || s.due} title="Run now" aria-label="Run schedule now" onClick={() => void act(s, "run")}>
+                                <button class="icon-btn icon-btn-sm" disabled={busy(s) || !scheduleControls(s).canRun} title="Run now" aria-label="Run schedule now" onClick={() => void act(s, "run")}>
                                     <CornerDownRight size={13} />
                                 </button>
                             </Show>
-                            <button class="icon-btn icon-btn-sm" disabled={busy() === s.id} title={s.kind === "resume" ? "Don't continue" : "Delete"} aria-label={s.kind === "resume" ? "Cancel the automatic resume" : "Delete schedule"} onClick={() => void act(s, "delete")}>
+                            <button class="icon-btn icon-btn-sm" disabled={busy(s)} title={scheduleControls(s).remove} aria-label={s.kind === "resume" ? "Cancel the automatic resume" : "Delete schedule"} onClick={() => void act(s, "delete")}>
                                 {s.kind === "resume" ? <X size={13} /> : <Trash2 size={13} />}
                             </button>
                         </div>

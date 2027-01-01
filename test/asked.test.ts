@@ -6,6 +6,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "f
 import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 import { API, count, mode, switchKit, until, type SwitchApp } from "./helpers/switch-app";
+import type { AgentEvent } from "../src/agent/agent";
 import { backendModel, type BackendResult, type BackendTurn, type SessionHost } from "../src/backends/types";
 import type { Message, UserMessage } from "../src/providers/types";
 
@@ -234,19 +235,25 @@ test("stopped while such a call waits for an answer: nobody declined it", async 
     }, { env: MONITOR });
 }, 30_000);
 
-test("while another CLI's background work runs, such a call may be that one's: not put down to this one", async () => {
-    await withApp("claude-code", true, async (h) => {
-        await h.rt.send("map it");
-        await until(() => h.turns().at(-1)?.status === "done");
-        await switchTo(h, "codex:default");
-        h.rt.setMode("default");
-        await h.rt.send("watch it");
-        await until(() => asks(h).length > 0);
-        h.rt.respond(asks(h)[0].id, { kind: "permission", choice: "no", feedback: "Read the log instead" } as never);
-        await until(() => h.lastAnswer().includes("monitor (MCP)"));
-        expect(h.rt.session.messages.filter((m) => askedText(m) !== undefined)).toEqual([]);
-    }, { env: { ...MONITOR, FAKE_SCENARIO: "agent-background", FAKE_BACKGROUND_MS: "20000" } });
-}, 30_000);
+for (const [what, mode, settings, told] of [
+    // Codex asks, over its own connection: it's Codex's.
+    ["a call Codex asks about is put down to it", "default", {}, 1],
+    // Codex's mode let it through and a rule asks: the call that came may be the other CLI's.
+    ["a call that came may be that one's: not put down to this one", "auto", { permissions: { allowBypass: true, ask: ["mcp__cavvy__monitor"] } }, 0],
+] as const)
+    test(`while another CLI's background work runs, ${what}`, async () => {
+        await withApp("claude-code", true, async (h) => {
+            await h.rt.send("map it");
+            await until(() => h.turns().at(-1)?.status === "done");
+            await switchTo(h, "codex:default");
+            h.rt.setMode(mode);
+            await h.rt.send("watch it");
+            await until(() => asks(h).length > 0);
+            h.rt.respond(asks(h)[0].id, { kind: "permission", choice: "no", feedback: "Read the log instead" } as never);
+            await until(() => h.turns().at(-1)?.status === "done");
+            expect(h.rt.session.messages.map((m) => askedText(m)).filter(Boolean)).toHaveLength(told);
+        }, { env: { ...MONITOR, FAKE_SCENARIO: "agent-background", FAKE_BACKGROUND_MS: "20000" }, settings });
+    }, 30_000);
 
 test("such a call a hook changed: what the user was shown is what they declined", async () => {
     const hook = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", updatedInput: { command: "touch started; tail -f b.log", description: "b's errors" } } };
@@ -266,11 +273,26 @@ test("an MCP server's form isn't the agent's question: its answer went to that s
         await until(() => asks(h).length > 0);
         const field = asks(h)[0];
         expect(field.kind).toBe("question");
+        expect(field.formText).toBeUndefined();
         h.rt.respond(field.id, { kind: "question", answers: ["Red"] } as never);
         await turn;
         expect(h.lines().find((l) => l.elicitation)?.elicitation.action).toBe("accept");
         expect(h.rt.session.messages.filter((m) => askedText(m) !== undefined)).toEqual([]);
     }, { env: { FAKE_CODEX_SCENARIO: "elicit", FAKE_ELICIT: "form", FAKE_ELICIT_FIELDS: '{"color":{"type":"string","enum":["red","blue"],"enumNames":["Red","Blue"]}}' } });
+}, 30_000);
+
+test("a Codex MCP text field requests the literal value, without exposing it to the next model", async () => {
+    await withApp("codex", true, async (h) => {
+        h.rt.setMode("default");
+        const turn = h.send("use the probe");
+        await until(() => asks(h).length > 0);
+        const field = asks(h)[0];
+        h.rt.respond(field.id, { kind: "question", answers: ["  Jade  "] } as never);
+        await turn;
+        expect(field).toMatchObject({ kind: "question", formText: true });
+        expect(h.lines().find((l) => l.elicitation)?.elicitation.content).toEqual({ color: "  Jade  " });
+        expect(h.rt.session.messages.filter((m) => askedText(m) !== undefined)).toEqual([]);
+    }, { env: { FAKE_CODEX_SCENARIO: "elicit", FAKE_ELICIT: "form", FAKE_ELICIT_FIELDS: '{"color":{"type":"string","minLength":8,"maxLength":8}}' } });
 }, 30_000);
 
 test("a typed answer with ] and blank lines: whole for the next model, and not shown as the reply's words", async () => {
@@ -524,6 +546,65 @@ describe("asked after the turn ended", () => {
             };
             await s.send("map the data");
             expect(s.rt.session.messages.map((m) => askedText(m) ?? text(m))).toEqual(["map the data", s.SAID, "a-1 ok."]);
+        }), 30_000);
+
+    test("a background call can finish after the turn, with either a refusal or a withdrawal", () =>
+        using(async (s) => {
+            s.on("a");
+            s.a.during = async (t) => {
+                const call = { type: "tool_call" as const, id: "background", name: "Task", input: { description: "Write examples", run_in_background: true } };
+                t.sink.emit({ type: "tool_start", call, title: "Task" });
+                t.sink.emit({ type: "tool_end", call, result: { content: "Started in the background" }, durationMs: 1 });
+            };
+            await s.send("start a background task");
+            const host = s.a.host();
+            const send = (event: AgentEvent) =>
+                host.emitSession!({ type: "event", event: { type: "subagent", parentId: "background", label: "Write examples", event } });
+            for (const id of ["no", "withdrawn"]) {
+                const call = { type: "tool_call" as const, id, name: "Write", input: { file_path: id, content: "demo" } };
+                const control = new AbortController();
+                send({ type: "tool_start", call, title: "Write" });
+                const answer = host.permission({ toolName: call.name, input: call.input, callId: id, ownMode: true, background: true, signal: control.signal });
+                await until(() => s.open().length === 1);
+                if (id === "no") s.rt.respond(s.open()[0].id, { kind: "permission", choice: "no" });
+                else control.abort();
+                expect((await answer).allow).toBe(false);
+                send({ type: "tool_end", call, result: { content: "Call cancelled", isError: true }, durationMs: 1 });
+            }
+            const agent = s.rt.snapshot().agents.find((a) => a.id === "background")!;
+            expect(agent.blocks.flatMap((b) => b.t === "tool" ? [[b.id, b.status]] : [])).toEqual([["no", "denied"], ["withdrawn", "error"]]);
+        }), 30_000);
+
+    test("a CLI's tool error keeps a denial only on the call the user declined, including after reopening", () =>
+        using(async (s) => {
+            // The runtime logs CLI steps separately from the messages it keeps for an API model.
+            s.rt.model = backendModel("claude-code", "x");
+            s.rt.agent!.setModel(s.rt.model, s.a as never);
+            const content = "The user doesn't want to proceed with this tool use.";
+            s.a.during = async (t) => {
+                const call = (id: string) => ({ type: "tool_call" as const, id, name: "Write", input: { file_path: id, content: "demo" } });
+                const a = call("refused"), b = call("stopped");
+                for (const c of [a, b]) t.sink.emit({ type: "tool_start", call: c, title: "Write" });
+                const answer = t.session.permission({ toolName: a.name, input: a.input, callId: a.id, ownMode: true });
+                await until(() => s.open().length === 1);
+                s.rt.respond(s.open()[0].id, { kind: "permission", choice: "no", feedback: "Keep the old file" });
+                expect((await answer).allow).toBe(false);
+                for (const c of [b, a]) t.sink.emit({ type: "tool_end", call: c, result: { content, isError: true }, durationMs: 1 });
+            };
+            await s.send("test the two calls");
+            const statuses = (rt: typeof s.rt) => rt.snapshot().turns.flatMap((t) => t.blocks.flatMap((b) => b.t === "tool" ? [[b.id, b.status]] : []));
+            const expected = [["refused", "denied"], ["stopped", "error"]];
+            expect(statuses(s.rt)).toEqual(expected);
+            const id = s.rt.id;
+            await s.engine.stop();
+            const reopened = new Engine({ listModels: async () => [] });
+            try {
+                const rt = reopened.openSession(id);
+                await rt.ready;
+                expect(statuses(rt)).toEqual(expected);
+            } finally {
+                await reopened.stop();
+            }
         }), 30_000);
 
     test("a move the user declined: the next model is told where it was going too", () =>

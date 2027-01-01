@@ -411,6 +411,8 @@ export const usesTab = (e: BrowserInput) => e.kind === "mouse" ? e.type === "dow
 /** The most options of a dropdown that are listed, and how long the page has to say what's under a press. */
 const MAX_OPTIONS = 500;
 const DROPDOWN_MS = 300;
+/** And to say what has the focus. */
+const TYPING_MS = 1000;
 
 /** The dropdown under a point, if any: a <select> that opens a list of its own (not a list box, not disabled). */
 const DROPDOWN_AT = `(x, y) => {
@@ -488,6 +490,46 @@ async function dropdown(page: Page, x: number, y: number, meant: number): Promis
     const choice: Omit<PendingChoice, "id"> = { label: String(said.label ?? "").slice(0, MAX_LABEL), options, selected: Number.isInteger(said.selected) ? (said.selected as number) : -1 };
     page.setChoice(choice, object);
     return true;
+}
+
+/** What a phone's keyboard is for in the field that has the focus (undefined: it isn't one to type in), brought into view with `reveal`. */
+const TYPING = `(reveal) => {
+    let el = document.activeElement;
+    for (let i = 0; el && i < 20; i++) {
+        let inner;
+        try { inner = el.shadowRoot ? el.shadowRoot.activeElement : el.contentDocument ? el.contentDocument.activeElement : null; } catch { inner = null; }
+        if (!inner) break;
+        el = inner;
+    }
+    if (!el || el.disabled || el.readOnly) return "";
+    const type = el.localName === "input" ? el.type : el.localName === "textarea" || el.isContentEditable ? "text" : "";
+    if (!["text", "search", "url", "email", "tel", "number", "password"].includes(type)) return "";
+    if (reveal) {
+        // The keyboard makes the page shorter, and the page hears of that after this.
+        const show = () => el.scrollIntoView({ block: "nearest" });
+        show();
+        addEventListener("resize", show);
+        setTimeout(() => removeEventListener("resize", show), 1500);
+    }
+    const mode = el.inputMode;
+    return mode === "none" ? "" : ["numeric", "decimal", "tel", "email", "url", "search"].includes(mode) ? mode : type;
+}`;
+const KEYBOARDS = new Set(["text", "search", "url", "email", "tel", "number", "password", "numeric", "decimal"]);
+
+/** Whether what was pressed left the page with a field to type in, and which kind: a phone opens its keyboard for it. */
+export async function typingIn(page: Page, reveal: boolean): Promise<string | undefined> {
+    await page.pressing;
+    page.ready();
+    const ask = async () => {
+        if (!page.choiceWorld) await page.send("Page.createIsolatedWorld", { frameId: page.targetId, worldName: CHOICE_OBJECTS });
+        if (!page.choiceWorld) return undefined;
+        return page.send<{ result: { value?: unknown } }>("Runtime.evaluate", { expression: `(${TYPING})(${reveal})`, uniqueContextId: page.choiceWorld, returnByValue: true });
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const said = await Promise.race([ask().catch(() => undefined), new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), TYPING_MS)))]);
+    clearTimeout(timer);
+    const kind = said?.result.value;
+    return typeof kind === "string" && KEYBOARDS.has(kind) ? kind : undefined;
 }
 
 /** Forwards what a person did in the pane to the page. */

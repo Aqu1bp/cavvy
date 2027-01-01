@@ -264,6 +264,10 @@ describe("what changed in an outline", () => {
         const diff = outlineDiff(lines(['  - textbox "Q" [e3]']), lines(['  - textbox "Q" [e3] value="shoes"']))!;
         expect(diff).toContain('+   - textbox "Q" [e3] value="shoes"');
         expect(diff).toContain('Gone:\n  - textbox "Q" [e3]');
+        const box = lines(['  - textbox "Q" [e3]']), filled = lines(['  - textbox "Q" [e3] (focused)']);
+        expect(outlineDiff(box, filled, { once: true })).not.toContain("Gone:");
+        // A ref in an element's own text isn't its ref.
+        expect(outlineDiff(lines(['  - row "Invoice [e42]" [e7]']), lines(['  - row "Receipt [e42]" [e8]']), { once: true })).toContain('Gone:\n  - row "Invoice [e42]" [e7]');
     });
 
     test("a change as large as the page is better told as the page", () => {
@@ -415,7 +419,7 @@ describe("a page report", () => {
     /** A tab and session with only what a report reads of them. */
     function fakes(over: Record<string, unknown> = {}, tabs = 1) {
         const page = {
-            url: "http://localhost:3000/shop",
+            address: "http://localhost:3000/shop",
             loading: false,
             crashed: false,
             documentStatus: 200 as number | undefined,
@@ -435,7 +439,12 @@ describe("a page report", () => {
     test("starts with the tab, its address and whether it has loaded, then the outline", async () => {
         const { page, session } = fakes();
         expect(await pageReport(session, page)).toBe('Tab [3] "Shop" http://localhost:3000/shop — loaded\n\n- button "Go" [e1]');
-        expect(await pageReport(session, fakes({ loading: true, url: "" }).page)).toContain("about:blank — still loading");
+        expect(await pageReport(session, fakes({ loading: true, address: "" }).page)).toContain("about:blank — still loading");
+    });
+
+    test("one that did not load is told as that, at the address it was for", async () => {
+        const { page, session } = fakes({ failed: { url: "http://localhost:3000/shop", error: "net::ERR_CONNECTION_REFUSED" } });
+        expect((await pageHeader(session, page))[0]).toBe(`Tab [3] "Shop" http://localhost:3000/shop — didn't load (net::ERR_CONNECTION_REFUSED)`);
     });
 
     test("tells what is wrong with the page and what waits for the agent", async () => {

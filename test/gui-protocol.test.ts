@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync } from "fs";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
-const { applyOp, coalesce, fromWireState, tail, wireReplacer, AGENT_BLOCKS, PROGRESS_LIMIT } = await import("../src/server/timeline");
+const { agentLive, agentsAfterDrop, pendingToolResult, toolLive, applyOp, coalesce, fromWireState, tail, wireReplacer, AGENT_BLOCKS, PROGRESS_LIMIT } = await import("../src/server/timeline");
 const { fileDiff, trimInput, truncateText } = await import("../src/server/diffs");
 const { agentHead, agentStep, agentsFromTurns, cutOffPrompt, promptKey, replay, runsAgent, shownStep, toolBlockFromCall, UiLog, withoutActionsNote } = await import("../src/server/history");
 const { registerSecret, unregisterSecret } = await import("../src/util/redact");
@@ -17,7 +17,7 @@ const { mergePath } = await import("../src/server/login-env");
 const { Session, listAllSessions, findSessionAnywhere } = await import("../src/agent/session");
 const { Engine } = await import("../src/server/engine");
 const { getProvider } = await import("../src/providers/registry");
-import type { AgentRun, Block, SessionState, SessionSummary, ToolBlock, Turn } from "../src/server/protocol";
+import type { AgentRun, Block, SessionState, SessionSummary, ToolBlock, ToolStatus, Turn } from "../src/server/protocol";
 import type { Message, UserMessage } from "../src/providers/types";
 
 afterAll(() => iso.cleanup());
@@ -150,6 +150,28 @@ test("a reopened backend sub-agent's long report comes back without the actions 
 });
 
 describe("timeline ops", () => {
+    test("the final history counts leave a gap and the turns on screen in place", () => {
+        const v = { ...view(), earlier: 2, gap: { after: "old", count: 10 }, agentsMore: { count: 1, failed: 0 } };
+        applyOp(v, { op: "turn", turn: { id: "old", blocks: [], status: "done" } });
+        applyOp(v, { op: "turn", turn: { id: "live", blocks: [], status: "running" } });
+        applyOp(v, { op: "agent", agent: agent("listed") });
+        applyOp(v, { op: "history.counts", turns: 100, agents: 1, failed: 0 });
+        expect(v.earlier).toBe(88);
+        expect(v.gap).toEqual({ after: "old", count: 10 });
+        expect(v.turns.map((t) => t.id)).toEqual(["old", "live"]);
+        expect(v.agentsMore).toBeUndefined();
+    });
+
+    test("live calls include unfinished arguments, pending results start with a complete call", () => {
+        const cases = {
+            streaming: [true, false], queued: [true, true], running: [true, true], awaiting: [true, true],
+            ok: [false, false], error: [false, false], denied: [false, false],
+        } satisfies Record<ToolStatus, [boolean, boolean]>;
+        for (const status of Object.keys(cases) as ToolStatus[]) {
+            expect([toolLive({ status }), pendingToolResult(status)]).toEqual(cases[status]);
+        }
+    });
+
     test("append, patch and remove build a turn", () => {
         const v = view();
         applyOp(v, { op: "turn", turn: { id: "t1", blocks: [], status: "running" } });
@@ -774,6 +796,28 @@ describe("engine", () => {
         await engine.stop();
     });
 
+    test("a renamed or retired model refreshes an open picker once, even with the same id", async () => {
+        const provider = getProvider("openai")!;
+        let name: string | undefined, deprecated = false;
+        const engine = new Engine({ listModels: async () => [{ provider, status: "ok" as const, models: [{ provider: "openai", id: "model-1", name, deprecated }] }] });
+        const events: string[] = [];
+        engine.clients.add({ subs: new Set<string>(), send: (e: { type: string }) => events.push(e.type) } as never);
+        const changes = async () => { events.length = 0; await engine.refreshListings(true); return events.filter((e) => e === "models.changed").length; };
+        try {
+            await changes();
+            name = "model-1";
+            expect(await changes()).toBe(0);
+            name = "Large";
+            expect(await changes()).toBe(1);
+            expect(await changes()).toBe(0);
+            deprecated = true;
+            expect(await changes()).toBe(1);
+            expect(await changes()).toBe(0);
+            deprecated = false;
+            expect(await changes()).toBe(1);
+        } finally { await engine.stop(); }
+    });
+
     test("with nothing cached, the picker waits for the providers", async () => {
         const provider = getProvider("anthropic")!;
         const engine = new Engine({ listModels: async (o) => (o?.cachedOnly ? [] : [{ provider, status: "ok" as const, models: [{ provider: "anthropic", id: "claude-new" }] }]) });
@@ -1023,6 +1067,23 @@ test("a reply that's over reads as working while the run goes on", async () => {
     expect(activity()).toBeUndefined();
     await engine.stop();
 }, 20_000);
+
+test("unfinished agents keep their work across paging but cannot run after reopening", () => {
+    const runs = (["running", "waiting", "done", "failed", "stopped"] as const).map((status): AgentRun => ({
+        ...agent(status), status, blocks: [{ id: "step", t: "text", text: "Checking" }],
+    }));
+    expect(runs.map(agentLive)).toEqual([true, true, false, false, false]);
+    expect(runs.some((a) => agentLive({ ...a, replayed: true }))).toBe(false);
+    const page = agentsAfterDrop(runs, new Set(["t1"]));
+    expect(page.map((a) => a.blocks.length)).toEqual([1, 1, 0, 0, 0]);
+    const turn: Turn = {
+        id: "t1", status: "done", endedAt: 50,
+        blocks: runs.map((a) => ({ t: "tool", id: a.id, name: "Task", title: "Task", status: "ok", agent: true })),
+    };
+    const reopened = agentsFromTurns([turn], undefined, new Map(runs.map((a) => [a.id, a])));
+    expect(reopened.map((a) => a.status)).toEqual(["stopped", "stopped", "done", "failed", "stopped"]);
+    expect(reopened.every((a) => a.replayed && !agentLive(a))).toBe(true);
+});
 
 test("a reopened task comes back with its own sub-agents, whose calls are in its steps, not in a turn", () => {
     const run = (id: string, parentId?: string): AgentRun => ({ id, turnId: "old", parentId, description: id, agentType: "general-purpose", status: "running", startedAt: 1, toolCount: 0, tokens: 0, blocks: [] });

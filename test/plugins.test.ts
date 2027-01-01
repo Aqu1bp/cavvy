@@ -8,7 +8,7 @@ const iso = isolate();
 const { loadSettings } = await import("../src/config/settings");
 const { paths } = await import("../src/config/paths");
 const trust = await import("../src/config/trust");
-const { loadCustomCommands, pluginCommandFor } = await import("../src/commands/custom");
+const { loadCustomCommands, pluginCommandFor } = await import("../src/agent/custom-commands");
 const { loadAgents } = await import("../src/agent/agents");
 const { loadSkills } = await import("../src/agent/skills");
 const { runHooks } = await import("../src/agent/hooks");
@@ -716,6 +716,16 @@ describe("file safety", () => {
 });
 
 describe("the plugin command", () => {
+    test("a malformed scope cannot turn into an install for every folder", async () => {
+        const cwd = dir("proj");
+        const mk = makeMarket("demo", [{ name: "fmt" }]);
+        await runPluginCli(["marketplace", "add", mk], cwd, true);
+        const r = await runPluginCli(["install", "fmt", "--scope=user=project"], cwd, true);
+        expect(r).toMatchObject({ ok: false, changed: false });
+        expect(r.lines[0]).toContain("--scope must be user, project or local");
+        expect(readInstalled()).toEqual({});
+    });
+
     test("install, list, disable, validate and errors", async () => {
         const cwd = dir("proj");
         const mk = makeMarket("demo", [{ name: "fmt" }, { name: "bad", source: "../x" }]);

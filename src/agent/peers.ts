@@ -13,8 +13,9 @@ import { dirname, join, resolve, sep } from "path";
 import type { ProviderListing } from "../providers/models";
 import type { Message, ModelInfo, UserMessage } from "../providers/types";
 import { modelRef } from "../providers/types";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { EFFORT_LEVELS, isEffort, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
+import { reportedAge } from "../util/age";
 import { redact } from "../util/redact";
 import { allProviders } from "../providers/registry";
 import { askedHeading, askedText } from "./asked";
@@ -84,8 +85,8 @@ export interface SessionPeers {
     list(o: { limit: number; match?: (s: PeerSummary) => boolean }): { rows: PeerSummary[]; capped?: boolean };
     /** Undefined when there's no such session. */
     read(id: string): PeerRead | undefined;
-    /** Missing where sessions can't be driven from here (the terminal). Throws PeerError. */
-    send?(id: string, text: string): Promise<{ summary: PeerSummary; delivery: Delivery }>;
+    /** Missing where sessions can't be driven from here (the terminal). `cliDecided`: ToolContext.cliDecided. Throws PeerError. */
+    send?(id: string, text: string, o?: { cliDecided?: boolean }): Promise<{ summary: PeerSummary; delivery: Delivery }>;
     /** A new session in this one's folder, given `prompt` as a message from this one. Throws PeerError. */
     /** `here`: in this session's folder itself; else in a worktree of its own there, where it's in a Git repository. */
     start?(o: { prompt: string; title: string; here?: boolean } & StartChoice): Promise<PeerSummary & { effort?: Effort }>;
@@ -125,8 +126,7 @@ export interface FarPeers {
     start(o: FarStart, from: { id: string; title: string; mode: PermissionMode }): Promise<PeerSummary & { effort?: Effort }>;
 }
 
-/** Whether an id names a session on another machine (`<machine>/<id>`). */
-export const farId = (id: string) => id.includes("/");
+export { farId } from "./peer-address";
 
 /** The model (provider:model) and effort a session is started on; this session's when left out. */
 export interface StartChoice {
@@ -144,7 +144,7 @@ const SHOWN_OF_ONE = 200;
 
 /** The efforts a model takes, as Cavvy names them (a listing may name others: Codex's "ultra"); every one when it doesn't say. */
 export function modelEfforts(m: Pick<ModelInfo, "effortLevels">): Effort[] {
-    return m.effortLevels ? m.effortLevels.filter((e) => EFFORT_LEVELS.includes(e)) : EFFORT_LEVELS;
+    return m.effortLevels ? m.effortLevels.filter(isEffort) : EFFORT_LEVELS;
 }
 
 /**
@@ -301,14 +301,6 @@ const STATUS_WORDS: Record<PeerStatus, string> = {
     elsewhere: "open in another Cavvy process (read only from here)",
 };
 
-function ago(ms: number, now: number): string {
-    const s = Math.max(0, Math.round((now - ms) / 1000));
-    if (s < 60) return "just now";
-    if (s < 3600) return `${Math.round(s / 60)}m ago`;
-    if (s < 86_400) return `${Math.round(s / 3600)}h ago`;
-    return `${Math.round(s / 86_400)}d ago`;
-}
-
 /** The listing: other sessions, this project's unless `all`, matching `query` (title or id), newest first. */
 export function listText(peers: SessionPeers, o: { all?: boolean; query?: string; limit?: number }, now = Date.now()): { text: string; count: number } {
     const limit = Math.max(1, Math.min(Math.floor(o.limit ?? 20), PEER_LIMITS.maxList));
@@ -324,7 +316,7 @@ export function listText(peers: SessionPeers, o: { all?: boolean; query?: string
     if (!rows.length) return { text: `No other sessions ${scope}${q ? ` matching "${o.query}"` : ""}${looked}.${o.all ? "" : " Pass all: true to list every project's."}`, count: 0 };
     const lines = rows.map((s) => {
         const where = real(s.cwd) === here ? "" : `  folder: ${s.cwd}`;
-        return `${s.id}  “${redact(oneLine(s.title, 100))}”  ${STATUS_WORDS[s.status]}, ${ago(s.updatedAt, now)}${s.model ? `, ${s.model}` : ""}${where}`;
+        return `${s.id}  “${redact(oneLine(s.title, 100))}”  ${STATUS_WORDS[s.status]}, ${reportedAge(s.updatedAt, now, "minutes")}${s.model ? `, ${s.model}` : ""}${where}`;
     });
     return { text: `Sessions ${scope}, newest first (this one left out)${looked}:\n${lines.join("\n")}`, count: rows.length };
 }
@@ -332,7 +324,7 @@ export function listText(peers: SessionPeers, o: { all?: boolean; query?: string
 /** Sessions on the user's other machines, after this machine's own (listText). */
 export function farListText(rows: PeerSummary[], now = Date.now()): string {
     if (!rows.length) return "";
-    const lines = rows.map((s) => `${s.id}  “${redact(oneLine(s.title, 100))}”  ${STATUS_WORDS[s.status]}, ${ago(s.updatedAt, now)}${s.model ? `, ${s.model}` : ""}  on ${s.machine}, folder: ${s.cwd}`);
+    const lines = rows.map((s) => `${s.id}  “${redact(oneLine(s.title, 100))}”  ${STATUS_WORDS[s.status]}, ${reportedAge(s.updatedAt, now, "minutes")}${s.model ? `, ${s.model}` : ""}  on ${s.machine}, folder: ${s.cwd}`);
     return `On the user's other machines, newest first:\n${lines.join("\n")}`;
 }
 
@@ -491,7 +483,7 @@ export function readText(found: PeerRead, o: ReadChoice, now = Date.now()): { te
     const want = Math.max(1, Math.min(Math.floor(o.turns ?? PEER_LIMITS.readTurns), PEER_LIMITS.maxReadTurns));
     const all = turnsOf(found);
     const s = found.summary;
-    const head = `Session ${s.id} “${oneLine(s.title, 100)}”: ${STATUS_WORDS[s.status]}, last active ${ago(s.updatedAt, now)}${s.model ? `, ${s.model}` : ""}. Folder: ${s.cwd}.`;
+    const head = `Session ${s.id} “${oneLine(s.title, 100)}”: ${STATUS_WORDS[s.status]}, last active ${reportedAge(s.updatedAt, now, "minutes")}${s.model ? `, ${s.model}` : ""}. Folder: ${s.cwd}.`;
     if (!all.length) return { text: `${head}\nNothing has been said in it yet.`, turns: 0, first: 1 };
     const last = o.before === undefined ? all.length : Math.max(0, Math.min(Math.floor(o.before) - 1, all.length));
     if (!last) return { text: `${head}\nThere are no turns before its first. It has ${all.length}.`, turns: 0, first: 1 };

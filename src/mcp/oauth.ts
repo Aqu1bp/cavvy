@@ -12,6 +12,7 @@
 
 import { createHash, randomBytes } from "crypto";
 import { existsSync, readFileSync, statSync } from "fs";
+import { isWebUrl } from "../util/web-url";
 import { APP_TITLE, paths } from "../config/paths";
 import type { McpServerConfig } from "../config/settings";
 import { writeJson } from "../config/settings";
@@ -184,17 +185,9 @@ export interface AuthServerMeta {
     scopes_supported?: string[];
 }
 
-/** RFC 8414 / OIDC discovery in the order the MCP spec gives; the issuer in the document must be the one asked about. */
-/** An http(s) URL, the only kind a sign-in may send the browser or a request to. */
-export function isWebUrl(v: unknown): v is string {
-    if (typeof v !== "string") return false;
-    try {
-        return /^https?:$/.test(new URL(v).protocol);
-    } catch {
-        return false;
-    }
-}
+export { isWebUrl };
 
+/** RFC 8414 / OIDC discovery in the order the MCP spec gives; the issuer in the document must be the one asked about. */
 export async function discoverAuthServer(issuer: string, signal?: AbortSignal): Promise<AuthServerMeta> {
     if (!isWebUrl(issuer)) throw new McpError(`the authorization server "${issuer}" isn't an http(s) URL`);
     const u = new URL(issuer);

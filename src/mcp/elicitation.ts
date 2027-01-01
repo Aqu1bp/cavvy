@@ -2,16 +2,12 @@
 // front ends already have: a form (elicitation), a link to open, or a request
 // to use the session's model (sampling). Codex's elicitations come here too.
 
+import type { AskQuestion, UserQuestion as FormQuestion } from "../agent/question";
 import { APP_TITLE } from "../config/paths";
 import { McpError, type McpElicitResult, type McpInput, type McpSamplingParams } from "./client";
 import type { Sampler } from "../tools/types";
 
-export interface FormQuestion {
-    question: string;
-    header?: string;
-    options: { label: string; description?: string }[];
-    multiSelect?: boolean;
-}
+export type { FormQuestion };
 
 /** Ask several questions; undefined when the user dismissed them. */
 export type AskQuestions = (questions: FormQuestion[]) => Promise<string[][] | undefined>;
@@ -25,6 +21,7 @@ interface FormField {
     options: FormQuestion["options"];
     multi: boolean;
     required: boolean;
+    formText?: boolean;
     /** The option that leaves it empty (an optional field's), named so no answer of its own is taken for it. */
     skip?: string;
     /** The value for what was picked or typed; undefined when it isn't one. */
@@ -90,7 +87,7 @@ export function elicitationForm(schema: any): FormField[] | undefined {
             );
         } else if (s.type === "string") {
             const fits = (v: string) => !(typeof s.minLength === "number" && v.length < s.minLength) && !(typeof s.maxLength === "number" && v.length > s.maxLength);
-            out.push(field(defaults, false, (a) => (fits(a[0]!) ? a[0] : undefined)));
+            out.push({ ...field(defaults, false, (a) => (fits(a[0]!) ? a[0] : undefined)), formText: true });
         } else return undefined;
     }
     return out;
@@ -108,7 +105,7 @@ export async function askForm(intro: string, schema: unknown, ask: AskQuestions,
         warn(`Declined a request from ${server || "an MCP server"} for input: ${APP_TITLE} can't show its form.`);
         return { action: "decline" };
     }
-    const questions = form.length ? form.map((f) => ({ question: `${intro}\n\n${f.question}`, options: f.options, multiSelect: f.multi })) : [{ question: intro, options: [{ label: "Accept" }, { label: "Decline" }] }];
+    const questions = form.length ? form.map((f) => ({ question: `${intro}\n\n${f.question}`, options: f.options, multiSelect: f.multi, ...(f.formText ? { formText: true } : {}) })) : [{ question: intro, options: [{ label: "Accept" }, { label: "Decline" }] }];
     const answers = await ask(questions);
     if (!answers) return { action: "decline" };
     if (!form.length) return answers[0]?.[0] === "Accept" ? { action: "accept", content: {} } : { action: "decline" };
@@ -133,7 +130,7 @@ export async function askForm(intro: string, schema: unknown, ask: AskQuestions,
 /** How a front end asks the user and runs the model, for what MCP servers ask of it. */
 export interface McpAsker {
     /** One question at a time (the UiBridge's askQuestion); undefined when dismissed. */
-    askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined>;
+    askQuestion?: AskQuestion;
     /** One completion on the session's model, for sampling: its text and the model's name. */
     sample?: Sampler;
     /** A warning for the user (a form that can't be shown). */
@@ -179,7 +176,7 @@ export function mcpInput(server: string, a: McpAsker): McpInput | undefined {
     const ask: AskQuestions = async (qs) => {
         const out: string[][] = [];
         for (const q of qs) {
-            const r = await askOne(q.question, q.options, Boolean(q.multiSelect));
+            const r = await askOne(q.question, q.options, Boolean(q.multiSelect), q.formText);
             if (!r) return undefined;
             out.push(r);
         }

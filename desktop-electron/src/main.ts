@@ -4,6 +4,9 @@
 // (Contents/MacOS/cavvy, where the Tauri app kept it); run from the repo (`bun run desktop:dev`), it's the TypeScript
 // source with `bun`, so server changes need no rebuild.
 
+import { loopbackSocket, socketProtocols, type SocketAddress } from "../../src/server/socket-wire";
+import { CANCEL_RESTART, QUIT, readSidecarMessages } from "../../src/server/sidecar";
+import { canOpenExternal } from "../../src/util/web-url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +17,7 @@ import { BrowserHost } from "./browser-host";
 import { mark, startMetrics } from "./metrics";
 import { consoleProblem, problem, problemsReady, record as recordProblem, watchProblems, windowProblem } from "./problems";
 import { askInPage, quitQuestion, type PageAsk, type QuitQuestion } from "./quit-ask";
-import { MIN_SIZE, broughtBack, restorable, type WindowState } from "./window-state";
+import { broughtBack, groundColor, MIN_SIZE, restorable, seeThroughAtOpen, type WindowState } from "./window-state";
 
 // The app's folder (desktop-electron, or the packaged app's archive), not __dirname: the bundler fixes that to the
 // source folder. Packaged, the GUI is a resource and the server sits beside the app's executable; in development, the repo's.
@@ -60,14 +63,9 @@ protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: 
 // ---------------------------------------------------------------------------
 // The server
 
-interface SidecarInfo {
-    port: number;
-    token: string;
-}
-
 let server: ChildProcessWithoutNullStreams | undefined;
-let info: SidecarInfo | undefined;
-let infoWaiters: ((i: SidecarInfo) => void)[] = [];
+let info: SocketAddress | undefined;
+let infoWaiters: ((i: SocketAddress) => void)[] = [];
 let quitting = false;
 /** The user already chose to quit (the crash dialog's Quit): sessions that are working don't ask again. */
 let quitAsked = false;
@@ -91,34 +89,21 @@ function startServer() {
     server = app.isPackaged
         ? spawn(SERVER, ["serve", "--handshake", "--login-env"], { cwd, stdio: "pipe" })
         : spawn(process.env.CAVVY_BUN ?? "bun", ["--no-env-file", `--config=${REPO}/bunfig.toml`, `${REPO}/src/index.ts`, "serve", "--handshake", "--login-env", ...(DEV_URL ? ["--dev-origin", PAGE_ORIGIN] : [])], { cwd, stdio: "pipe" });
-    let pending = "";
+    const child = server;
     let said = "";
-    server.stdout.on("data", (chunk: Buffer) => {
-        pending += chunk.toString("utf8");
-        let i: number;
-        while ((i = pending.indexOf("\n")) >= 0) {
-            const line = pending.slice(0, i).trim();
-            pending = pending.slice(i + 1);
-            try {
-                const h = JSON.parse(line) as { type?: string; port?: number; token?: string; build?: unknown };
-                // A downloaded app's update is ready: quit as the user would, and a helper puts it in place and opens
-                // it (src/server/release-update.ts). A cancelled quit is said back, so nothing is applied.
-                if (h.type === "quit-for-update") void quitForUpdate();
-                if (h.type === "ready" && h.port && h.token) {
-                    mark("serverReady");
-                    console.error(`[cavvy] server ready on port ${h.port}`);
-                    // What the window signs in with never reaches the problems log (a console line that held it), and
-                    // what waited for Cavvy's folder is written now that the server has made it.
-                    problemsReady(h.token, h.build);
-                    info = { port: h.port, token: h.token };
-                    for (const w of infoWaiters.splice(0)) w(info);
-                    host.connect(info);
-                }
-            } catch {
-                // not the handshake
-            }
-        }
-    });
+    child.stdout.on("data", readSidecarMessages((h) => {
+        if (child !== server) return;
+        // A downloaded update asks to quit. A cancelled quit is said back, so nothing is applied.
+        if (h.type === "quit-for-update") return void quitForUpdate();
+        mark("serverReady");
+        console.error(`[cavvy] server ready on port ${h.port}`);
+        // What the window signs in with never reaches the problems log. What
+        // waited for Cavvy's folder is written now that the server has made it.
+        problemsReady(h.token, h.build);
+        info = { port: h.port, token: h.token };
+        for (const w of infoWaiters.splice(0)) w(info);
+        host.connect(info);
+    }));
     server.stderr.on("data", (chunk: Buffer) => {
         process.stderr.write(chunk);
         said = (said + chunk.toString("utf8")).slice(-SAID_CHARS);
@@ -136,7 +121,7 @@ function startServer() {
     });
 }
 
-function sidecarInfo(): Promise<SidecarInfo> {
+function sidecarInfo(): Promise<SocketAddress> {
     if (info) return Promise.resolve(info);
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("Cavvy server didn't start in time")), 25_000);
@@ -169,7 +154,7 @@ function quitCost(): Promise<{ unsaved: number; working: number }> {
         };
         const timer = setTimeout(() => done(none), 1500);
         try {
-            ws = new WebSocket(`ws://127.0.0.1:${i.port}/ws`, ["cavvy.v1", `auth.${i.token}`]);
+            ws = new WebSocket(loopbackSocket(i.port), socketProtocols(i.token));
         } catch {
             return done(none);
         }
@@ -221,7 +206,7 @@ async function stopServer() {
     if (!child) return;
     // Asked to stop, it closes its sessions first; killed only if it hasn't exited in 9 seconds.
     const exited = new Promise<void>((r) => child.once("exit", () => r()));
-    child.stdin.write("quit\n");
+    child.stdin.write(QUIT);
     const timer = setTimeout(() => child.kill("SIGKILL"), 9000);
     await exited;
     clearTimeout(timer);
@@ -235,6 +220,13 @@ let shown = false;
 const goneAt: number[] = [];
 /** How the window opened (window-state.ts): maximized or full screen once it's shown, as showing it hidden would show it early. */
 let opened: WindowState | undefined;
+/** Whether the window was made see-through (window-state.ts seeThroughAtOpen), and whether its page needs it to be: the next one is. */
+let seeThrough = true;
+let wantsSeeThrough = true;
+/** The colour its page is on, as it last said. */
+let ground: string | undefined;
+/** Saves the window's state in a moment (keepWindowState), once it's shown. */
+let saveState: (() => void) | undefined;
 const host = new BrowserHost(() => win);
 
 /** Whether the screen is locked, the Mac asleep or another user switched in: nothing of the window can be seen. */
@@ -262,8 +254,12 @@ function watchScreenAway() {
 }
 
 function createWindow() {
-    const glass = liquidGlass();
-    const state = restorable(readWindowState(), screen.getAllDisplays().map((d) => d.workArea));
+    const saved = readWindowState();
+    seeThrough = seeThroughAtOpen(saved);
+    wantsSeeThrough = seeThrough;
+    ground = groundColor((saved as WindowState | undefined)?.ground);
+    const glass = seeThrough ? liquidGlass() : undefined;
+    const state = restorable(saved, screen.getAllDisplays().map((d) => d.workArea));
     win = new BrowserWindow({
         width: state.width,
         height: state.height,
@@ -275,13 +271,15 @@ function createWindow() {
         titleBarStyle: "hidden",
         // The lights' centre on the GUI's --top-line (26px), as the Tauri shell puts them.
         trafficLightPosition: { x: 18, y: 19 },
-        transparent: true,
-        backgroundColor: "#00000000",
+        transparent: seeThrough,
+        // Opaque, it shows at the edges while the window is being made larger: the page says its own colour (window_ground).
+        backgroundColor: seeThrough ? "#00000000" : ground ?? (nativeTheme.shouldUseDarkColors ? "#121110" : "#f4f2ee"),
         // Liquid Glass where macOS has it (added below; Electron's vibrancy would cover it), else the sidebar
         // material, as the Tauri shell does.
-        ...(glass ? {} : { vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const }),
+        ...(glass || !seeThrough ? {} : { vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const }),
         webPreferences: {
             preload: join(APP, "dist/preload.cjs"),
+            additionalArguments: seeThrough ? ["--cavvy-see-through"] : [],
             contextIsolation: true,
             sandbox: true,
             nodeIntegration: false,
@@ -293,6 +291,7 @@ function createWindow() {
         },
     });
     host.watch(win.webContents);
+    win.on("resize", () => host.windowSized());
     // Whether the window can be seen and has the focus, for the page's looping motion (gui/src/lib/loops.ts): macOS
     // keeps drawing a minimized window, and a window behind a locked screen, still "visible" and focused.
     {
@@ -314,7 +313,7 @@ function createWindow() {
         const w = win;
         w.webContents.once("did-finish-load", () => glass.addView(w.getNativeWindowHandle()));
     }
-    console.error(`[cavvy] window material: ${glass ? "Liquid Glass" : "sidebar vibrancy"}`);
+    console.error(`[cavvy] window material: ${!seeThrough ? "none (opaque)" : glass ? "Liquid Glass" : "sidebar vibrancy"}`);
     win.webContents.on("preload-error", (_e, _path, error) => problem("the window's preload script failed", error));
     win.webContents.on("console-message", (e) => {
         if (e.level !== "error" && e.level !== "warning") return;
@@ -327,7 +326,7 @@ function createWindow() {
     });
     // The GUI never navigates away from itself, nor opens windows: links go to the system browser.
     win.webContents.setWindowOpenHandler(({ url }) => {
-        if (/^(https?:|mailto:)/i.test(url)) void shell.openExternal(url);
+        if (canOpenExternal(url)) void shell.openExternal(url);
         return { action: "deny" };
     });
     win.webContents.on("will-navigate", (e, url) => {
@@ -393,6 +392,8 @@ function showWindow() {
     if (opened?.maximized) win.maximize();
     if (opened?.fullscreen) win.setFullScreen(true);
     win.focus();
+    // Said before it was shown (window_ground): kept now.
+    saveState?.();
 }
 
 /** Shows and focuses the window, wherever it is (a second launch, a notification clicked). */
@@ -424,7 +425,7 @@ function keepWindowState(w: BrowserWindow) {
         if (w.isDestroyed() || !shown) return;
         // The size it has when it's neither: what it goes back to.
         const b = w.getNormalBounds();
-        const state: WindowState = { x: b.x, y: b.y, width: b.width, height: b.height, maximized: w.isMaximized(), fullscreen: w.isFullScreen() };
+        const state: WindowState = { x: b.x, y: b.y, width: b.width, height: b.height, maximized: w.isMaximized(), fullscreen: w.isFullScreen(), seeThrough: wantsSeeThrough, ground };
         try {
             mkdirSync(dirname(stateFile()), { recursive: true });
             const tmp = `${stateFile()}.${process.pid}.tmp`;
@@ -440,6 +441,7 @@ function keepWindowState(w: BrowserWindow) {
     };
     for (const e of ["resize", "move", "maximize", "unmaximize", "enter-full-screen", "leave-full-screen"] as const) w.on(e as "resize", later);
     w.on("close", save);
+    saveState = later;
 }
 
 /** The menu bar: the app's, editing (so ⌘C and the rest work in the page), and the window's. Developer tools only from the repo. */
@@ -541,7 +543,7 @@ function bridge() {
     });
     ipcMain.on("focus_window", (e) => fromGui(e) && raiseWindow());
     ipcMain.handle("open_external", (e, url: string) => {
-        if (fromGui(e) && typeof url === "string" && /^(https?:|mailto:)/i.test(url)) return shell.openExternal(url);
+        if (fromGui(e) && canOpenExternal(url)) return shell.openExternal(url);
     });
     ipcMain.handle("reveal_path", (e, path: string) => {
         if (fromGui(e) && typeof path === "string" && existsSync(path)) shell.showItemInFolder(path);
@@ -580,6 +582,20 @@ function bridge() {
     });
     ipcMain.on("set_theme", (e, scheme: string) => {
         if (fromGui(e) && (scheme === "light" || scheme === "dark")) nativeTheme.themeSource = scheme;
+    });
+    // Whether the desktop shows through the page, and the colour it's painted on (preload.ts).
+    ipcMain.on("window_ground", (e, through: unknown, color: unknown) => {
+        if (!fromGui(e) || typeof through !== "boolean") return;
+        const c = groundColor(color);
+        if (!seeThrough && c) win!.setBackgroundColor(c);
+        if (through === wantsSeeThrough && c === ground) return;
+        wantsSeeThrough = through;
+        ground = c;
+        saveState?.();
+    });
+    // Settings → Window: Glass asked of an opaque window. Asked first as any quit is.
+    ipcMain.on("restart", (e) => {
+        if (fromGui(e)) void confirmQuit().then((yes) => (reopens = yes));
     });
     ipcMain.on("browser_shown", (e, keys: unknown) => {
         if (fromGui(e) && Array.isArray(keys)) host.shown(keys.filter((k): k is string => typeof k === "string"));
@@ -648,9 +664,21 @@ async function decideQuit(forUpdate: boolean): Promise<boolean> {
     return true;
 }
 
+/** Quitting to open again (Settings → Window's Restart). */
+let reopens = false;
+/**
+ * When a quit for an update was last asked for: what puts it in place opens Cavvy again itself, and the old build opened
+ * meanwhile would be in its way. It waits ten minutes for the quit (release-update.ts), and the question can be up longer.
+ */
+let updateAsked = -Infinity;
+const UPDATE_WAITS_MS = 10 * 60_000;
+
 async function quitForUpdate() {
     const child = server;
-    if (!(await confirmQuit(true))) child?.stdin.write("restart-cancelled\n");
+    updateAsked = performance.now();
+    if (await confirmQuit(true)) return;
+    updateAsked = -Infinity;
+    child?.stdin.write(CANCEL_RESTART);
 }
 
 // ---------------------------------------------------------------------------
@@ -681,6 +709,7 @@ else {
         createWindow();
     });
     app.on("window-all-closed", () => app.quit());
+    app.on("will-quit", () => reopens && performance.now() - updateAsked > UPDATE_WAITS_MS && app.relaunch());
     app.on("before-quit", (e) => {
         if (quitting) return;
         e.preventDefault();

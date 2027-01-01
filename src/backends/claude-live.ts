@@ -21,6 +21,7 @@
 // The agentCli.liveSessions setting turns this off: then claude-code.ts runs
 // one process per turn, as before.
 
+import { claudeReportedCompactAt } from "./compact-at";
 import { createHash, randomUUID } from "crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, realpathSync, writeFileSync, type Stats } from "fs";
 import { basename, dirname, isAbsolute, join } from "path";
@@ -39,7 +40,7 @@ import type { ModelInfo, Usage } from "../providers/types";
 import type { PlanLimits } from "../server/protocol";
 import type { ToolDisplay } from "../tools/types";
 import { knownSecrets, redact, redactPrefix } from "../util/redact";
-import { cliCommandNames } from "../commands/custom";
+import { cliCommandNames } from "../agent/command-text";
 import { ClaudeGoalWatch, claudeTranscriptFile } from "./claude-goal";
 import { CLAUDE_CLI, cliMessage, requireCli, type JsonLinesProcess } from "./cli";
 import { agentCli, type AgentCliDef, type CliCapabilities } from "./defs";
@@ -65,6 +66,7 @@ import {
     DECLINED,
     LAUNCH_END,
     MODES,
+    NOBODY_TO_ASK,
     attachTiming,
     claudeArgs,
     claudeConfigDir,
@@ -332,6 +334,8 @@ export class ClaudeConnection implements CliConnection {
     private answeredBy = new Map<string, string[]>();
     /** Cavvy turns being interrupted. */
     private stopping = new Set<string>();
+    /** The Cavvy turn whose question or plan the user turned down: Claude Code ends it there (aborted_tools). */
+    private turnedDown?: string;
     /**
      * Prompts Esc withdraws or withdrew before Claude Code started them: stopped if it starts one anyway. In from before
      * the withdrawal is asked for until Claude Code says it dropped it (or it starts), with its record, which outlives its
@@ -389,6 +393,14 @@ export class ClaudeConnection implements CliConnection {
     private billedToPlan = false;
     private resolvedModel?: string;
     private contextTokens?: number;
+    /** It said it's compacting its context, and not yet that it's done. */
+    private compacting = false;
+    /** The models it was asked about (askCompactAt). */
+    private compactAsked = new Set<string>();
+    /** The last /autocompact sent: once it's answered, where it compacts is asked again. */
+    private autocompact?: string;
+    /** What the process runs on, which isn't the turn's while a restart waits for its background work. */
+    private cliOn: { accountId: string; model: string };
     private limits?: PlanLimits;
     private fastModeNotice?: string;
     private fastModeObserved = false;
@@ -447,6 +459,7 @@ export class ClaudeConnection implements CliConnection {
         this.resuming = resumed;
         // Started for this turn, in the mode it was then (ClaudeCliAdapter.spawn).
         this.cliMode = MODES[this.host.mode()];
+        this.cliOn = { accountId: this.cfg.accountId ?? "default", model: this.cfg.model.id };
         this.done = this.read();
     }
 
@@ -491,6 +504,7 @@ export class ClaudeConnection implements CliConnection {
         const context = this.turn().context;
         // The text goes last: Claude Code reads a /command only from the last block (what's before it goes along with it).
         const content = [...mediaBlocks(input.images, input.documents ?? []), ...(context ? [{ type: "text", text: context }] : []), { type: "text", text: input.text }];
+        if (/^\s*\/autocompact\b/i.test(input.text)) this.autocompact = uuid;
         this.prompts.set(uuid, { ref: uuid, kind: "prompt", state: "sent" });
         this.outstanding.set(uuid, new Set([uuid]));
         this.answeredBy.set(uuid, []);
@@ -722,7 +736,10 @@ export class ClaudeConnection implements CliConnection {
         const ok = (r: Record<string, any> | undefined) => r?.subtype === "success";
         const model: ModelInfo = s.model ?? this.cfg.model;
         liveDebug("claude", "apply", { model: s.model?.id, effort: s.effort, mode: s.mode, fastMode: s.fastMode });
-        if (s.model && !ok(await this.control({ subtype: "set_model", model: s.model.id }))) return "restart";
+        if (s.model) {
+            if (!ok(await this.control({ subtype: "set_model", model: s.model.id }))) return "restart";
+            this.cliOn.model = s.model.id;
+        }
         const flags: Record<string, unknown> = {};
         if ("effort" in s) {
             // No effort (or one this model doesn't have) can't be set back on a running process.
@@ -760,6 +777,8 @@ export class ClaudeConnection implements CliConnection {
     private cliMode: string = MODES.default;
     /** It says why it asks (saysWhyItAsks). */
     private saysWhy = false;
+    /** Its permission requests not answered yet, by request id: aborted when it stops waiting for one, or ends. */
+    private asks = new Map<string, AbortController>();
 
     async close(): Promise<void> {
         this.hookAbort.abort();
@@ -786,6 +805,7 @@ export class ClaudeConnection implements CliConnection {
         } finally {
             this.ended = true;
             this.hookAbort.abort();
+            for (const ask of this.asks.values()) ask.abort();
             clearTimeout(this.goalTimer);
             for (const d of this.dues) clearTimeout(d.timer);
             for (const t of this.unlisted.values()) clearTimeout(t);
@@ -799,6 +819,10 @@ export class ClaudeConnection implements CliConnection {
         switch (m.type) {
             case "control_request":
                 void this.onControlRequest(m);
+                return;
+            case "control_cancel_request":
+                // It no longer waits for this answer (the sub-agent that asked was stopped): the card goes.
+                this.asks.get(String(m.request_id))?.abort();
                 return;
             case "control_response": {
                 const r = m.response ?? {};
@@ -1186,6 +1210,7 @@ export class ClaudeConnection implements CliConnection {
         const turn = this.cur;
         this.cur = undefined;
         this.inTool.clear();
+        this.compacting = false;
         const ids = [m.user_message_uuid, ...(Array.isArray(m.user_message_uuids) ? m.user_message_uuids : [])].filter((x): x is string => typeof x === "string" && x !== "");
         if (turn?.kind === "hidden") {
             liveDebug("claude", "turn: hidden ended", { ref: turn.ref });
@@ -1198,6 +1223,11 @@ export class ClaudeConnection implements CliConnection {
             return;
         }
         this.recordUsage(m, Boolean(turn && turn.kind === "user"));
+        if (this.autocompact && [turn?.ref, ...ids].includes(this.autocompact)) {
+            this.autocompact = undefined;
+            this.compactAsked.clear();
+        }
+        void this.askCompactAt();
         const failure = this.failureOf(m);
         if (!turn) {
             // A result with no turn: an error before one started (a session it can't resume) ends the prompt waiting.
@@ -1211,17 +1241,21 @@ export class ClaudeConnection implements CliConnection {
             return this.endTurn(waiting[1].ref, "error", failure ?? `${this.def.name} ended the turn with ${m.subtype}`);
         }
         const ref = turn.ref;
+        // A question dismissed or a plan turned down ends the turn as error_during_execution: the user's stop, not an error.
+        const turnedDown = this.turnedDown === ref && m.terminal_reason === "aborted_tools" && !this.stopping.has(ref);
+        this.turnedDown = undefined;
+        const stopped = turnedDown || this.stopping.has(ref);
         // Its own calls that never got a result are over (not a background sub-agent's launch: that ends with it), and a
         // sub-agent working under one in the foreground with it: a skill's says nothing more once its turn is stopped.
         for (const [id, p] of this.tools) {
             if (this.launched.has(id)) continue;
-            if (this.liveAgents.has(id) && !this.backgroundAgents.has(id)) this.endAgent(id, this.stopping.has(ref) ? "aborted" : "error");
-            this.endTool(id, p, this.stopping.has(ref) ? "Interrupted by user" : `${this.def.name} stopped before this finished.`, true);
+            if (this.liveAgents.has(id) && !this.backgroundAgents.has(id)) this.endAgent(id, stopped ? "aborted" : "error");
+            this.endTool(id, p, stopped ? "Interrupted by user" : `${this.def.name} stopped before this finished.`, true);
         }
         // Cut by a message of ours written "now" (steerOnce), not stopped: it goes on with that message. Cut before the model
         // said anything, 2.1.316 calls it error_during_execution, with an [ede_diagnostic] error that isn't one.
         const cut = m.terminal_reason === "aborted_streaming" && !this.stopping.has(ref);
-        const reason: TurnEndReason = this.stopping.has(ref) ? "aborted" : m.subtype === "error_max_turns" ? "max_turns" : !cut && (m.subtype !== "success" || m.is_error) ? "error" : "done";
+        const reason: TurnEndReason = stopped ? "aborted" : m.subtype === "error_max_turns" ? "max_turns" : !cut && (m.subtype !== "success" || m.is_error) ? "error" : "done";
         const answered = this.answeredBy.get(ref) ?? [];
         const pending = this.outstanding.get(ref);
         if (pending) {
@@ -1259,12 +1293,14 @@ export class ClaudeConnection implements CliConnection {
             const s = this.prompts.get(id)?.state;
             return s === "sent" || s === "queued";
         });
-        if (left.length && reason !== "aborted" && reason !== "error") {
+        // What was steered in meanwhile Claude Code runs after a turned-down question too: it's the user's next word.
+        const goesOn = turnedDown || (reason !== "aborted" && reason !== "error");
+        if (left.length && goesOn) {
             liveDebug("claude", "turn: result, steering still to come", { ref, left });
             return;
         }
         // Messages to steer it with are being taken from the queue as it ends: they'll continue it, or it ends then (endHeld).
-        if (this.draining.has(ref) && reason !== "aborted" && reason !== "error") {
+        if (this.draining.has(ref) && goesOn) {
             liveDebug("claude", "turn: result while steering is taken", { ref });
             this.heldEnds.set(ref, reason);
             return;
@@ -1350,6 +1386,20 @@ export class ClaudeConnection implements CliConnection {
         if (served) usage.resolvedModel = `${this.def.id}:${served}`;
         const window = Object.values((m.modelUsage ?? {}) as Record<string, { contextWindow?: number }>).find((x) => typeof x?.contextWindow === "number")?.contextWindow;
         this.host.usage(usage, { contextTokens: this.contextTokens, contextWindow: window });
+    }
+
+    /** Where it compacts by itself: asked once a model has answered, once per process and model, and after an /autocompact (no model call; under a second). */
+    private async askCompactAt() {
+        const { accountId, model } = this.cliOn;
+        // Not in a /compact of Cavvy's, whose host takes no such news: at the next turn.
+        if (this.compactAsked.has(model) || !this.host.compactsAt) return;
+        this.compactAsked.add(model);
+        const r = await this.control({ subtype: "get_context_usage" });
+        const at = r?.subtype === "success" ? claudeReportedCompactAt(r.response ?? {}) : undefined;
+        if (at === undefined) return;
+        // The turn's host may have changed meanwhile, for a /compact's too.
+        if (this.host.compactsAt) this.host.compactsAt({ provider: this.def.id, accountId, model, at });
+        else this.compactAsked.delete(model);
     }
 
     private reportFastMode(m: Record<string, any>) {
@@ -1511,6 +1561,19 @@ export class ClaudeConnection implements CliConnection {
                 this.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 return;
             }
+            case "status":
+                // Its own compaction, at a full context: nothing else comes until it's done (about a minute at 370K).
+                // A sub-agent's isn't said (2.1.354).
+                if (m.status === "compacting") {
+                    if (this.cur && this.stopping.has(this.cur.ref)) return;
+                    this.compacting = true;
+                    this.emit({ type: "activity", text: "Compacting conversation" });
+                } else if (this.compacting) {
+                    // Done, or it couldn't: either way the model's request follows. A stop says so itself.
+                    this.compacting = false;
+                    if (!this.cur || !this.stopping.has(this.cur.ref)) this.emit({ type: "activity", text: "Thinking" });
+                }
+                return;
             case "compact_boundary":
                 this.emit({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
                 return;
@@ -1944,8 +2007,17 @@ export class ClaudeConnection implements CliConnection {
                 if (ok || this.proc.hasExited || !this.controls.delete(id)) return;
                 clearTimeout(timer);
                 this.retired = true;
-                if (request.subtype === "initialize") this.failure = `${this.def.name} closed its input before initialization.`;
-                resolve(undefined);
+                if (request.subtype !== "initialize") return resolve(undefined);
+                // A CLI that can't resume may close stdin before we read its error on stdout.
+                // read() finishes pending controls at EOF. Bound the wait if stdout stays open.
+                const closed = () => {
+                    clearTimeout(drain);
+                    this.controls.delete(id);
+                    this.failure ??= `${this.def.name} closed its input before initialization.`;
+                    resolve(undefined);
+                };
+                const drain = setTimeout(closed, EXIT_DRAIN_MS);
+                this.controls.set(id, closed);
             });
         });
     }
@@ -2017,14 +2089,21 @@ export class ClaudeConnection implements CliConnection {
             this.proc.send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `${String(req.subtype)} isn't supported by this host` } }, { required: true });
             return;
         }
+        const ask = new AbortController();
+        const id = String(m.request_id);
+        this.asks.set(id, ask);
         try {
-            reply({ ...(await this.permission(req)), toolUseID: req.tool_use_id });
+            const answer = await this.permission(req, ask.signal);
+            if (answer.interrupt && (req.tool_name === "AskUserQuestion" || req.tool_name === "ExitPlanMode")) this.turnedDown = this.cur?.ref;
+            if (!ask.signal.aborted) reply({ ...answer, toolUseID: req.tool_use_id });
         } catch (e) {
-            reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
+            if (!ask.signal.aborted) reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
+        } finally {
+            this.asks.delete(id);
         }
     }
 
-    private async permission(req: Record<string, any>): Promise<Record<string, unknown>> {
+    private async permission(req: Record<string, any>, signal: AbortSignal): Promise<Record<string, unknown>> {
         const raw: Record<string, unknown> = req.input && typeof req.input === "object" ? req.input : {};
         if (req.tool_name === "AskUserQuestion") {
             const qs: any[] = Array.isArray(raw.questions) ? raw.questions : [];
@@ -2039,6 +2118,7 @@ export class ClaudeConnection implements CliConnection {
                 const call = this.tools.get(req.tool_use_id);
                 if (call) call.answered = answered;
             });
+            if (!answers && this.host.canAsk?.() === false) return { behavior: "deny", message: NOBODY_TO_ASK };
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }
@@ -2067,7 +2147,7 @@ export class ClaudeConnection implements CliConnection {
         // Asked while it runs in its own bypass mode because the user said to: not Cavvy's to wave through.
         const ownBypassAsk = this.cliMode === "bypassPermissions" && usersOwnAsk(name, req, this.saysWhy);
         // Asked in its own mode, which decided this needs the user (BackendPermission.ownMode).
-        const a = await this.host.permission({ toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(background ? { background: true } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
+        const a = await this.host.permission({ signal, toolName: name, input, title: titleFor(name, input), reason, callId: typeof req.tool_use_id === "string" ? req.tool_use_id : undefined, ownMode: true, ...(agentType ? { agentType } : {}), ...(asker ? { asker } : {}), ...(background ? { background: true } : {}), ...(ownBypassAsk ? { ownBypassAsk } : {}) });
         if (a.allow && a.mode) this.cliMode = MODES[a.mode];
         if (a.allow) return { behavior: "allow", updatedInput: a.updatedInput ?? raw, ...(a.mode ? { updatedPermissions: [{ type: "setMode", mode: MODES[a.mode], destination: "session" }] } : {}) };
         return { behavior: "deny", message: a.message, interrupt: a.stop };
@@ -2227,7 +2307,7 @@ export class ClaudeLive {
         o: Partial<LiveOptions> & { maxIdle?: number } = {},
     ) {
         // An adapter per session (the pool makes one with each): it's told what turn is under way.
-        this.pool = new LiveCliPool(() => new ClaudeCliAdapter(provider, shared.spending, shared.limitSeen, statusOf, models), { idleMs: liveTiming.idleMs, stopConfirmMs: liveTiming.stopConfirmMs, ...o });
+        this.pool = new LiveCliPool(() => new ClaudeCliAdapter(provider, shared.spending, shared.limitSeen, statusOf, models), { idleMs: liveTiming.idleMs, stopConfirmMs: liveTiming.stopConfirmMs, shortKeepMs: 60_000, ...o });
     }
 
     get(key: string): LiveCliSession | undefined {
@@ -2330,7 +2410,7 @@ export class ClaudeLive {
                 live.bind(t.session);
                 r = await live.adopt(t.adopt, rec.sink, t.signal).catch((e) => ({ reason: "error" as const, error: (e as Error).message }));
             } else {
-                r = await live.runTurn({ text: prompt, images: t.images, documents: t.documents, synthetic: t.synthetic }, rec.sink, t.signal, { spawn: t, settings: { model: t.model, mode: t.mode, effort: t.effort, fastMode: t.fastMode }, host: t.session });
+                r = await live.runTurn({ text: prompt, images: t.images, documents: t.documents, synthetic: t.synthetic }, rec.sink, t.signal, { spawn: t, settings: { model: t.model, mode: t.mode, effort: t.effort, fastMode: t.fastMode }, host: t.session, held: t.held });
             }
         } finally {
             stopSteering?.();

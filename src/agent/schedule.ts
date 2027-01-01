@@ -8,8 +8,10 @@
 
 import { randomBytes } from "crypto";
 import { CronError, describeCron, nextRun, parseCron, type Cron } from "../util/cron";
-import type { ScheduleInfo } from "../server/protocol";
+import type { ScheduleInfo } from "./schedule-info";
+import { clockTime as shortTime } from "../util/time";
 
+export { shortTime };
 export type { ScheduleInfo };
 export type ScheduleKind = ScheduleInfo["kind"];
 
@@ -70,6 +72,8 @@ export const realClock: Clock = {
 export interface SchedulerHost {
     /** Whether a prompt can start now: no turn, dialog, question or goal continuation in the way. */
     idle(): boolean;
+    /** A job is due but must wait for the host to finish preparing. Leave it due until the host pokes again. */
+    defer?(): boolean;
     /** Start the job's prompt as a turn (the host shows it as scheduled). */
     fire(job: ScheduledJob): void;
     /** The jobs changed (added, removed, ran, paused): save the durable ones, refresh what shows them. */
@@ -145,14 +149,6 @@ export function describeJob(job: ScheduledJob, at: (ms: number) => string = shor
     } catch {
         return job.cron ?? "";
     }
-}
-
-/** "4:40 PM" today, else "Tue 21 Oct, 9:00 AM" (local time). */
-export function shortTime(ms: number, now = Date.now()): string {
-    const d = new Date(ms);
-    const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    if (d.toDateString() === new Date(now).toDateString()) return time;
-    return `${d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${time}`;
 }
 
 export function scheduleInfo(job: ScheduledJob): ScheduleInfo {
@@ -234,6 +230,10 @@ export class Scheduler {
     /** Jobs that will run without anyone asking again (not paused). */
     get active(): number {
         return this.jobs.filter((j) => !j.paused).length;
+    }
+
+    get due(): boolean {
+        return this.jobs.some((j) => j.due);
     }
 
     /** The soonest run of any job that isn't paused. */
@@ -341,6 +341,11 @@ export class Scheduler {
     runNow(id: string): ScheduledJob | undefined {
         const j = this.find(id);
         if (!j) return undefined;
+        // Repeating Run now must not put it behind a later request.
+        if (j.due) {
+            this.arm();
+            return { ...j };
+        }
         j.due = true;
         j.dueAt = this.clock.now();
         // Soon, not from in here: whoever asked says so first.
@@ -417,7 +422,7 @@ export class Scheduler {
         if (this.host.idle()) {
             // Run now (from the user) runs even a paused job.
             const next = this.jobs.filter((j) => j.due).sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0))[0];
-            if (next) {
+            if (next && !this.host.defer?.()) {
                 next.due = undefined;
                 next.dueAt = undefined;
                 next.runs++;
@@ -427,7 +432,8 @@ export class Scheduler {
                 const fired = { ...next };
                 const expired = next.recurring && next.expiresAt !== undefined && next.expiresAt <= now;
                 // A one-shot is done once it runs; a recurring job on its last run is too.
-                if (!next.recurring || expired || next.nextAt === undefined) {
+                // A restored, paused job has no next time until the user resumes it.
+                if (!next.recurring || expired || (!next.paused && next.nextAt === undefined)) {
                     this.jobs = this.jobs.filter((x) => x !== next);
                     if (expired) this.host.notice?.(`The schedule "${clip(next.prompt)}" (${describeJob(next)}) reached its 7-day limit; this is its last run.`, "info");
                 }
@@ -452,7 +458,7 @@ export class Scheduler {
         const now = this.clock.now();
         const next = this.nextAt;
         // Due jobs wait for poke() from the host; the timer still checks in case it never comes.
-        const waiting = this.jobs.some((j) => j.due);
+        const waiting = this.due;
         if (next === undefined && !waiting) {
             if (this.timer !== undefined) this.clock.clearTimeout(this.timer);
             this.timer = undefined;

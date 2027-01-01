@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { SelectList, box, diffSummary, formatDuration, fuzzyScore, renderDiff, renderFilePreview, resultLines, type SelectItem } from "../src/ui/components";
+import { fuzzyScore } from "../src/util/fuzzy";
+import { SelectList, box, diffSummary, formatDuration, renderDiff, renderFilePreview, resultLines, type SelectItem } from "../src/ui/components";
 import { colorEnabled, stripAnsi, theme, width } from "../src/ui/ansi";
 import { alsoRunInOtherColorMode } from "./helpers/color-mode";
 
@@ -390,6 +391,8 @@ describe("resultLines / formatDuration", () => {
 
     test("formatDuration", () => {
         expect(formatDuration(5_400)).toBe("5s");
+        expect(formatDuration(59_999)).toBe("59s");
+        expect(formatDuration(3_599_999)).toBe("59m 59s");
         expect(formatDuration(65_000)).toBe("1m 5s");
         expect(formatDuration(3_700_000)).toBe("1h 1m");
     });

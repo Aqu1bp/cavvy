@@ -13,7 +13,7 @@ type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 
 // redact.ts's known-format patterns are shared; the GUI cannot import its Node config or
 // server-only registered secrets. Also exclude login commands and legacy OpenAI key shapes.
-const privateText = (text: string) => /^\s*\/login\b/im.test(text) || /\bsk-[A-Za-z0-9_-]{20,}/.test(text) || matchesSecretPattern(text);
+export const privateText = (text: string) => /^\s*\/login\b/im.test(text) || /\bsk-[A-Za-z0-9_-]{20,}/.test(text) || matchesSecretPattern(text);
 /** Absent when empty, so an entry with nothing stashed is written as it always was. */
 const keptStash = (texts: string[] | undefined) => (texts?.length ? texts : undefined);
 const safe = (e: Entry): Entry => ({ ...e, draft: privateText(e.draft) ? "" : e.draft, stash: keptStash(e.stash?.filter((text) => !privateText(text))), history: e.history.filter((text) => !privateText(text)) });

@@ -9,7 +9,9 @@ import { deflateSync } from "zlib";
 import { isolate, tempDir } from "./helpers/isolate";
 
 const { cleanup } = isolate();
-const img = await import("../src/ui/images");
+const img = await import("../src/agent/prompt-images");
+const { planPaste, readClipboardImage } = await import("../src/ui/images");
+const { imageSize } = await import("../src/util/image-header");
 const origOpenSync = fs.openSync;
 
 /** Killed processes can linger as zombies for a moment until their new parent reaps them; a live one (these sleep for seconds) won't go. */
@@ -26,7 +28,7 @@ async function goneSoon(pid: number, ms = 1500): Promise<boolean> {
 const { Editor, HISTORY_IMAGES, imagesIn, plainText, withoutImage } = await import("../src/ui/editor");
 const { App } = await import("../src/ui/app");
 const { Session } = await import("../src/agent/session");
-const { expandMentions } = await import("../src/ui/mentions");
+const { expandMentions } = await import("../src/agent/mentions");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { paths } = await import("../src/config/paths");
 
@@ -163,7 +165,7 @@ const image = (name: string, bytes = 1) => ({ name, bytes, part: { type: "image"
 /** A sips stand-in: writes `out` (a 2000×1 PNG) once `gate` resolves. */
 function fakeSips(gate: Promise<unknown> = Promise.resolve(), out = png(2000, 1, 500)) {
     const calls: string[][] = [];
-    const run: import("../src/ui/images").Runner = async (argv) => {
+    const run: import("../src/agent/prompt-images").Runner = async (argv) => {
         calls.push(argv);
         await gate;
         writeFileSync(argv[argv.indexOf("--out") + 1]!, out);
@@ -360,8 +362,8 @@ describe("permissions", () => {
         }) as typeof fs.openSync);
         try {
             // Several paths, and one line with unescaped spaces: both sniff the content when allowed.
-            img.planPaste(`${link} ${key}`, cwd, guard);
-            img.planPaste(`${cwd}/secrets/key.png and more`, cwd, guard);
+            planPaste(`${link} ${key}`, cwd, guard);
+            planPaste(`${cwd}/secrets/key.png and more`, cwd, guard);
             const r = await expandMentions(`@${link} @secrets/key.png`, state(cwd), [cwd], c);
             expect(r.notices).toHaveLength(2);
         } finally {
@@ -667,13 +669,13 @@ describe("limits", () => {
         expect(img.planImage(1000)).toBe("downscale");
     });
     test("imageSize reads PNG, JPEG, GIF and every WebP flavour", () => {
-        expect(img.imageSize(png(321, 123))).toEqual({ width: 321, height: 123 });
-        expect(img.imageSize(jpeg(40, 24))).toEqual({ width: 40, height: 24 });
-        expect(img.imageSize(gif(7, 5))).toEqual({ width: 7, height: 5 });
-        expect(img.imageSize(webp(9, 3))).toEqual({ width: 9, height: 3 });
-        expect(img.imageSize(webp(9000, 1, true))).toEqual({ width: 9000, height: 1 });
-        expect(img.imageSize(LOSSY_WEBP)).toEqual({ width: 3, height: 2 });
-        expect(img.imageSize(png().subarray(0, 16))).toBeUndefined();
+        expect(imageSize(png(321, 123))).toEqual({ width: 321, height: 123 });
+        expect(imageSize(jpeg(40, 24))).toEqual({ width: 40, height: 24 });
+        expect(imageSize(gif(7, 5))).toEqual({ width: 7, height: 5 });
+        expect(imageSize(webp(9, 3))).toEqual({ width: 9, height: 3 });
+        expect(imageSize(webp(9000, 1, true))).toEqual({ width: 9000, height: 1 });
+        expect(imageSize(LOSSY_WEBP)).toEqual({ width: 3, height: 2 });
+        expect(imageSize(png().subarray(0, 16))).toBeUndefined();
     });
     test("a 9000×1 WebP isn't sent as is: shrunk with sips, or refused elsewhere", async () => {
         const wide = webp(9000, 1, true);
@@ -724,7 +726,7 @@ describe("clipboard", () => {
     test("macOS: osascript writes the PNG to a temp file, which is read and removed", async () => {
         const bytes = png();
         let out = "";
-        const ok = await img.readClipboardImage(async (argv) => {
+        const ok = await readClipboardImage(async (argv) => {
             out = argv[argv.length - 1]!;
             expect(argv.join(" ")).toContain("open for access");
             writeFileSync(out, bytes);
@@ -732,15 +734,15 @@ describe("clipboard", () => {
         }, "darwin");
         expect(ok).toEqual(bytes);
         expect(existsSync(dirname(out))).toBe(false);
-        expect(await img.readClipboardImage(async () => ({ code: 1, stdout: Buffer.alloc(0) }), "darwin")).toBeUndefined();
-        const notPng = await img.readClipboardImage(async (argv) => (writeFileSync(argv[argv.length - 1]!, "text"), { code: 0, stdout: Buffer.alloc(0) }), "darwin");
+        expect(await readClipboardImage(async () => ({ code: 1, stdout: Buffer.alloc(0) }), "darwin")).toBeUndefined();
+        const notPng = await readClipboardImage(async (argv) => (writeFileSync(argv[argv.length - 1]!, "text"), { code: 0, stdout: Buffer.alloc(0) }), "darwin");
         expect(notPng).toBeUndefined();
     });
     test("Linux: tries wl-paste, then xclip, skips tools that are missing, and caps what they print", async () => {
         const bytes = png();
         const tried: string[] = [];
         const caps: (number | undefined)[] = [];
-        const got = await img.readClipboardImage(async (argv, _t, max) => {
+        const got = await readClipboardImage(async (argv, _t, max) => {
             tried.push(argv[0]!);
             caps.push(max);
             return argv[0] === "wl-paste" ? undefined : { code: 0, stdout: bytes };
@@ -748,7 +750,7 @@ describe("clipboard", () => {
         expect(tried).toEqual(["wl-paste", "xclip"]);
         expect(caps).toEqual([img.MAX_PROCESS_BYTES, img.MAX_PROCESS_BYTES]);
         expect(got).toEqual(bytes);
-        expect(await img.readClipboardImage(async () => ({ code: 0, stdout: Buffer.from("not an image") }), "linux")).toBeUndefined();
+        expect(await readClipboardImage(async () => ({ code: 0, stdout: Buffer.from("not an image") }), "linux")).toBeUndefined();
     });
 });
 
@@ -918,7 +920,7 @@ describe("commands that won't stop", () => {
         const dir = tempDir();
         const f = join(dir, "pid");
         const script = join(dir, "exit.ts");
-        writeFileSync(script, `const img = await import(${JSON.stringify(join(import.meta.dir, "../src/ui/images.ts"))});\nvoid img.runCommand(["sh", "-c", "echo $$ > '${f}'; exec sleep 30"], 60_000);\nawait Bun.sleep(300);\nprocess.exit(0);\n`);
+        writeFileSync(script, `const img = await import(${JSON.stringify(join(import.meta.dir, "../src/agent/prompt-images.ts"))});\nvoid img.runCommand(["sh", "-c", "echo $$ > '${f}'; exec sleep 30"], 60_000);\nawait Bun.sleep(300);\nprocess.exit(0);\n`);
         const child = Bun.spawn([process.execPath, "--no-env-file", script], { stdout: "ignore", stderr: "ignore" });
         await child.exited;
         const pid = Number(readFileSync(f, "utf8"));

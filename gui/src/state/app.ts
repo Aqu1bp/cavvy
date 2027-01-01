@@ -4,13 +4,14 @@
 
 import { batch, createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { createStore, produce, reconcile, unwrap, type SetStoreFunction } from "solid-js/store";
+import { farId, remotePeer } from "../../../src/agent/peer-address";
 import { planLimitKey, RELAYED_SESSION_METHODS, type PlanLimits } from "@shared/protocol";
-import type { AgentRun, AgentsMore, AppUpdateInfo, GuiSettings, HelloResult, PermissionModeId, ProjectInfo, ProviderInfo, ProviderModels, ServerEvent, SessionOp, SessionResumed, SessionSnapshot, SessionSummary, WireFile } from "@shared/protocol";
-import { applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
-import { servedKey } from "../lib/limits";
-import { Rpc, RpcError, type ConnectionState } from "../lib/rpc";
+import type { AgentRun, AgentsMore, AppUpdateInfo, GuiSettings, HelloResult, PermissionModeId, ProjectInfo, ProviderInfo, ProviderModels, ServerEvent, SessionOp, SessionResumed, SessionSnapshot, SessionSummary, SessionTurnsPage, WireFile } from "@shared/protocol";
+import { agentsAfterDrop, applyOp, fromWireLimits, fromWireState, type SessionView } from "@shared/timeline";
+import { readPlanLimits, servedKey } from "../lib/limits";
+import { ConnectionLost, Rpc, RpcError, type ConnectionState } from "../lib/rpc";
 import { allLinks, dropLink, LinkError, linkProblem, linkTo, opened, type LinkProblem } from "../lib/machine-links";
-import { canReveal, credentials, focused, isElectron, machine, notify, isDesktop, showWindow, windowKey } from "../lib/platform";
+import { canReveal, credentials, focused, isElectron, isPhone, machine, notify, isDesktop, showWindow, windowKey, serversUi, setupUi, themeEvents } from "../lib/platform";
 import { problemsToServer } from "../lib/problems";
 import { prefs, setPrefs } from "./prefs";
 import { COALESCE_MS, combineEnded, noticeRoute } from "../lib/background";
@@ -20,7 +21,7 @@ import { listChanges } from "../lib/list-changes";
 import { paths } from "./filelinks";
 import { repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
 export type { Toast } from "../lib/toasts";
-import { projectFolder } from "../lib/home-project";
+import { projectFolder, worktreeRemote } from "../lib/home-project";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
@@ -32,12 +33,10 @@ import { pickedPatch, takePicked, type Picked } from "../lib/picked";
 import { composerDrafts, composerStashes } from "../lib/composer-draft";
 import { onStep } from "../lib/stream-clock";
 import { waitedOn } from "../lib/waited-on";
-import { keyedTurn, placeBefore, restoredShown, transcriptPositions, type TurnKey } from "../lib/transcript-scroll";
+import { placeBefore } from "../../../src/transcript/position";
+import { keyedTurn, restoredShown, transcriptPositions, type TurnKey } from "../lib/transcript-scroll";
 
-// On a server, the window talks to the Cavvy there; this computer's own Cavvy says where that is (lib/machines.ts).
-export const serversUi = () => import("../components/Servers");
-/** Setting up (a model, a first project), in place of Home's card: fetched when it's first needed. */
-export const setupUi = () => import("../components/Setup");
+export { serversUi, setupUi, themeEvents };
 /** What's said of a chat from Home that couldn't get a worktree of its own (actions.ts createIn). */
 export const unmadeWorktree = () => import("./unmade");
 /** Why a window on a server isn't connected, in a few words, for the banner that says it's reconnecting. */
@@ -53,6 +52,11 @@ if (!isElectron) rpc.onState((s) => s === "open" && problemsToServer((p) => rpc.
 const away = new Map<string, Rpc>();
 /** And the machine each is on ("" for this computer). */
 const awayOn = new Map<string, string>();
+const handles = new Map<string, SessionHandle>();
+/** Each open under way: one asked for again meanwhile (the other of two side by side, state/split.ts) waits for it. */
+const openingNow = new Map<string, Promise<SessionHandle>>();
+let ahead: { id: string; connection: number; opened: Promise<SessionHandle> } | undefined;
+const aheadFor = (id: string | undefined) => (ahead && ahead.id === id && ahead.connection === connectionVersion ? ahead.opened : undefined);
 /** Counts each session recorded in `away`: what reads them (linkedMachine) is run again. */
 const [awayCount, setAwayCount] = createSignal(0);
 /** The machine `id` is opened here from and the connection to it, once it's recorded (another machine's session). */
@@ -70,22 +74,31 @@ rpc.route = (method, params) => {
     const p = params as { id?: unknown; sessionId?: unknown } | undefined;
     const id = /^(session|browser|simulator)\./.test(method) && typeof p?.id === "string" ? p.id : typeof p?.sessionId === "string" ? p.sessionId : undefined;
     const link = id !== undefined ? away.get(id) : undefined;
-    // What a row offers, while that machine can't be reached: through this computer's Cavvy (OtherMachines.tsx),
+    // What a row offers, while that machine can't be reached: through this computer's Cavvy (state/other-machines.ts),
     // which does it at once and sends it there once it's back.
     if (link && link.state !== "open" && RELAYED_SESSION_METHODS.some((m) => m === method)) return undefined;
     return link ? (link.call as (m: string, p: unknown) => Promise<unknown>)(method, params) : undefined;
 };
-/**
- * What machine `id` is on: its row's, or (its row not listed yet, after a reload) the one the window was showing it
- * from (cavvy.navigation's `on`); else the window's own.
- */
-export function machineOf(id: string): string | undefined {
-    // Opened here from another machine (a fork made there may not be listed yet).
-    if (awayOn.has(id)) return awayOn.get(id) || undefined;
-    const at = [...app.sessions, ...app.archived].find((s) => s.id === id);
+/** A session's row in the lists, archived ones included. */
+export const rowOf = (id: string | undefined) => app.sessions.find((s) => s.id === id) ?? app.archived.find((s) => s.id === id);
+/** Where the chat belongs. The local computer is undefined, an unknown location is null. */
+export function knownMachineOf(id: string): string | undefined | null {
+    // A fork opened on another machine can arrive before its row.
+    const opened = awayOn.get(id);
+    if (opened !== undefined) return opened || undefined;
+    // The list can lose a row on refresh. A cached chat or a read already under way on
+    // the window's connection still belongs to it, even if a server lists the same id.
+    if (!isPhone && (handles.has(id) || openingNow.has(id) || aheadFor(id))) return machine;
+    const at = rowOf(id);
     if (at) return at.machine;
-    if (restoredOn.has(id)) return restoredOn.get(id) || undefined;
-    return machine;
+    // A saved chat can be read while the list is still arriving.
+    const saved = restoredOn.get(id);
+    return saved === undefined ? null : saved || undefined;
+}
+/** Use the window's machine only when we have no information about the chat. */
+export function machineOf(id: string): string | undefined {
+    const on = knownMachineOf(id);
+    return on === null ? machine : on;
 }
 /**
  * Home in a folder of another machine's (newSession with one of its sessions on screen): what's sent from it makes a
@@ -123,15 +136,19 @@ export function homeOnMachine(on: string, cwd: string): boolean {
     return true;
 }
 /** Home in `cwd` on `on`, over `link` (linkFor's): what it shows of that machine is asked for again behind it. */
-export function homeOnLink(on: string, cwd: string, link: Rpc) {
+export function homeOnLink(on: string, cwd: string, link: Rpc, recent?: ProjectInfo[]) {
     batch(() => {
         setHomeAway({ on, cwd, link });
         setApp("homeCwd", cwd);
         setApp("activeId", undefined);
     });
-    if (!(on in machineSettings)) machineSettingsAgain(on, link);
-    machineProjectsAgain(on, link);
-    if (!(on in machineModels)) machineModelsAgain(on, link);
+    if (recent) setMachineProjects(on, reconcile(recent, { key: "path" }));
+    else machineProjectsAgain(on, link);
+    if (isPhone) void machineReady(on, link, true);
+    else {
+        if (!(on in machineSettings)) machineSettingsAgain(on, link);
+        if (!(on in machineModels)) machineModelsAgain(on, link);
+    }
 }
 /**
  * `pick` taken up on machine `on` (undefined: the window's own), over `link`, once its settings and models are in:
@@ -150,8 +167,15 @@ export function carryPick(pick: Picked, on: string | undefined, link: Rpc) {
         reportError,
     );
 }
+// Repeated short trips out of the app, or picking a session just as the link opens,
+// shouldn't each fetch the whole catalogue. Explicit refreshes and change events still do.
+const checked = new WeakMap<Rpc, number>();
 /** What Home on `on` names from the start (its settings and models), asked for and in. */
-export function machineReady(on: string, link: Rpc): Promise<unknown> {
+export function machineReady(on: string, link: Rpc, automatic = false): Promise<unknown> {
+    if (isPhone) {
+        if (link.state !== "open" || (automatic && Date.now() - (checked.get(link) ?? -Infinity) < 30_000)) return Promise.resolve();
+        checked.set(link, Date.now());
+    }
     return Promise.all([machineSettingsAgain(on, link), machineModelsAgain(on, link)]);
 }
 /** Home has been on `on` in this window: its settings, models and latest project are known (asked for again behind). */
@@ -210,6 +234,10 @@ export function overLink(sessionId: string | undefined): boolean {
     const on = awayMachine(sessionId);
     return on !== undefined ? on !== "" : machine !== undefined || app.hello?.far === true;
 }
+/** An editor can open the files of `sessionId`: not a server's. (From a phone, the Mac's own editor opens the Mac's.) */
+export const editorReaches = (sessionId: string | undefined) => isPhone || !(awayMachine(sessionId) ?? machine);
+/** What a button that opens a file of it says: with no editor to open it, the Files tab does (openInEditor). */
+export const openFileLabel = (sessionId: string | undefined) => (editorReaches(sessionId) ? "Open in editor" : "Open file");
 /** A new session from `sessionId` (its project, New session while it's shown) goes on its machine: this is it, when that isn't the window's. */
 export function machineFor(sessionId: string | undefined): { machine?: string } | undefined {
     const on = awayMachine(sessionId);
@@ -223,9 +251,15 @@ export function awayUnopened(id: string | undefined): boolean {
 export function homeCwdAfter(id: string): string | undefined {
     return awayOn.has(id) || awayUnopened(id) ? (app.projects[0]?.path ?? app.hello?.startCwd) : app.homeCwd;
 }
+/** Where a panel listing the folders at `link` starts: beside the project in view when that one's there, else beside the latest one here. */
+export function foldersFrom(link: Rpc): string {
+    const id = app.activeId;
+    const beside = !awayUnopened(id) && rpcFor(id) === link ? app.homeCwd : link === rpc ? (app.projects[0]?.path ?? app.hello?.startCwd) : undefined;
+    return beside?.replace(/\/[^/]+\/?$/, "") || "~";
+}
 /** The folder Home goes to from a session: the project it was started from, for one in a worktree Cavvy made it there. */
 export function homeFolderOf(id: string, cwd: string): string {
-    return (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.from ?? cwd;
+    return rowOf(id)?.from ?? handleFor(id)?.view.state.from ?? cwd;
 }
 /** A session made on another machine from one of its sessions opened here (a fork, a plan carried out, a side chat): on there too. */
 export function sameMachine(from: string, made: string) {
@@ -306,7 +340,7 @@ export function providersFor(sessionId: string | undefined): ProviderInfo[] {
 }
 function machineProvidersAgain(on: string, link: Rpc): Promise<unknown> {
     const listed = link.call("providers.list", {}).then((p) => setMachineProviders(on, reconcile(p, { key: "id" })), () => undefined);
-    void link.call("limits.get", {}).then((l) => Array.isArray(l) && setMachineLimits(on, reconcile(Object.fromEntries(l.map((x) => [planLimitKey(x.provider, x.accountId), fromWireLimits(x)])))), () => undefined);
+    void readPlanLimits(link).then((l) => setMachineLimits(on, reconcile(byAccount(l))), () => undefined);
     return listed;
 }
 /** Each other machine's plan limits, as its Cavvy knows them: its accounts are its own ("Default" there isn't this computer's). */
@@ -358,6 +392,9 @@ function forUs(e: ServerEvent): boolean {
 }
 /** The session on screen (start), undefined while the window is hidden. */
 let shownNow: () => string | undefined = () => undefined;
+// Opening a chat changes the selection, link and handle in quick succession.
+// A new socket needs the full state, then only changes to it.
+const lastShown = new WeakMap<Rpc, { id?: string; reading: string[] }>();
 /**
  * Each machine's Cavvy is told which of its sessions is on screen, and the others that none of theirs is: so each
  * wakes this window less for what isn't (a session left on another machine streams at the hidden pace there).
@@ -373,7 +410,13 @@ function tellShown() {
     // opening). Only those are seen, for every window.
     const tell = (link: Rpc) => {
         const reading = settingsTab() ? [] : shown.filter((x) => mine(x, link) && app.opening?.id !== x && handles.get(x)?.ready() === true);
-        void link.call("session.shown", { id: on(link), reading }).catch(() => undefined);
+        const next = { id: on(link), reading };
+        const had = lastShown.get(link);
+        if (had && had.id === next.id && had.reading.length === reading.length && had.reading.every((x, i) => reading[i] === x)) return;
+        lastShown.set(link, next);
+        void link.call("session.shown", next).catch(() => {
+            if (lastShown.get(link) === next) lastShown.delete(link);
+        });
     };
     if (app.conn === "open") tell(rpc);
     for (const link of new Set([...allLinks(), ...away.values()])) if (link.state === "open") tell(link);
@@ -429,16 +472,29 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
         // This window's own, if it's this computer's connection in a window on a server: heard there by the servers code too.
         if (link === home) link.onEvent((e) => theirs(e, link));
         setLinkStates(on, link.state);
+        if (isPhone) link.resume = () => {
+            const h = app.activeId && handles.get(app.activeId);
+            return h && h.epoch && away.get(h.id) === link ? reopening(h) : undefined;
+        };
         // Dropped and back: its sessions here have what they missed (session.open's since), as the window's own do.
         link.onState((s) => {
+            if (s !== "open") lastShown.delete(link);
+            const mine = [...handles.values()].filter((h) => away.get(h.id) === link);
+            // Ask for the chat on screen first, before a panel reacting to the connection
+            // coming back can get in front of it. It may be last among eight kept open.
+            if (isPhone && s === "open") {
+                const active = mine.findIndex((h) => h.id === app.activeId);
+                if (active >= 0) void reopen(mine.splice(active, 1)[0]!);
+            }
             batch(() => {
                 setLinkStates(on, s);
                 setLinkIssues(on, s === "open" ? undefined : linkProblem(link));
             });
-            const mine = [...handles.values()].filter((h) => away.get(h.id) === link);
             if (s !== "open") return void mine.forEach((h) => h.setReady(false));
             void Promise.all(mine.map((h) => reopen(h)));
-            if (mine.length && on in machineModels) machineModelsAgain(on, link);
+            if (isPhone) {
+                if (mine.length || (app.activeId && away.get(app.activeId) === link) || homeOn() === on) void machineReady(on, link);
+            } else if (mine.length && on in machineModels) machineModelsAgain(on, link);
             tellShown();
         });
     }
@@ -559,9 +615,10 @@ function capErrors(added: number) {
 }
 
 /** A note that no longer holds (what it offered is done): taken away, shown or still waiting its turn. */
-export function withdrawToast(message: string) {
-    for (let i = toastQueue.length - 1; i >= 0; i--) if (toastQueue[i]!.message === message) toastQueue.splice(i, 1);
-    for (const t of toasts.filter((t) => t.message === message && !isError(t))) dismissToast(t.id);
+export function withdrawToast(message: string, forItem?: (t: Toast) => boolean) {
+    const matches = (t: Toast) => t.message === message && !isError(t) && (!forItem || forItem(t));
+    for (let i = toastQueue.length - 1; i >= 0; i--) if (matches(toastQueue[i]!)) toastQueue.splice(i, 1);
+    for (const t of toasts.filter(matches)) dismissToast(t.id);
 }
 
 export function dismissToast(id: number) {
@@ -637,7 +694,7 @@ export interface AppState {
     settings: GuiSettings;
     /** The session in the main view; none for the home screen. */
     activeId?: string;
-    opening?: { id: string; visible: boolean; error?: string };
+    opening?: { id: string; visible: boolean; error?: string; waitingFor?: "machine" | "connection" };
     /** The project new sessions start in. */
     homeCwd?: string;
     /** The mode picked on the home screen, which new sessions start in; the saved default until then. */
@@ -663,6 +720,20 @@ const restoredOn = new Map<string, string>();
 export function restoredFrom(id: string, on: string) {
     restoredOn.set(id, on);
 }
+
+/** Resolve a quoted sender on tap. A listed or already open copy on another machine must not take its place. */
+export function senderSession(from: string, here: string, resolve: (name: string) => string | undefined): string | undefined {
+    const at = remotePeer(from);
+    const id = at?.id ?? from;
+    if (!id || farId(id)) return;
+    const on = at ? resolve(at.on) : here;
+    if (on === undefined) return;
+    const known = knownMachineOf(id);
+    if (known !== null && (known ?? "") !== on) return;
+    if (known === null) restoredFrom(id, on);
+    return id;
+}
+
 /** Per webview/tab, separate from device-wide preferences and auth links. */
 function loadNavigation(): Pick<AppState, "activeId" | "homeCwd"> {
     try {
@@ -766,8 +837,8 @@ function noteStopped(next: readonly SessionSummary[]) {
     }
 }
 
-export function isUnread(s: SessionSummary): boolean {
-    if (s.id === app.activeId || s.status === "running") return false;
+export function isUnread(s: SessionSummary, active = s.id === app.activeId): boolean {
+    if (active || s.status === "running") return false;
     // As its machine says (every window shows it the same), else as this window last saw it (a Cavvy before seenAt).
     const seen = s.seenAt ?? app.seen[s.id];
     return seen !== undefined ? s.updatedAt > seen + 1500 : false;
@@ -795,6 +866,8 @@ export interface SessionHandle {
     seq: number;
     /** Whose `seq` it is (SessionSnapshot.epoch): a reconnect asks for what it missed since, from it. */
     epoch?: string;
+    /** Changes when turn and block ids may have been assigned anew, even on older servers without epochs. */
+    turnGeneration?: number;
     queue: SessionOp[];
     scheduled: boolean;
     draft: () => Draft | undefined;
@@ -804,7 +877,6 @@ export interface SessionHandle {
     lastUsed: number;
 }
 
-const handles = new Map<string, SessionHandle>();
 /**
  * A session opens with its last this many turns at most, and no more than fit OPEN_BYTES (its first screens: with their
  * work folded, 7 to 17 of a long session's turns, against 100 that were 2.4 MB). The rest of its first page comes after
@@ -814,6 +886,20 @@ export const OPEN_TURNS = 100;
 export const OPEN_BYTES = 64 * 1024;
 /** Each handle's fetch of earlier turns under way: one at a time, so a page is never put in twice. */
 const loadingEarlier = new Map<string, Promise<boolean>>();
+/** One page on the way up to Show earlier. No change to what's being read until
+ * the button is pressed. A rewind, an edit or another runtime invalidates it. */
+const earlierPage = isPhone ? new WeakMap<SessionHandle, {
+    first: string; epoch: string; fold: boolean; page: Promise<SessionTurnsPage | null>;
+}>() : undefined;
+
+export function prepareEarlier(h: SessionHandle) {
+    if (!earlierPage || earlierPage.has(h) || loadingEarlier.has(h.id) || !h.ready() || !h.epoch
+        || !h.view.earlier || h.view.gap || h.view.state.busy || h.id !== app.activeId) return;
+    const first = h.view.turns[0]?.id, fold = !prefs.expandActivity;
+    if (!first) return;
+    const page = rpc.call("session.turnsAhead", { id: h.id, before: first, fold }).catch(() => null);
+    earlierPage.set(h, { first, epoch: h.epoch, fold, page });
+}
 export const [handleVersion, setHandleVersion] = createSignal(0);
 const KEEP_OPEN = 8;
 /** Sessions on screen besides the one in view (two side by side, state/split.ts sets it): kept open, as that one is. */
@@ -827,7 +913,10 @@ export const onScreen: { beside: () => readonly string[] } = { beside: () => [] 
  * How a window opens a session: its last turns, as many as fit OPEN_BYTES; finished ones with their work folded (what
  * only an opened row shows comes as the work is shown: loadTurn), unless work is shown expanded.
  */
-const opening = (id: string) => ({ id, last: OPEN_TURNS, budget: OPEN_BYTES, fold: !prefs.expandActivity });
+// The phone lays out every turn it receives. Start with a few screens and leave
+// the rest to Show earlier. Keep the usual larger allowance for offline reading.
+const firstPage = () => ({ last: OPEN_TURNS, budget: isPhone ? 16 * 1024 : OPEN_BYTES, fold: !prefs.expandActivity, historyCounts: true });
+const opening = (id: string) => ({ id, ...firstPage() });
 /** Opened afresh: its snapshot (asked without `since`, that's what comes). */
 const openFresh = (id: string) => rpc.call("session.open", opening(id)) as Promise<SessionSnapshot>;
 
@@ -857,7 +946,13 @@ function adopt(snap: SessionSnapshot): SessionHandle {
         const kept = shown && forksMaking.has(id) && !state.busy && !state.queued?.length ? existing.view.turns.find((t) => t.id === shown) : undefined;
         if (shown && !kept) sending.delete(id);
         batch(() => {
-            if (fresh) setHandleVersion((v) => v + 1);
+            if (fresh) {
+                // session.shown also warms snapshots on the replacement runtime.
+                const link = away.get(id) ?? rpc;
+                if (lastShown.get(link)?.id === id) lastShown.delete(link);
+                existing.turnGeneration = (existing.turnGeneration ?? 0) + 1;
+                setHandleVersion((v) => v + 1);
+            }
             existing.set(reconcile({ state, turns: kept ? [...snap.turns, { ...unwrap(kept) }] : snap.turns, agents: snap.agents ?? [], earlier: snap.earlier ?? 0, agentsMore: snap.agentsMore }, { key: "id", merge: false }));
             existing.setReady(true);
         });
@@ -881,10 +976,15 @@ function adopt(snap: SessionSnapshot): SessionHandle {
 }
 
 /**
- * What came back to the input box of a session this window hasn't opened (a suggested task started from here whose
- * first message a hook stopped): it's there when the session is opened. The latest few sessions'.
+ * Return text and attachments to the session they came from, even after a switch. Keep the
+ * latest few sessions' drafts until first opened or reopened after eviction.
  */
 const draftsFor = new Map<string, Draft[]>();
+export function receiveDraft(id: string, d: Draft) {
+    const h = handles.get(id);
+    if (h) h.addDraft(d);
+    else keepDraft(id, d);
+}
 function keepDraft(id: string, d: Draft) {
     draftsFor.set(id, [...(draftsFor.get(id) ?? []), d]);
     if (draftsFor.size > 20) draftsFor.delete(draftsFor.keys().next().value!);
@@ -900,8 +1000,9 @@ function earlyDraft(id: string, link: Rpc, d: Draft) {
 }
 
 /** A session this window had open, asked for again after its connection was back: what it missed, or a snapshot. */
+const reopening = (h: SessionHandle) => ({ ...opening(h.id), ...(h.epoch ? { since: { epoch: h.epoch, seq: h.seq } } : {}) });
 function reopen(h: SessionHandle): Promise<unknown> {
-    return rpc.call("session.open", { ...opening(h.id), ...(h.epoch ? { since: { epoch: h.epoch, seq: h.seq } } : {}) })
+    return rpc.call("session.open", reopening(h))
         .then((r) => ("resumed" in r ? caughtUp(h, r) : adopt(r)), (e) => reopenFailed(h.id, e));
 }
 
@@ -1118,9 +1219,6 @@ export function dropHandle(id: string) {
     setHandleVersion((v) => v + 1);
 }
 
-/** Each open under way: one asked for again meanwhile (the other of two side by side, state/split.ts) waits for it. */
-const openingNow = new Map<string, Promise<SessionHandle>>();
-
 export function openSession(id: string): Promise<SessionHandle> {
     const h = handles.get(id);
     if (h) {
@@ -1158,8 +1256,6 @@ async function openNow(id: string): Promise<SessionHandle> {
  * The answer belongs to the connection that asked: one from before a reconnect, or left over from a start that
  * failed, is nobody's.
  */
-let ahead: { id: string; connection: number; opened: Promise<SessionHandle> } | undefined;
-const aheadFor = (id: string | undefined) => (ahead && ahead.id === id && ahead.connection === connectionVersion ? ahead.opened : undefined);
 function openAhead() {
     ahead = undefined;
     const id = app.activeId;
@@ -1185,7 +1281,12 @@ export function loadEarlier(h: SessionHandle, how: { count?: number; through?: {
         if (!h.view.earlier) return true;
         const first = h.view.turns[0]?.id;
         if (!first) return false;
-        const page = await rpc.call("session.turns", { id: h.id, before: first, fold: !prefs.expandActivity, ...how });
+        const fold = !prefs.expandActivity;
+        const ahead = earlierPage?.get(h);
+        earlierPage?.delete(h);
+        const ready = ahead && ahead.first === first && ahead.fold === fold && !Object.keys(how).length ? await ahead.page : null;
+        const page = ready && ahead?.epoch === h.epoch && ready.seq === h.seq
+            ? ready : await rpc.call("session.turns", { id: h.id, before: first, fold, ...how });
         // Ops sent before this answer are in it: those still queued go first, to the turns already here.
         flush(h);
         if (h.view.turns[0]?.id !== first) return false;
@@ -1292,11 +1393,7 @@ export function forgetEarlier(h: SessionHandle, keep: number) {
             v.earlier += v.gap.count;
             v.gap = undefined;
         }
-        v.agents = v.agents.map((a) => {
-            if (!gone.has(a.turnId) || a.partial || a.status === "running" || a.status === "waiting") return a;
-            const { blocks: _b, prompt: _p, report: _r, ...listed } = a;
-            return { ...listed, blocks: [], partial: true };
-        });
+        v.agents = agentsAfterDrop(v.agents, gone);
     })));
 }
 
@@ -1433,8 +1530,20 @@ export function loadEarlierTo(h: SessionHandle, key: TurnKey): Promise<boolean> 
 }
 
 /** A Claude Code or Codex session of this folder, as a Cavvy session (a new one, or the one that already holds it). */
-export async function importCliSession(cwd: string, source: string, id: string): Promise<SessionHandle> {
-    const snap = await rpc.call("cliSessions.import", { cwd, source, id });
+export async function importCliSession(cwd: string, source: string, id: string, there: HomeAt["there"], current: () => boolean) {
+    const link = there?.link ?? rpc;
+    const snap = await link.call("cliSessions.import", { cwd, source, id, ...firstPage() });
+    const key = snap.state.id;
+    const held = handles.get(key);
+    if (!current()) {
+        // The import subscribed this connection. Don't leave it watching
+        // a session the user never opened, or close one they opened meanwhile.
+        if (!held && app.activeId !== key) void link.call("session.close", { id: key }).catch(() => undefined);
+        return;
+    }
+    // An import in another window can beat this one to the same session.
+    if (held && rpcFor(key) === link && held.ready()) return held;
+    if (there) linked(key, there.on, link);
     return adopt(snap);
 }
 
@@ -1483,6 +1592,9 @@ export function clearHomeChoice(cwd: string, on: string | undefined, sent: { own
  * picked, and the project a worktree belongs to (an older one says none of them).
  */
 export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; from?: string; mode?: PermissionModeId; project?: string }>();
+export function rememberHomeInspection(key: string, info: ProjectInfo) {
+    setHomeInspected({ key, own: Boolean(info.ownWorktree), from: info.worktreeFrom, mode: info.startMode, project: info.project });
+}
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
 /** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
@@ -1517,22 +1629,26 @@ export const homeOwnWorktree = () => homeOwnOffered() && asksOwnWorktree(app.hom
 export function homeStartsFrom(): string | undefined {
     if (!homeOwnWorktree()) return undefined;
     const usual = inspectedAt(app.homeCwd, homeOn())?.from;
-    return startPicked(app.homeCwd, homeOn()) ?? (usual && `refs/remotes/${usual}`);
+    return startPicked(app.homeCwd, homeOn()) ?? worktreeRemote(usual);
 }
 
 /**
  * Make a session in `cwd`, on Home's machine as it was when `at` was taken (the user may have moved on since).
  * `own`: in a worktree of its own there, named from what it's about (its first message), from the branch `from`.
+ * `project`: the project it's listed under, when `cwd` is a pull request's worktree.
  */
-export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string; from?: string }): Promise<SessionHandle> {
+export async function createSession(cwd: string, at: HomeAt = homeAt(), own?: { about: string; from?: string }, project?: string): Promise<SessionHandle> {
     // From Home on another machine: made there, and opened here as one of its sessions is.
     const { there, mode } = at;
-    const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}) });
+    const before = prefs.effortBefore.new;
+    const snap = await (there ? there.link : rpc).call("session.create", { cwd, mode, ...(own ? { worktree: own } : {}), project });
     if (there) {
         away.set(snap.state.id, there.link);
         awayOn.set(snap.state.id, there.on);
         setAwayCount((n) => n + 1);
     }
+    // Begun with persistent on: turned off in it, it's at the level new ones had until then.
+    if (snap.state.effort === "persistent") setPrefs("effortBefore", snap.state.id, before);
     return adopt(snap);
 }
 
@@ -1557,7 +1673,7 @@ export async function forkSession(id: string, at: { index: number; text: string;
     sameMachine(id, snap.state.id);
     const h = adopt(snap);
     // Its row too, selected as it's shown, until the server lists it: the original's, as the fork starts.
-    const o = snap.making ? [...app.sessions, ...app.archived].find((s) => s.id === id) : undefined;
+    const o = snap.making ? rowOf(id) : undefined;
     if (o && !upsertsDue.has(h.id) && !app.sessions.some((s) => s.id === h.id)) {
         const { run: _r, waitingKind: _w, turnStartedAt: _t, ...kept } = o;
         upsertSession({ ...kept, id: h.id, title: snap.state.title ?? o.title, createdAt: snap.state.createdAt, updatedAt: Date.now(), status: "idle", pinned: false, archived: false, settled: false, live: true, making: true });
@@ -1608,9 +1724,13 @@ function linked(id: string, on: string | undefined, link: Rpc) {
     away.set(id, link);
     awayOn.set(id, on ?? "");
     setAwayCount((n) => n + 1);
-    if (!((on ?? "") in machineModels)) machineModelsAgain(on ?? "", link);
-    // And its settings: Home on it (a new session from this one) starts with them.
-    if (!((on ?? "") in machineSettings)) machineSettingsAgain(on ?? "", link);
+    // Let session.open go first on the phone. The model picker can fill in behind it.
+    if (isPhone) queueMicrotask(() => void machineReady(on ?? "", link, true));
+    else {
+        if (!((on ?? "") in machineModels)) machineModelsAgain(on ?? "", link);
+        // And its settings: Home on it (a new session from this one) starts with them.
+        if (!((on ?? "") in machineSettings)) machineSettingsAgain(on ?? "", link);
+    }
     tellShown();
 }
 
@@ -1622,6 +1742,24 @@ export async function openBeside(id: string): Promise<SessionHandle> {
     const on = machineOf(id);
     if (on !== machine && !away.has(id)) linked(id, on, await linkFor(on));
     return openSession(id);
+}
+
+/**
+ * A session of machine `on`'s as it was kept when it was last open, in the window before that machine is asked: what
+ * came since follows, as it does after its connection dropped (reopen), as soon as there is one. Not `ready` until then.
+ */
+export async function showKept(snap: SessionSnapshot, on: string): Promise<void> {
+    const id = snap.state.id;
+    const link = await linkMade(on);
+    // Open, or being opened (that answer is newer).
+    if (handles.has(id) || openingNow.has(id)) return;
+    batch(() => {
+        linked(id, on, link);
+        const h = adopt(snap);
+        // Before anyone sees it: what it says may be long over.
+        h.setReady(false);
+        if (link.state === "open") void reopen(h);
+    });
 }
 
 /** Show a session in the main view. Select immediately; only the newest request may finish navigation. */
@@ -1652,17 +1790,22 @@ export async function activate(id: string | undefined, cwd?: string) {
     const prior = app.activeId && app.activeId !== id ? { id: app.activeId, cwd: app.homeCwd } : undefined;
     // Restoring the selection after a reload is silent; a pick says why it went nowhere.
     const picked = app.activeId !== id;
+    // A notification can beat the phone's first list. It has no sessions of its
+    // own to open. The session view picks this up when the machine is known.
+    const locating = isPhone && on === undefined;
     batch(() => {
         setApp("activeId", id);
-        setApp("opening", id ? { id, visible: false, error: undefined } : undefined);
-        const row = app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id);
+        setApp("opening", id ? { id, visible: false, error: undefined, ...(isPhone ? { waitingFor: locating ? "machine" : undefined } : {}) } : undefined);
+        const row = rowOf(id);
         const where = row?.from ?? row?.cwd ?? cwd;
         if (where) setApp("homeCwd", where);
     });
-    if (!id) return;
+    if (!id || locating) return;
     const project = app.homeCwd;
     const current = () => version === openingVersion && connection === connectionVersion && app.activeId === id && app.homeCwd === project;
-    pending.start();
+    // The phone draws its own progress. Waiting out a desktop spinner would also
+    // hold its read receipt and recovery from an interrupted open.
+    if (!isPhone) pending.start();
     try {
         if (elsewhere) {
             const link = await linkFor(on);
@@ -1699,11 +1842,14 @@ export async function activate(id: string | undefined, cwd?: string) {
             return void serversUi().then((m) => m.switchMachine(on, id), reportError);
         }
         const error = safeRenderText(e instanceof Error ? e.message : String(e));
-        setApp("opening", { id, visible: true, error: error || "Opening failed. Try again." });
+        setApp("opening", {
+            id, visible: true, error: error || "Opening failed. Try again.",
+            ...(isPhone ? { waitingFor: e instanceof LinkError || e instanceof ConnectionLost ? "connection" : undefined } : {}),
+        });
         if (e instanceof RpcError && e.code === "needs_trust" && project) {
             // The folder the server names (the repository, for its worktree made again): only trusting it lets Git go on.
             // Else the folder it works in, which may not be Home's (a worktree of its own outside the project).
-            const own = (app.sessions.find((x) => x.id === id) ?? app.archived.find((x) => x.id === id))?.cwd;
+            const own = rowOf(id)?.cwd;
             requestTrust(e.folder ?? own ?? project, () => { if (current()) void activate(id, project); }, e.folder ? "agent" : undefined, e.folder ? e.message : undefined, rpcFor(id), awayMachine(id));
         }
         if (jumpTarget()?.sessionId === id) setJumpTarget(undefined);
@@ -1740,7 +1886,7 @@ export function requestTrust(path: string, then: () => void, purpose?: "mcp-appr
 
 /**
  * The sessions on the user's other machines, where this Cavvy has servers: listed with this machine's own, each
- * with the machine it's on (`list`: components/OtherMachines.tsx keeps them, and adds and removes one as it
+ * with the machine it's on (`list`: state/other-machines.ts keeps them, and adds and removes one as it
  * changes). And `shown`: one of the window's own as its row shows it, when more is known of it than the machine
  * it's on says (lib/lent.ts, in a window on a server).
  */
@@ -1794,7 +1940,7 @@ export async function refreshSessions() {
     // (What came before the list is in it.)
     upsertsFirst();
     // The open search result can be older than the server's list window.
-    const active = [...app.sessions, ...app.archived].find((s) => s.id === app.activeId);
+    const active = rowOf(app.activeId);
     if (active && !deleted.has(active.id) && ![...list, ...archived].some((s) => s.id === active.id)) {
         (active.archived ? archived : list).push(active);
     }
@@ -1858,9 +2004,12 @@ export function checkLimits(sessionId?: string, plans?: { provider: string; acco
     return rpcFor(sessionId).call("limits.refresh", { ...(plans ? { plans } : {}), ...(force ? { force } : {}) }).then(() => undefined, () => undefined);
 }
 
+function byAccount(limits: PlanLimits[]) {
+    return Object.fromEntries(limits.map((l) => [planLimitKey(l.provider, l.accountId), l]));
+}
+
 export async function refreshLimits() {
-    const limits = await rpc.call("limits.get", {});
-    setApp("limits", reconcile(Object.fromEntries(limits.map((l) => [planLimitKey(l.provider, l.accountId), fromWireLimits(l)]))));
+    setApp("limits", reconcile(byAccount(await readPlanLimits(rpc))));
     // A server from before served.get has none to say: aliases are then told by their listing alone.
     const served = await rpc.call("served.get", {}).catch(() => []);
     setApp("served", reconcile(Object.fromEntries(served.map((s) => [servedKey(s.provider, s.accountId, s.model), s.served]))));
@@ -1882,9 +2031,6 @@ function recheckUpdate() {
     if (document.visibilityState !== "visible" || app.conn !== "open" || !u?.checkedAt || u.unavailable || u.updating || u.checking) return;
     rpc.call("app.update.check", { maxAgeMs: UPDATE_STALE_MS }).then((info) => setApp("update", reconcile(info)), () => undefined);
 }
-
-/** What the server says about themes is handled there, loaded with the first of it or the first theme shown (App.tsx). */
-export const themeEvents = () => import("./theme-events");
 
 let keybindingsLoaded = false;
 export async function refreshKeybindings() {
@@ -2088,10 +2234,7 @@ function onEvent(ev: ServerEvent) {
             if (handles.has(ev.sessionId)) void openFresh(ev.sessionId).then(adopt, (e) => reopenFailed(ev.sessionId, e));
             return;
         case "draft": {
-            const d = { text: ev.text, images: ev.images, files: ev.files, after: ev.after };
-            const h = handles.get(ev.sessionId);
-            if (h) h.addDraft(d);
-            else keepDraft(ev.sessionId, d);
+            receiveDraft(ev.sessionId, { text: ev.text, images: ev.images, files: ev.files, after: ev.after });
             return;
         }
         case "toast":
@@ -2137,7 +2280,7 @@ function onEvent(ev: ServerEvent) {
             if (focused() && app.activeId === ev.sessionId) return;
             if (ev.kind === "done" && focused()) return;
             // In a window on a server the machine is named, as it is for sessions on machines no window is on.
-            void notify(machine ? `${machine}: ${ev.title}` : ev.title, ev.body, () => void activate(ev.sessionId));
+            void notify(machine ? `${machine}: ${ev.title}` : ev.title, ev.body, () => void activate(ev.sessionId), isPhone ? { id: ev.sessionId } : undefined);
             return;
         }
     }
@@ -2170,7 +2313,7 @@ function desktopEnded(sessionId: string, title: string, body: string, tag: strin
         gathering.set(sessionId, batch);
         setTimeout(() => {
             gathering.delete(sessionId);
-            void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}` });
+            void notify(batch.title, combineEnded(batch.bodies), reveal, { tag: batch.tags.length === 1 ? batch.tags[0] : `background:${sessionId}`, ...(isPhone ? { id: sessionId } : {}) });
         }, COALESCE_MS);
     }
     g.bodies.push(body);
@@ -2223,6 +2366,7 @@ export function start() {
     }));
     rpc.onState((s) => {
         if (s === "open") connectionVersion++;
+        else lastShown.delete(rpc);
         batch(() => {
             if (s !== "open") for (const h of handles.values()) if (!away.has(h.id)) h.setReady(false);
             setApp("conn", s);
@@ -2240,7 +2384,9 @@ export function start() {
                 // else from a fresh snapshot. (Another machine's, opened here, are on a connection of their own.)
                 const reopened = Promise.all([...handles.values()].filter((h) => !h.ready() && !away.has(h.id)).map(reopen));
                 if (machine || app.hello?.servers) void serversUi().then((m) => m.connected());
-                openAhead();
+                // The phone starts on its list. An early tap or notification is
+                // already opening its chat, possibly from a saved copy offline.
+                if (!isPhone) openAhead();
                 const providers = refreshProviders();
                 const lists = Promise.all([refreshSessions(), refreshProjects(), refreshSettings(), providers, refreshKeybindings().catch(() => undefined), prefs.themeId && themeEvents().then((m) => m.refreshThemes(), () => undefined)]);
                 // The models are asked for with the lists (the composer names its model from them, offers its efforts,
@@ -2256,7 +2402,7 @@ export function start() {
                 // A server from before app.update.get has nothing to say: no update state, no button.
                 void refreshUpdate().then(recheckUpdate, () => undefined);
                 await reopened;
-                await restoreActiveSession();
+                if (!isPhone) await restoreActiveSession();
                 // Path lookups that failed while it was down are asked again.
                 paths.retryFailed();
             } catch (e) {
@@ -2265,7 +2411,7 @@ export function start() {
                 reportError(e);
             }
             // The first run's screen is a picture: drawn too, or SHOW_WINDOW_MS is up.
-            if (!machine && !app.homeCwd) await setupUi().then((m) => m.drawn, () => undefined);
+            if (!isPhone && !machine && !app.homeCwd) await setupUi().then((m) => m.drawn, () => undefined);
             // The first screen is drawn, with what it shows: the window comes up on it.
             showWindow();
         })();
@@ -2279,4 +2425,4 @@ export function attentionCount(): number {
 }
 
 /** What a suggested task's card reads and does of the window's machines and sessions (state/suggestions.ts, loaded with it). */
-export const machinesInside = { away, awayOn, restoredOn, handles, machineModels, machineSettings, machineProviders, machineLimits, earlyDrafts, linked, keepDraft, machineReady, machineModelsAgain };
+export const machinesInside = { away, handles, machineModels, machineSettings, machineProviders, machineLimits, earlyDrafts, linked, keepDraft, machineReady, machineModelsAgain };

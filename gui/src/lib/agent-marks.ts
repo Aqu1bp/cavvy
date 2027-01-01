@@ -4,8 +4,9 @@
 
 import type { AgentRun, ToolBlock } from "@shared/protocol";
 import { splitTitle } from "./format";
-import { firstStep } from "./command-row";
-import { RUNNING, commandDescription, isLive, runningVerb, toolLabel } from "./tool-words";
+import { firstStep } from "../../../src/transcript/command-row";
+import { toolLive } from "@shared/timeline";
+import { RUNNING, commandDescription, runningVerb, toolLabel } from "../../../src/transcript/tool-words";
 
 /**
  * The provider that runs a sub-agent: its model's, when it isn't the session's own (`own`). A model with no
@@ -38,7 +39,7 @@ const base = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) || pat
 /** A call's verb: what it's doing while it runs ("Reading"), else what it did ("Read"). */
 function verbOf(t: ToolBlock, verb: string): string {
     if (t.status === "running") return RUNNING[t.name] ?? verb;
-    return isLive(t) ? runningVerb(t) : verb;
+    return toolLive(t) ? runningVerb(t) : verb;
 }
 
 /**

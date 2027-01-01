@@ -32,7 +32,7 @@ const { Session, findSessionAnywhere } = await import("../src/agent/session");
 const { redactedJson, registerSecret } = await import("../src/util/redact");
 const { App } = await import("../src/ui/app");
 const { stripAnsi } = await import("../src/ui/ansi");
-const { expandMentions } = await import("../src/ui/mentions");
+const { expandMentions } = await import("../src/agent/mentions");
 const gui = await import("../gui/src/lib/attachments");
 import type { Admitted } from "../src/agent/agent";
 import type { AttachedPart, FilePart, Message, ToolResultPart, UserMessage } from "../src/providers/types";
@@ -462,6 +462,53 @@ describe("edge cases", () => {
         expect(gui.pastedText("%PDF-1.4\n" + "x".repeat(5000), [])).toMatchObject({ kind: "text", pasted: true, name: "Pasted text" });
     });
 
+    test("describing a PDF signature in an answer or terminal output still attaches text", () => {
+        const text = "%PDF-1.7 is a header.\n第二行";
+        for (const a of [gui.sideChatText(text, []), gui.pastedText(text, [], "Terminal output")]) {
+            expect(a).toMatchObject({ kind: "text", lines: 2, text });
+            expect(gui.blockedBy([a], false)).toBeUndefined();
+            const wire = gui.toWire([a]);
+            const parts = checkFiles(wire.files);
+            expect(parts[0]).toMatchObject({ kind: "text", name: a.name, text });
+            expect(parts[0]).not.toHaveProperty("pasted");
+            if (a.name === "Side chat answer") expect(parts[0]).toHaveProperty("from", "side-chat");
+            expect(gui.fromWire(undefined, toWire(parts).files)).toEqual([a]);
+        }
+        const invalid = { name: "bytes", data: b64(new Uint8Array([0xff, 0xc0, 0x80])), textOnly: true };
+        expect(gui.fromWire(undefined, [invalid])[0]?.kind).toBe("file");
+        expect(checkFiles([invalid], () => "bytes")[0]?.kind).toBe("saved");
+        const uploaded = gui.fromWire(undefined, [{ name: "Terminal output", data: b64(text) }]);
+        expect(uploaded[0]?.kind).toBe("pdf");
+        expect(checkFiles(gui.toWire(uploaded).files)[0]?.kind).toBe("pdf");
+    });
+
+    test("a paste over the text limit is saved as text and stays a file on edit", () => {
+        const start = "%PDF-1.7\n";
+        const edge = start.padEnd(512 * 1024, "x");
+        expect(gui.pastedText(edge, []).kind).toBe("text");
+        const text = edge + "\nAKIAABCDEFGHIJKLMNOP\n";
+        const path = join(tempDir(), "kept.txt");
+        for (const a of [gui.pastedText(text, []), gui.sideChatText(text, []), gui.pastedText(text, [], "Terminal output")]) {
+            expect(a.kind).toBe("file");
+            const wire = gui.toWire([a]);
+            const saved = checkFiles(wire.files, (_, bytes) => { writeFileSync(path, bytes); return path; });
+            expect(saved[0]).toMatchObject({ kind: "saved", name: a.name });
+            const file = readFileSync(path, "utf8");
+            expect(file.startsWith(start)).toBe(true);
+            expect(file).toContain("[REDACTED aws-key-id]");
+            const back = toWire(saved);
+            expect(gui.fromWire(undefined, back.files)[0]?.kind).toBe("file");
+            expect(checkFiles(back.files, () => path)[0]?.kind).toBe("saved");
+            // A tool can change the saved file. It's still a file, even when
+            // small enough to attach directly, never words the user wrote.
+            writeFileSync(path, start + "changed");
+            const [edited] = checkFiles(toWire(saved).files);
+            expect(edited).toMatchObject({ kind: "text", text: start + "changed" });
+            expect(edited).not.toHaveProperty("pasted");
+            expect(edited).not.toHaveProperty("from");
+        }
+    });
+
     test("serializers send a model that can't read PDFs the note, not the bytes", () => {
         const pdf: FilePart = { type: "file", kind: "pdf", name: "spec.pdf", size: 30, mediaType: "application/pdf", data: PDF };
         const msgs: Message[] = [{ role: "user", content: [{ type: "text", text: "Read" }, pdf], meta: { kind: "prompt" } }];
@@ -479,7 +526,7 @@ describe("edge cases", () => {
 
 describe("review comments and @mentions", () => {
     test("an @path in quoted diff code isn't attached; one the user typed, in the message or the comment, is", async () => {
-        const { buildComment, withComments } = await import("../gui/src/lib/review-comments");
+        const { buildComment, withComments } = await import("../src/transcript/review-comments");
         const cwd = tempDir();
         writeFileSync(join(cwd, "private.txt"), "PRIVATE CONTENTS");
         writeFileSync(join(cwd, "wanted.txt"), "WANTED CONTENTS");
@@ -501,6 +548,9 @@ describe("review comments and @mentions", () => {
         const fenced = await expand(withComments("Look", [comment(example, "see @private.txt"), comment("And @noted.txt $& $1", "``` @private.txt")]));
         expect(fenced.attached.sort()).toEqual(["noted.txt", "wanted.txt"]);
         expect(JSON.stringify(fenced.parts)).not.toContain("PRIVATE CONTENTS");
+        // A filename in the heading is part of the quoted review, too.
+        const named = withComments("", [{ ...comment("See @noted.txt", "ok")!, path: "notes for @private.txt here.md" }]);
+        expect((await expand(named)).attached).toEqual(["noted.txt"]);
         // A message that only looks like one is read as typed.
         expect((await expand("<review_comment> @wanted.txt")).attached).toEqual(["wanted.txt"]);
     });
@@ -508,6 +558,31 @@ describe("review comments and @mentions", () => {
 
 describe("the composer's sorting (gui/src/lib/attachments)", () => {
     const file = (bytes: string | Uint8Array, name: string, type = "") => new File([bytes], name, { type });
+
+    test("the composer and the server agree at the text file boundaries", async () => {
+        const cases = [
+            ["", "text", 0],
+            ["\ufeffone\n🦀\n", "text", 2],
+            ["a".repeat(9) + "\x01", "text", 1],
+            ["a".repeat(8) + "\x01", "file"],
+            ["a".repeat(7999) + "\0", "file"],
+            [new Uint8Array([0xc3]), "file"],
+            ["%PDF-", "pdf"],
+            ["%PDF", "text", 1],
+        ] as const;
+        for (const [bytes, kind, lines] of cases) {
+            const attached = await gui.readAttachment(file(bytes, "sample.bin"), []);
+            expect(attached.kind).toBe(kind);
+            const wire = gui.toWire([attached]);
+            const [part] = checkFiles(wire.files, () => "saved");
+            expect(part?.kind).toBe(kind === "file" ? "saved" : kind);
+            expect(gui.fromWire(undefined, wire.files)[0]?.kind).toBe(kind);
+            if (kind === "text") {
+                expect(attached).toMatchObject({ lines });
+                expect(part).toMatchObject({ lines });
+            }
+        }
+    });
 
     test("judged by the bytes: code and logs are text, a PDF is a PDF whatever it's called, anything else a file to save", async () => {
         expect(await gui.readAttachment(file("const a = 1;\n", "a.ts", "video/mp2t"), [])).toMatchObject({ kind: "text", name: "a.ts", lines: 1 });

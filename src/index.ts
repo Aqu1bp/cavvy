@@ -16,19 +16,19 @@
 import { basename, dirname, join, resolve } from "path";
 import { existsSync, readFileSync } from "fs";
 import { APP_NAME, APP_TITLE, APP_VERSION, cavvyHome, paths } from "./config/paths";
-import { loadCavvyEnv, preloadKeys, getKey, setKey, removeKey, storageDescription } from "./auth/credentials";
-import { detectKeyProvider, validateKey } from "./auth/detect";
-import { EFFORT_LEVELS, loadScope, loadSettings, worktreeSettings, readJson, readJsonForUpdate, settingsPath, updateSettings, writeJson, type Effort, type McpServerConfig, type SettingsScope } from "./config/settings";
+import { loadCavvyEnv, preloadKeys, getKey, storageDescription } from "./auth/credentials";
+import { addProviderKey, keyTarget, ProviderKeyError, removeProviderAccess } from "./auth/provider-key";
+import { EFFORTS, isEffort, loadScope, loadSettings, worktreeSettings, readJson, readJsonForUpdate, settingsPath, updateSettings, writeJson, type Effort, type McpServerConfig, type SettingsScope } from "./config/settings";
 import { isTrusted, projectConfigSummary, trustFolder, trustForSession } from "./config/trust";
 import { MODE_INFO, parseMode, startMode, type PermissionMode } from "./permissions/modes";
 import { onServer as thisIsAServer } from "./servers/role";
-import { allProviders, getProvider, readAgentConfig, readVertexConfig, removeVertexConfig, saveAgentConfig, saveVertexConfig, SEARCH_PROVIDERS, validGoogleAccount, validVertexLocation, validVertexProject } from "./providers/registry";
+import { allProviders, getProvider, readAgentConfig, readVertexConfig, saveVertexConfig, SEARCH_PROVIDERS, validGoogleAccount, validVertexLocation, validVertexProject } from "./providers/registry";
+import { cliActivation } from "./backends/activate";
 import { checkAgentCli, vendorOf } from "./backends/index";
 import { agentCli } from "./backends/defs";
 import { checkVertex, gcloudAccounts } from "./auth/gcloud";
 import { listAllModels, forgetClient } from "./providers/models";
 import { forgetRemovedProvider, resetNote } from "./providers/model-refs";
-import { turnOffAgent } from "./providers/agent-env";
 import { formatPrice, formatTokens } from "./providers/pricing";
 import { modelRef } from "./providers/types";
 import { findSession, listSessions } from "./agent/session";
@@ -71,7 +71,7 @@ ${bold("Options")}
   -p, --print                    non-interactive: print the response and exit
   -m, --model <provider:model>   model to use, e.g. anthropic:claude-opus-5-5, openai:gpt-6.1-sol
       --fast / --no-fast         use fast / standard service (supported models only)
-      --effort <level>           reasoning effort: ${EFFORT_LEVELS.join(", ")}
+      --effort <level>           reasoning effort: ${EFFORTS.join(", ")}
       --permission-mode <mode>   manual (default) | acceptEdits | plan | auto | bypassPermissions
       --dangerously-skip-permissions  start in bypass mode (only in sandboxes / containers)
       --allowedTools <rules>     extra allow rules, e.g. "Bash(npm test:*) Edit"
@@ -166,8 +166,8 @@ function parseFlags(argv: string[]): Flags {
                 break;
             case "--effort": {
                 const v = value().toLowerCase();
-                if (!(EFFORT_LEVELS as string[]).includes(v)) die(`--effort must be one of ${EFFORT_LEVELS.join(", ")}`);
-                f.effort = v as Effort;
+                if (!isEffort(v)) die(`--effort must be one of ${EFFORTS.join(", ")}`);
+                f.effort = v;
                 break;
             }
             case "--permission-mode": {
@@ -342,27 +342,27 @@ async function addAgentCli(providerId: string): Promise<number> {
         process.stderr.write(theme.error("failed\n"));
         die(redact((e as Error).message));
     }
-    if (!st.installed) {
+    const use = cliActivation(providerId, st);
+    if (use.code === "not_installed") {
         process.stderr.write(theme.error("not installed\n"));
         die(`${st.installHint}, sign in with \`${st.signIn}\`, then run this again.`);
     }
-    if (st.problem) {
-        process.stderr.write(theme.error(`${st.description}\n`));
-        die(st.problem);
+    if (use.code === "cli_failed") {
+        process.stderr.write(theme.error("failed\n"));
+        die(use.message);
     }
-    if (!st.signedIn) {
+    if (use.code === "not_signed_in") {
         process.stderr.write(theme.error("not signed in\n"));
         die(`run \`${st.signIn}\` (${vendorOf(providerId)}'s own sign-in), then run this again.`);
     }
     process.stderr.write(theme.success(`${st.description}\n`));
     try {
-        saveAgentConfig(providerId);
+        use.enable();
     } catch (e) {
         die(redact((e as Error).message));
     }
-    forgetClient(providerId);
     process.stdout.write(`Turned on ${def.name} (${st.path}). Its sign-in stays in ${def.name}; nothing secret is stored. Pick a model with: ${APP_NAME} models ${providerId}\n`);
-    if (st.apiKey) process.stderr.write(`note: ${def.name} is signed in with an API key, so usage is billed to that key, not a subscription.\n`);
+    if (use.warning) process.stderr.write(`note: ${use.warning}\n`);
     return 0;
 }
 
@@ -426,69 +426,45 @@ async function authCommand(args: string[]): Promise<number> {
     }
     if (sub === "add" && arg?.toLowerCase() === "vertex") return addVertexCli(args.slice(2));
     if (sub === "add" && arg && getProvider(arg.toLowerCase())?.auth === "cli") return addAgentCli(arg.toLowerCase());
-    if ((sub === "remove" || sub === "rm" || sub === "logout") && arg && getProvider(arg.toLowerCase())?.auth === "cli") {
-        const id = arg.toLowerCase();
-        let removed = false;
-        try {
-            removed = await turnOffAgent(id);
-        } catch (e) {
-            die(redact((e as Error).message));
+    try {
+        if (sub === "add") {
+            const id = arg?.toLowerCase();
+            if (id) keyTarget(id);
+            const key = await readHidden(`Paste ${id ? `the ${id}` : "an"} API key (hidden): `);
+            const saved = await addProviderKey(id, key, {
+                checking: async (def, check) => {
+                    process.stderr.write(`Checking the key with ${def.name}… `);
+                    const result = await check();
+                    if (result.ok) process.stderr.write(theme.success("ok\n"));
+                    else if (result.definitive) process.stderr.write(theme.error("rejected\n"));
+                    return result;
+                },
+            });
+            if (!saved) return 1;
+            if (saved.warning) process.stderr.write(theme.warning(`${saved.warning}\n`));
+            process.stdout.write(`Saved ${saved.provider} key ${saved.masked} to ${saved.source === "keychain" ? await storageDescription() : paths.credentialsFile()}\n`);
+            if (saved.overriddenBy) process.stderr.write(`note: $${saved.overriddenBy} is set and takes precedence over the saved key\n`);
+            return 0;
         }
-        forgetClient(id);
-        process.stdout.write(removed ? `Turned off ${getProvider(id)!.name} (it stays signed in; ${agentCli(id)?.cli.signOut} signs it out)\n` : `${getProvider(id)!.name} isn't turned on\n`);
-        const note = removed ? resetNote(await forgetRemovedProvider(process.cwd(), id).catch(() => [])) : "";
-        if (note) process.stdout.write(`${note}\n`);
-        return removed ? 0 : 1;
-    }
-    if ((sub === "remove" || sub === "rm" || sub === "logout") && arg?.toLowerCase() === "vertex") {
-        let removed = false;
-        try {
-            removed = removeVertexConfig();
-        } catch (e) {
-            die(redact((e as Error).message));
+        if (sub === "remove" || sub === "rm" || sub === "logout") {
+            if (!arg) die(`usage: ${APP_NAME} auth remove <provider>`);
+            const id = arg.toLowerCase();
+            const { removed, auth } = await removeProviderAccess(id);
+            if (auth === "cli") {
+                const name = getProvider(id)!.name;
+                process.stdout.write(removed ? `Turned off ${name} (it stays signed in; ${agentCli(id)?.cli.signOut} signs it out)\n` : `${name} isn't turned on\n`);
+            } else if (auth === "gcloud") {
+                process.stdout.write(removed ? "Removed the Vertex AI setup (gcloud stays signed in)\n" : "Vertex AI isn't set up\n");
+            } else {
+                process.stdout.write(removed ? `Removed the ${id} key\n` : `No stored key for ${id}\n`);
+            }
+            const note = removed ? resetNote(await forgetRemovedProvider(process.cwd(), id).catch(() => [])) : "";
+            if (note) process.stdout.write(`${note}\n`);
+            return removed ? 0 : 1;
         }
-        forgetClient("vertex");
-        process.stdout.write(removed ? "Removed the Vertex AI setup (gcloud stays signed in)\n" : "Vertex AI isn't set up\n");
-        return removed ? 0 : 1;
-    }
-    if (sub === "add") {
-        let providerId = arg?.toLowerCase();
-        if (providerId && !getProvider(providerId) && !SEARCH_PROVIDERS.some((s) => s.id === providerId)) die(`unknown provider "${providerId}". Known: ${[...allProviders().map((p) => p.id), ...SEARCH_PROVIDERS.map((s) => s.id)].join(", ")}`);
-        const key = await readHidden(`Paste ${providerId ? `the ${providerId}` : "an"} API key (hidden): `);
-        if (!key) die("no key given");
-        if (/\s/.test(key)) die("that doesn't look like a single key");
-        if (!providerId) {
-            const guesses = detectKeyProvider(key);
-            if (guesses.length !== 1) die(guesses.length ? `the key could belong to ${guesses.map((g) => g.id).join(" or ")}; run \`${APP_NAME} auth add <provider>\`` : `couldn't tell which provider this key is for; run \`${APP_NAME} auth add <provider>\``);
-            providerId = guesses[0]!.id;
-        }
-        const def = getProvider(providerId);
-        if (def) {
-            process.stderr.write(`Checking the key with ${def.name}… `);
-            const r = await validateKey(def, key);
-            if (r.ok) process.stderr.write(theme.success("ok\n"));
-            else if (r.definitive) {
-                process.stderr.write(theme.error("rejected\n"));
-                die(`${def.name} rejected the key (${redact(r.reason)}); nothing was saved`);
-            } else process.stderr.write(theme.warning(`couldn't verify (${redact(r.reason)}); saving anyway\n`));
-        }
-        const source = await setKey(providerId, key);
-        forgetClient(providerId);
-        process.stdout.write(`Saved ${providerId} key ${maskKey(key)} to ${source === "keychain" ? await storageDescription() : paths.credentialsFile()}\n`);
-        const eff = await getKey(providerId);
-        if (eff?.source === "env") process.stderr.write(`note: $${eff.envVar} is set and takes precedence over the saved key\n`);
-        return 0;
-    }
-    if (sub === "remove" || sub === "rm" || sub === "logout") {
-        if (!arg) die(`usage: ${APP_NAME} auth remove <provider>`);
-        const k = await getKey(arg);
-        if (k?.source === "env") die(`the ${arg} key comes from $${k.envVar}; unset it in your shell`);
-        const removed = await removeKey(arg);
-        forgetClient(arg);
-        process.stdout.write(removed ? `Removed the ${arg} key\n` : `No stored key for ${arg}\n`);
-        const note = removed ? resetNote(await forgetRemovedProvider(process.cwd(), arg).catch(() => [])) : "";
-        if (note) process.stdout.write(`${note}\n`);
-        return removed ? 0 : 1;
+    } catch (e) {
+        const hint = e instanceof ProviderKeyError && e.code === "ambiguous" ? ` Run \`${APP_NAME} auth add <provider>\`.` : "";
+        die(redact((e as Error).message) + hint);
     }
     die(`unknown auth command "${sub}" (add, list, remove)`);
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { anchoredTop, atBottom, firstBelow, positionCache, restoredShown, type TranscriptPosition } from "../gui/src/lib/transcript-scroll";
-import { duration, turnDuration } from "../src/server/duration";
+import { duration, taskDuration, turnDuration } from "../src/util/duration";
 import { fileURLToPath } from "node:url";
 
 const saved = (turnId = "5"): TranscriptPosition => ({ bottom: false, top: 120, anchor: { turnId, offset: -23 }, openWork: [turnId] });
@@ -65,6 +65,11 @@ test("following preserves the existing strict 64 pixel threshold", () => {
 
 test("turn copy uses shared readable duration without changing subsecond tool durations", () => {
     expect(duration(341)).toBe("341ms");
+    expect(duration(790)).toBe("790ms");
+    expect(turnDuration(790)).toBe("0s");
+    expect(taskDuration(790)).toBe("1s");
+    expect(duration(59_500)).toBe("1m 0s");
+    expect(taskDuration(3_599_500)).toBe("1h 0m");
     expect(turnDuration(341)).toBe("0s");
     expect(turnDuration(1042000)).toBe("17m 22s");
     expect(turnDuration(3600000)).toBe("1h 0m");

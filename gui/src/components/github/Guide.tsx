@@ -1,28 +1,20 @@
 // A guide through a pull request: a model's ordered tour of it, each step with the lines it's about.
-import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { Check, Route, ScanEye, Sparkles } from "lucide-solid";
 import type { GhGuideStep, GhPull } from "@shared/protocol";
 import { modelName } from "../../lib/model-name";
 import { plural } from "../../lib/format";
-import { failureOf, guideEntry, markStep, stepsRead, writeGuide, type Place } from "../../state/github";
+import { markStep, stepsRead, useFiles, useGuide, type Place } from "../../state/github";
 import { Spinner } from "../ui/bits";
-import { FileCard, LayoutPick, MoreFiles, useFiles } from "./Files";
+import { FileCard, LayoutPick, MoreFiles } from "./Files";
 import { Trouble, Waiting, When, Words } from "./bits";
 
 export function Guide(p: { place: Place; pull: GhPull }) {
-    const e = createMemo(() => guideEntry(p.place, p.pull));
+    const { item, write, failed } = useGuide(() => p.place, () => p.pull);
+    const e = () => item()!;
     const files = useFiles(() => p.place, () => p.pull);
-    const [failed, setFailed] = createSignal<string>();
     const guide = () => e().data?.guide;
     const writing = () => Boolean(e().data?.writing);
-    const write = () => {
-        setFailed(undefined);
-        writeGuide(p.place, p.pull).catch((x) => setFailed(failureOf(x).text));
-    };
-    createEffect(on(e, (x) => {
-        // One being written when this was left: waited for again.
-        void (x.at ? Promise.resolve() : x.load()).then(() => { if (x.data?.writing) write(); });
-    }));
     const read = () => (guide() ? stepsRead(p.place, p.pull.number, guide()!.at) : []);
     const steps = () => guide()?.steps ?? [];
     const by = createMemo(() => new Map((files().data?.files ?? []).map((f) => [f.path, f])));

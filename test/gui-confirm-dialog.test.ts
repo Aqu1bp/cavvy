@@ -5,6 +5,7 @@ import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
+import * as generalSettings from "../gui/src/lib/general-settings";
 
 function component(source: string, name: string, dependencies: Record<string, any> = {}) {
     const nodes: any[] = [];
@@ -37,7 +38,8 @@ const dialogSource = readFileSync(new URL("../gui/src/components/ui/ConfirmDialo
 const settingsSource = readFileSync(new URL("../gui/src/components/Settings.tsx", import.meta.url), "utf8");
 
 // Include module state as well as the component so remounts share real guards.
-const providerSource = settingsSource.slice(settingsSource.lastIndexOf("\n}\n", settingsSource.indexOf("function ProviderRow")) + 3, settingsSource.indexOf("function ProviderSections"));
+const providerKeys = readFileSync(new URL("../gui/src/state/provider-keys.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+const providerSource = providerKeys + "\n" + settingsSource.slice(settingsSource.indexOf("function ProviderRow"), settingsSource.indexOf("function ProviderSections"));
 const generalSource = settingsSource.slice(settingsSource.indexOf("async function update"), settingsSource.indexOf("function ModelSelect"))
     + settingsSource.slice(settingsSource.indexOf("const [enablingBypass"), settingsSource.indexOf("\n}\n", settingsSource.indexOf("function General")) + 3);
 
@@ -171,8 +173,9 @@ for (const fail of [false, true]) {
         let confirmProps: any;
         const noop = () => ({});
         const c = component(generalSource, "General", {
-            app: { settings: {}, conn: "closed" }, editors: () => [], mod: "Ctrl",
-            Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, effortLevels: () => [],
+            ...generalSettings,
+            app: { settings: {}, models: [], conn: "closed" }, editors: () => [], mod: "Ctrl",
+            Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, EFFORTS: [], savedEffort: () => ({}),
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
             rpc: { call: (method: string, params: unknown) => {
                 expect(method).toBe("settings.update");
@@ -256,8 +259,9 @@ for (const fail of [false, true]) {
         let confirmProps: any;
         const noop = () => ({});
         const c = component(generalSource, "General", {
-            app: { settings: {}, conn: "closed" }, editors: () => [], mod: "Ctrl",
-            Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, effortLevels: () => [],
+            ...generalSettings,
+            app: { settings: {}, models: [], conn: "closed" }, editors: () => [], mod: "Ctrl",
+            Section: noop, Row: noop, Toggle: noop, ModelSelect: noop, Select: noop, StopSlider: noop, EFFORTS: [], savedEffort: () => ({}),
             ConfirmDialog: (p: any) => { confirmProps = p; return {}; },
             rpc: { call: () => { calls++; return request.promise; } },
             setApp() {}, reportError() {},
@@ -285,3 +289,50 @@ for (const fail of [false, true]) {
         } finally { request.resolve({}); second.dispose(); dispose(); }
     });
 }
+
+test("key saves stay with their machine through remounts and failed refreshes", async () => {
+    const gate = Promise.withResolvers<void>();
+    const failure = new Error("Couldn't reload the list");
+    const calls: string[] = [], errors: unknown[] = [];
+    const c = component(providerKeys, "providerKey", { toast() {}, reportError: (e: unknown) => errors.push(e) });
+    function mount(server: string) {
+        let disposed = false;
+        const at = {
+            server,
+            link: { async call(_method: string, p: { provider: string }) {
+                calls.push(`${server}-${p.provider}`);
+                if (server === "one") await gate.promise;
+                return { provider: p.provider, masked: "test…0101" };
+            } },
+            async changed() { if (server === "two") throw failure; },
+        };
+        return solid.createRoot((dispose: () => void) => {
+            const form = c.render(at, { provider: () => {
+                if (disposed) throw new Error("Read a closed provider row");
+                return { id: "sample", name: "Sample", requiresKey: true };
+            } });
+            form.edit("fixture");
+            return { ...form, dispose: () => { disposed = true; dispose(); } };
+        });
+    }
+    const first = mount("one");
+    const pending = first.save();
+    first.dispose();
+    const same = mount("one"), other = mount("two");
+    try {
+        expect(same.busy()).toBe(true);
+        expect(other.busy()).toBe(false);
+        await same.save();
+        await other.save();
+        expect(other.value()).toBe("");
+        await other.save();
+        expect(errors).toEqual([failure]);
+        expect(calls).toEqual(["one-sample", "two-sample"]);
+        gate.resolve();
+        await pending;
+        expect(same.busy()).toBe(false);
+        expect(same.value()).toBe("fixture");
+        await same.save();
+        expect(calls).toEqual(["one-sample", "two-sample", "one-sample"]);
+    } finally { gate.resolve(); same.dispose(); other.dispose(); }
+});

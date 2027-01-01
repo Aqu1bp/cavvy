@@ -10,6 +10,7 @@ const { home: CAVVY_HOME, cleanup } = isolate();
 const { App } = await import("../src/ui/app");
 const { Session, listSessions, findSession } = await import("../src/agent/session");
 const { summaryMessage } = await import("../src/agent/compact");
+const { freezeSessionPrompt } = await import("../src/agent/session-prompt");
 const { runCommand } = await import("../src/commands/index");
 const { KeyParser } = await import("../src/ui/keys");
 const { stripAnsi } = await import("../src/ui/ansi");
@@ -55,6 +56,26 @@ function saved(cwd: string, ...msgs: Message[]) {
 // ---------------------------------------------------------------------------
 
 describe("switching sessions", () => {
+    test("a late first-turn snapshot belongs to the session that started it", async () => {
+        const { app } = testApp();
+        const session = app.session;
+        const prepare = () => freezeSessionPrompt({
+            cwd: app.cwd, model: MODEL, mcp: app.mcp, session, signal: new AbortController().signal,
+            current: (s) => s === app.session, connecting: () => {},
+        });
+        const first = prepare();
+        app.session = Session.create(app.cwd, { persist: false });
+        await first;
+        expect(app.session.meta.system).toBeUndefined();
+        expect(session.meta.system).toBeUndefined();
+
+        app.session = session;
+        const second = prepare();
+        session.setSystem("Already saved");
+        await second;
+        expect(session.meta.system).toBe("Already saved");
+    });
+
     test("a /resume that fails leaves you in the conversation you were in, and the agent keeps writing to it", async () => {
         const { app, text } = testApp();
         useClient(app);
@@ -155,8 +176,10 @@ describe("the session list", () => {
         s.rewind(0);
         expect(listed(cwd)).toEqual([]);
         expect(findSession(cwd, s.meta.id)).toBeUndefined();
+        expect(Session.load(s.path, { persist: false }).messages).toEqual([]);
         s.push(prompt("kept"));
         expect(listed(cwd)).toEqual([{ title: "kept", messages: 1 }]);
+        expect(Session.load(s.path, { persist: false }).messages).toEqual([prompt("kept")]);
     });
 
     test("after a compaction it counts what's kept and keeps the opening prompt as the title", () => {

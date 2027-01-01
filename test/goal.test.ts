@@ -471,6 +471,32 @@ describe("GoalController", () => {
         expect(h.judged).toHaveLength(1);
     });
 
+    test("reports in the meantime don't put that off", async () => {
+        const h = cavvy();
+        h.goal.set("x");
+        h.setBackground(1);
+        await h.goal.afterTurn("done", h.turn(user("go"), tool("Task")), true);
+        for (const _ of [1, 2, 3]) {
+            h.advance(BACKGROUND_WAIT_MS / 3);
+            expect(h.goal.awaitsReports).toBe(true);
+            h.goal.reportTurn();
+            expect(h.goal.pending()).toBe(false);
+            await h.goal.afterTurn("done", h.turn(user("a report"), said("Noted.")), false);
+        }
+        expect(h.judged).toHaveLength(1);
+    });
+
+    test("a goal waiting to retry after an error isn't waiting for reports", async () => {
+        const h = cavvy();
+        h.goal.set("x");
+        h.setBackground(1);
+        await h.goal.afterTurn("done", h.turn(user("go"), tool("Task")), true);
+        h.goal.reportTurn();
+        await h.goal.afterTurn("error", h.turn(user("a report")), false);
+        expect(h.goal.view()).toMatchObject({ state: "waiting", retryAt: expect.any(Number) });
+        expect(h.goal.awaitsReports).toBe(false);
+    });
+
     test("a user's turn overtakes a check in flight: its verdict is dropped", async () => {
         let release!: (s: string) => void;
         const h = cavvy({ judge: () => new Promise<string>((r) => (release = r)) });

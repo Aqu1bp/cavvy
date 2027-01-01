@@ -5,6 +5,7 @@
 
 import { pathToFileURL } from "url";
 import { childEnv } from "../util/env";
+import { keepEnd, redactEnd } from "../util/redact";
 import { encodeMessage, MessageReader, type RpcMessage } from "./protocol";
 import type { LspServer } from "./config";
 
@@ -47,6 +48,8 @@ interface Pending {
 export const fileUri = (path: string) => pathToFileURL(path).href;
 
 /** Every server still running, killed if Cavvy exits without stopping them. */
+/** How much of the end of its stderr is said when it exits. */
+const STDERR_TAIL = 2000;
 const live = new Set<{ kill: (sig?: number | NodeJS.Signals) => void }>();
 let exitHook = false;
 function track(proc: { kill: (sig?: number | NodeJS.Signals) => void; exited: Promise<number> }) {
@@ -107,7 +110,7 @@ export class LspClient {
         void this.proc.exited.then((code) => {
             this.exited = true;
             this.failPending(new Error(`${server.name} exited${code === null ? "" : ` with code ${code}`}`));
-            if (!this.stopping) this.o.onExit(code, this.stderrTail.trim());
+            if (!this.stopping) this.o.onExit(code, redactEnd(this.stderrTail, STDERR_TAIL).trim());
         });
         const uri = fileUri(root);
         const init = await this.request(
@@ -255,7 +258,7 @@ export class LspClient {
         const stream = this.proc!.stderr as ReadableStream<Uint8Array>;
         const dec = new TextDecoder();
         try {
-            for await (const chunk of stream) this.stderrTail = (this.stderrTail + dec.decode(chunk, { stream: true })).slice(-2000);
+            for await (const chunk of stream) this.stderrTail = keepEnd(this.stderrTail + dec.decode(chunk, { stream: true }), STDERR_TAIL);
         } catch {
             // closed
         }

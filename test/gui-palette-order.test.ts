@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { entryScore, groupSections, keepSelection, messagesShown } from "../gui/src/lib/palette-order";
+import { entryScore, groupSections, keepSelection, messagesShown, sessionIndex } from "../gui/src/lib/palette-order";
 
 const ORDER = ["Sessions", "Messages", "Actions"];
 const e = (id: string, section: string) => ({ id, section });
@@ -60,4 +60,18 @@ test("an action's shortcut is searched too: '⌘ N' finds New session", () => {
     expect(entryScore("new", newSession)).toBeGreaterThan(entryScore("new", { label: "Open", keywords: "new" }));
     expect(entryScore("acme", { label: "Fix login", end: "acme · 2h" })).toBeGreaterThan(0);
     expect(entryScore("zzz", newSession)).toBe(0);
+});
+
+test("a full screen of prefixes or project matches cannot hide a literal title match", () => {
+    const row = (title: string, projectName = "site") => ({ title, projectName });
+    const prefixes = Array.from({ length: 50 }, (_, i) => row(`Auth ${i}`));
+    const projects = Array.from({ length: 50 }, (_, i) => row(`Review ${i}`, "auth"));
+    const late = row("more ".repeat(30) + "auth");
+    for (const limit of [12, 40]) {
+        const top = (sessions: typeof prefixes) => sessionIndex(sessions)("auth", limit).map((x) => x.session);
+        expect(top([...prefixes, row("Auth")])).toEqual([row("Auth"), ...prefixes.slice(0, limit - 1)]);
+        expect(top([...projects, late])[0]).toBe(late);
+    }
+    expect(sessionIndex([row("Fix")])("fix site", 12)).toHaveLength(1);
+    expect(sessionIndex([{ ...row("Fix"), machine: "box" }], () => "Office")("office", 12)).toHaveLength(1);
 });

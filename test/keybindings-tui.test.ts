@@ -362,6 +362,42 @@ describe("the stash key", () => {
         expect(app.editor.stashes).toEqual(["first"]);
     });
 
+    test("a failed image can't move /stash onto a different prompt", async () => {
+        const { app, press } = testApp();
+        const e = app.editor;
+        e.insert("keep");
+        e.pushStash();
+        e.insert("picked");
+        e.pushStash("!");
+        const uid = e.reserveImage();
+        e.pushStash();
+        e.insert("writing");
+        const open = runCommand(app, "/stash");
+        e.dropImage(uid);
+        press("\x1b[B", "\r");
+        await open;
+        expect(e.text).toBe("picked");
+        expect(e.stashes).toEqual(["writing", "keep"]);
+    });
+
+    test("removing a vanished /stash choice never removes its neighbour", async () => {
+        const { app, a, press } = testApp();
+        const e = app.editor;
+        e.insert("keep");
+        e.pushStash();
+        const uid = e.reserveImage();
+        e.pushStash();
+        const open = runCommand(app, "/stash");
+        e.dropImage(uid);
+        press("x");
+        const visible = a.dialogs.at(-1)?.list.items.map((i: any) => i.label);
+        a.onKey({ name: "escape" });
+        await open;
+        expect(visible).toEqual(["keep"]);
+        expect(e.stashes).toEqual(["keep"]);
+        expect(e.isEmpty).toBe(true);
+    });
+
     test("/stash lists them: enter brings one back in place of what's typed, x removes one", async () => {
         const { app, a, press, text } = testApp();
         await runCommand(app, "/stash");

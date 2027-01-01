@@ -1,0 +1,125 @@
+// Custom slash commands: markdown files in
+//   ~/.cavvy/commands/<name>.md       -> /<name>        (user)
+//   <project>/.cavvy/commands/<name>.md -> /<name>      (project, trusted folders only)
+// Subdirectories namespace the command: commands/git/pr.md -> /git:pr
+//
+//   ---
+//   description: Open a PR for the current branch
+//   argument-hint: [base-branch]
+//   ---
+//   Create a pull request against $1 (default main). Extra notes: $ARGUMENTS
+//
+// Enabled plugins add theirs as /<plugin>:<name> (src/plugins).
+//
+// The body is sent as the prompt with $ARGUMENTS / $1..$9 substituted.
+// @path mentions in the body attach files like they do in normal prompts.
+
+import { existsSync, readdirSync, readFileSync, statSync } from "fs";
+import { basename, join, relative } from "path";
+import { paths } from "../config/paths";
+import { parseFrontmatter } from "./agents";
+import { loadPlugins } from "../plugins/loader";
+
+export interface CustomCommand {
+    name: string;
+    description: string;
+    argumentHint?: string;
+    body: string;
+    source: "user" | "project" | "plugin";
+    file: string;
+    /** For plugin commands: the plugin's id (name@marketplace). */
+    plugin?: string;
+}
+
+function scan(dir: string, source: CustomCommand["source"], out: Map<string, CustomCommand>, plugin?: { id: string; name: string }) {
+    if (!existsSync(dir)) return;
+    const add = (p: string, rel: string) => {
+        try {
+            if (statSync(p).size > 100_000) return;
+            const { data, body } = parseFrontmatter(readFileSync(p, "utf-8"));
+            const name = [...(plugin ? [plugin.name] : []), ...rel.replace(/\.md$/, "").split("/")].join(":").toLowerCase();
+            if (!/^[a-z0-9][a-z0-9:_-]*$/.test(name)) return;
+            out.set(name, {
+                name,
+                description: data.description || body.trim().split("\n")[0]!.slice(0, 80),
+                argumentHint: data["argument-hint"] || undefined,
+                body: body.trim(),
+                source,
+                file: p,
+                ...(plugin ? { plugin: plugin.id } : {}),
+            });
+        } catch {
+            // skip unreadable command files
+        }
+    };
+    // A plugin may list a single command file.
+    if (plugin && dir.endsWith(".md")) return add(dir, basename(dir));
+    const walk = (d: string, depth: number) => {
+        if (depth > 3) return;
+        let entries;
+        try {
+            entries = readdirSync(d, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        for (const e of entries) {
+            const p = join(d, e.name);
+            if (e.isDirectory()) walk(p, depth + 1);
+            else if (e.name.endsWith(".md")) add(p, relative(dir, p));
+        }
+    };
+    walk(dir, 0);
+}
+
+export function loadCustomCommands(cwd: string, trusted: boolean): CustomCommand[] {
+    const out = new Map<string, CustomCommand>();
+    // Plugin commands are namespaced (/plugin:name), so they never shadow a user's or project's own.
+    for (const p of loadPlugins(cwd, trusted)) for (const dir of p.commandPaths) scan(dir, "plugin", out, p);
+    scan(paths.userCommands(), "user", out);
+    // Project commands override user ones with the same name.
+    if (trusted) scan(paths.projectCommands(cwd), "project", out);
+    return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Substitute $ARGUMENTS and positional $1..$9 (shell-like word splitting with quotes). */
+export function expandCommand(body: string, args: string): string {
+    const words: string[] = [];
+    for (const m of args.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) words.push(m[1] ?? m[2] ?? m[3] ?? "");
+    // One pass with a replacer function: `$&`/`$$` in the arguments stay literal,
+    // and a `$1` inside the inserted arguments isn't expanded again.
+    let text = body.replace(/\$ARGUMENTS\b|\$([1-9])\b/g, (_, n?: string) => (n ? (words[Number(n) - 1] ?? "") : args));
+    if (args && !/\$ARGUMENTS\b|\$[1-9]\b/.test(body)) text += `\n\nArguments: ${args}`;
+    return text;
+}
+
+/**
+ * The command a bare /name means when no command has that name: the one
+ * plugin command called <plugin>:name, if exactly one plugin has it.
+ */
+export function pluginCommandFor<T extends { name: string; source: string }>(commands: T[], name: string): T | undefined {
+    if (name.includes(":")) return undefined;
+    const hits = commands.filter((c) => c.source === "plugin" && c.name.endsWith(`:${name}`) && c.name.split(":").length === 2);
+    return hits.length === 1 ? hits[0] : undefined;
+}
+
+/** The same precedence when listing commands in the terminal and on the server.
+ * Only a name that will run is offered, and a built-in reserves its aliases too. */
+export function commandSources<S extends { name: string; userInvocable: boolean }, P extends { command: string }>(
+    builtins: readonly { name: string; aliases?: readonly string[] }[],
+    commands: readonly CustomCommand[],
+    skills: readonly S[],
+    prompts: readonly P[],
+) {
+    const taken = new Set(builtins.flatMap((c) => [c.name, ...(c.aliases ?? [])]));
+    const available = (name: string) => {
+        if (taken.has(name)) return false;
+        taken.add(name);
+        return true;
+    };
+    return {
+        custom: commands.filter((c) => available(c.name)),
+        skills: skills.filter((s) => s.userInvocable && available(s.name)),
+        prompts: prompts.filter((p) => available(p.command)),
+        taken,
+    };
+}

@@ -3,9 +3,10 @@ import { createComputed, createEffect, createMemo, createSelector, createSignal,
 import { ChevronDown, FileMinus2, FilePlus2, FileText } from "lucide-solid";
 import type { DiffLine, FileDiff } from "@shared/protocol";
 import { highlightLineStream } from "../../lib/highlight";
-import { langOf, plural } from "../../lib/format";
+import { langOf } from "../../../../src/util/code-language";
+import { plural } from "../../lib/format";
 import { escapeHtml } from "../../lib/markdown";
-import { AROUND, buildComment, linesPhrase, lineRef, locate, type ReviewComment } from "../../lib/review-comments";
+import { nearIn, buildComment, linesPhrase, lineRef, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
 import { holdOf, type DiffHold, type Spot } from "../../lib/diff-hold";
 import { Heights, joinRanges, rowsIn, wrappedLines } from "../../lib/diff-window";
 import type { CommentBox, CommentCard, CommentEdits } from "./DiffComments";
@@ -239,14 +240,6 @@ function DiffViewContent(p: DiffProps) {
     };
     const span = (s: { anchor: number; head: number }) => ({ lo: Math.min(s.anchor, s.head), hi: Math.max(s.anchor, s.head) });
     const linesIn = (lo: number, hi: number) => rows().slice(lo, hi + 1).flatMap((r) => (r.kind === "line" ? [r.line] : []));
-    /** Up to AROUND lines of the same hunk past `from` in these rows, in file order. */
-    const nearIn = (list: readonly Row[], from: number, step: 1 | -1) => {
-        const at = (i: number) => (list[i]?.kind === "line" ? (list[i] as Line) : undefined);
-        const h = at(from)?.h;
-        const out: DiffLine[] = [];
-        for (let i = from + step; out.length < AROUND && h !== undefined && at(i)?.h === h; i += step) out.push(at(i)!.line);
-        return step === 1 ? out : out.reverse();
-    };
     const near = (from: number, step: 1 | -1) => nearIn(rows(), from, step);
     const lineRows = createMemo(() => (p.comments ? rows().filter((r): r is Line => r.kind === "line") : []));
     // Saved comments being changed: what's typed, by comment id, so a redrawn card (a refresh, another

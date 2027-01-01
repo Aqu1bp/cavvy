@@ -20,6 +20,10 @@ test("a run of several steps is counted, never named: no path, command, skill or
     // Any other tool is a count: one a CLI added, another of Cavvy's, an MCP server's.
     expect(summarize([tool("ToolSearch"), tool("mcp__cavvy__browser_eval"), bash("ls")])).toBe("Ran 1 command and used 2 tools");
     expect(summarize([tool("ToolSearch"), tool("mcp__linear__list_issues")])).toBe("Used 2 tools");
+    // A rest isn't a tool it used, however many there were.
+    const rest = () => tool("Sleep", { duration_ms: 600_000 }, { title: "Wait(10m 0s)" });
+    expect(summarize([rest(), bash("ls"), rest()])).toBe("Ran 1 command and waited");
+    expect(summarize([rest()])).toBe("Wait 10m 0s");
     expect(summarize([tool("mcp__linear__list_issues"), tool("mcp__linear__get_issue")])).toBe("Used 2 MCP tools");
     for (const text of [summarize(run), summarize([tool("ServerKey", { name: "box" }), tool("ToolSearch"), tool("ToolSearch")])]) expect(text).not.toMatch(/server-tools|grep|ServerKey|ToolSearch|box/);
 });

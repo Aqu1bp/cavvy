@@ -3,15 +3,19 @@
 // incrementally) and tables (buffered until the table ends, to size columns).
 // Line breaks inside paragraphs are kept, which reads better in a terminal.
 
+import { Lexer } from "marked";
 import { bold, dim, italic, strike, underline, theme, width, wrapLine, truncate, padEnd, stripAnsi } from "./ansi";
 import { Highlighter } from "./highlight";
 import { redact } from "../util/redact";
+import { closesFence } from "../transcript/code";
+import { readReferences } from "../transcript/characters";
+import { safeHref } from "../transcript/paths";
 
 const OSC8 = ["iTerm.app", "WezTerm", "vscode", "ghostty", "Hyper"].includes(process.env.TERM_PROGRAM ?? "") || Boolean(process.env.KITTY_WINDOW_ID) || Boolean(process.env.WT_SESSION) || Boolean(process.env.VTE_VERSION);
 
 function link(text: string, url: string, hyperlinks = OSC8): string {
     const styled = theme.link(underline(text));
-    if (hyperlinks && /^https?:\/\//.test(url)) return `\x1b]8;;${url}\x1b\\${styled}\x1b]8;;\x1b\\`;
+    if (hyperlinks && safeHref(url, "web")) return `\x1b]8;;${url}\x1b\\${styled}\x1b]8;;\x1b\\`;
     if (stripAnsi(text) === url) return styled;
     return `${styled} ${theme.subtle(`(${url})`)}`;
 }
@@ -40,6 +44,11 @@ export function inline(src: string, hyperlinks = OSC8): string {
     s = s.replace(/(^|[^*\w])\*(?=[^\s*])([^*]*?[^\s*])\*(?!\*)/g, (_, pre, t) => pre + italic(t));
     s = s.replace(/(^|[^\w])_(?=[^\s_])([^_]*?[^\s_])_(?!\w)/g, (_, pre, t) => pre + italic(t));
     s = s.replace(/~~(?=\S)([\s\S]*?\S)~~/g, (_, t) => strike(t));
+    // Read prose after parsing. A reference can't add formatting or terminal controls,
+    // and code, link targets and escaped ampersands stay literal.
+    if (s.includes("&") && !Lexer.rules.block.gfm.html.test(src)) {
+        s = readReferences(s.replace(/\\&/g, () => hold("&")), (char, ref) => /[\x00-\x1f\x7f-\x9f]/.test(char) ? ref : char);
+    }
     // restore held pieces (they may nest)
     for (let i = 0; i < 4 && s.includes("\u0000"); i++) s = s.replace(/\u0000(\d+)\u0000/g, (_, n) => slots[Number(n)] ?? "");
     return s;
@@ -187,8 +196,7 @@ export class MarkdownRenderer {
     private render(src: string): string[] {
         const cols = this.cols;
         if (this.fence) {
-            const m = src.match(/^\s*(`{3,}|~{3,})\s*$/);
-            if (m && m[1]![0] === this.fence.char && m[1]!.length >= this.fence.len) {
+            if (closesFence(src.trimStart(), this.fence)) {
                 this.fence = undefined;
                 this.lastBlank = false;
                 return [];

@@ -34,6 +34,11 @@ export interface WindowNow {
     credits?: boolean;
 }
 
+/** Report the number the CLI gave even if it stopped a turn short of 100%. */
+export function windowReading(w: Pick<WindowNow, "label" | "pct" | "reached">): string {
+    return [w.label, w.pct !== undefined ? `${w.pct}%` : undefined, w.reached ? "reached" : undefined].filter(Boolean).join(" ");
+}
+
 export interface PlanNow {
     windows: WindowNow[];
     /** A limit of the whole plan is reached now (and hasn't reset since). */

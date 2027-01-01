@@ -6,39 +6,28 @@
 import type { App } from "../ui/app";
 import { SelectDialog } from "../ui/dialogs";
 import { theme, truncate } from "../ui/ansi";
-import { backendsIn, canonical, FileHistory, resetToolState, rewindTargets, untrackedChangesNote, type RewindTarget } from "../agent/checkpoints";
-import { changedBy, dropUndo, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestoreItem } from "../agent/rewind-files";
+import { backendsIn, canonical, FileHistory, rewindTargets } from "../agent/checkpoints";
+import { changedBy, lastUndo, planFileRestore, restoreFiles, undoRestore, type FileRestoreItem, type FileRestoreResult } from "../agent/rewind-files";
+import { finishRewind, finishUndo, rewindAttachments } from "../agent/rewind";
+import { changedLabel, losesEdits, restoreAction, rewindChoices, rewindPrompt, rewindWarnings, type RewindChoice } from "../agent/rewind-options";
 import { TurnSnapshots } from "../agent/turn-snapshots";
 import { beforeFork } from "../agent/fork";
 import { APP_TITLE } from "../config/paths";
-import { assistantText, textOf, type Message } from "../providers/types";
+import { lastReply } from "../transcript/response";
 import { displayPath } from "../util/files";
 
 const SHOWN = 10;
 
 function preview(text: string, max: number): string {
-    return truncate(text.replace(/\s+/g, " ").trim() || "(empty prompt)", max);
+    return truncate(rewindPrompt(text), max);
 }
 
 function plural(n: number, word: string): string {
     return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-/** Said of a prompt from before this session was forked. */
-export const FORKED_NOTE = "Files changed before the fork can only be restored from the original session.";
-
-function changedLabel(changed: { tracked: boolean; whole: boolean; files: number }, t: RewindTarget, forked: boolean): string {
-    if (forked) return "from before the fork";
-    // Without a turn snapshot, Claude Code and Codex change files with their own tools, which the file history doesn't see.
-    const untracked = t.backends.length && !changed.whole ? `${t.backends.join(" and ")} changes not tracked` : undefined;
-    if (!changed.tracked) return untracked ?? "file changes not tracked";
-    const n = changed.files;
-    if (n) return untracked ? `${plural(n, "file")} changed · ${untracked}` : `${plural(n, "file")} changed`;
-    return untracked ?? "no file changes";
-}
-
 function fileLine(rel: (p: string) => string, it: FileRestoreItem): string {
-    const what = it.action === "delete" ? "delete " : it.action === "create" ? "create " : "restore";
+    const what = restoreAction(it.action).toLowerCase().padEnd(7);
     return `  ${theme.muted(what)} ${rel(it.path)}${it.outside ? theme.warning(` (changed outside ${APP_TITLE})`) : ""}`;
 }
 
@@ -46,19 +35,14 @@ function listed(lines: string[]): string[] {
     return lines.length > SHOWN ? [...lines.slice(0, SHOWN), theme.muted(`  … and ${lines.length - SHOWN} more`)] : lines;
 }
 
-function lastReply(messages: Message[]): string {
-    const answer = assistantText(messages).trim();
-    if (answer) return answer;
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const m = messages[i]!;
-        if (m.role === "assistant" && textOf(m).trim()) return assistantText(messages.slice(0, i + 1)).trim();
-    }
-    return "";
-}
-
 /** The turn snapshots files are restored from: only in a trusted folder, where they're recorded. */
 function snapshotsOf(app: App): TurnSnapshots | undefined {
     return app.init?.trusted ? (app.agent?.turnSnapshots ?? TurnSnapshots.for(app.session, app.toolState.projectRoot)) : undefined;
+}
+
+// The terminal can switch sessions while the files are being written.
+function ownerOf({ session, agent, toolState, classifier, cwd }: App) {
+    return { session, agent, toolState, classifier, cwd };
 }
 
 async function undoLastRestore(app: App) {
@@ -72,17 +56,12 @@ async function undoLastRestore(app: App) {
         app.notice("Wait for the response to finish, or stop it.", "warn");
         return;
     }
-    const root = canonical(app.cwd);
-    const rel = (p: string) => displayPath(p, root);
     try {
-        const { done, failed } = await undoRestore(snapshots, id, FileHistory.for(app.session));
-        const changed = new Set(done);
-        for (const p of [...app.toolState.fileState.keys()]) if (changed.has(canonical(p))) app.toolState.fileState.delete(p);
-        if (done.length) {
-            app.print(["", `${theme.success("✔")} Put back ${plural(done.length, "file")} as ${done.length === 1 ? "it was" : "they were"} before the restore`, ...listed(done.map((p) => theme.muted(`  ${rel(p)}`)))]);
-            app.agent?.addReminder(`The user undid a file restore (/rewind): these files are back as they were before it. Read them again before editing them:\n${done.map((p) => `- ${rel(p)}`).join("\n")}`);
-        }
-        for (const f of failed) app.notice(`Couldn't put back ${rel(f.path)}: ${f.error}`, "error");
+        const owner = ownerOf(app);
+        const result = await undoRestore(snapshots, id, FileHistory.for(owner.session));
+        const { restored, failed } = finishUndo(owner, owner.cwd, result);
+        if (restored.length) app.print(["", `${theme.success("✔")} Put back ${plural(restored.length, "file")} as ${restored.length === 1 ? "it was" : "they were"} before the restore`, ...listed(restored.map((p) => theme.muted(`  ${p}`)))]);
+        for (const f of failed) app.notice(`Couldn't put back ${f.path}: ${f.error}`, "error");
     } catch (e) {
         app.notice((e as Error).message, "error");
     }
@@ -113,7 +92,7 @@ export async function rewindCommand(app: App, args = "") {
             header,
             items: [
                 ...(undoable ? [{ label: "Undo the last file restore", value: -1, description: "put the files back as they were" }] : []),
-                ...targets.map((t, i) => ({ label: preview(t.text, 70), value: i, description: changedLabel(changedBy(snapshots, history, t.checkpoint), t, beforeFork(app.session.meta, messages[t.index], t.index)) })),
+                ...targets.map((t, i) => ({ label: preview(t.text, 70), value: i, description: changedLabel({ ...changedBy(snapshots, history, t.checkpoint), backends: t.backends, forked: beforeFork(app.session.meta, messages[t.index], t.index) }) || "no file changes" })),
             ],
             numbers: true,
             maxRows: 12,
@@ -126,6 +105,7 @@ export async function rewindCommand(app: App, args = "") {
     const target = targets[pick]!;
     const chosen = messages[target.index];
     const count = app.session.messageCount;
+    const attachments = rewindAttachments(chosen);
 
     const plan = await planFileRestore({ snapshots, history, checkpoint: target.checkpoint });
     const backends = backendsIn(messages, target.index);
@@ -137,10 +117,10 @@ export async function rewindCommand(app: App, args = "") {
     const lines = [theme.muted("> ") + preview(target.text, 200), ""];
     const forked = beforeFork(app.session.meta, chosen, target.index);
     const tracked = plan.whole || (!!history && target.checkpoint !== undefined);
-    if (forked) lines.push(theme.warning(FORKED_NOTE));
-    // One line, as the GUI's Rewind says it (RewindDialog.tsx), with where the rest is when Claude Code or Codex answered.
-    const gitFor = backends.length && !plan.whole ? ` Use git for ${backends.map((b) => `${b}'s`).join(" and ")}.` : "";
-    if (plan.refused) lines.push(theme.warning(`${plan.refused.replace(/\.$/, "")}: only ${APP_TITLE}'s edits can be restored.${gitFor}`));
+    const warnings = rewindWarnings({ ...plan, tracked, forked, backends, restore }, "above");
+    if (warnings.forked) lines.push(theme.warning(warnings.forked));
+    if (attachments.some((a) => a.type === "file")) lines.push(theme.warning("Rewind in the app to keep file attachments."));
+    if (warnings.refused) lines.push(theme.warning(warnings.refused));
     if (!tracked) lines.push(theme.muted("File changes from then weren't tracked, so only the conversation can be restored."));
     else if (restore.length) {
         lines.push(plan.whole ? `${plural(restore.length, "file")} changed since then:` : `${APP_TITLE} changed ${plural(restore.length, "file")} since then:`);
@@ -150,32 +130,28 @@ export async function rewindCommand(app: App, args = "") {
         lines.push(theme.warning(`Can't be restored:`));
         lines.push(...listed(skipped.map((it) => theme.warning(`  ${rel(it.path)} (${it.reason})`))));
     }
-    // As the GUI says it; with a refusal, its line says this.
-    if (backends.length && !plan.whole && !plan.refused) lines.push(theme.warning(`What ${backends.join(" and ")} changed in files isn't undone${restore.length ? ", except in the files above" : ""}. Use git for that.`));
-    if (!plan.whole && !plan.refused) lines.push(theme.subtle("Changes made by shell commands aren't undone."));
+    if (warnings.backends) lines.push(theme.warning(warnings.backends));
+    if (warnings.shell) lines.push(theme.subtle(warnings.shell));
 
-    type Choice = "both" | "conversation" | "code" | "cancel";
+    type Choice = RewindChoice["value"] | "cancel";
     const noCode = !restore.length;
     const choice = (await app.showDialog(
         new SelectDialog<Choice>({
             title: "Rewind to before this prompt?",
             header: lines,
             items: [
-                // The GUI's buttons.
-                { label: "Restore both", value: "both", disabled: noCode },
-                { label: "Conversation only", value: "conversation" },
-                { label: "Code only", value: "code", disabled: noCode },
+                ...rewindChoices.map(({ label, value, code }) => ({ label, value, disabled: code && noCode })),
                 { label: "Cancel", value: "cancel" },
             ],
             numbers: true,
         }),
     )) as Choice | undefined;
     if (!choice || choice === "cancel") return;
-    const code = choice === "both" || choice === "code";
-    const conversation = choice === "both" || choice === "conversation";
+    const { code, conversation } = rewindChoices.find((c) => c.value === choice)!;
+    if (code && noCode) return;
 
     // What Undo can't put back is asked about first.
-    const outside = restore.filter((i) => i.outside && !i.undoable);
+    const outside = restore.filter(losesEdits);
     if (code && outside.length) {
         const ok = await app.showDialog(
             new SelectDialog<boolean>({
@@ -194,53 +170,35 @@ export async function rewindCommand(app: App, args = "") {
         );
         if (ok !== true) return;
     }
-    if (app.busy || app.session.messages[target.index] !== chosen || app.session.messageCount !== count) {
+    const current = () => !app.busy && app.session === session && session.messages[target.index] === chosen && session.messageCount === count;
+    if (!current()) {
         app.notice("The conversation changed in the meantime; nothing was rewound.", "warn");
         return;
     }
 
-    let rewindConversation = conversation;
-    let restoredPaths: string[] = [];
+    const owner = ownerOf(app);
+    let files: FileRestoreResult | undefined;
     if (code) {
-        let r: Awaited<ReturnType<typeof restoreFiles>>;
         try {
-            r = await restoreFiles(plan);
+            files = await restoreFiles(plan);
         } catch (e) {
             app.notice((e as Error).message, "error");
             return;
         }
-        const { done, failed } = r;
-        restoredPaths = done.map(rel);
-        // Their content changed under the model: it must read them again.
-        const restored = new Set(done);
-        for (const p of [...app.toolState.fileState.keys()]) if (restored.has(canonical(p))) app.toolState.fileState.delete(p);
-        if (done.length) app.print(["", `${theme.success("✔")} Restored ${plural(done.length, "file")} to how ${done.length === 1 ? "it was" : "they were"} before that prompt`, ...listed(done.map((p) => theme.muted(`  ${rel(p)}`)))]);
-        for (const f of failed) app.notice(`Couldn't restore ${rel(f.path)}: ${f.error}`, "error");
-        if (r.undo) app.notice("Undo it with /rewind undo");
-        else if (done.length) dropUndo(FileHistory.for(app.session)?.dir);
-        // Kept, so the prompt stays in /rewind to try again.
-        if (conversation && failed.length) {
-            rewindConversation = false;
-            app.notice("The conversation wasn't rewound, since not every file could be restored. Run /rewind again to retry.", "warn");
-        }
-        if (!rewindConversation && done.length) {
-            app.agent?.addReminder(`The user restored these files to how they were before an earlier prompt (/rewind), undoing the changes made to them since. Read them again before editing them:\n${done.map((p) => `- ${rel(p)}`).join("\n")}`);
-        }
     }
-    if (rewindConversation) {
-        if (app.agent) app.agent.rewind(target.index);
-        else {
-            app.session.rewind(target.index);
-            resetToolState(app.toolState, app.session.messages);
-            app.classifier.clearCache();
-        }
+    const same = current();
+    const { restored, failed, rewound, undo } = finishRewind(owner, { cwd: owner.cwd, index: target.index, plan, snapshots, conversation: same && conversation, files });
+    if (restored.length) app.print(["", `${theme.success("✔")} Restored ${plural(restored.length, "file")} to how ${restored.length === 1 ? "it was" : "they were"} before that prompt`, ...listed(restored.map((p) => theme.muted(`  ${p}`)))]);
+    for (const f of failed) app.notice(`Couldn't restore ${f.path}: ${f.error}`, "error");
+    if (!same) return void app.notice("The conversation changed while restoring files. It wasn't rewound.", "warn");
+    if (undo) app.notice("Undo it with /rewind undo");
+    if (conversation && !rewound) app.notice("The conversation wasn't rewound, since not every file could be restored. Run /rewind again to retry.", "warn");
+    if (rewound) {
         app.lastResponse = lastReply(app.session.messages);
-        app.editor.set(target.text);
+        const next = app.editor.text && app.editor.capture();
+        app.editor.set("");
+        app.editor.insertSaved({ text: target.text, attachments });
+        if (next) app.editor.restore([next], true);
         app.print(["", `${theme.success("✔")} Rewound the conversation to before that prompt. It's back in the input box to edit and send.`]);
-        const kept = [...(code ? [] : restore), ...skipped];
-        if (kept.length) {
-            app.agent?.addReminder(`The user rewound the conversation to an earlier point (/rewind), but these files weren't restored and still have changes made after that point:\n${kept.map((it) => `- ${rel(it.path)}`).join("\n")}`);
-        }
-        if (backends.length && !(code && plan.whole)) app.agent?.addReminder(untrackedChangesNote(backends, restoredPaths));
     }
 }

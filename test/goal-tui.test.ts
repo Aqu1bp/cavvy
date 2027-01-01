@@ -177,6 +177,48 @@ test("a background shell still running holds the goal check until it exits", asy
     expect(checks).toHaveLength(1);
 }, 15_000);
 
+test("a goal stopped while it waits for a watch takes the watch's report after /goal resume", async () => {
+    const { app } = testApp([]);
+    const watch = { id: "b1", command: "tail -f log", startedAt: Date.now(), output: "", readOffset: 0, exitCode: null as number | null };
+    app.toolState.shells.set(watch.id, watch as any);
+    const reports = () => app.session.messages.filter((m) => m.role === "user" && m.meta?.kind === "wake").length;
+    await runCommand(app, "/goal the log is clean");
+    await until(() => app.goal!.view()?.state === "waiting");
+    (app as any).escapeKey();
+    app.toolState.wakes!.push({ source: "monitor", key: "b1", label: "log: a line", text: "A-LINE" });
+    await Bun.sleep(400);
+    expect([app.goal!.view()?.state, reports()]).toEqual(["paused", 0]);
+    await runCommand(app, "/goal resume");
+    await until(() => reports() === 1 && !app.busy && app.goal!.view()?.state === "waiting");
+    watch.exitCode = 0;
+    await until(() => !app.goal!.active && !app.busy);
+}, 15_000);
+
+test("setting a goal counts as a user command, its automatic follow-up does not", async () => {
+    const { app, checks } = testApp(['{"verdict":"not_met","reason":"keep going"}', '{"verdict":"met","reason":"done"}']);
+    const stream = app.client!.stream.bind(app.client);
+    let cancelled = false;
+    app.client!.stream = async (req, on) => {
+        if (!checks.length && /check whether a coding agent/.test(req.system)) {
+            cancelled = !app.schedules.resuming;
+            app.schedules.resumeAfter(Date.now() + 3_600_000);
+        }
+        return stream(req, on);
+    };
+    try {
+        expect(app.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+        await runCommand(app, "/goal lint passes");
+        await until(() => !app.goal!.active && !app.busy);
+        expect(checks).toHaveLength(2);
+        expect(cancelled).toBe(true);
+        expect(app.schedules.resuming).toBe(true);
+    } finally {
+        app.schedules.dispose();
+        app.toolState.wakes?.dispose();
+        app.session.release();
+    }
+});
+
 test("scheduled prompts wait while a goal is between turns, and leave a paused goal paused (the usage-limit resume picks it up)", async () => {
     const { app, checks } = testApp(['{"verdict":"met","reason":"done"}']);
     (app as any).modelReady = true;
@@ -217,8 +259,8 @@ test("on Claude Code or Codex, a reopened session's goal of the loop here is cle
 });
 
 test("a CLI's goal ending is said once, as it ends, not when a later run reports it again", async () => {
-    const { app, text } = testApp([]);
-    const report = (status: string) => (app as any).nativeGoalReported({ provider: "codex", condition: "ship it", status, since: Date.now() });
+    const { app, text } = testApp([], undefined, { provider: "codex", id: "default", name: "Codex" });
+    const report = (status: string) => (app as any).onAgentEvent({ type: "goal", goal: { provider: "codex", condition: "ship it", status, since: Date.now() } });
     // A met goal from before: not news.
     report("complete");
     expect(text()).not.toContain("Goal achieved");
@@ -243,7 +285,7 @@ test("switching away from Codex with its goal going on pauses it there, and comi
     const asked: string[] = [];
     // The backend's side (thread/goal/set in Codex's app-server) is test/goal-native.test.ts's.
     (app.agent as any).pauseNativeGoal = async (provider: string) => (asked.push(provider), provider === "codex" ? { provider: "codex", condition: "the docs build", status: "paused", since: 1 } : undefined);
-    (app as any).nativeGoalReported({ provider: "codex", condition: "the docs build", status: "active", since: 1 });
+    (app as any).onAgentEvent({ type: "goal", goal: { provider: "codex", condition: "the docs build", status: "active", since: 1 } });
     expect(await app.setModel("claude-code:default", { quiet: true })).toBe(true);
     expect(asked).toEqual(["codex"]);
     expect(app.nativeGoal).toBeUndefined();
@@ -296,15 +338,136 @@ test("a Codex goal that couldn't be paused as the session switched away is said 
 });
 
 test("a CLI's goal doesn't follow /clear or /resume into another session", async () => {
-    const { app } = testApp([]);
+    const { app } = testApp([], undefined, { provider: "codex", id: "default", name: "Codex" });
     const first = app.session;
-    (app as any).nativeGoalReported({ provider: "codex", condition: "ship it", status: "active", since: Date.now() });
+    (app as any).onAgentEvent({ type: "goal", goal: { provider: "codex", condition: "ship it", status: "active", since: Date.now() } });
     expect(app.nativeGoal).toMatchObject({ condition: "ship it" });
     app.newSession();
     expect(app.nativeGoal).toBeUndefined();
-    (app as any).nativeGoalReported({ provider: "codex", condition: "ship it", status: "active", since: Date.now() });
+    (app as any).onAgentEvent({ type: "goal", goal: { provider: "codex", condition: "ship it", status: "active", since: Date.now() } });
     app.resume(first);
     expect(app.nativeGoal).toBeUndefined();
+});
+
+test("a named CLI keeps its own goal, including between turns", async () => {
+    const { app, text } = testApp([], undefined, { provider: "codex@team", id: "default", name: "Team" });
+    expect(app.nativeGoals()).toBe(true);
+    const report = (status: string) => (app as any).onAgentEvent({ type: "goal", goal: { provider: "codex", condition: "check the build", status, since: 1 } });
+    report("active");
+    expect(app.nativeGoal?.condition).toBe("check the build");
+    app.busy = true;
+    expect(app.nativeGoalCommand("/goal", "")).toBe(true);
+    expect(text()).toContain("check the build");
+    app.busy = false;
+    report("complete");
+    expect(text()).toContain("✓ Goal achieved: check the build");
+    expect(app.nativeGoal).toBeUndefined();
+    expect(app.goal!.active).toBe(false);
+});
+
+test("a late CLI pause can't put a goal or a failure into the next session", async () => {
+    for (const fail of [false, true]) {
+        const { app, text } = testApp([], undefined, { provider: "codex", id: "default", name: "Codex" });
+        await listClis(app);
+        const pending = Promise.withResolvers<void>();
+        app.agent!.pauseNativeGoal = async () => {
+            await pending.promise;
+            if (fail) throw new Error("pause failed");
+            return { provider: "codex", condition: "old project", status: "paused", since: 1 };
+        };
+        const switching = app.setModel("claude-code:default");
+        await until(() => app.agent!.model.provider === "claude-code");
+        app.newSession();
+        pending.resolve();
+        await switching;
+        expect(text()).not.toContain("Model set to");
+        expect(app.session.notices.map((n) => n.text).join(" ")).not.toMatch(/old project|pause failed/);
+        await app.setModel("codex:default", { quiet: true });
+        expect(app.nativeGoal).toBeUndefined();
+    }
+});
+
+test("returning before the pause finishes never brings a finished goal back", async () => {
+    const { app } = testApp([], undefined, { provider: "codex", id: "default", name: "Codex" });
+    await listClis(app);
+    const pending = Promise.withResolvers<void>();
+    const goal = { provider: "codex", condition: "old project", status: "paused", since: 1 } as const;
+    app.agent!.pauseNativeGoal = async () => {
+        await pending.promise;
+        return goal;
+    };
+    const switching = app.setModel("claude-code:default", { quiet: true });
+    await until(() => app.agent!.model.provider === "claude-code");
+    app.agent!.pauseNativeGoal = async () => undefined;
+    await app.setModel("codex:default", { quiet: true });
+    for (const status of ["active", "complete"]) (app as any).onAgentEvent({ type: "goal", goal: { ...goal, status } });
+    pending.resolve();
+    await switching;
+    await app.setModel("claude-code:default", { quiet: true });
+    await app.setModel("codex:default", { quiet: true });
+    expect(app.nativeGoal).toBeUndefined();
+    expect(app.session.notices.map((n) => n.text).join(" ")).not.toContain("is paused");
+});
+
+test("a background instance can't clear the goal of the current one", () => {
+    const { app } = testApp([], undefined, { provider: "codex", id: "default", name: "Codex" });
+    const goal = { provider: "codex", condition: "this one", status: "limited", since: 1 } as const;
+    (app as any).onAgentEvent({ type: "goal", goal });
+    app.session.setBackendSession("codex", "current", 1);
+    const sessionEvent = (id: string, provider: string, value: unknown, thread = "current") =>
+        (app.agent as any).sessionEvent({ type: "event", event: { type: "goal", goal: value } }, id, provider, thread);
+    sessionEvent("default", "codex@studio", null);
+    sessionEvent("old-account", "codex", { ...goal, condition: "wrong" });
+    sessionEvent("default", "codex", null, "replaced");
+    expect(app.nativeGoal).toEqual(goal);
+    sessionEvent("default", "codex", null);
+    expect(app.nativeGoal).toBeUndefined();
+});
+
+test("switching accounts keeps a goal only on the same native conversation", async () => {
+    const { accountPlace, addAccount } = await import("../src/providers/accounts");
+    const other = addAccount("codex", { id: "goal-team", name: "Team", folder: realpathSync(tempDir("goal-other-")) });
+    for (const shared of [true, false]) {
+        const { app } = testApp([], undefined, { provider: "codex", id: "default", name: "Codex" });
+        const home = accountPlace("codex", shared ? other.id : "default");
+        app.session.setBackendSession("codex", "doc-thread", 1, home);
+        const goal = { provider: "codex", condition: "build docs", since: 1, status: "limited" } as const;
+        (app as any).onAgentEvent({ type: "goal", goal });
+        await app.setAccount("codex", other.id);
+        expect(app.session.backends.get("codex")?.id).toBe(shared ? "doc-thread" : undefined);
+        expect(app.nativeGoal).toEqual(shared ? goal : undefined);
+        app.session.release();
+    }
+});
+
+test("two named Codex instances keep independent pauses and replacing a thread drops its pause", async () => {
+    const { addInstance, removeInstance } = await import("../src/providers/instances");
+    const one = await addInstance("codex", { name: "Docs", path: "/usr/bin/false" });
+    const two = await addInstance("codex", { name: "Tests", path: "/usr/bin/false" });
+    const { app } = testApp([], undefined, { provider: one, id: "default", name: "Docs" });
+    try {
+        await listClis(app);
+        for (const id of [one, two]) {
+            app.session.setBackendSession(id, id + "-thread", 1);
+            app.listings.push({ provider: { id }, models: [{ provider: id, id: "default", name: id, contextWindow: 200_000 }] } as any);
+        }
+        app.agent!.pauseNativeGoal = async (id) => id === one || id === two ? { provider: "codex", condition: "finish " + id, status: "paused", since: 1 } : undefined;
+        (app as any).onAgentEvent({ type: "goal", goal: { provider: "codex", condition: "finish " + one, status: "active", since: 1 } });
+        expect(await app.setModel(two + ":default", { quiet: true })).toBe(true);
+        expect(app.nativeGoal).toBeUndefined();
+        await app.setModel("claude-code:default", { quiet: true });
+        await app.setModel(one + ":default", { quiet: true });
+        expect(app.nativeGoal).toMatchObject({ by: "Codex · Docs", condition: "finish " + one, status: "paused" });
+        await app.setModel(two + ":default", { quiet: true });
+        expect(app.nativeGoal).toMatchObject({ by: "Codex · Tests", condition: "finish " + two, status: "paused" });
+        app.session.setBackendSession(one, "new-thread", 2);
+        await app.setModel(one + ":default", { quiet: true });
+        expect(app.nativeGoal).toBeUndefined();
+    } finally {
+        app.session.release();
+        await removeInstance(one);
+        await removeInstance(two);
+    }
 });
 
 test("/goal clear mid-turn also takes out a /goal still waiting in the queue", async () => {
@@ -319,4 +482,33 @@ test("/goal clear mid-turn also takes out a /goal still waiting in the queue", a
     expect((app as any).queued.map((d: any) => d.text)).toEqual(["and then this"]);
     expect(app.goal!.active).toBe(false);
     (app as any).busy = false;
+});
+
+test("a real image next to a goal control stays in the editor, including with an agent CLI", async () => {
+    for (const provider of ["test", "codex", "claude-code@team"]) {
+        for (const args of ["", "clear", "pause", "continue"]) {
+            const { app, text } = testApp([], undefined, { ...MODEL, provider });
+            app.busy = true;
+            app.editor.insert(`/goal ${args} `);
+            app.editor.attachImage({ name: "test.png", bytes: 1, part: { type: "image", mediaType: "image/png", data: "AA==" } });
+            const draft = app.editor.capture();
+            await (app as any).submit();
+            expect(app.editor.capture()).toEqual(draft);
+            expect((app as any).queued).toEqual([]);
+            expect(text()).toContain("Only /goal <condition> takes images.");
+            app.session.release();
+        }
+    }
+});
+
+test("a real condition, including literal placeholder text, queues with its image", async () => {
+    const { app } = testApp([]);
+    app.busy = true;
+    app.editor.insert("/goal clear [Image #1] ");
+    app.editor.attachImage({ name: "test.png", bytes: 1, part: { type: "image", mediaType: "image/png", data: "AA==" } });
+    const draft = app.editor.capture();
+    await (app as any).submit();
+    expect((app as any).queued).toMatchObject([draft]);
+    expect(app.editor.capture().attachments.size).toBe(0);
+    app.session.release();
 });

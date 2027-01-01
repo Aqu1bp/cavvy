@@ -10,6 +10,9 @@ import type { Settings } from "../config/settings";
 import { resetPhrase } from "../backends/limits";
 import { clipPrompt, describeJob, intervalText, parseLoopArgs, realClock, Scheduler, shortTime, type Clock, type ScheduledJob } from "./schedule";
 import type { Session } from "./session";
+import { limitedCodexGoal, type NativeGoal } from "./goal";
+import type { ScheduleAction } from "./schedule-info";
+export type { ScheduleAction } from "./schedule-info";
 
 export const RESUME_PROMPT = "Your usage limit has reset. Continue where you left off.";
 /** After the reset, so a clock a little off (or a limit counted a little late) doesn't hit it again. */
@@ -64,11 +67,19 @@ export function noteScheduleIndex(sessionId: string, cwd: string, has: boolean) 
 
 // ---------------------------------------------------------------------------
 
+/** A pending goal takes priority between turns. Only an idle compaction can give way to a schedule. */
+export function scheduleReady(host: { busy: boolean; goalPending(): boolean }, compacting: boolean, setup?: Promise<unknown>): boolean {
+    return (!host.busy || compacting) && !setup && !host.goalPending();
+}
+
 export interface ScheduleHostOptions {
     session: () => Session;
     settings: () => Settings;
     /** Nothing in the way of a new turn. */
     idle: () => boolean;
+    /** If compacting in the background, stop it and resolve when the session is free. */
+    yieldIdle?: () => Promise<void> | undefined;
+    nativeGoal?: () => NativeGoal | undefined;
     /** Which account and model the session is on now: a resume waiting for a limit belongs to the ones that hit it. */
     identity?: () => string;
     /** Start the prompt as a turn; `label` says it's scheduled ("every 10m"). Settles once it's over (or never started). */
@@ -90,8 +101,6 @@ export interface ScheduleHostOptions {
 
 export const NO_SCHEDULES = 'No schedules. /loop 5m <prompt> runs one every 5 minutes, or ask for one ("every weekday at 9, run the tests").';
 
-export type ScheduleAction = "pause" | "resume" | "run" | "delete";
-
 export class SessionSchedules {
     readonly scheduler: Scheduler;
     /** A scheduled prompt is being started or run: the next waits for it, even before the host says it's busy. */
@@ -107,6 +116,9 @@ export class SessionSchedules {
         this.scheduler = new Scheduler(
             {
                 idle: () => !this.running && o.idle(),
+                // Leave the job in the scheduler until the session is ready. A model switch or deletion
+                // while compaction stops can still cancel it, and the next poke checks all blockers again.
+                defer: () => !!o.yieldIdle && this.track(o.yieldIdle, "compaction"),
                 fire: (job) => this.fire(job),
                 changed: (jobs) => this.save(jobs),
                 notice: (text, level) => o.notice(text, level),
@@ -159,21 +171,32 @@ export class SessionSchedules {
             this.resumes++;
         }
         const label = job.kind === "resume" ? "Resuming after the usage limit reset" : `Scheduled (${describeJob(job)})`;
+        const prompt = job.kind === "resume" && limitedCodexGoal(this.o.nativeGoal?.()) ? "/goal resume" : job.prompt;
+        this.track(() => this.o.run(prompt, job, label), "prompt");
+    }
+
+    /** Reserve the session before calling out, even if the callback itself pokes the scheduler. */
+    private track(start: () => Promise<unknown> | void, kind: "compaction" | "prompt"): boolean {
         this.running = true;
         let run: Promise<unknown> | void = undefined;
         try {
-            run = this.o.run(job.prompt, job, label);
+            run = start();
         } finally {
             // Over already (or failed to start): nothing to wait for.
             if (!run) this.running = false;
         }
-        if (run)
-            void run
-                .catch(() => undefined)
-                .finally(() => {
-                    this.running = false;
-                    this.poke();
-                });
+        if (!run) return false;
+        const done = () => {
+            this.running = false;
+            this.poke();
+        };
+        void run.then(done, () => {
+            if (kind === "prompt") return done();
+            // Still due. Wait for the next idle notification instead of spinning on the same failure.
+            this.running = false;
+            if (this.scheduler.due) this.o.notice("The schedule is waiting for compaction to stop.", "warn");
+        });
+        return true;
     }
 
     /** The session may be idle now. */
@@ -181,7 +204,7 @@ export class SessionSchedules {
         this.scheduler.poke();
     }
 
-    /** A resume waits for the usage limit to reset (or is paused): a turn an event started would hit it again, and call the resume off. */
+    /** A resume waits for the usage limit to reset (or is paused): reports can wait for it instead of hitting the limit again. */
     get resuming(): boolean {
         return this.scheduler.list().some((j) => j.kind === "resume");
     }

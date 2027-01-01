@@ -6,31 +6,13 @@
 // Starting one is the window's (tasks.start on the target machine), never the
 // agent's.
 
+import { EFFORT_LEVELS, isEffortDepth } from "../config/effort";
 import { visible } from "../mcp/approval";
 import type { EffortLevel, SuggestionAction, SuggestionStarted, SuggestionState, SuggestionStatus } from "../server/protocol";
 import { redact } from "../util/redact";
+import { SUGGEST_LIMITS } from "./suggest-limits";
+export { SUGGEST_LIMITS };
 
-export const SUGGEST_LIMITS = {
-    title: 80,
-    prompt: 4000,
-    why: 200,
-    /** Suggestions one turn may make. */
-    perTurn: 3,
-    /** Waiting for the user in one session. */
-    pending: 20,
-    /** Resolved ones sent with their prompt; older ones are sent without it. */
-    withPrompt: 20,
-    /** A claim this old whose start never said how it went (its window gone) may be claimed again: tasks.start finds the session a start made. */
-    staleClaimMs: 60_000,
-    /** Kept in memory (the file keeps them all). */
-    kept: 100,
-    /** What an agent is told of at once, of what's already suggested in its repository: the latest. */
-    told: 20,
-    /** How long a suggestion counts as already made for the other sessions in its repository. */
-    knownMs: 30 * 24 * 3600_000,
-    /** Remembered across all repositories. */
-    known: 300,
-};
 
 /**
  * As kept in the session file. `seg` and `msg`: the session's compactions and messages when it was made, so a rewind
@@ -61,7 +43,6 @@ export interface SuggestHost {
     suggest(s: SuggestionInput, callId: string): { ok: true } | { error: string };
 }
 
-const EFFORTS: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 /** One line: runs of whitespace (line breaks too) as one space. */
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -78,9 +59,9 @@ export function checkSuggestion(i: Record<string, unknown>): { error: string } |
     if (!why) return { error: "why is required: one sentence saying what you saw, and where." };
     if (why.length > SUGGEST_LIMITS.why) return { error: `why is ${why.length} characters; keep it to ${SUGGEST_LIMITS.why}.` };
     if (i.model !== undefined && (typeof i.model !== "string" || !/^[\w.-]+:\S{1,200}$/.test(i.model.trim()))) return { error: "model must be provider:model, or left out." };
-    if (i.effort !== undefined && !EFFORTS.includes(str(i.effort))) return { error: `effort must be one of ${EFFORTS.join(", ")}, or left out.` };
+    if (i.effort !== undefined && !isEffortDepth(i.effort)) return { error: `effort must be one of ${EFFORT_LEVELS.join(", ")}, or left out.` };
     const model = str(i.model).trim() || undefined;
-    const effort = (str(i.effort) || undefined) as EffortLevel | undefined;
+    const effort = i.effort;
     // Redacted before it's kept or shown: a key the agent saw doesn't go into a card, a file or another session.
     return { input: { title: redact(title), prompt: redact(prompt), why: redact(why), ...(model || effort ? { hint: { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } } : {}) } };
 }

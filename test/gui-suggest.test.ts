@@ -224,6 +224,16 @@ describe("a suggested task in a GUI session", () => {
         a.close();
     });
 
+    test("started from a phone: it's named as the server knows it, not by its name for the user", async () => {
+        const a = await client();
+        const id = await suggested(a);
+        const v = a.view(id);
+        const from = { title: v.state.title ?? "", on: "My MacBook Pro" };
+        const out = await startSuggestion(pick(id, suggestions(v)[0]!, v, { from: { ...from, peer: "mac" }, on: "box", worktree: false }), calls(a));
+        expect(out.kind).toBe("started");
+        a.close();
+    });
+
     test("this computer's suggestion started on a server: the server takes it, and its agent is told where to ask", async () => {
         const a = await client();
         const id = await suggested(a);

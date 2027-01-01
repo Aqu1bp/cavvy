@@ -3,14 +3,15 @@
 // are that aren't in Cavvy already, and opens the list of them. Importing opens a Cavvy
 // session on the same backend.
 
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { ChevronRight } from "lucide-solid";
 import type { CliSessionInfo } from "@shared/protocol";
 import { app, rpc } from "../state/app";
 import { continueCliSession } from "../state/actions";
 import { cliListedBefore, listCli } from "../state/home-ahead";
 import { setSettingsTab } from "../state/ui";
-import { ago } from "../lib/format";
+import { cliKey, terminalList } from "../lib/cli-sessions";
+import { agoText } from "../lib/format";
 import { now } from "../lib/clock";
 import { Dialog } from "./ui/Dialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
@@ -18,14 +19,10 @@ import { ProviderIcon } from "./ui/ProviderIcon";
 /** Using it here and in the terminal at once mixes the two: said wherever one still open shows. */
 const STILL_OPEN = "Using both at once mixes them.";
 
-/** "6m ago", "just now"; an older one by its date. */
-const agoText = (at: number) => {
-    const t = ago(at);
-    return t === "now" ? "just now" : /^\d+[mhd]$/.test(t) ? `${t} ago` : t;
-};
-
 /** A row of Home's card, there when something here can be imported: how many, and the list of them. */
 export function CliSessions(p: { cwd: string }) {
+    let live = true;
+    onCleanup(() => (live = false));
     const [all, setAll] = createSignal(false);
     const [busy, setBusy] = createSignal<string>();
     const [list, { refetch, mutate }] = createResource(
@@ -35,18 +32,14 @@ export function CliSessions(p: { cwd: string }) {
             // Listed before Home came here (state/home-ahead.ts): shown with the folder, and replaced by what's listed now.
             const before = cliListedBefore(cwd);
             if (!before) return fresh;
-            void fresh.then((r) => r && p.cwd === cwd && mutate(r));
+            void fresh.then((r) => live && r && p.cwd === cwd && cliListedBefore(cwd) === r && mutate(r));
             return before;
         },
     );
-    const sessions = () => list()?.sessions ?? [];
-    // Ones already in Cavvy aren't offered: they're in the sidebar.
-    const fresh = () => sessions().filter((s) => !s.cavvyId).sort((a, b) => b.updatedAt - a.updatedAt);
-    const source = (s: CliSessionInfo) => list()?.sources.find((x) => x.source === s.source);
-    const name = (s: CliSessionInfo) => source(s)?.name ?? s.source;
-    // Turned on in Settings → Providers: read from the providers, which follow a change made there while Home is up.
-    const enabled = (s: CliSessionInfo) => app.providers.find((x) => x.id === s.source)?.configured ?? source(s)?.enabled;
-    const older = () => (list()?.sources ?? []).reduce((n, s) => n + s.more, 0);
+    const menu = createMemo(() => terminalList(list()));
+    const fresh = () => menu().sessions;
+    const name = (s: CliSessionInfo) => menu().name(s.source);
+    const enabled = (s: CliSessionInfo) => menu().enabled(s.source, app.providers);
     // Whose they are: each CLI's mark once, newest first.
     const marks = () => [...new Set(fresh().map((s) => s.source))];
     const open = () => {
@@ -56,10 +49,10 @@ export function CliSessions(p: { cwd: string }) {
 
     const go = async (s: CliSessionInfo) => {
         if (busy()) return;
-        setBusy(s.id);
-        const ok = await continueCliSession(p.cwd, s);
+        setBusy(cliKey(s));
+        const ok = await continueCliSession(p.cwd, s, () => live);
         setBusy(undefined);
-        if (!ok) void refetch();
+        if (live && !ok) void refetch();
     };
     /** What a row does: import it, or (its CLI not turned on) go where it's turned on. */
     const act = (s: CliSessionInfo) => {
@@ -75,7 +68,7 @@ export function CliSessions(p: { cwd: string }) {
             <ProviderIcon id={s.source} name={name(s)} size={15} />
             <span class="row-text">
                 <span class="row-title cli-title">{s.title}</span>
-                <Show when={busy() === s.id} fallback={<Show when={s.recent}><span class="row-sub" title={STILL_OPEN}>Still open in a terminal</span></Show>}>
+                <Show when={busy() === cliKey(s)} fallback={<Show when={s.recent}><span class="row-sub" title={STILL_OPEN}>Still open in a terminal</span></Show>}>
                     <span class="row-sub">Importing…</span>
                 </Show>
             </span>
@@ -87,7 +80,7 @@ export function CliSessions(p: { cwd: string }) {
                     </button>
                 }
             >
-                <button type="button" class="btn btn-sm cli-btn" disabled={busy() === s.id} onClick={() => act(s)}>
+                <button type="button" class="btn btn-sm cli-btn" disabled={Boolean(busy())} onClick={() => act(s)}>
                     Import
                 </button>
             </Show>
@@ -103,7 +96,7 @@ export function CliSessions(p: { cwd: string }) {
                 <div class="home-row">
                     <span class="home-label">From terminal</span>
                     <button class="select home-select home-cli-open" aria-haspopup="dialog" aria-expanded={all()} onClick={open}>
-                        <For each={marks()}>{(m) => <ProviderIcon id={m} name={list()?.sources.find((x) => x.source === m)?.name ?? m} size={14} />}</For>
+                        <For each={marks()}>{(m) => <ProviderIcon id={m} name={menu().name(m)} size={14} />}</For>
                         <span class="select-value">{fresh().length} {fresh().length === 1 ? "session" : "sessions"}</span>
                         <ChevronRight size={13} class="select-caret" />
                     </button>
@@ -119,9 +112,7 @@ export function CliSessions(p: { cwd: string }) {
                 edge
                 footer={
                     <>
-                        <Show when={older()}>
-                            {(n) => <span class="dlg-foot-note">{n()} older {n() === 1 ? "session" : "sessions"} not shown</span>}
-                        </Show>
+                        <Show when={menu().foot}>{(message) => <span class="dlg-foot-note">{message()}</span>}</Show>
                         <button type="button" class="btn" onClick={() => setAll(false)}>
                             Done
                         </button>

@@ -4,7 +4,8 @@ import { createStore } from "solid-js/store";
 import type { NoticeBlock, ToolBlock, Turn } from "@shared/protocol";
 import { ActivityGroup } from "../src/components/blocks/Activity";
 import { Notice } from "../src/components/blocks/Notices";
-import { findMatches, textRanges } from "../src/lib/find";
+import { findMatches } from "../src/lib/find";
+import { textRanges } from "../src/lib/find-highlight";
 import { setFindReveal } from "../src/state/ui";
 import { checkEditorFind } from "./editor-find";
 import { checkTranscriptScroll } from "./transcript-scroll";
@@ -94,6 +95,18 @@ async function run() {
         await frame();
         check(findMatches([turn()], "Monitor").length === 3 && textRanges(row("second"), "Monitor").length === 3, "finished call restores verb and summary matching");
         check(findMatches([turn()], "Monitor sleep").length === 1 && textRanges(row("second"), "Monitor sleep").length === 1, "finished row retains spaces between title parts");
+
+        setTools([
+            { t: "tool", id: "log", name: "Read", title: "Read(log)", summary: "Read 7 lines", status: "ok" },
+            { t: "tool", id: "commit", name: "GitCommit", title: "GitCommit", input: { message: "Keep this" }, summary: "abc123 Keep this", status: "ok" },
+            { t: "tool", id: "click", name: "mcp__cavvy__browser_act", title: "Click", input: { action: "click" }, summary: "Clicked hidden copy", status: "ok" },
+            { t: "tool", id: "failed", name: "Read", title: "Read(missing)", status: "error" },
+        ]);
+        await frame();
+        for (const [id, query, count] of [["log", "Read", 1], ["commit", "Keep this", 1], ["click", "hidden", 0], ["failed", "Failed", 1]] as const) {
+            const found = findMatches([turn()], query).filter((m) => m.part === id);
+            check(found.length === count && textRanges(row(id), query).length === count, `${id}: wrong number of results for ${query}`);
+        }
     } finally {
         dispose();
     }

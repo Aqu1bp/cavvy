@@ -33,9 +33,10 @@ import { findCli } from "../backends/cli";
 import { cachedChrome } from "../browser/chrome";
 import { APP_NAME, APP_VERSION, cavvyHome, ensureDir, paths } from "../config/paths";
 import { loadSettings, writeJson, type Settings } from "../config/settings";
+import { PhoneLink } from "../link/link";
 import { sandboxEnabled, sandboxKind } from "../permissions/sandbox";
 import { defaultMode, type PermissionMode } from "../permissions/modes";
-import { readAgentConfig, saveAgentConfig } from "../providers/registry";
+import { readAgentConfig } from "../providers/registry";
 import { ACCOUNT_PROVIDERS, holdLogin } from "../providers/accounts";
 import { PROTOCOL_VERSION } from "../server/protocol";
 import type { SignIns } from "../server/server";
@@ -372,7 +373,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     // A Mac goes to sleep with nobody at it: not while a session here works (wake.ts).
     let busy: (() => boolean) | undefined;
     const wake = process.platform === "darwin" ? new (await import("./wake")).WakeLock({ working: () => busy?.() ?? false }) : undefined;
-    const srv = await startServer({ host: "127.0.0.1", port, signIns, run, staticDir, startCwd: homedir(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p), away: true, working: join(hostDir(), "working.json"), onTurns: wake && ((running) => wake.turnsRunning(running)) });
+    const srv = await startServer({ host: "127.0.0.1", port, signIns, run, staticDir, startCwd: homedir(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p), away: true, phones: true, working: join(hostDir(), "working.json"), onTurns: wake && ((running) => wake.turnsRunning(running)) });
     busy = () => srv.engine.activity().working > 0;
     for (const n of env.notes) log(`note: ${n}`);
 
@@ -430,8 +431,15 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
                 // nothing it sends comes after.
                 if (!client) noteMachine(machine, undefined);
                 const closed = srv.dropMachine(machine, client);
+                // The phones only it had let in go now, before anything that's waited for.
+                let phones: string | undefined;
+                try {
+                    if (!client) srv.engine.phones?.machineGone(machine);
+                } catch (e) {
+                    phones = redact((e as Error).message);
+                }
                 if (!client) await srv.engine.forgetSyncedMachine(machine).catch(() => undefined);
-                return Response.json({ closed });
+                return Response.json({ closed, ...(phones ? { phones } : {}) });
             }
             if (path === "/connect-cli") {
                 // A CLI signed in here by `host login`: turned on as the GUI's own Connect does, which checks it again.
@@ -567,6 +575,7 @@ async function hostLogin(id: string | undefined, accountId = "default"): Promise
         // Found where the server finds it: with what the login shell puts on PATH.
         await (await adoptLoginPath(paths.loginPath())).answered;
         const { checkAgentCli } = await import("../backends");
+        const { cliActivation } = await import("../backends/activate");
         // Ctrl+C while the CLI's own sign-in has the terminal is the CLI's to take (it ends, and what it left is looked
         // at below). At any other moment it stops this, and says so by its exit code: not a connection that was lost.
         let signingIn = false;
@@ -579,36 +588,32 @@ async function hostLogin(id: string | undefined, accountId = "default"): Promise
         // A check that fails says nothing about whether the CLI is there: its own words are passed on.
         const status = async () => {
             try {
-                return await checkAgentCli(def.id, undefined, accountId);
+                return cliActivation(def.id, await checkAgentCli(def.id, undefined, accountId), "login");
             } catch (e) {
                 process.stderr.write(`${redact((e as Error)?.message ?? String(e))}\n`);
                 return undefined;
             }
         };
-        let st = await status();
-        if (!st) return LOGIN_EXIT.problem;
-        if (!st.installed) return LOGIN_EXIT.notInstalled;
-        if (st.problem) {
-            process.stderr.write(`${redact(st.problem)}\n`);
-            return LOGIN_EXIT.problem;
-        }
-        // On its free models only (OpenCode), asked to sign in: it signs in all the same.
-        if (!st.signedIn || st.free) {
-            // With no terminal there's nowhere for its link to show or its code to be typed.
-            if (!process.stdin.isTTY) return LOGIN_EXIT.notSignedIn;
+        let use = await status();
+        if (use?.code === "not_signed_in" && process.stdin.isTTY) {
             const command = loginCommand(def.id, accountId, { away: true });
             signingIn = true;
             const proc = Bun.spawn(command.argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: command.env });
             await proc.exited;
             signingIn = false;
-            st = await status();
-            if (!st) return LOGIN_EXIT.problem;
-            if (!st.signedIn || st.free) return LOGIN_EXIT.notSignedIn;
+            use = await status();
+        }
+        if (!use) return LOGIN_EXIT.problem;
+        if (use.code === "not_installed") return LOGIN_EXIT.notInstalled;
+        if (use.code === "not_signed_in") return LOGIN_EXIT.notSignedIn;
+        if (use.code === "cli_failed") {
+            process.stderr.write(`${redact(use.message)}\n`);
+            return LOGIN_EXIT.problem;
         }
         // The Cavvy running here turns it on itself, so its models are offered at once. With none running (or one from
         // before it could be asked), it's turned on for the next one to find.
         const r = await control<{ ok: boolean; error?: string }>("/connect-cli", { provider: def.id, accountId }, 60_000);
-        if (!r) saveAgentConfig(def.id);
+        if (!r) use.enable();
         else if (!r.ok) {
             process.stderr.write(`${redact(r.error ?? `Couldn't turn ${def.name} on.`)}\n`);
             return LOGIN_EXIT.problem;
@@ -624,6 +629,8 @@ async function hostLogin(id: string | undefined, accountId = "default"): Promise
 
 /** Exit code for "no server is running here": told apart from a command that failed. */
 export const NOT_RUNNING = 3;
+/** `revoke` signed the machine out, and couldn't take the phones it had let in off the list. */
+export const PHONES_KEPT = 47;
 
 export async function hostCommand(args: string[], env: HostRunEnv): Promise<number> {
     const sub = args[0];
@@ -659,9 +666,16 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         const machine = flag("--machine");
         if (!machine || !MACHINE_ID.test(machine)) die("revoke needs --machine <id>");
         const r = await control<Record<string, unknown>>("/revoke", { machine, client: flag("--client") });
-        // With no server running, nothing signs that machine in anyway.
+        // With no server running, nothing signs that machine in anyway: only its phones are still on the list.
+        let phones = typeof r?.phones === "string" ? r.phones : undefined;
+        try {
+            if (!r && !flag("--client")) new PhoneLink({ port: () => 0, name: () => "", dropped: () => undefined }).machineGone(machine);
+        } catch (e) {
+            phones = (e as Error).message;
+        }
         print(r ?? { closed: 0 });
-        return 0;
+        if (phones) process.stderr.write(`Its phones are still let in: ${phones}\n`);
+        return phones ? PHONES_KEPT : 0;
     }
     if (sub === "stop") {
         const r = await control<{ pid: number }>("/stop", {});

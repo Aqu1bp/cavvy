@@ -1,0 +1,62 @@
+name: Cavvy
+options:
+  bundleIdPrefix: dev.cavvy.prototype
+  deploymentTarget: { iOS: "26.0" }
+packages:
+  IrohLib: { url: "https://github.com/n0-computer/iroh-ffi", exactVersion: 2.0.0 }
+  SwiftTerm: { url: "https://github.com/migueldeicaza/SwiftTerm", exactVersion: 1.99.6 }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    # The simulator's needs a signature too, if only its own, to have a Keychain.
+    CODE_SIGN_IDENTITY[sdk=iphonesimulator*]: "-"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Cavvy:
+    type: application
+    platform: iOS
+    sources: [App, Core, Shared, Fonts, Assets.xcassets, { path: Script, type: folder, buildPhase: resources, optional: true }]
+    dependencies: [{ target: CavvyActivity }, { package: IrohLib }, { package: SwiftTerm }]
+    preBuildScripts:
+      - name: Core
+        script: |
+          # The window's own code, bundled for the phone (mobile/core/build.ts).
+          export PATH="$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+          cd "$SRCROOT/../.." && bun mobile/core/build.ts
+        outputFiles: ["$(SRCROOT)/Script/core.js", "$(SRCROOT)/Script/paint.js"]
+        basedOnDependencyAnalysis: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cavvy.prototype
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Cavvy
+        UILaunchScreen: { UIColorName: Launch }
+        NSSupportsLiveActivities: true
+        NSCameraUsageDescription: To scan the code your Mac shows.
+        NSLocalNetworkUsageDescription: To reach your Mac directly when it's on the same network.
+        NSPhotoLibraryAddUsageDescription: To save a picture you share from here.
+        CFBundleURLTypes: [{ CFBundleURLName: dev.cavvy.pair, CFBundleURLSchemes: [cavvy] }]
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [dev.cavvy.look, $(PRODUCT_BUNDLE_IDENTIFIER).work.*]
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIAppFonts: [Geist-Regular.ttf, Geist-Medium.ttf, Geist-SemiBold.ttf, GeistMono-Regular.ttf, GeistMono-Medium.ttf]
+  CavvyActivity:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared, Fonts, Assets.xcassets]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.cavvy.prototype.activity
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Cavvy
+        UIAppFonts: [Geist-Regular.ttf, Geist-Medium.ttf, Geist-SemiBold.ttf, GeistMono-Regular.ttf, GeistMono-Medium.ttf]
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }

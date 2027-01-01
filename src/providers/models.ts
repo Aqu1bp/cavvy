@@ -15,6 +15,7 @@ import { refreshLivePrices } from "./live-prices";
 import { catalogPrice, notListed } from "./price-catalog";
 import { PRICES_UPDATED } from "./price-catalog.data";
 import { allProviders, getProvider, providerLabel, readAgentConfig, readVertexConfig, resolveBaseUrl, type ProviderDef } from "./registry";
+import { DEFAULT_REVIEW_MODEL } from "./review-model";
 import { VertexProvider, forgetTokens } from "./vertex";
 import { anthropicPricing, anthropicTraits, ANTHROPIC_BUDGET_EFFORTS } from "./anthropic-models";
 import { ProviderError, parseModelRef, type ModelInfo, type ProviderClient } from "./types";
@@ -23,7 +24,7 @@ import { createBackend } from "../backends/index";
 import { agentCli, baseCli } from "../backends/defs";
 import { backendModel, isAgentBackend } from "../backends/types";
 import { acpModelTraits } from "../backends/acp/agents";
-import { readJson, writeJson } from "../config/settings";
+import { readJson, writeJson, type EffortDepth } from "../config/settings";
 import { ensureDir, paths } from "../config/paths";
 import { dirname } from "path";
 import { account, defaultAccount } from "./accounts";
@@ -152,7 +153,7 @@ function readCache(): CacheFile {
         if (getProvider(provider)?.kind !== "anthropic") continue;
         for (const model of entry.models) {
             const t = anthropicTraits(model.id);
-            model.nativeEffortLevels ??= model.effortLevels ?? t.effort;
+            model.nativeEffortLevels ??= (model.effortLevels as EffortDepth[] | undefined) ?? t.effort;
             // Before budget support was explicit, unknown ids were marked true.
             // Never promote that guess into a thinking control, even if a newer
             // table now recognizes the id as adaptive.
@@ -496,8 +497,7 @@ export function defaultModelFrom(listings: ProviderListing[]): ModelInfo | undef
     return undefined;
 }
 
-/** The auto-mode reviewer when none is set and there's an Anthropic key. */
-export const DEFAULT_REVIEW_MODEL = "anthropic:claude-sonnet-5-5";
+export { DEFAULT_REVIEW_MODEL };
 
 /**
  * Who reviews auto-mode actions: the reviewModel setting, else Claude Sonnet

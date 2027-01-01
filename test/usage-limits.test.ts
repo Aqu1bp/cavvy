@@ -17,7 +17,7 @@ const { BUILTIN_TOOLS } = await import("../src/tools/index");
 const trust = await import("../src/config/trust");
 const { parseAgyUsage, parseClaudeRateLimit, parseClaudeUsage, parseCodexRateLimits, mergeLimits, resetPhrase, resetSentence, untilText, limitLines, limitNews, usageResetTime, limitStopReport, limitStopOf, limitPlanTitle, creditsNote } = await import("../src/backends/limits");
 const { usageSummary, usageDays, usageBounds, clearUsageCache } = await import("../src/server/usage");
-const { slashCommand } = await import("../src/commands/custom");
+const { slashCommand } = await import("../src/agent/command-text");
 const { meterOf, windowLine, windowShort, resetLabel, resetsBrief, limitFor, limitName, nearLimit } = await import("../gui/src/lib/limits");
 const { planLimitsOf } = await import("../src/server/limits-store");
 const { windowRow } = await import("../gui/src/lib/rail-plans");
@@ -26,7 +26,7 @@ const { costText, windowCaption, emptyText } = await import("../gui/src/lib/usag
 const { planNow, reportedOf, covers } = await import("../src/server/plan-meter");
 const { clientAction, slashName } = await import("../gui/src/lib/commands");
 const { contextView } = await import("../gui/src/lib/context");
-const { cliCommandNames } = await import("../src/commands/custom");
+const { cliCommandNames } = await import("../src/agent/command-text");
 
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 type PlanLimits = import("../src/server/protocol").PlanLimits;
@@ -876,6 +876,17 @@ describe("Antigravity's /usage: a weekly and a 5-hour limit per model group", ()
 describe("reset times in words", () => {
     const now = new Date(2026, 9, 16, 14, 0).getTime();
 
+    test("the terminal sentence and exact meter agree across units and days", () => {
+        const at = new Date(2026, 0, 2, 23, 55).getTime();
+        for (const [minutes, phrase] of [[0.3, "1m"], [59.5, "1h"], [125, "2h 5m"], [1439.6, "1d"], [1500, "1d 1h"]] as const) {
+            const reset = at + minutes * 60_000;
+            expect(resetPhrase(reset, at)).toEndWith(`(in ${phrase})`);
+            expect(resetLabel(reset, at, true)).toEndWith(`, in ${phrase}`);
+        }
+        expect(resetPhrase(at - 10, at)).toContain("may have reset already");
+        expect(resetLabel(at - 10, at, true)).not.toContain("in ");
+    });
+
     test("today: the time, and how long", () => {
         expect(untilText(now + 125 * 60_000, now)).toBe("2h 5m");
         expect(resetPhrase(now + 125 * 60_000, now)).toMatch(/^at \S.* \(in 2h 5m\)$/);
@@ -1508,6 +1519,23 @@ describe("slash commands", () => {
         expect(clientAction("/clear")?.action).toBe("new");
         expect(clientAction("/nonsense")).toBeUndefined();
         expect(clientAction("/review 12")).toBeUndefined();
+    });
+
+    test("an unrecognized name cannot invoke an inherited property as a client action", () => {
+        for (const name of ["constructor", "__proto__"]) {
+            expect(clientAction(`/${name} check`)).toBeUndefined();
+            expect(slashCommand(`/${name} check`)).toEqual({ name, args: "check" });
+        }
+    });
+
+    test("the name, leading whitespace and multiline arguments agree", () => {
+        const text = "   /ReNaMe  Sky\n  and sea  ";
+        expect(slashCommand(text)).toEqual({ name: "rename", args: "Sky\n  and sea" });
+        expect(clientAction(text)).toEqual({ action: "rename", args: "Sky\n  and sea" });
+        for (const input of ["/", "/  alone", " //literal", " /app/ui.ts", "/read.me"]) {
+            expect(slashCommand(input)).toBeUndefined();
+            expect(slashName(input)).toBeUndefined();
+        }
     });
 
     test("a path or // is a message, not a command", () => {

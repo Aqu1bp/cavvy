@@ -7,6 +7,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
+import { holdModelSetup } from "./helpers/model-setup";
 
 const iso = isolate();
 const { Engine } = await import("../src/server/engine");
@@ -370,6 +371,109 @@ function adoptingBackend(turns: BackendTurn[]) {
     };
 }
 
+test("a background report from the CLI keeps the automatic resume until a person sends a message", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        const turns: BackendTurn[] = [];
+        rt.agent!.setModel(backendModel("fake-cli", "x"), adoptingBackend(turns) as never);
+        expect(rt.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+        const job = rt.schedules.scheduler.list()[0]!;
+        rt.adoptWake({ provider: "fake-cli", ref: "auto-wake", label: "Background task finished: Map auth" });
+        await until(() => turns.length > 0 && !rt.busy);
+        expect(turns.map((t) => t.adopt)).toEqual(["auto-wake"]);
+        expect(rt.schedules.scheduler.list()).toEqual([job]);
+        await rt.startTurn("continue");
+        expect(rt.schedules.resuming).toBe(false);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+for (const how of ["accepted", "refused", "prompt"] as const) {
+    test(`a steer during a CLI report cancels the resume only on delivery (${how})`, async () => {
+        const { engine, c, id, rt } = await session();
+        let finish!: () => void;
+        const done = new Promise<void>((resolve) => (finish = resolve));
+        try {
+            await rt.ready;
+            const turns: BackendTurn[] = [];
+            const backend = {
+                ...adoptingBackend(turns),
+                runTurn: async (t: BackendTurn) => {
+                    turns.push(t);
+                    await done;
+                    return { reason: "done" as const, text: "Done.", actions: [] };
+                },
+            };
+            rt.agent!.setModel(backendModel("fake-cli", "x"), backend as never);
+            expect(rt.schedules.resumeAfter(Date.now() + 3_600_000)).toBeUndefined();
+            rt.adoptWake({ provider: "fake-cli", ref: "auto-wake", label: "Background task finished: Map auth" });
+            await until(() => turns.length > 0);
+            const { sink } = turns[0]!;
+            rt.toolState.wakes!.push(REPORT);
+            const reports = await sink.drainQueued();
+            expect(reports).toHaveLength(1);
+            sink.steered!(reports);
+            expect(rt.schedules.resuming).toBe(true);
+            await engine.handle(c, "session.send", { id, text: "check one more thing", mode: "steer" });
+            expect(rt.schedules.resuming).toBe(true);
+            if (how === "prompt") {
+                const message = await sink.drainWaiting!();
+                expect(message?.text).toContain("check one more thing");
+            } else {
+                const messages = await sink.drainQueued();
+                expect(messages.map((m) => m.text)).toEqual(["check one more thing"]);
+                expect(rt.schedules.resuming).toBe(true);
+                if (how === "refused") sink.undelivered!(messages);
+                else sink.steered!(messages);
+            }
+            expect(rt.schedules.resuming).toBe(how === "refused");
+        } finally {
+            finish();
+            await engine.stop();
+        }
+    }, 30_000);
+}
+
+test("a missing account holds a command with its file and puts reports back without picking up a paused goal", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        const file = { type: "file", kind: "text", name: "notes.md", size: 4, lines: 1, text: "todo" } as const;
+        rt.goal.restore({ condition: "lint passes", setAt: 1 });
+        const before = rt.session.messageCount;
+        Object.assign(rt, { needsAccount: () => ({ provider: "claude-code", id: "work" }) });
+        await rt.startTurn("expanded instructions", { kind: "command", display: "/review changes", attachments: [file] });
+        await rt.startTurn("keep going", { kind: "command", goal: "continue" });
+        await rt.startTurn("event", { kind: "wake", wakes: [{ ...REPORT, at: Date.now() }] });
+        expect(rt.toolState.wakes!.size).toBe(1);
+        expect(rt.goal.view()?.state).toBe("paused");
+        expect(rt.session.messageCount).toBe(before);
+        const { queueIds, queued, queuedAttached, queuedModes } = rt.snapshot().state;
+        expect(queued).toEqual(["/review changes"]);
+        expect(queuedAttached).toEqual(["notes.md"]);
+        expect(queuedModes).toEqual(["held"]);
+        expect(rt.dequeue(queueIds![0]!)?.attachments).toEqual([file]);
+    } finally {
+        await engine.stop();
+    }
+}, 30_000);
+
+test("a rejected turn during a commit leaves the restored goal paused", async () => {
+    const { engine, rt } = await session();
+    try {
+        await rt.ready;
+        rt.goal.restore({ condition: "lint passes", setAt: 1 });
+        Object.assign(rt, { committing: true });
+        await expect(rt.startTurn("go on")).rejects.toThrow("Wait for the commit");
+        expect(rt.goal.view()?.state).toBe("paused");
+    } finally {
+        Object.assign(rt, { committing: false });
+        await engine.stop();
+    }
+}, 30_000);
+
 test("a turn an agent CLI started by itself becomes a wake turn that adopts it: nothing is sent, and it waits for a running turn", async () => {
     const { engine, c, id, rt } = await session();
     try {
@@ -418,11 +522,11 @@ test("a CLI's own turn that arrives while the session can't start one (a model s
         await rt.ready;
         const turns: BackendTurn[] = [];
         rt.agent!.setModel(backendModel("fake-cli", "x"), adoptingBackend(turns) as never);
-        (rt as any).switching = true;
+        const finishSetup = holdModelSetup(rt);
         rt.adoptWake({ provider: "fake-cli", ref: "turn-9", label: "Background task finished: Map auth" });
         await Bun.sleep(300);
         expect(turns).toEqual([]);
-        (rt as any).switching = false;
+        await finishSetup();
         // No watch event is waiting: only the adoption queue brings it on.
         expect(rt.toolState.wakes!.size).toBe(0);
         await until(() => turns.length === 1 && rt.idle, 5000);
@@ -445,10 +549,10 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
         try {
             await rt.ready;
             // The session can't start a turn just now: the CLI's turn waits in its queue (wake defers it).
-            (rt as any).switching = true;
+            const finishSetup = holdModelSetup(rt);
             rt.adoptWake({ provider: "claude-code", ref: "turn-r", label: "Background task finished: Map auth", report: "AUTH-REPORT-408" });
             await rt.setAccount("claude-code", work.id);
-            (rt as any).switching = false;
+            await finishSetup();
             expect(rt.session.notices.some((n) => n.text.includes("Claude Code started a turn of its own") && n.text.includes("AUTH-REPORT-408"))).toBe(true);
             // Past wake's 1s deferral: it isn't taken over under the new account.
             await Bun.sleep(1300);
@@ -522,10 +626,10 @@ describe("an account switch with CLI-started turns waiting to be taken over (#40
             await rt.ready;
             const turns: BackendTurn[] = [];
             rt.agent!.setModel(backendModel("fake-cli", "x"), adoptingBackend(turns) as never);
-            (rt as any).switching = true;
+            const finishSetup = holdModelSetup(rt);
             rt.adoptWake({ provider: "fake-cli", ref: "turn-o", label: "Background task finished: Write docs" });
             await rt.setAccount("claude-code", work.id);
-            (rt as any).switching = false;
+            await finishSetup();
             await until(() => turns.length === 1 && rt.idle, 5000);
             expect(turns[0]!.adopt).toBe("turn-o");
         } finally {
@@ -842,6 +946,32 @@ describe("an adopted turn's unsent context: atomic with its place, taken only on
             expect(count(await send(s, "again?", 4), TOKEN)).toBe(1);
             // Taken by the one the CLI answered: not sent a third time.
             expect(count(await send(s, "and after?", 5), TOKEN)).toBe(0);
+        } finally {
+            await s.engine.stop();
+        }
+    });
+
+    test("signed in after a turn stopped for it: the agent carries on, unless the user has gone on by themselves", async () => {
+        const s = await setup([{}, {}, {}]);
+        try {
+            const rt = s.rt as any;
+            const pushed: string[] = [];
+            const later: ((signedIn: boolean) => void)[] = [];
+            rt.toolState.wakes.push = (e: { source: string }) => void pushed.push(e.source);
+            rt.signIns.ask = async (_req: unknown, then: (signedIn: boolean) => void) => (later.push(then), "later");
+            const stopped = () => rt.signIns.turnEnded("error", "prompt", { signedOutStop: { target: "claude", account: "", advice: "" } });
+            stopped();
+            later[0]!(true);
+            expect(pushed).toEqual(["sign-in"]);
+            // A turn its CLI began by itself, before, which this model can't take over: not the user going on.
+            stopped();
+            await rt.startTurn("Codex reported back", { kind: "wake", adopt: { provider: "gone", text: "", label: "Codex reported back" } });
+            later[1]!(true);
+            expect(pushed).toEqual(["sign-in", "sign-in"]);
+            stopped();
+            await send(s, "again", 2);
+            later[2]!(true);
+            expect(pushed).toEqual(["sign-in", "sign-in"]);
         } finally {
             await s.engine.stop();
         }

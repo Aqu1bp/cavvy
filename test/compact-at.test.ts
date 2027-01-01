@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeCompactAt, claudeCompactWindow, claudeEnvWindow, claudeSettingsKey, codexCompactLimit, cavvyCompactAt, modelKeys, outputReserve } from "../src/backends/compact-at";
+import { isolate } from "./helpers/isolate";
+import { claudeCompactAt, claudeCompactWindow, claudeEnvWindow, claudeReportedCompactAt, claudeSettingsKey, clearCompactCache, codexCompactLimit, cavvyCompactAt, modelKeys, noteCompactAt, outputReserve, sessionCompactAt } from "../src/backends/compact-at";
 
 const dir = () => mkdtempSync(join(tmpdir(), "compact-at-"));
 const json = (file: string, v: unknown) => writeFileSync(file, JSON.stringify(v));
@@ -118,4 +119,68 @@ test("Cavvy's own point: the threshold of the window less the answer's room; a n
     expect(cavvyCompactAt(200_000, undefined)).toBeCloseTo((200_000 - 32_000) * 0.92);
     expect(cavvyCompactAt(200_000, undefined, null)).toBeCloseTo(154_560);
     expect(cavvyCompactAt(200_000, 8_000, 0.8)).toBeCloseTo(192_000 * 0.8);
+});
+
+// The figures as Claude Code 2.1.354 gives them (get_context_usage, Opus 5.6).
+test("Claude Code's own point: as it says it, before and after its default window applies", () => {
+    const first = { rawMaxTokens: 1_000_000, autocompactSource: "model-default", autoWindowAhead: 400_000, autoCompactThreshold: 967_000, isAutoCompactEnabled: true };
+    expect(claudeReportedCompactAt(first)).toBe(367_000);
+    expect(claudeReportedCompactAt({ rawMaxTokens: 400_000, autocompactSource: "experiment", autoCompactThreshold: 367_000, isAutoCompactEnabled: true })).toBe(367_000);
+    expect(claudeReportedCompactAt({ ...first, autoWindowAhead: undefined })).toBe(967_000);
+    expect(claudeReportedCompactAt({ rawMaxTokens: 600_000, autocompactSource: "settings", autoCompactThreshold: 567_000, isAutoCompactEnabled: true })).toBe("set");
+    // Off: it never does. An answer without the figures says nothing.
+    expect(claudeReportedCompactAt({ rawMaxTokens: 1_000_000, autocompactSource: "auto", isAutoCompactEnabled: false })).toBeNull();
+    expect(claudeReportedCompactAt({})).toBeUndefined();
+});
+
+test("a session's point: a setting over what its CLI said, by account and model; Cavvy's setting only for its own models", () => {
+    const iso = isolate();
+    clearCompactCache();
+    try {
+        const model = { id: "opus", provider: "claude-code", contextWindow: 1_000_000, maxOutput: 64_000 };
+        const at = (o: { accountId?: string; settings?: object; model?: object } = {}) => sessionCompactAt({ model: { ...model, ...o.model }, accountId: o.accountId ?? "default", project: () => ({ cwd: "/", trusted: false }), settings: (o.settings ?? {}) as never });
+        const say = (n: number | null | "set") => noteCompactAt({ provider: "claude-code", accountId: "default", model: "opus", at: n });
+        expect(at()).toBe(967_000);
+        expect([say(367_000), say(367_000)]).toEqual([true, false]);
+        expect(at()).toBe(367_000);
+        expect(at({ settings: { autoCompact: false } })).toBe(367_000);
+        expect(at({ accountId: "another" })).toBe(967_000);
+        expect(at({ model: { id: "haiku", contextWindow: 200_000 } })).toBe(167_000);
+        // The next start, and the terminal app beside this one, know it before a turn.
+        clearCompactCache();
+        expect(at()).toBe(367_000);
+        // A setting, maybe another project's, leaves the CLI's own point; after "off", it says only that it's on.
+        expect(say("set")).toBe(false);
+        expect(at()).toBe(367_000);
+        // An /autocompact counts as soon as the CLI has answered, not once the settings are read anew.
+        const settings = join(process.env.CLAUDE_CONFIG_DIR!, "settings.json");
+        json(settings, { modelSettings: { opus: { autoCompactWindow: 300_000 } } });
+        say("set");
+        expect(at()).toBe(267_000);
+        json(settings, { modelSettings: { opus: { autoCompactWindow: "auto" } } });
+        say(367_000);
+        expect(at()).toBe(367_000);
+        say(null);
+        expect(at()).toBeUndefined();
+        expect(say("set")).toBe(true);
+        expect(at()).toBe(967_000);
+        // The other app wrote "off" since this one last looked: what the CLI says now is still written.
+        say(367_000);
+        const file = join(iso.home, "cache", "cli-compact-at.json");
+        json(file, { [Object.keys(JSON.parse(readFileSync(file, "utf8")))[0]!]: null });
+        say(367_000);
+        clearCompactCache();
+        expect(at()).toBe(367_000);
+        process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "500k";
+        clearCompactCache();
+        expect(at()).toBe(467_000);
+        // A named instance of Claude Code reads its settings too.
+        expect(at({ model: { provider: "claude-code@work" } })).toBe(467_000);
+        const own = { id: "claude-x", provider: "anthropic", contextWindow: 200_000, maxOutput: 8_000 };
+        expect(at({ model: own })).toBe(Math.floor(192_000 * 0.92));
+        expect(at({ model: own, settings: { autoCompact: false } })).toBeUndefined();
+    } finally {
+        iso.cleanup();
+        clearCompactCache();
+    }
 });

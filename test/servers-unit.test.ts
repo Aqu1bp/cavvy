@@ -58,6 +58,16 @@ describe("what an ssh failure means", () => {
         expect(sshFailure(stderr, entry).kind).toBe(kind);
     });
 
+    test("whether it lets anyone in with a password is said only when it said so", async () => {
+        const { problemOf } = await import("../src/servers/manager");
+        const password = (stderr: string) => problemOf(sshFailure(stderr, entry), { ...entry, identityFile: "/keys/my box", knownHostsFile: "/cavvy/known_hosts" }).password;
+        // With the key that was trusted, wherever it was kept: the password goes to no other server.
+        expect(password("dev@box.example: Permission denied (publickey,password).")).toBe(`ssh-copy-id -i '/keys/my box' -o UserKnownHostsFile=/cavvy/known_hosts -o StrictHostKeyChecking=yes ${entry.destination}`.replace("UserKnownHostsFile=/cavvy/known_hosts", "'UserKnownHostsFile=/cavvy/known_hosts'").replace("StrictHostKeyChecking=yes", "'StrictHostKeyChecking=yes'"));
+        expect(password("dev@box.example: Permission denied (publickey,keyboard-interactive).")).toBeString();
+        expect(password("dev@box.example: Permission denied (publickey).")).toBeUndefined();
+        expect(password("ssh: connect to host box.example port 22: Connection refused")).toBeUndefined();
+    });
+
     test("only a server that can't be reached is worth trying again by itself", () => {
         const permanent = (stderr: string) => sshFailure(stderr, entry).permanent;
         expect(permanent("ssh: connect to host box.example port 22: Connection refused")).toBe(false);
@@ -230,10 +240,21 @@ describe("the command line ssh gets", () => {
 
 describe("the saved servers", () => {
     test("names and destinations that could be read as something else are refused", () => {
-        for (const name of ["", "Box", "-box", "a b", "x".repeat(41), "box;rm"]) expect(() => draftServer({ name, destination: "dev@box.example" })).toThrow(/name is lowercase/);
+        for (const name of ["1", "box-2", "x".repeat(40)]) expect(draftServer({ name, destination: "dev@box.example" }).name).toBe(name);
+        for (const name of ["", "Box", "-box", "a b", "a.b", "a/b", "x".repeat(41), "box;rm"]) expect(() => draftServer({ name, destination: "dev@box.example" })).toThrow(/name is lowercase/);
         for (const destination of ["", "-oProxyCommand=evil", "dev@box example", "dev@box;id", "$(id)@box", "dev@box\nx", "ssh://dev@box/path"]) expect(() => draftServer({ name: "box", destination })).toThrow(/isn't an SSH destination/);
         for (const destination of ["box", "dev@box.example", "dev@192.0.2.7", "dev@[2001:db8::1]", "my_alias-2"]) expect(draftServer({ name: "box", destination }).destination).toBe(destination);
         expect(() => draftServer({ name: "box", destination: "dev@box", port: 70000 })).toThrow(/port/);
+    });
+
+    test("an address may have its port in it, and one given apart wins", () => {
+        const at = (destination: string, port?: number) => { const e = draftServer({ name: "box", destination, port }); return [e.destination, e.port]; };
+        expect(at("dev@box.example:2222")).toEqual(["dev@box.example", 2222]);
+        expect(at("ssh://dev@box.example:2222")).toEqual(["dev@box.example", 2222]);
+        expect(at("ssh://dev@box.example/")).toEqual(["dev@box.example", undefined]);
+        expect(at("dev@box.example:2222", 2200)).toEqual(["dev@box.example", 2200]);
+        expect(at("dev@[2001:db8::1]")).toEqual(["dev@[2001:db8::1]", undefined]);
+        expect(() => at("dev@box.example:99999")).toThrow(/port/);
     });
 
     test("a key file named from the folder it was added in is kept as its full path; one from home stays from home", () => {
@@ -787,4 +808,33 @@ test("a connected server on another build that isn't newer is said to be behind;
     const unknown = new ServerLinks({ source: { ...source, id: "unknown-build" } } as never) as unknown as typeof links;
     unknown.links.set("a", { link: { state: { state: "connected", pairing: { build: "old" } } } });
     expect(unknown.behind("a")).toBe(false);
+});
+
+test("manual sync reports an incomplete error and accepts a later up-to-date reply", async () => {
+    const { ServerLinks } = await import("../src/servers/manager");
+    const links = new ServerLinks();
+    const { name } = saveServer(draftServer({ name: "sync-test", destination: "box.example" }));
+    let fail = true;
+    const asked: string[] = [];
+    const server = Bun.serve({
+        hostname: "127.0.0.1", port: 0,
+        fetch: (req, s) => s.upgrade(req) ? undefined : new Response("no"),
+        websocket: {
+            message(ws, raw) {
+                const { method, id } = JSON.parse(String(raw));
+                asked.push(method);
+                ws.send(JSON.stringify(fail ? { id, error: null } : { id, result: null }));
+            },
+        },
+    });
+    try {
+        links.connect = async () => ({ status: "connected", url: `ws://127.0.0.1:${server.port}/ws`, token: "test" });
+        expect(await links.syncNow(name)).toEqual([{ name, ok: false, error: "Sync failed." }]);
+        fail = false;
+        expect(await links.syncNow(name)).toEqual([{ name, ok: true, summary: "Up to date" }]);
+        expect(asked).toEqual(["sync.files", "sync.files"]);
+    } finally {
+        server.stop(true);
+        removeServer(name);
+    }
 });

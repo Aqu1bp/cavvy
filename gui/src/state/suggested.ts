@@ -4,11 +4,11 @@ import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import type { ServerEvent, SuggestionCard, SuggestionRow, SuggestionSort, SuggestionState } from "@shared/protocol";
 import { tagText } from "../../../src/agent/suggestion-tags";
 import { newSession } from "./actions";
-import { app, linkFor, machinesInside, reportError, requestTrust, rpc, toast } from "./app";
+import { app, knownMachineOf, linkFor, machinesInside, reportError, requestTrust, rowOf, rpc, toast } from "./app";
 import { RpcError } from "../lib/rpc";
 import { setComposerAdd } from "./ui";
 import { machine } from "../lib/platform";
-import { knownMachineOf, linkOn, START_LIMITS, type StartCalls } from "./suggestions";
+import { linkOn, START_LIMITS, type StartCalls } from "./suggestions";
 import { prefs, setPrefs } from "./prefs";
 import { plural } from "../lib/format";
 
@@ -54,7 +54,10 @@ export const isNew = (r: SuggestionRow, seen = prefs.suggestedSeen ?? 0) => r.at
 export const sawSuggested = () => setPrefs("suggestedSeen", Date.now());
 
 /** The session's title: its row's, or as the list has it. */
-export const sessionTitle = (r: SuggestionRow) => app.sessions.find((s) => s.id === r.session)?.title ?? app.archived.find((s) => s.id === r.session)?.title ?? r.from ?? "";
+export function sessionTitle(r: SuggestionRow, sessions?: ReadonlyMap<string, { title?: string }>) {
+    const title = sessions ? sessions.get(r.session)?.title : rowOf(r.session)?.title;
+    return title ?? r.from ?? "";
+}
 /** It has a question or an approval open. */
 export const asks = (session: string) => app.sessions.find((s) => s.id === session)?.status === "waiting";
 export const projectName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
@@ -85,7 +88,9 @@ export function sectioned(rows: readonly SuggestionRow[]): { name: Section | Age
     const sorted = rows.some((r) => r.note);
     for (const r of rows) {
         const name = sorted ? sectionOf(r) : ageOf(r.at);
-        by.set(name, [...(by.get(name) ?? []), r]);
+        const bucket = by.get(name);
+        if (bucket) bucket.push(r);
+        else by.set(name, [r]);
     }
     if (!sorted) return [...by].map(([name, items]) => ({ name, items }));
     return SECTIONS.flatMap((name) => (by.has(name) ? [{ name, items: by.get(name)!.sort((a, b) => (a.note?.rank ?? 0) - (b.note?.rank ?? 0) || b.at - a.at) }] : []));
@@ -181,13 +186,35 @@ export async function sortTasks(rows: readonly SuggestionRow[], model: string, e
     if (bad) throw bad.reason;
 }
 
+/** Resolve the whole selection in display order. A refresh can remove a
+ * task between drawing the list and handling Ask or Start as one. */
+export function pickedTasks(keys: readonly string[], project?: string): SuggestionRow[] {
+    const by = new Map(waiting()?.map((r) => [keyOf(r), r]));
+    const rows = keys.map((k) => {
+        const r = by.get(k);
+        if (!r || (project !== undefined && projectKey(r) !== project)) throw new Error("Tasks changed. Pick the tasks again.");
+        by.delete(k);
+        return r;
+    });
+    if (!rows.length) throw new Error("Pick a task.");
+    const why = apart(rows);
+    if (why) throw new Error(why);
+    return rows;
+}
+
+/** Task lists can change while a machine connects or its cards load. */
+const stillWaiting = (rows: readonly SuggestionRow[]) => pickedTasks(rows.map(keyOf), projectKey(rows[0]!));
+
+export const taskTags = (rows: readonly SuggestionRow[]) => stillWaiting(rows).map((r) => tagText(plainTitle(r))).join(" ");
+
 /** A new chat in their project with them tagged: what to ask is the user's to write. They stay on the list. */
 export async function askAbout(rows: readonly SuggestionRow[]): Promise<void> {
-    const [first] = rows;
+    const first = rows[0];
     if (!first) return;
     await reach(first);
+    const tags = taskTags(rows);
     newSession(first.project, { machine: first.machine });
-    setComposerAdd({ fresh: true, text: `${rows.map((r) => tagText(plainTitle(r))).join(" ")} ` });
+    setComposerAdd({ fresh: true, text: `${tags} ` });
 }
 
 /** At once, with one Undo for all of them. */
@@ -219,6 +246,16 @@ export const startedFrom = (rows: readonly SuggestionRow[]) => hide(rows, true);
 
 /** Why these can't be one session, if they can't. */
 export const apart = (rows: readonly SuggestionRow[]) => (new Set(rows.map(projectKey)).size > 1 ? "Pick tasks from one project" : undefined);
+
+/** Don't open a partial draft if a task went away while its cards were loading. */
+export async function combinedTask(rows: readonly SuggestionRow[]): Promise<SuggestionCard> {
+    if (rows.length < 2) throw new Error("Pick at least two tasks.");
+    const why = apart(rows);
+    if (why) throw new Error(why);
+    const cards = await Promise.all(rows.map(cardOf));
+    stillWaiting(rows);
+    return together(cards);
+}
 
 /** One card for all of them: the first's, with every prompt under its own title. */
 export function together(cards: readonly SuggestionCard[]): SuggestionCard {

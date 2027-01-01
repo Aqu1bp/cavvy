@@ -32,6 +32,13 @@ export function awayOf(s: SessionSummary, connected: boolean, own: boolean): Ses
     return !connected && own && (s.status === "running" || s.status === "waiting") ? "reconnecting" : undefined;
 }
 
+/** An update on a row that isn't showing an activity, elapsed time or a question. */
+export function rowNews(s: SessionSummary, unread: boolean): string | undefined {
+    if (s.status === "error") return "Stopped";
+    if (s.status !== "waiting" && unread) return s.stopped ? "Stopped" : "Done";
+    return s.woke ? "Woke" : undefined;
+}
+
 /** Stop (Esc) does something: a turn is running, or a goal of the loop here is between its turns (a check or a retry coming), which it pauses. */
 export function canStop(s: Pick<SessionState, "busy" | "goal"> | undefined): boolean {
     if (!s) return false;

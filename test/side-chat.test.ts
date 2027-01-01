@@ -55,6 +55,91 @@ const lastText = (messages: Message[]) => {
 };
 
 describe("a side chat", () => {
+    test("simultaneous opens from two clients share one hidden session", async () => {
+        const { engine, c, id, rt } = await parentWithTurn(null);
+        const second = { subs: new Set<string>(), send() {} };
+        try {
+            engine.clients.add(second as never);
+            const [a, b] = await Promise.all([
+                engine.handle(c, "session.sideChat", { id }),
+                engine.handle(second as never, "session.sideChat", { id }),
+            ]) as { id: string }[];
+            expect(a!.id).toBe(b!.id);
+            expect(rt.sideChat).toBe(a!.id);
+            expect([...engine.runtimes.values()].filter((r) => r.side?.of === id).map((r) => r.id)).toEqual([a!.id]);
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a stale discard cannot stop a replacement, and stale Undo cannot restore one", async () => {
+        const { engine, c, id, rt } = await parentWithTurn(null);
+        try {
+            const first = await engine.openSideChat(rt);
+            await engine.handle(c, "session.closeSideChat", { id, chat: first.id });
+            const next = await engine.openSideChat(rt);
+            expect(next.id).not.toBe(first.id);
+            await expect(engine.handle(c, "session.closeSideChat", { id, chat: first.id })).rejects.toThrow("gone");
+            expect(rt.sideChat).toBe(next.id);
+            await engine.handle(c, "session.closeSideChat", { id, chat: next.id });
+            await expect(engine.handle(c, "session.reopenSideChat", { id, chat: first.id })).rejects.toThrow("gone");
+            expect(rt.sideChat).toBeUndefined();
+            expect(await engine.handle(c, "session.reopenSideChat", { id, chat: next.id })).toEqual({ id: next.id });
+            // Earlier apps identify the parent alone.
+            await engine.handle(c, "session.closeSideChat", { id });
+            expect(await engine.handle(c, "session.reopenSideChat", { id })).toEqual({ id: next.id });
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("questions starting with a slash or bang are literal for direct opens and older senders too", async () => {
+        const { engine, c, id } = await parentWithTurn(null);
+        try {
+            const question = "/example in the notes";
+            const { id: side } = await engine.handle(c, "session.sideChat", { id, text: question }) as { id: string };
+            const rt = engine.runtimes.get(side)!;
+            await until(() => rt.idle && rt.session.messageCount >= 2);
+            await engine.handle(c, "session.send", { id: side, text: "!echo example" });
+            await until(() => rt.idle && rt.session.messageCount >= 4);
+            expect(rt.view.turns.map((t) => t.prompt?.text)).toEqual([question, "!echo example"]);
+            expect(rt.view.turns.some((t) => t.prompt?.command)).toBeFalse();
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("a follow-up arriving during the Undo window cannot restart the closed chat", async () => {
+        const { engine, c, id, rt } = await parentWithTurn(null);
+        try {
+            const chat = await engine.openSideChat(rt);
+            await engine.handle(c, "session.closeSideChat", { id });
+            await expect(engine.handle(c, "session.send", { id: chat.id, text: "Too late", literal: true })).rejects.toThrow("gone");
+            expect(chat.session.messageCount).toBe(0);
+            await engine.handle(c, "session.reopenSideChat", { id, chat: chat.id });
+            await engine.handle(c, "session.send", { id: chat.id, text: "Current", literal: true });
+            await until(() => chat.idle && chat.session.messageCount >= 2);
+            expect(JSON.stringify(chat.session.messages)).toContain("Current");
+        } finally {
+            await engine.stop();
+        }
+    });
+
+    test("closing during the first open does not resurrect the chat or send the question", async () => {
+        const { engine, c, id, rt } = await parentWithTurn(null);
+        try {
+            const opening = engine.openSideChat(rt, "Should stay unsent");
+            const child = [...engine.runtimes.values()].find((r) => r.side?.of === id)!;
+            engine.closeSideChat(rt);
+            await expect(opening).rejects.toThrow("gone");
+            expect(rt.sideChat).toBeUndefined();
+            expect(child.session.messageCount).toBe(0);
+            expect(await engine.handle(c, "session.reopenSideChat", { id, chat: child.id })).toEqual({ id: child.id });
+        } finally {
+            await engine.stop();
+        }
+    });
+
     test("isn't offered SuggestTask: its session is", async () => {
         const { engine, c, id, rt } = await parentWithTurn("hello there");
         const { id: sideId } = (await engine.handle(c, "session.sideChat", { id, text: "what was my first message?" })) as { id: string };

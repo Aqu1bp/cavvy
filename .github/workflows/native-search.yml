@@ -1,0 +1,429 @@
+name: Native search
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/native-search.yml
+      - scripts/native-search/**
+      - src/backends/limit-time.ts
+      - src/util/time.ts
+      - src/agent/schedule*.ts
+      - gui/src/state/schedules.ts
+      - src/agent/commands.ts
+      - src/agent/command-text.ts
+      - src/agent/completion.ts
+      - src/util/review-quotes.ts
+      - src/agent/custom-commands.ts
+      - gui/src/lib/commands.ts
+      - src/agent/mentions.ts
+      - src/agent/mention-*.ts
+      - src/agent/path-index.ts
+      - src/util/fuzzy.ts
+      - src/agent/rewind*.ts
+      - gui/src/state/rewind*.ts
+      - gui/src/components/RewindDialog.tsx
+      - src/agent/prompt-images.ts
+      - src/agent/prompt-stash.ts
+      - src/util/ansi.ts
+      - src/util/duration.ts
+      - src/util/age.ts
+      - src/util/code-language.ts
+      - gui/src/lib/format.ts
+      - gui/src/lib/highlight-core.ts
+      - gui/src/components/blocks/CodeBlock.tsx
+      - mobile/app/App/Prose.swift
+      - mobile/core/src/paint.ts
+      - src/util/file-content.ts
+      - src/util/image-header.ts
+      - src/util/image-scale.ts
+      - gui/src/lib/attachments.ts
+      - gui/src/lib/image-view.ts
+      - src/server/attachments.ts
+      - src/server/scripts.ts
+      - src/server/script-input.ts
+      - gui/src/state/project-scripts.ts
+      - gui/src/state/script-form.ts
+      - gui/src/components/ProjectScripts.tsx
+      - gui/src/components/ScriptDialog.tsx
+      - mobile/core/src/act.ts
+      - mobile/core/src/page.ts
+      - gui/src/components/TerminalPanel.tsx
+      - gui/src/components/TerminalScreen.tsx
+      - gui/src/state/setup.ts
+      - gui/src/lib/terminal*.ts
+      - gui/src/lib/side-chat.ts
+      - gui/src/components/SideChatPane.tsx
+      - gui/src/state/side-chat.ts
+      - mobile/core/src/views/aside.ts
+      - mobile/app/App/Work.swift
+      - mobile/core/src/views/terminal.ts
+      - mobile/app/App/Terminal.swift
+      - mobile/core/src/views/home.ts
+      - gui/src/components/WorktreeDialogs.tsx
+      - gui/src/components/WorktreePicker.tsx
+      - gui/src/components/Home.tsx
+      - gui/src/lib/home-project.ts
+      - gui/src/lib/start-rows.ts
+      - gui/src/components/ArchiveDialog.tsx
+      - gui/src/state/archive.ts
+      - src/util/worktree-path.ts
+      - gui/src/lib/worktree-form.ts
+      - gui/src/state/worktree-home.ts
+      - gui/src/state/actions.ts
+      - gui/src/components/InteractionDock.tsx
+      - gui/src/components/ModePicker.tsx
+      - gui/src/components/Settings.tsx
+      - gui/src/state/provider-keys.ts
+      - gui/src/state/account-form.ts
+      - src/providers/account-names.ts
+      - src/providers/accounts.ts
+      - src/config/web-search.ts
+      - gui/src/state/plan-form.ts
+      - gui/src/components/PlanDialogs.tsx
+      - gui/src/lib/approval.ts
+      - gui/src/lib/card-answer.ts
+      - gui/src/lib/card-input.ts
+      - gui/src/lib/question-pick.ts
+      - gui/src/components/QuestionCard.tsx
+      - src/agent/question.ts
+      - gui/src/lib/permission-modes.ts
+      - src/permissions/mode-list.ts
+      - src/permissions/plan.ts
+      - gui/src/components/RecentlyDeleted.tsx
+      - gui/src/state/deleted-sessions.ts
+      - gui/src/lib/rpc.ts
+      - mobile/core/src/views/settings.ts
+      - mobile/core/src/views/dialogs.ts
+      - mobile/app/App/Cards.swift
+      - src/server/git-pr-ref.ts
+      - src/server/git-availability.ts
+      - gui/src/components/blocks/DiffView.tsx
+      - gui/src/components/github/**
+      - src/server/github/edits.ts
+      - gui/src/lib/github.ts
+      - gui/src/components/Accounts.tsx
+      - gui/src/components/CliEnv.tsx
+      - gui/src/lib/accounts.ts
+      - gui/src/components/CliSessions.tsx
+      - gui/src/state/home-ahead.ts
+      - gui/src/lib/cli-sessions.ts
+      - gui/src/lib/cli-env.ts
+      - mobile/core/src/views/plugins.ts
+      - gui/src/components/Plugins.tsx
+      - gui/src/lib/plugins.ts
+      - gui/src/state/plugin-catalog.ts
+      - src/plugins/choices.ts
+      - gui/src/lib/tags.tsx
+      - gui/src/lib/message-tags.ts
+      - mobile/core/src/views/providers.ts
+      - gui/src/lib/usage.ts
+      - gui/src/lib/usage-limits.ts
+      - gui/src/components/UsageView.tsx
+      - mobile/core/src/views/usage.ts
+      - mobile/app/App/Usage.swift
+      - gui/src/lib/review-menu.ts
+      - gui/src/state/github.ts
+      - mobile/core/src/views/github.ts
+      - mobile/app/App/Github*.swift
+      - gui/src/state/project-search.ts
+      - gui/src/state/file-panel.ts
+      - gui/src/state/project-files.ts
+      - gui/src/components/McpDialog.tsx
+      - gui/src/state/mcp.ts
+      - gui/src/lib/mcp.ts
+      - src/mcp/presentation.ts
+      - src/mcp/info.ts
+      - mobile/core/src/views/mcp.ts
+      - gui/src/components/FilesPane.tsx
+      - gui/src/components/FileFinder.tsx
+      - mobile/core/src/views/files.ts
+      - mobile/app/App/Files.swift
+      - mobile/app/App/CavvyApp.swift
+      - mobile/app/App/Store.swift
+      - src/server/project-search.ts
+      - gui/src/lib/branches.ts
+      - gui/src/state/git-branches.ts
+      - gui/src/components/GitBranches.tsx
+      - gui/src/components/git-dialogs.ts
+      - gui/src/components/PublishDialog.tsx
+      - gui/src/components/PublishStatus.tsx
+      - gui/src/lib/publish-form.ts
+      - gui/src/state/git-publish.ts
+      - gui/src/state/pull-request.ts
+      - gui/src/components/CommitDialog.tsx
+      - gui/src/components/ReviewPane.tsx
+      - src/transcript/review-comments.ts
+      - gui/src/state/review-comments.ts
+      - gui/src/state/changes.ts
+      - gui/src/state/project-changes.ts
+      - gui/src/components/ProjectChanges.tsx
+      - gui/src/components/RightPanel.tsx
+      - gui/src/state/file-diff.ts
+      - gui/src/lib/diff-expand.ts
+      - mobile/app/App/Changes.swift
+      - gui/src/lib/commit-form.ts
+      - gui/src/state/git-commit.ts
+      - mobile/core/src/views/changes.ts
+      - mobile/core/src/views/git.ts
+      - mobile/app/App/PageView.swift
+      - mobile/app/Core/Age.swift
+      - test/mobile-age.swift
+      - mobile/app/Core/FieldEdits.swift
+      - test/mobile-field-edits.swift
+      - gui/src/components/FindBar.tsx
+      - gui/src/state/conversation-find.ts
+      - gui/src/state/find-session.ts
+      - gui/src/lib/find.ts
+      - src/transcript/**
+      - gui/src/lib/find-text.ts
+      - gui/src/lib/shell-highlight.ts
+      - gui/src/lib/markdown.ts
+      - gui/src/lib/entity-decoder.ts
+      - mobile/core/src/entity-decoder.ts
+      - mobile/core/src/md.ts
+      - gui/src/lib/find-highlight.ts
+      - gui/src/components/Servers.tsx
+      - gui/src/components/OtherMachines.tsx
+      - gui/src/state/other-machines.ts
+      - gui/src/lib/platform.ts
+      - gui/src/state/theme-events.ts
+      - gui/src/components/ThemeBackdrop.tsx
+      - gui/src/components/ThemeGallery.tsx
+      - mobile/core/src/platform.ts
+      - mobile/core/src/servers-ui.ts
+      - mobile/core/build.ts
+      - gui/src/components/Sidebar.tsx
+      - gui/src/components/GoalTab.tsx
+      - gui/src/components/Header.tsx
+      - gui/src/components/RowExtras.tsx
+      - mobile/app/App/Home.swift
+      - gui/src/lib/snooze.ts
+      - src/server/snooze-rules.ts
+      - src/servers/relay.ts
+      - gui/src/components/ScheduleTab.tsx
+      - gui/src/components/StepsTray.tsx
+      - gui/src/lib/plan-chat.ts
+      - gui/src/lib/session-progress.ts
+      - gui/src/state/row-actions.ts
+      - gui/src/state/session-row.ts
+      - gui/src/lib/session-order.ts
+      - gui/src/lib/session-status.ts
+      - mobile/core/src/standing.ts
+      - mobile/core/src/views/sessions.ts
+      - gui/src/components/Agents.tsx
+      - gui/src/components/TurnView.tsx
+      - gui/src/components/blocks/Activity.tsx
+      - gui/src/components/blocks/Notices.tsx
+      - gui/src/lib/turn-layout.ts
+      - gui/src/lib/activity.ts
+      - src/server/timeline.ts
+      - gui/src/state/turn-changes.ts
+      - mobile/core/src/rows.ts
+      - mobile/core/src/views/step.ts
+      - gui/src/components/Transcript.tsx
+      - gui/src/state/steering.ts
+      - gui/src/lib/live-line.ts
+      - mobile/core/src/turns.ts
+      - mobile/core/src/views/session.ts
+      - mobile/core/src/views/turn.ts
+      - gui/src/components/CommandPalette.tsx
+      - gui/src/components/ComposerMenu.tsx
+      - gui/src/lib/completions.ts
+      - gui/src/state/completions.ts
+      - mobile/core/src/views/completions.ts
+      - gui/src/components/ModelPicker.tsx
+      - gui/src/components/RunSheetSlot.tsx
+      - gui/src/components/RunSheet.tsx
+      - gui/src/lib/run-sheet.ts
+      - gui/src/components/Composer.tsx
+      - src/agent/suggest-start.ts
+      - src/agent/suggest-limits.ts
+      - gui/src/components/blocks/SuggestCard.tsx
+      - gui/src/lib/suggestion-form.ts
+      - gui/src/state/suggestions.ts
+      - gui/src/state/suggestion-starts.ts
+      - mobile/core/src/suggest.ts
+      - src/config/effort.ts
+      - gui/src/lib/effort.ts
+      - gui/src/lib/model-catalog.ts
+      - gui/src/lib/comparison.ts
+      - gui/src/lib/composer-draft.ts
+      - gui/src/state/session-draft.ts
+      - gui/src/state/comparison.ts
+      - mobile/core/src/compare.ts
+      - mobile/core/src/composer.ts
+      - mobile/core/src/views/models.ts
+      - mobile/app/App/Composer.swift
+      - gui/src/lib/palette-order.ts
+      - gui/src/lib/plain-snippet.ts
+      - gui/src/lib/search.ts
+      - gui/src/state/search.ts
+      - gui/src/state/app.ts
+      - mobile/core/src/views/find.ts
+      - mobile/core/src/views/inside.ts
+      - mobile/app/App/SessionView.swift
+      - mobile/core/src/actions.ts
+      - mobile/app/App/Sheets.swift
+      - mobile/app/App/Rows.swift
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-search-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  search:
+    if: '!github.event.pull_request.draft'
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [Mac, iPhone]
+    name: ${{ matrix.client }} search
+    runs-on: xcode-27
+    timeout-minutes: ${{ matrix.client == 'iPhone' && 90 || 35 }}
+    env:
+      CAVVY_NO_KEYCHAIN: "1"
+      CAVVY_NO_KEEP_AWAKE: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Prepare the base and the proposed merge on the same runner
+        run: |
+          mkdir "$RUNNER_TEMP/base"
+          git archive HEAD^1 | tar -x -C "$RUNNER_TEMP/base"
+          for repo in "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"; do
+            (cd "$repo" && bun install --frozen-lockfile)
+            (cd "$repo/gui" && bun install --frozen-lockfile)
+          done
+      - name: Check typing and Undo with coalesced updates
+        if: matrix.client == 'Mac'
+        run: |
+          xcrun swiftc mobile/app/Core/FieldEdits.swift test/mobile-field-edits.swift -o "$RUNNER_TEMP/field-edits"
+          "$RUNNER_TEMP/field-edits"
+      - name: Compare native phone ages with the shared clock
+        if: matrix.client == 'Mac'
+        run: |
+          xcrun swiftc mobile/app/Core/Age.swift test/mobile-age.swift -o "$RUNNER_TEMP/age"
+          bun --no-env-file -e '
+            import { recentAge } from "./src/util/age";
+            for (const seconds of [0, 45, 60, 90, 3600, 5400, 86400, 129600, 604800, 34560000]) {
+              for (const delta of [-501, -500, 0]) {
+                const ms = 1000 * seconds + delta;
+                console.log(ms, recentAge(0, ms) ?? "date");
+              }
+            }' | "$RUNNER_TEMP/age"
+      - name: Build both Mac apps
+        if: matrix.client == 'Mac'
+        run: |
+          for repo in "$RUNNER_TEMP/base" "$GITHUB_WORKSPACE"; do
+            (cd "$repo/desktop-electron" && bun install --frozen-lockfile)
+            (cd "$repo" && bun desktop-electron/pack.ts)
+          done
+      - name: Search and open a result on four fresh launches per Mac app
+        if: matrix.client == 'Mac'
+        run: |
+          # Each launch measures the first burst once. Balance launch order
+          # separately from the 25 repeated searches in each window.
+          for side in base proposed proposed base proposed base base proposed; do
+            echo "Testing $side"
+            repo="$GITHUB_WORKSPACE"
+            if [[ "$side" == base ]]; then repo="$RUNNER_TEMP/base"; fi
+            bun --no-env-file scripts/native-search/mac.ts "$repo/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app/Contents/MacOS/cavvy-desktop" "$side"
+          done
+      - name: Compare streaming work when the conversation changes
+        if: matrix.client == 'Mac'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- gui/src/components/{Transcript,TurnView,StepsTray,blocks/Activity,blocks/Notices}.tsx gui/src/state/{steering,turn-changes}.ts gui/src/lib/{live-line,turn-layout,activity,plan-chat,shell-highlight}.ts src/transcript; then
+            exit 0
+          fi
+          bun run perf:bench --only stream --runs 2 --seconds 10 \
+            --app "$GITHUB_WORKSPACE/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app" \
+            --compare "$RUNNER_TEMP/base/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app"
+          # A VM may not expose the hardware counters. Report both rounds,
+          # including the processor time and focus state for each phase.
+          bun --no-env-file -e '
+            for (const side of ["old", "new"]) for (const n of [1,2]) {
+              const result = await Bun.file(`desktop-electron/bench-results/bench-stream-pb-${side}-${n}.json`).json();
+              if (result.error) throw Error("The stream benchmark failed");
+              for (const [phase, p] of Object.entries(result.phases)) {
+                console.log(side, n, phase, { mips: p.appMips, cpu: p.appTotal, focus: p.gate?.focus });
+                if (p.invalid) throw Error("Invalid stream sample");
+              }
+            }'
+      - name: Compare startup when the session list or platform code changes
+        if: matrix.client == 'Mac'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- gui/src/components/{Sidebar,Servers,OtherMachines,ThemeBackdrop}.tsx gui/src/state/{session-row,other-machines,theme-events}.ts gui/src/lib/{platform,session-order,session-status}.ts src/util/age.ts; then
+            exit 0
+          fi
+          bun run perf:bench --only startup --runs 2 \
+            --app "$GITHUB_WORKSPACE/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app" \
+            --compare "$RUNNER_TEMP/base/desktop-electron/out/Cavvy-darwin-arm64/Cavvy.app"
+          bun --no-env-file -e '
+            for (const side of ["old", "new"]) for (const n of [1,2]) {
+              const result = await Bun.file(`desktop-electron/bench-results/bench-startup-pb-${side}-${n}.json`).json();
+              if (result.error || !result.launches?.length || result.launches.some(l => !Number.isFinite(l.interactive))) {
+                throw Error("Incomplete startup sample");
+              }
+              console.log(side, n, "ms to composer", result.launches.map(l => l.interactive));
+            }'
+      - name: Prepare the iPhone and local search server
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 5
+        run: |
+          command -v xcodegen || brew install xcodegen
+          # On the 27.1 image only the Duo has a 27.1 runtime. Use the
+          # installed 27.2 SDK and simulator together for both phone builds.
+          if [[ "$(xcrun --sdk iphonesimulator --show-sdk-version)" == 27.1 && -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          bash scripts/native-search/iphone.sh prepare
+      - name: Build the base iPhone app in Release
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 20
+        run: bash scripts/native-search/iphone.sh before
+      - name: Build the proposed iPhone app in Release
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 20
+        run: bash scripts/native-search/iphone.sh after
+      - name: Boot the iPhone Simulator
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 20
+        run: bash scripts/native-search/iphone.sh boot
+      # Keep both pairs on the same runner. Reverse the order for the second pair.
+      - name: Search on iPhone (1 of 4, base)
+        if: matrix.client == 'iPhone'
+        # The first launch also starts the UI testing service. XCTest
+        # enforces the same execution allowance on all four runs.
+        timeout-minutes: 18
+        run: bash scripts/native-search/iphone.sh before-1
+      - name: Search on iPhone (2 of 4, proposed)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh after-1
+      - name: Search on iPhone (3 of 4, proposed)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh after-2
+      - name: Search on iPhone (4 of 4, base)
+        if: matrix.client == 'iPhone'
+        timeout-minutes: 12
+        run: bash scripts/native-search/iphone.sh before-2
+      - name: Compare all four iPhone runs
+        if: matrix.client == 'iPhone'
+        run: bash scripts/native-search/iphone.sh report
+      - name: Remove the test iPhone and stop the server
+        if: always() && matrix.client == 'iPhone' && env.CAVVY_SEARCH_DIR != ''
+        timeout-minutes: 5
+        run: bash scripts/native-search/iphone.sh clean

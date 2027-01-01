@@ -8,7 +8,7 @@ import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as order from "../gui/src/lib/session-order";
 import * as format from "../gui/src/lib/format";
 import { rowMenuKey } from "../gui/src/lib/menu";
-import { awayOf, sessionStatus } from "../gui/src/lib/session-status";
+import { awayOf, rowNews, sessionStatus } from "../gui/src/lib/session-status";
 import * as rail from "../gui/src/lib/rail";
 import * as railSelect from "../gui/src/lib/rail-select";
 import { updateView } from "../gui/src/lib/app-update";
@@ -72,7 +72,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
     };
     // The lazy menu items (RowExtras.tsx): a stand-in that records what each menu hands it. The plans' footer is
     // loaded lazily too (PlanFooter.tsx, its own tests): not part of these.
-    const source = readFileSync(new URL("../gui/src/components/Sidebar.tsx", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "").replace(/^const RowExtras = lazy\(.*\);\r?\n/m, "").replace(/lazy\(\(\) => import\("\.\/PlanFooter"\)[^;]*;/, "() => null;");
+    const source = ["state/session-row.ts", "components/Sidebar.tsx"].map((file) => readFileSync(new URL(`../gui/src/${file}`, import.meta.url), "utf8")).join("\n").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "").replace(/^const RowExtras = lazy\(.*\);\r?\n/m, "").replace(/lazy\(\(\) => import\("\.\/PlanFooter"\)[^;]*;/, "() => null;");
     const compiled = transformSync(source, { filename: "Sidebar.tsx", parserOpts: { plugins: ["typescript", "jsx"] },
         presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled)
@@ -80,7 +80,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
     const icons = Object.fromEntries(["Archive", "ArchiveRestore", "Check", "CheckCheck", "ChevronRight", "ChevronsDownUp", "ChevronsUpDown", "CircleAlert", "Download", "Folder", "FolderOpen", "FolderPlus", "Hand", "Layers", "ListFilter", "MessageSquareText", "MoreHorizontal", "PanelLeft", "PanelLeftClose", "Pencil", "Pin", "PinOff", "Plus", "Search", "Settings", "Square", "SquarePen", "Trash2", "Undo2", "Unplug", "X", "ProviderIcon", "Logo", "Spinner", "ModelStack"].map((name) => [name, () => null]));
     const extras: { ids: readonly string[]; plan?: railSelect.BulkPlan; clear?: () => void }[] = [];
     const RowExtras = Object.assign((p: (typeof extras)[number]) => (extras.push(p), null), { preload() {} });
-    const scope = { renderer, RowExtras, ...solid, ...order, ...format, ...rail, ...railSelect, ...icons, awayOf, sessionStatus, rowMenuKey, updateView, modelName: (ref: string) => ref, runModelName: (r: { modelName: string }) => r.modelName, createUpdateAction: () => ({ request() {}, pending: () => false, Confirm: () => null }), app, prefs,
+    const scope = { renderer, RowExtras, ...solid, ...order, ...format, ...rail, ...railSelect, ...icons, awayOf, rowNews, sessionStatus, rowMenuKey, updateView, modelName: (ref: string) => ref, runModelName: (r: { modelName: string }) => r.modelName, createUpdateAction: () => ({ request() {}, pending: () => false, Confirm: () => null }), app, prefs,
         railSelection, setRailSelection, actionOf: o.actionOf ?? (() => undefined),
         settleSessions: bulk.settle, archiveSessions: bulk.archive, deleteSessions: bulk.deleteSessions,
         // Count work against layout keys, rather than timing a machine-dependent render.

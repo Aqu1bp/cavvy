@@ -1,11 +1,35 @@
 import { expect, test } from "bun:test";
-import { backgroundWait, dwellLeft, DWELL_MS, glideFrom, GLIDE_MAX, heldTurns, linePath, lineTone, liveLine, specialActivity, stepOf, urgent, workedLabel, workSegments, type LiveInput } from "../gui/src/lib/live-line";
+import { backgroundWait, dwellLeft, DWELL_MS, glideFrom, GLIDE_MAX, heldTurns, linePath, lineTone, liveLine, liveThoughtId, specialActivity, stepOf, urgent, workedLabel, workSegments, writingId, type LiveInput } from "../gui/src/lib/live-line";
 
 // The running turn's live line (gui/src/lib/live-line.ts): what it says, which turns a steer keeps open, what a
 // folded turn says, and the glide's arithmetic. LiveLine.tsx, TurnView.tsx and Transcript.tsx draw from these.
 
 const tool = (o: Record<string, unknown>) => ({ t: "tool", id: "t1", name: "Read", title: "Read(src/a.ts)", input: { file_path: "src/a.ts" }, status: "running", startedAt: 5, ...o }) as any;
 const line = (o: Partial<LiveInput>) => liveLine({ blocks: [], interactions: [], showThinking: true, ...o });
+
+test("the caret stays on the last text through notes, until the next call", () => {
+    const a = { label: "Writing", since: 1 };
+    const text = { t: "text", id: "first", text: "Checking" } as const;
+    const note = { t: "notice", level: "info", id: "n", text: "Note" } as const;
+    const call = tool({ status: "ok" });
+    expect(writingId([text, note], a)).toBe("first");
+    expect(writingId([text, call, note], a)).toBeUndefined();
+    expect(writingId([text, call, { ...text, id: "last" }], a)).toBe("last");
+    const unread = { get t(): "text" { throw Error("read old text"); }, id: "old", text: "" };
+    expect(writingId([unread], { label: "Thinking", since: 2 })).toBeUndefined();
+    expect(writingId([unread, call], a)).toBeUndefined();
+});
+
+test("a live thought leaves history only while it owns the line", () => {
+    const activity = { label: "Thinking", since: 1 };
+    const thought = { t: "thinking", id: "one", text: "Checking" } as const;
+    const which = (blocks: LiveInput["blocks"]) => liveThoughtId(line({ blocks, activity, showThinking: false }), blocks);
+    expect(which([thought])).toBe("one");
+    expect(which([{ ...thought, durationMs: 0 }])).toBeUndefined();
+    expect(which([thought, { t: "text", id: "a", text: "Answer" }])).toBeUndefined();
+    expect(which([tool({}), thought])).toBeUndefined();
+    expect(liveThoughtId(undefined, [thought])).toBeUndefined();
+});
 
 test("a request waiting on the user comes first, in its own words", () => {
     const blocks = [tool({ status: "running" })];
@@ -18,6 +42,15 @@ test("a request waiting on the user comes first, in its own words", () => {
     expect(line({ interactions: [{ kind: "secret", id: "s", name: "GITHUB_TOKEN" } as any] })).toMatchObject({ label: "Waiting for a secret", detail: "GITHUB_TOKEN" });
     // Timed from when it was asked: a session opened 20 minutes into the wait says so, not "0s".
     expect(line({ interactions: [{ kind: "question", id: "q", since: 1234 } as any] })).toMatchObject({ since: 1234 });
+});
+
+test("a run prioritizes the first approval, then the latest running call, then the latest pending call", () => {
+    const blocks = ["queued", "running", "awaiting", "running", "awaiting", "streaming"].map((status, i) => tool({ id: String(i), status }));
+    for (const i of [2, 4, 3, 1, 5, 0]) {
+        expect(line({ blocks })?.toolId).toBe(String(i));
+        blocks[i].status = "ok";
+    }
+    expect(line({ blocks })?.toolId).toBeUndefined();
 });
 
 test("a file is named from the session's folder, else from ~/, else whole; the hover keeps all of it", () => {
@@ -90,6 +123,8 @@ test("the step under way: its verb and target, a command by its description, an 
     // Nor does any other call under way.
     expect(line({ blocks: [tool({})] })?.opens).toBeUndefined();
     expect(line({ blocks: [{ ...cmd, input: { command: "sleep 240" } }] })).toMatchObject({ label: "Waiting", meta: "of 4m 0s" });
+    // Codex resting between checks (its clock's sleep): how long at most.
+    expect(line({ blocks: [tool({ name: "Sleep", title: "Wait(10m 0s)", input: { duration_ms: 600_000 } })] })).toMatchObject({ label: "Waiting", meta: "of 10m 0s" });
     // An approval among several calls under way wins; otherwise the latest running one.
     const a = tool({ id: "a" }), b = tool({ id: "b", name: "Grep", title: "Grep(x)" }), c = tool({ id: "c", status: "queued" });
     expect(line({ blocks: [a, b, c] })).toMatchObject({ toolId: "b", label: "Searching" });

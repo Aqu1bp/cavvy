@@ -29,6 +29,7 @@
 
 import type { HookConfig } from "../config/settings";
 import { backendMatcher, claudeCodeHookOutput, type HookEvent } from "../agent/hooks";
+import { readFileSync, statSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { basename, isAbsolute, join } from "path";
 import type { AssistantMessage, ChatRequest, ImagePart, ModelInfo, PdfPart, Usage } from "../providers/types";
@@ -43,7 +44,7 @@ import { cliEnv } from "../providers/agent-env";
 import { claudeCodeWindow } from "../providers/anthropic-models";
 import { signInAdvice } from "./account-login";
 import { accountProtectionFolders } from "./account-permissions";
-import { claudeMemoryDirectory } from "./claude-memory";
+import { claudeMemoryDirectory, claudeMemoryRoot } from "./claude-memory";
 import type { PermissionMode } from "../permissions/modes";
 import { isShellTool, type ToolDisplay } from "../tools/types";
 import { diffLines, diffStats } from "../util/diff";
@@ -51,7 +52,7 @@ import { parseRule, pathPattern } from "../permissions/rules";
 import { APP_NAME, APP_TITLE, cavvyHome, paths } from "../config/paths";
 import { currentMcpName, homeAliases } from "../config/legacy";
 import { redact } from "../util/redact";
-import { cliCommandNames } from "../commands/custom";
+import { cliCommandNames } from "../agent/command-text";
 import { formatSkill } from "../agent/skills";
 import { CLAUDE_PREFIX, claudeNames, claudePrompt, forClaudeCode, skillFolder } from "./native-skills";
 import { CLAUDE_CLI, JsonLinesProcess, cliMessage, cliStatusString, commandTitle, extraArgs, requireCli, runCli, stopTiming } from "./cli";
@@ -194,6 +195,9 @@ export const LAUNCH_END: Record<string, string> = {
     error: "The sub-agent failed.",
     aborted: "The sub-agent was stopped before it reported back.",
 };
+
+/** What its question gets where nobody can answer it (a sub-agent, a non-interactive run). */
+export const NOBODY_TO_ASK = "Nobody can answer questions here. Go on with your best judgment, and say what you assumed.";
 
 /** A sub-agent that ended this way failed or was stopped: its call's row says so, as its chip does. */
 export const endedBadly = (reason: TurnEndReason) => reason !== "done" && reason !== "max_turns";
@@ -371,7 +375,7 @@ export function servedToolPolicies(o: OrchestratorServer): { name: string; permi
 /**
  * Cavvy's server as Claude Code is given it: its address says which tools it has. Claude Code reads a server's tools
  * again only when its address changes, not when `tools` does (2.1.354): one offered in the middle of a session never
- * reached the model.
+ * reached the model. The rules they're approved ahead by are in it already (Callers).
  */
 export function servedUrl(o: OrchestratorServer): string {
     return `${o.url}${o.url.includes("?") ? "&" : "?"}tools=${Bun.hash(o.tools.join()).toString(36)}`;
@@ -407,6 +411,22 @@ export function claudePromptHooks(hooks: BackendTurn["hooks"]): { hooks?: Record
 
 let requestSeq = 0;
 export const requestId = () => `cavvy-${Date.now().toString(36)}-${(++requestSeq).toString(36)}`;
+
+/** The hooks Claude Code runs before it has a prompt. */
+const START_HOOKS = ["SessionStart", "InstructionsLoaded"];
+
+/** Whether a Claude Code settings file has hooks for as it starts; one that can't be read as JSON, if it names any. */
+function hasStartHook(file: string): boolean {
+    let text = "";
+    try {
+        if (!statSync(file).isFile()) return false;
+        text = readFileSync(file, "utf8");
+        const hooks = JSON.parse(text)?.hooks;
+        return START_HOOKS.some((e) => Array.isArray(hooks?.[e]) && hooks[e].length > 0);
+    } catch {
+        return START_HOOKS.some((e) => text.includes(e));
+    }
+}
 
 export class ClaudeCodeBackend implements AgentBackendClient {
     readonly agentBackend = true as const;
@@ -529,6 +549,14 @@ export class ClaudeCodeBackend implements AgentBackendClient {
         await this._live?.release(sessionKey);
     }
 
+    holdsPrompt(cwd: string, accountId?: string): boolean {
+        const own = claudeConfigDir(this.def.id, { cwd, accountId }) ?? join(process.env.HOME || homedir(), ".claude");
+        // A worktree's or subfolder's local settings can be the main checkout's.
+        const root = claudeMemoryRoot(cwd);
+        const projects = [...new Set([cwd, ...(root ? [root] : [])])];
+        return ![join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])].some(hasStartHook);
+    }
+
     /** Stop every live process (Cavvy is quitting). */
     async shutdown(): Promise<void> {
         await this._live?.shutdown();
@@ -624,6 +652,8 @@ class ClaudeTurn {
     private resolvedModel?: string;
     private contextTokens?: number;
     private aborted = false;
+    /** It said it's compacting its context, and not yet that it's done. */
+    private compacting = false;
     private failure?: string;
     /** CLI-generated assistant error prose, kept out of model history. */
     private diagnostic?: string;
@@ -1769,6 +1799,19 @@ class ClaudeTurn {
                 this.sink.emit({ type: "retry", attempt: Number(m.attempt ?? 1), delayMs: delay, reason: claudeRetryReason(m) });
                 break;
             }
+            case "status":
+                // Its own compaction, at a full context: nothing else comes until it's done (about a minute at 370K).
+                // A sub-agent's isn't said (2.1.354).
+                if (m.status === "compacting") {
+                    if (this.aborted) break;
+                    this.compacting = true;
+                    this.sink.emit({ type: "activity", text: "Compacting conversation" });
+                } else if (this.compacting) {
+                    // Done, or it couldn't: either way the model's request follows. A stop says so itself.
+                    this.compacting = false;
+                    if (!this.aborted) this.sink.emit({ type: "activity", text: "Thinking" });
+                }
+                break;
             case "compact_boundary":
                 this.sink.emit({ type: "notice", level: "info", message: "Claude Code compacted its context.", data: { compacted: true } });
                 break;
@@ -2154,7 +2197,10 @@ class ClaudeTurn {
         if (this.aborted) return;
         // How a turn of Claude Code's own went counts only when it went wrong.
         if (!ours && m.subtype === "success" && !m.is_error) return;
-        if (m.subtype === "error_max_turns") this.reason = "max_turns";
+        const turnedDown = this.turnedDown && m.terminal_reason === "aborted_tools";
+        this.turnedDown = false;
+        if (turnedDown) this.reason = "aborted";
+        else if (m.subtype === "error_max_turns") this.reason = "max_turns";
         else if (m.subtype !== "success" || m.is_error) {
             this.reason = "error";
             const errs = Array.isArray(m.errors) ? m.errors.filter((x: unknown) => typeof x === "string") : [];
@@ -2195,6 +2241,9 @@ class ClaudeTurn {
         return claudeCodeHookOutput(cb.event, r);
     }
 
+    /** The user turned down its question or plan: Claude Code ends the turn there, which isn't an error. */
+    private turnedDown = false;
+
     private async onControlRequest(m: Record<string, any>) {
         const req = m.request ?? {};
         const reply = (response: Record<string, unknown>) => this.proc.send({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response } }, { required: true });
@@ -2208,7 +2257,9 @@ class ClaudeTurn {
             return;
         }
         try {
-            reply({ ...(await this.permission(req)), toolUseID: req.tool_use_id });
+            const answer = await this.permission(req);
+            if (answer.interrupt && (req.tool_name === "AskUserQuestion" || req.tool_name === "ExitPlanMode")) this.turnedDown = true;
+            reply({ ...answer, toolUseID: req.tool_use_id });
         } catch (e) {
             reply({ behavior: "deny", message: `The permission check failed: ${redact((e as Error).message)}`, interrupt: true, toolUseID: req.tool_use_id });
         }
@@ -2229,6 +2280,7 @@ class ClaudeTurn {
                 const call = this.tools.get(req.tool_use_id);
                 if (call) call.answered = answered;
             });
+            if (!answers && this.cliSession.canAsk?.() === false) return { behavior: "deny", message: NOBODY_TO_ASK };
             if (!answers) return { behavior: "deny", message: "The user dismissed the question without answering.", interrupt: true };
             return { behavior: "allow", updatedInput: { ...raw, answers: Object.fromEntries(questions.map((q, i) => [q.question, (answers[i] ?? []).join(", ")])) } };
         }
@@ -2529,7 +2581,7 @@ export function resultDisplay(p: PendingTool, r: unknown, cwd: string): ToolDisp
 }
 
 /** The config folder this turn's Claude Code reads (its skills are under it). */
-export function claudeConfigDir(provider: string, t: BackendTurn): string | undefined {
+export function claudeConfigDir(provider: string, t: Pick<BackendTurn, "accountId" | "cwd">): string | undefined {
     try {
         return accountEnv(provider, t.accountId, t.cwd).CLAUDE_CONFIG_DIR;
     } catch {

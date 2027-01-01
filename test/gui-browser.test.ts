@@ -92,6 +92,29 @@ describe("without a browser", () => {
         await expect(call("browser.state", next, stream)).rejects.toMatchObject({ code: "not_open" });
     });
 
+    test("a late lending lookup cannot replace a newer folder or reopen a closed window", async () => {
+        const owner = window();
+        const lend = engine["lendingFolder"];
+        const lookup = Promise.withResolvers<string>();
+        engine["lendingFolder"] = () => lookup.promise;
+        try {
+            const delayed = call("projects.browser", { cwd: "/old", server: "server" }, owner);
+            const current = await call("projects.browser", { cwd }, owner);
+            const closed = window();
+            const abandoned = call("projects.browser", { cwd: "/other", server: "server" }, closed);
+            engine.dropClient(closed);
+            const answers = Promise.allSettled([delayed, abandoned]);
+            lookup.resolve(cwd);
+            expect((await answers).map(a => a.status)).toEqual(["rejected", "rejected"]);
+            expect(await call("projects.browser", { cwd }, owner)).toEqual(current);
+            expect(engine["projectBrowsers"].has(closed)).toBe(false);
+        } finally {
+            lookup.resolve(cwd);
+            engine["lendingFolder"] = lend;
+            engine.dropClient(owner);
+        }
+    });
+
     test("the pane is told there is none to run, and how to fix it", async () => {
         const state: BrowserState = await call("browser.state", { id });
         expect(state.status).toBe("unavailable");
@@ -213,12 +236,56 @@ for (const browser of browsers) {
             // a window without the session open isn't told
             expect(states(other)).toEqual([]);
 
+            // A phone watching in chat sees the agent's chosen viewport, even after it stops watching.
+            const page = await rt.browser.page();
+            await page.setViewport({ width: 720, height: 900, scale: 1 });
+            const preview = window();
+            engine.clients.add(preview);
+            const watch = () => engine.handle(preview, "browser.watch", { id, preview: true, width: 1280, height: 800, scale: 1, adapt: true });
+            await watch();
+            await until(() => frames(preview).length > 0, "the agent's view in chat");
+            expect(frames(preview)[0]).toMatchObject({ tab: told.active, width: 720, height: 900 });
+            // Drawn small, its pictures are small as well: the stream's, and the one once the page stands still. (The stand-in's are of one size.)
+            if (browser.name === "Chrome") {
+                const longer = async (f: any) => { const m = await new Bun.Image(Buffer.from(f.data, "base64")).metadata(); return Math.max(m.width, m.height); };
+                const small = async (why: string) => {
+                    const n = frames(preview).length;
+                    await engine.handle(preview, "browser.ack", { id, frameId: frames(preview).at(-1)!.frameId, trip: 10 });
+                    await until(() => frames(preview).length > n, why);
+                    return frames(preview).at(-1);
+                };
+                const from = frames(preview).length;
+                await engine.handle(preview, "browser.watch", { id, preview: true, width: 1280, height: 800, scale: 1, adapt: true, side: 300 });
+                await engine.handle(preview, "browser.ack", { id, frameId: frames(preview).at(-1)!.frameId, trip: 10 });
+                await until(() => frames(preview).length > from, "a small picture");
+                expect(frames(preview).at(-1)).toMatchObject({ width: 720, height: 900 });
+                expect(await longer(frames(preview).at(-1))).toBe(300);
+                await page.evaluate("document.body.style.background = 'olive'");
+                expect(await longer(await small("the page's change, small"))).toBe(300);
+                expect(await longer(await small("its still, small"))).toBe(300);
+                // The agent gives the page a phone's shape.
+                await page.setViewport({ width: 390, height: 844, scale: 1 });
+                let f = await small("the page in its new shape");
+                while (f.width !== 390) f = await small("the page in its new shape");
+                expect(await longer(f)).toBe(300);
+                await page.setViewport({ width: 720, height: 900, scale: 1 });
+            }
+            await engine.handle(preview, "browser.unwatch", { id });
+            await until(() => !page.screencasting, "the preview stream to stop");
+            expect(page.viewport).toMatchObject({ width: 720, height: 900 });
+
             const watched: BrowserState = await call("browser.watch", { id, width: 600, height: 420, scale: 2 });
             expect(watched.active).toBe(told.active);
             await until(() => frames(me).length >= 1, "the first frame");
             const first = frames(me)[0]!;
             expect(first).toMatchObject({ sessionId: id, tab: told.active, width: 600, height: 420 });
             expect(Buffer.from(first.data, "base64").subarray(0, 3).toString("hex")).toBe("ffd8ff");
+            // When a full pane already has the page, a preview follows its size.
+            await watch();
+            await until(() => frames(preview).at(-1)!.width === 600, "the pane's view in chat");
+            expect(frames(preview).at(-1)).toMatchObject({ width: 600, height: 420 });
+            engine.dropClient(preview);
+            expect(rt.browser.watching()).toBe(true);
             // no more until it's acknowledged
             const sent = frames(me).length;
             const pid = (rt.browser as any).pool.pid as number;
@@ -269,6 +336,9 @@ for (const browser of browsers) {
             engine.clients.add(me);
             const call = (method: string, params: Record<string, unknown> = {}) => engine.handle(me, method as never, params as never) as Promise<any>;
             const folder = realpathSync(createDemoProject(tempDir("cavvy-browser-gui-"), { git: false }));
+            const other = realpathSync(createDemoProject(tempDir("cavvy-other-project-"), { git: false }));
+            const earlier = await call("projects.browser", { cwd: other });
+            const delayed = ((await call("session.create", { cwd: other })) as SessionSnapshot).state.id;
             const project = await call("projects.browser", { cwd: folder });
             const sid = ((await call("session.create", { cwd: folder })) as SessionSnapshot).state.id;
             // Nothing open yet: nothing to move, and the project's browser stays.
@@ -277,6 +347,11 @@ for (const browser of browsers) {
             const two: BrowserState = await call("browser.command", { id: project.id, command: "new_tab", url: `${site.url}/?second` });
             expect(two.tabs.map((t) => t.url)).toEqual([`${site.url}/`, `${site.url}/?second`]);
             await call("browser.command", { id: project.id, command: "switch_tab", tab: two.tabs[0]!.id });
+            // A late first send from the earlier folder must leave the new folder's pages alone.
+            expect(await call("projects.browserMove", { sessionId: delayed, projectId: earlier.id })).toBeNull();
+            expect(((await call("browser.state", project)) as BrowserState).tabs).toHaveLength(2);
+            await (engine as any).runtimes.get(delayed).close();
+            // An older window can still carry its pages without supplying the project id.
             const moved = await call("projects.browserMove", { sessionId: sid });
             expect(moved.state.tabs.map((t: { url: string }) => t.url)).toEqual([`${site.url}/`, `${site.url}/?second`]);
             expect(moved.state.active).toBe(moved.state.tabs[0].id);

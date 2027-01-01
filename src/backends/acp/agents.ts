@@ -5,7 +5,7 @@
 
 import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readSync, statSync } from "fs";
 import { homedir, tmpdir } from "os";
-import { isAbsolute, join, relative, resolve, sep } from "path";
+import { isAbsolute, join, resolve } from "path";
 import { isReadOnlyCommand } from "../../permissions/bash-safety";
 import type { PermissionMode } from "../../permissions/modes";
 import type { ModelInfo, TodoItem, Usage } from "../../providers/types";
@@ -18,8 +18,8 @@ import type { SpawnConfig } from "../live/types";
 import type { BackendQuestion } from "../types";
 
 export interface AcpAgent {
-    /** Arguments after the def's acpArgs, and environment, for a process: only what's fixed for its life. */
-    spawn(cfg: SpawnConfig): { args: string[]; env: Record<string, string> };
+    /** Arguments after the def's acpArgs (`first`: before them), and environment, for a process: only what's fixed for its life. */
+    spawn(cfg: SpawnConfig): { first?: string[]; args: string[]; env: Record<string, string> };
     /** Its models' ids (passed to it verbatim), without opening a session (which would land in its history). */
     listModels(bin: string, signal?: AbortSignal, env?: Record<string, string>): Promise<{ id: string; name?: string }[]>;
     /**
@@ -50,13 +50,8 @@ export interface AcpAgent {
      * (`configId`), or its session mode (session/set_mode) when there's none.
      */
     planMode?: { configId?: string; plan: string; normal: string };
-    /**
-     * What a session is opened with in a mode (session/new, resume and load's `_meta`), for what it takes only then.
-     * A mode that needs another restarts the process, which resumes the same session with it.
-     */
-    sessionMeta?(mode: PermissionMode): Record<string, unknown> | undefined;
-    /** A tool call it says only reads, so it needn't have asked first (the tripwire skips it). `sessionId`: its session's. */
-    readOnly?(toolCall: Record<string, any>, sessionId?: string): boolean;
+    /** A tool call it says only reads, so it needn't have asked first (the tripwire skips it). */
+    readOnly?(toolCall: Record<string, any>): boolean;
     /**
      * What a change it made without asking does in each of Cavvy's modes (the tripwire): stops the turn, is noted in
      * the transcript, or nothing. Default: stops it, in all but bypassPermissions.
@@ -77,28 +72,36 @@ export interface AcpAgent {
      */
     steerReplaces?: boolean;
     /**
-     * A gate it runs before every tool call, which Cavvy registers when it opens a session and answers by its own
-     * rules and mode (Grok's client PreToolUse hook). Left out: what it asks about (session/request_permission) is all.
-     */
-    gate?: AcpGate;
-    /**
      * Its sessions stay in the folder they were made in: resumed with another cwd it goes on working in that one, and
      * its asks there are never answered (OpenCode 1.19.4, resuming in a worktree). Cavvy resumes one only where its
      * session/list says it belongs, and otherwise starts a new one with the conversation (as when a resume fails).
      */
     keepsFolder?: boolean;
     /**
-     * It runs as it runs on its own (Antigravity): what it asks about (session/request_permission) is the user's to
-     * answer, with its own choices, and Cavvy's rules decide none of it. No gate, no tripwire.
+     * It runs as it runs on its own (Antigravity, Grok): what it asks about (session/request_permission) is the user's to
+     * answer, with its own choices, and Cavvy's rules decide none of it. No tripwire.
      */
     ownAsks?: boolean;
+    /** It never says a call is in progress: the update that says what kind it is comes as the call starts (Grok 2.0.31). */
+    startsUnsaid?: true;
+    /** It ends its prompt at a no (Grok): what the user said with it goes as the turn's next prompt, once it has. */
+    endsAtNo?: boolean;
+    /** The session a permission request's call (its toolCall) runs in, where the request comes from another (Grok's subagents'). */
+    askedIn?(toolCall: any): string | undefined;
+    /** One of its notifications saying a subagent started: the subagent's session, and what its asks are labelled. */
+    subagent?(method: string, params: any): { sessionId: string; label: string } | undefined;
     /**
      * Cavvy's modes as its own session modes (session/set_mode), set before each prompt. One its session doesn't list
      * (Auto, for some accounts) runs as `default`'s, and the user is told.
      */
     sessionModes?: Record<PermissionMode, string>;
-    /** What a process starts with in a mode (Antigravity's Bypass flag): another restarts it, resuming the session. */
+    /** What a process starts with in a mode (Antigravity's Bypass flag, Grok's --permission-mode): another restarts it, resuming the session. */
     modeArgs?(mode: PermissionMode): string[];
+    /**
+     * Its model isn't shown an MCP server's instructions until it first uses a tool of that server (Antigravity 1.6.7
+     * keeps them in a file), too late for those that say when to use one: they go with a new session's first prompt.
+     */
+    readsInstructionsLate?: boolean;
     /** It takes Cavvy's MCP server over HTTP, though its initialize doesn't say so (Antigravity 1.5.17). */
     mcpHttp?: boolean;
     /**
@@ -161,72 +164,6 @@ export interface OwnTool {
     input: Record<string, unknown>;
     title?: string;
 }
-
-/** A tool call the agent's gate holds until Cavvy answers (AcpGate). */
-export interface GateCall {
-    /** The session it runs in: the one Cavvy opened, or one of its subagents'. */
-    sessionId: string;
-    /** Its tool_call's toolCallId. */
-    toolUseId: string;
-    /** The agent's own name for the tool. */
-    toolName: string;
-    input: Record<string, any>;
-    /** Long strings in `input` were cut (each ends in GATE_CUT). */
-    truncated: boolean;
-    /** The folder it runs in, when it says. */
-    cwd?: string;
-    /** Run by one of its subagents, of this type. */
-    subagentType?: string;
-}
-
-/** A gated call as one of Cavvy's tools, in permissionFor's (connection.ts) conventions. */
-export interface GateTool {
-    toolName: string;
-    input: Record<string, unknown>;
-    title?: string;
-    /** Why it's asked about (shown in the prompt). */
-    reason?: string;
-    /** It can't be checked (what decides it was cut): refused with this. */
-    refuse?: string;
-    /** It runs somewhere else than the session's folder (`dir`, as the volume has it): always asked about. */
-    elsewhere?: boolean;
-    dir?: string;
-    /** One of the agent's own that only reads or keeps its own state (its to-do list, its plan mode): let go. */
-    free?: boolean;
-}
-
-export interface AcpGate {
-    /** The agent's request that holds a tool call until Cavvy answers. */
-    method: string;
-    /**
-     * Seconds it waits for an answer before it goes on without one (it fails open). Cavvy answers well before
-     * (gateDeadlineMs). Settable for tests.
-     */
-    timeoutS: number;
-    /** What registers it: in session/new, resume and load's `_meta`, in every mode. */
-    register(): Record<string, unknown>;
-    /** The call a request holds. Undefined: none (another hook event), let go. Throws when it can't be read. */
-    call(params: any): GateCall | undefined;
-    /** The call a permission request (its toolCall) asks about, as the gate holds one: to tell it's the one the gate let go. */
-    asked?(toolCall: any): GateCall | undefined;
-    /** It as Cavvy's tool; undefined for one of its own Cavvy has no tool for (checked by the agent's name). */
-    tool(call: GateCall, cwd: string): GateTool | undefined;
-    /** Answers: go on as it would (its own permission flow follows), or refuse with a reason the model reads. */
-    allow(): Record<string, unknown>;
-    deny(reason: string): Record<string, unknown>;
-    /** One of its notifications saying a subagent started: the subagent's session, and what its asks are labelled. */
-    subagent?(method: string, params: any): { sessionId: string; label: string } | undefined;
-    /** A file Cavvy's plan mode lets it write (its plan file). `sessionId`: the session Cavvy opened. */
-    planFile?(path: string, sessionId: string | undefined): boolean;
-}
-
-/** How long Cavvy takes at most to answer a gate: 15 s before the agent would give up and go on, or half its wait. */
-export function gateDeadlineMs(timeoutS: number): number {
-    return Math.max(timeoutS * 500, (timeoutS - 15) * 1000);
-}
-
-/** The tag that ends a string cut from a hook's input (Grok's hooks guide: "Input"). */
-export const GATE_CUT = "[truncated]";
 
 /** A message sent into a running prompt by a request of the agent's own, which takes text only. */
 export interface Interject {
@@ -342,21 +279,6 @@ const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 
 
 const grokHome = () => (process.env.GROK_HOME ? resolve(process.env.GROK_HOME) : join(homedir(), ".grok"));
 
-/**
- * Grok's plan file for the session: <GROK_HOME>/sessions/<its folder for the cwd>/<session id>/plan.md, GROK_HOME
- * ~/.grok by default (grok-1.0.70-plan-mode.jsonl). As the path is spelled (`.` and `..` resolved, not symlinks),
- * and where it leads is that file: a link elsewhere to it (a git hook, say) isn't, nor is one there that leads out.
- */
-function grokPlanFile(path: string, sessionId: string | undefined): boolean {
-    if (!sessionId || !isAbsolute(path)) return false;
-    const sessions = join(grokHome(), "sessions");
-    const real = canonical(sessions);
-    const shaped = (rel: string[]) => rel.length === 3 && rel[0] !== ".." && rel[1] === sessionId && rel[2] === "plan.md";
-    // Its home may be spelled through a link (GROK_HOME in /tmp on macOS): either spelling of it.
-    const rel = [sessions, real].map((d) => relative(d, resolve(path)).split(sep)).find(shaped);
-    return rel !== undefined && canonical(path) === join(real, ...rel);
-}
-
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
 /**
@@ -369,7 +291,7 @@ function grokRecord(sessionId: string): string | undefined {
     const root = join(grokHome(), "sessions");
     const dir = /^[\w-]+$/.test(sessionId) && existsSync(root) ? readdirSync(root).find((d) => existsSync(join(root, d, sessionId))) : undefined;
     if (!dir) return undefined;
-    // Where it leads is that file, as grokPlanFile's: not out of the sessions folder through a link.
+    // Where it leads is that file: not out of the sessions folder through a link.
     const file = join(root, dir, sessionId, "updates.jsonl");
     if (canonical(file) !== join(canonical(root), dir, sessionId, "updates.jsonl")) throw new Error("its record leads out of its sessions folder");
     return file;
@@ -432,164 +354,34 @@ const GROK_RECORD: NonNullable<Interject["record"]> = {
     },
 };
 
-/**
- * Grok's client PreToolUse hook (Grok Build 1.0.70: scripts/probes/acp-grok-hooks.ts,
- * test/fixtures/protocol/grok-1.0.70-hook-*.jsonl). Registered in session/new or resume's
- * `_meta["x.ai/hooks"]`, it sends `_x.ai/hooks/run` before every tool call, read-only ones too, its subagents' too
- * (with their own sessionId and subagentType), in every one of its modes: ~30 ms after the call's pending tool_call,
- * with toolUseId its toolCallId. `{}` lets the call go on through its own permission flow (in its default mode, a
- * session/request_permission for it follows); `{decision: "deny", reason}` fails it, and the model reads the reason.
- * It waits `timeout` seconds (30 by default; `timeoutS` it ignores), then goes on: so does a reply it can't read.
- */
-const GROK_GATE: AcpGate = {
-    method: "_x.ai/hooks/run",
-    // Its documented longest.
-    timeoutS: 600,
-    register() {
-        return { "x.ai/hooks": { PreToolUse: [{ matcher: "*", hookCallbackIds: ["cavvy-gate"], timeout: this.timeoutS, timeoutS: this.timeoutS }] } };
-    },
-    call(p) {
-        if (!p || typeof p !== "object") throw new Error("no parameters");
-        // Only PreToolUse is registered; anything that names a tool is held, whatever the event says.
-        if (p.toolName === undefined && p.hookEventName !== "pre_tool_use") return undefined;
-        if (typeof p.toolName !== "string" || !p.toolName) throw new Error("no tool name");
-        if (typeof p.sessionId !== "string" || !p.sessionId) throw new Error("no session");
-        const input = p.toolInput && typeof p.toolInput === "object" && !Array.isArray(p.toolInput) ? p.toolInput : {};
-        return {
-            sessionId: p.sessionId,
-            toolUseId: typeof p.toolUseId === "string" ? p.toolUseId : "",
-            toolName: p.toolName,
-            input,
-            // Anything but a plain false: maybe cut.
-            truncated: p.toolInputTruncated !== false,
-            ...(str(p.cwd) && isAbsolute(p.cwd) ? { cwd: p.cwd } : {}),
-            ...(str(p.subagentType) ? { subagentType: p.subagentType } : {}),
-        };
-    },
-    // Its ask names its tool in _meta, and has the hook's input with the variant its updates add.
-    asked(t) {
-        const name = t?._meta?.["x.ai/tool"]?.name;
-        if (!str(name) || !t.rawInput || typeof t.rawInput !== "object") return undefined;
-        const { variant: _, ...input } = t.rawInput;
-        return { sessionId: str(t._meta["x.ai/requestingSessionId"]) ?? "", toolUseId: str(t.toolCallId) ?? "", toolName: name, input, truncated: false };
-    },
-    tool: grokTool,
-    allow: () => ({}),
-    // `{decision: "allow"}` would be an unknown decision to it (logged, and let go): `{}` allows.
-    deny: (reason) => ({ decision: "deny", reason }),
-    // _x.ai/session_notification subagent_spawned, from the session that started it, before the subagent's first call.
-    subagent(method, p) {
-        const u = p?.update;
-        if (method !== "_x.ai/session_notification" || u?.sessionUpdate !== "subagent_spawned" || !str(u.child_session_id)) return undefined;
-        return { sessionId: u.child_session_id, label: str(u.description) ?? str(u.subagent_type) ?? "Grok subagent" };
-    },
-    planFile: grokPlanFile,
-};
-
-/**
- * A call Grok's gate holds, as Cavvy's tool (its names: the hooks guide's alias table, ~/.grok/docs/user-guide/10-hooks.md,
- * and the tool list in its available_commands_update's _meta). Any other (scheduler_create, monitor, workflow,
- * image_gen, ...) is checked as the agent's own tool: asked about in Manual, refused in Plan.
- * Paths are made absolute against the folder it runs in. A string Grok cut (only one over 4 KiB is) can't be checked
- * where it decides: refused; where it's only shown (an edit's text), the call is checked by its path alone.
- */
-function grokTool(call: GateCall, cwd: string): GateTool | undefined {
-    const i = call.input;
-    const here = call.cwd ?? cwd;
-    const at = (p: string) => (isAbsolute(p) ? p : resolve(here, p));
-    const cut = (v: unknown) => call.truncated && typeof v === "string" && v.endsWith(GATE_CUT);
-    const path = (...keys: string[]) => keys.map((k) => str(i[k])).find(Boolean);
-    const tooLong = (what: string): GateTool => ({ toolName: "", input: {}, refuse: `${what} is too long for Cavvy to check in full. Do it in smaller steps.` });
-    switch (call.toolName) {
-        case "run_terminal_command": {
-            const command = str(i.command);
-            if (!command) return undefined;
-            if (cut(command)) return tooLong("The command");
-            // Run in another folder than Cavvy's (a subagent's own cwd, a worktree): Cavvy's checks assume its own.
-            const elsewhere = Boolean(call.cwd && canonical(call.cwd) !== canonical(cwd));
-            return { toolName: "Bash", input: { command, ...(str(i.description) && !cut(i.description) ? { description: i.description } : {}) }, ...(elsewhere ? { elsewhere, dir: canonical(call.cwd!), reason: `It runs in ${call.cwd}.` } : {}) };
-        }
-        case "write": {
-            const file = path("file_path", "path");
-            if (!file) return undefined;
-            if (cut(file)) return tooLong("The path");
-            // Its whole new content: the yes covers that content only.
-            if (typeof i.content === "string" && !cut(i.content)) return { toolName: "Write", input: { file_path: at(file), content: i.content } };
-            // Still a Write (Write rules cover it), checked by its path.
-            return { toolName: "Write", input: { file_path: at(file) }, reason: "Its new content is too long to show here." };
-        }
-        case "search_replace":
-        case "hashline_edit": {
-            const file = path("file_path", "path", "target_file");
-            if (!file) return undefined;
-            if (cut(file)) return tooLong("The path");
-            const strings = typeof i.old_string === "string" && typeof i.new_string === "string" && !cut(i.old_string) && !cut(i.new_string);
-            if (call.toolName === "search_replace" && strings) return { toolName: "Edit", input: { file_path: at(file), old_string: i.old_string, new_string: i.new_string, ...(i.replace_all === true ? { replace_all: true } : {}) } };
-            return { toolName: "Edit", input: { file_path: at(file) } };
-        }
-        case "read_file": {
-            const file = path("target_file", "file_path", "path");
-            if (!file) return undefined;
-            return cut(file) ? tooLong("The path") : { toolName: "Read", input: { file_path: at(file) } };
-        }
-        case "list_dir": {
-            const dir = path("target_directory", "path", "directory", "dir") ?? ".";
-            return cut(dir) ? tooLong("The path") : { toolName: "LS", input: { path: at(dir) } };
-        }
-        case "grep": {
-            const pattern = path("pattern", "query", "regex");
-            if (!pattern) return undefined;
-            const dir = path("path", "target_directory", "directory");
-            if (cut(pattern) || cut(dir)) return tooLong("The search");
-            return { toolName: "Grep", input: { pattern, ...(dir ? { path: at(dir) } : {}) } };
-        }
-        case "web_search": {
-            const query = path("query", "search_term");
-            return query ? { toolName: "WebSearch", input: { query } } : undefined;
-        }
-        case "web_fetch": {
-            const url = path("url");
-            if (!url) return undefined;
-            return cut(url) ? tooLong("The address") : { toolName: "WebFetch", input: { url } };
-        }
-        // Its own bookkeeping: its to-do list, a look at its tools, at a command or subagent of its own (or stopping
-        // one), its schedules, a question for the user, its plan mode (Cavvy's plan mode follows Cavvy's).
-        case "todo_write":
-        case "search_tool":
-        case "get_command_or_subagent_output":
-        case "kill_command_or_subagent":
-        case "scheduler_list":
-        case "ask_user_question":
-        case "enter_plan_mode":
-        case "exit_plan_mode":
-            return { toolName: call.toolName, input: i, free: true };
-        case "use_tool": {
-            // An MCP server's tool it found with search_tool: checked as that tool (below).
-            const inner = str(i.tool_name);
-            const args = i.tool_input && typeof i.tool_input === "object" && !Array.isArray(i.tool_input) ? (i.tool_input as Record<string, unknown>) : {};
-            return inner && /^[\w-]+__[\w-]+$/.test(inner) && !inner.startsWith("mcp__") ? { toolName: `mcp__${inner}`, input: args } : undefined;
-        }
+/** One of Grok's own tools as Cavvy's (its name: _meta["x.ai/tool"].name). The others show by their kind. */
+function grokTool(name: string, i: Record<string, any>): OwnTool | undefined {
+    switch (name) {
+        case "list_dir":
+            return { name: "LS", input: { path: str(i.target_directory) ?? str(i.path) ?? "." } };
+        case "web_search":
+            return str(i.query) ? { name: "WebSearch", input: { query: i.query } } : undefined;
         case "spawn_subagent":
-            // Its subagent's calls come through the gate too, each decided as they come.
-            return { toolName: "Task", input: { description: str(i.description) ?? "subagent", prompt: typeof i.prompt === "string" ? i.prompt : "", subagent_type: str(i.subagent_type) ?? str(i.agent_type) ?? "general-purpose" } };
-    }
-    // An MCP server's tool, <server>__<tool>: Cavvy's rules name it mcp__<server>__<tool>. Its hook names the tool but
-    // gives use_tool's input, the tool's own inside it ({tool_name, tool_input}): checked with the tool's own.
-    if (/^[\w-]+__[\w-]+$/.test(call.toolName) && !call.toolName.startsWith("mcp__")) {
-        const own = i.tool_name === call.toolName && i.tool_input && typeof i.tool_input === "object" && !Array.isArray(i.tool_input) ? (i.tool_input as Record<string, unknown>) : i;
-        return { toolName: `mcp__${call.toolName}`, input: own };
+            return { name: "Task", input: { description: str(i.description) ?? "subagent", prompt: str(i.prompt) ?? "", ...(str(i.subagent_type) ? { subagent_type: i.subagent_type } : {}) } };
+        case "use_tool": {
+            // An MCP server's: <server>__<tool>.
+            const args = i.tool_input && typeof i.tool_input === "object" && !Array.isArray(i.tool_input) ? i.tool_input : {};
+            return str(i.tool_name) && /^[\w-]+__[\w-]+$/.test(i.tool_name) ? { name: `mcp__${i.tool_name}`, input: args } : undefined;
+        }
     }
     return undefined;
 }
 
 /**
- * Grok Build 1.0.70 (`grok agent --no-leader stdio`): test/fixtures/protocol/grok-1.0.70-*.jsonl. Its own permission
- * settings (and the user's Claude Code ones, which it reads) can't be overridden from here: Cavvy's gate (GROK_GATE)
- * holds every call it makes until Cavvy's rules and mode decide it. Cavvy's mode also picks Grok's: plan its plan
- * mode, auto its auto reviewer (the gate lets everything go), any other its default mode.
+ * Grok Build 1.0.70 (`grok agent --no-leader stdio`): test/fixtures/protocol/grok-1.0.70-*.jsonl. It runs as it runs on
+ * its own, in its own mode for Cavvy's (`grok --permission-mode`, seen on 2.0.31): it asks, has its reviewer judge, or
+ * goes ahead, by its own rules (and the user's Claude Code ones, which it reads).
  */
 const GROK: AcpAgent = {
-    spawn: () => ({ args: [], env: {} }),
+    spawn: (cfg) => ({ first: GROK.modeArgs!(cfg.mode), args: [], env: {} }),
+    // Over what its settings and the user's Claude Code ones say. It lasts as long as the process: a session resumed in
+    // another has that one's. Plan is a mode of the session, set in a process that asks (planMode).
+    modeArgs: (mode) => ["--permission-mode", mode === "plan" ? "default" : mode],
     async listModels(bin, signal, env) {
         return (await grokModels(bin, signal, env)).models.map((id) => ({ id }));
     },
@@ -626,22 +418,18 @@ const GROK: AcpAgent = {
             answer: (qs, answers) => (answers ? { outcome: "accepted", answers: Object.fromEntries(qs.map((q, i) => [q.question, answers[i] ?? []])) } : { outcome: "cancelled" }),
         },
     },
-    // Its auto reviewer, only when a session is opened: session/new or session/resume with _meta.autoMode
-    // (grok-1.0.70-auto-new.jsonl, -auto-on-resume.jsonl). It doesn't last: a session resumed without it asks again
-    // (-auto-off-resume.jsonl). set_mode "auto" does nothing (-plan-resume.jsonl). Cavvy's gate with every open, in
-    // every mode: it lasts across set_mode, not into another process (grok-1.0.70-hook-resume*.jsonl).
-    sessionMeta: (mode) => ({ ...GROK_GATE.register(), ...(mode === "auto" ? { autoMode: true } : {}) }),
-    // Its read tools say read_only; its shell tool never does (`sleep` too), though it runs read-only commands
-    // without asking. Nor does it ask about its own plan file in plan mode.
-    readOnly: (t, sessionId) =>
-        t._meta?.["x.ai/tool"]?.read_only === true ||
-        (t.kind === "execute" && typeof t.rawInput?.command === "string" && isReadOnlyCommand(t.rawInput.command)) ||
-        (t.kind === "edit" && typeof t.rawInput?.file_path === "string" && grokPlanFile(t.rawInput.file_path, sessionId)),
-    // Every call goes through Cavvy's gate first, whatever its own settings (and the user's Claude Code ones) say.
-    // One that ran with neither the gate nor an ask got past it: the turn stops. Not in auto (its reviewer decides,
-    // the gate lets everything go) or bypass (anything goes).
-    tripwire: (mode) => (mode === "auto" || mode === "bypassPermissions" ? undefined : "stop"),
-    gate: GROK_GATE,
+    ownAsks: true,
+    tripwire: () => undefined,
+    ownTool: grokTool,
+    startsUnsaid: true,
+    endsAtNo: true,
+    askedIn: (t) => str(t?._meta?.["x.ai/requestingSessionId"]),
+    // _x.ai/session_notification subagent_spawned, from the session that started it, before the subagent's first call.
+    subagent(method, p) {
+        const u = p?.update;
+        if (method !== "_x.ai/session_notification" || u?.sessionUpdate !== "subagent_spawned" || !str(u.child_session_id)) return undefined;
+        return { sessionId: u.child_session_id, label: str(u.description) ?? str(u.subagent_type) ?? "Grok subagent" };
+    },
     // Its answer's _meta: the turn's total over its model calls (`usage`, input counting cache reads), and the last
     // call's context (totalTokens). costUsdTicks' unit isn't documented: no cost.
     usage(r) {
@@ -787,7 +575,7 @@ export async function agyUsage(bin: string, signal?: AbortSignal, env?: Record<s
  */
 const ANTIGRAVITY: AcpAgent = {
     spawn: (cfg) => ({
-        args: [...ANTIGRAVITY.modeArgs!(cfg.readOnly ? "plan" : cfg.mode), ...[...new Set((cfg.additionalDirectories ?? []).map((d) => expandPath(d, cfg.cwd)))].flatMap((d) => ["--add-dir", d])],
+        args: [...ANTIGRAVITY.modeArgs!(cfg.mode), ...[...new Set((cfg.additionalDirectories ?? []).map((d) => expandPath(d, cfg.cwd)))].flatMap((d) => ["--add-dir", d])],
         env: {},
     }),
     modeArgs: (mode) => (mode === "bypassPermissions" ? ["--dangerously-skip-permissions"] : []),
@@ -805,6 +593,7 @@ const ANTIGRAVITY: AcpAgent = {
     ownAsks: true,
     tripwire: () => undefined,
     mcpHttp: true,
+    readsInstructionsLate: true,
     mcpTool(t, server) {
         const raw = t?.rawInput ?? {};
         if (t?.name === "call_mcp_tool") {

@@ -8,7 +8,7 @@ import { openInEditor } from "../../state/actions";
 import { linksVersion, paths } from "../../state/filelinks";
 import { imagesReady, replyImages, transient } from "../../state/images";
 import { setViewedImage } from "../../state/ui";
-import { pathScale } from "../../lib/image-view";
+import { pathScale } from "../../../../src/util/image-scale";
 import { CodeBlock } from "./CodeBlock";
 
 function openFile(a: HTMLElement) {
@@ -40,7 +40,7 @@ export function onLinkClick(e: MouseEvent) {
 }
 
 /**
- * Fills in the images lib/markdown.ts left without a src: local files, read
+ * Fills in the images src/transcript/markdown.ts left without a src: local files, read
  * and checked by the server. One the server refused becomes its
  * label; one cut off by a disconnect is asked again once it's back.
  */
@@ -81,7 +81,7 @@ function onLinkKey(e: KeyboardEvent) {
     openFile(a);
 }
 
-/** With `sessionId`, paths to files in that session's folders become links (see lib/markdown.ts). */
+/** With `sessionId`, paths to files in that session's folders become links (see src/transcript/markdown.ts). */
 export function Markdown(p: { text: string; streaming?: boolean; class?: string; sessionId?: string; find?: string }) {
     return <RenderBoundary raw={() => p.text}><MarkdownContent {...p} /></RenderBoundary>;
 }

@@ -17,13 +17,11 @@ import { getProvider, readAgentConfig, type ProviderDef } from "../providers/reg
 import { modelRef, parseModelRef, type AttachedPart, type FilePart, type ImagePart, type ModelInfo } from "../providers/types";
 import { redact } from "../util/redact";
 import { isInside } from "../util/files";
-import type { Billing, PermissionModeId, RunOutcome, RunResult } from "./protocol";
+import { comparisonMediaProblem, MAX_MODELS, MIN_MODELS, type Billing, type PermissionModeId, type RunOutcome, type RunResult } from "./protocol";
 import { RpcError } from "./rpc-error";
-import { checkFiles, checkMedia, fileSaver } from "./attachments";
+import { checkMedia, fileSaver, prepareFiles } from "./attachments";
 import { checkCreate, checkStart, createWorktreeWithHooks, listWorktrees, noBranch, runGitAsync, WORKTREES_DIR, type Log } from "./worktrees";
 
-export const MIN_MODELS = 2;
-export const MAX_MODELS = 4;
 /** More paid-API models than this need the user's say-so. */
 export const PAID_WITHOUT_ASKING = 2;
 const MAX_TEXT = 200_000;
@@ -161,6 +159,7 @@ export interface RunRequest {
     text: string;
     images: ImagePart[];
     files?: FilePart[];
+    saveFiles?: () => void;
     mode?: PermissionModeId;
     /** The branch every worktree starts from (checkStart); none: the folder's commit. */
     from?: string;
@@ -186,13 +185,13 @@ export function parseRunRequest(p: Record<string, unknown>, o: { validImage: (i:
         if (!p.images.every((i) => o.validImage(i) && whole(i))) throw bad("An attached image isn't one Cavvy can send (PNG, JPEG, GIF or WebP, under 15 MB).");
         images = (p.images as { mediaType: string; data: string }[]).map((i) => ({ type: "image", mediaType: i.mediaType as ImagePart["mediaType"], data: i.data }));
     }
-    // Saved in the project the runs start from: each run's folder is made from it.
-    const files = checkFiles(p.files, fileSaver(o.resolvePath(p.path), "compare"));
+    const path = o.resolvePath(p.path);
+    const { files, saveFiles } = prepareFiles(p.files, fileSaver(path, "compare"));
     checkMedia([...images, ...files]);
     if (!p.text.trim() && !images.length && !files.length) throw bad("Write the task first: every model gets the same prompt.");
     if (p.mode !== undefined && p.mode !== null && !PERMISSION_MODES.includes(p.mode as PermissionModeId)) throw bad("Unknown mode");
     if (p.confirmPaid !== undefined && typeof p.confirmPaid !== "boolean") throw bad("confirmPaid must be a boolean");
-    return { path: o.resolvePath(p.path), models, text: p.text, images, files, mode: (p.mode ?? undefined) as PermissionModeId | undefined, from: checkStart(p.from), confirmPaid: p.confirmPaid === true };
+    return { path, models, text: p.text, images, files, saveFiles, mode: (p.mode ?? undefined) as PermissionModeId | undefined, from: checkStart(p.from), confirmPaid: p.confirmPaid === true };
 }
 
 type Checked = { ref: string; name: string; ok: true; billing: Billing; info: ModelInfo } | { ref: string; name: string; ok: false; error: string };
@@ -203,6 +202,13 @@ async function checkModel(ref: string, listings: ProviderListing[], withImages: 
     const def = parsed && getProvider(parsed.provider);
     const name = parsed?.id ?? ref;
     if (!parsed || !def) return { ref, name, ok: false, error: `${redact(ref).slice(0, 120)} isn't a model Cavvy knows. Pick another one.` };
+    const info = listings.find((l) => l.provider.id === def.id)?.models.find((m) => m.id === parsed.id);
+    // A client can have an older listing. Refuse the whole request here, before
+    // paid confirmation or creating files. Session startup can still fail per model.
+    if (info && (withImages || withPdf)) {
+        const why = comparisonMediaProblem({ name: info.name ?? info.id, supportsImages: info.supportsImages, supportsPdf: readsPdf(info) }, withImages, withPdf);
+        if (why) throw new RpcError(why, "invalid");
+    }
     try {
         await clientFor(def.id);
     } catch {
@@ -214,11 +220,8 @@ async function checkModel(ref: string, listings: ProviderListing[], withImages: 
                   : `No API key for ${def.name}. Add one in Settings → Providers, or pick another model.`;
         return { ref, name, ok: false, error };
     }
-    const info = listings.find((l) => l.provider.id === def.id)?.models.find((m) => m.id === parsed.id);
     if (!info) return { ref, name, ok: false, error: `${def.name} doesn't list ${redact(parsed.id).slice(0, 120)}. Refresh the model list, or pick another model.` };
     const shown = info.name ?? info.id;
-    if (withImages && info.supportsImages === false) return { ref, name: shown, ok: false, error: `${shown} doesn't take images. Remove the images, or pick another model.` };
-    if (withPdf && !readsPdf(info)) return { ref, name: shown, ok: false, error: `${shown} can't read PDFs. Remove the PDFs, or pick another model.` };
     return { ref, name: shown, ok: true, billing: await billingOf(def), info };
 }
 
@@ -416,8 +419,8 @@ export interface RunHost {
     decline(path: string): void;
     bypassAllowed(cwd: string): boolean;
     stopping(): boolean;
-    /** A new session in `cwd` on the default model, which no window shows yet. */
-    openSession(cwd: string, mode?: PermissionModeId): Promise<RunSession>;
+    /** A new session in `cwd` on the default model, which no window shows yet, listed under `project` (the folder the run is of). */
+    openSession(cwd: string, project: string, mode?: PermissionModeId): Promise<RunSession>;
     /** A session that was never sent anything: closed. */
     discard(id: string): void;
     /** Sent its prompt: closed like any session no window shows, once it has nothing left to do. */
@@ -474,6 +477,8 @@ async function run(host: RunHost, req: RunRequest, main: string): Promise<{ runI
     const commit = ready.length ? await startCommit(req.path, req.from) : "";
     const trust = ready.length ? await configTrust(host, req.path, main, () => committedConfig(main, commit)) : "none";
     const branches = ready.length ? await branchNames(main) : new Set<string>();
+    // One copy shared by the models, only after validation, cost and trust checks.
+    if (ready.length) req.saveFiles?.();
 
     const runId = `run-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
     const record: RunRecord = { id: runId, label: redact(req.text).replace(/\s+/g, " ").trim().slice(0, 80) || "Attached files", cwd: req.path, at: Date.now(), sessions: [] };
@@ -529,7 +534,7 @@ async function startSession(host: RunHost, req: RunRequest, record: RunRecord, c
     let rt: RunSession;
     try {
         if (host.stopping()) throw new RpcError("Cavvy server is stopping.");
-        rt = await host.openSession(made.path, req.mode);
+        rt = await host.openSession(made.path, req.path, req.mode);
     } catch (e) {
         return { ...kept, ok: false, error: `${where} its session couldn't start: ${messageOf(e, "unknown error")} Open the folder from Home to try again.` };
     }

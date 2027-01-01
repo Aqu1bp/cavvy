@@ -24,11 +24,11 @@ import {
     type StreamEvent,
     type Usage,
 } from "./types";
-import type { Effort } from "../config/settings";
+import type { Effort, EffortDepth } from "../config/settings";
 
 type Json = Record<string, any>;
 
-const ALL: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+const ALL: EffortDepth[] = ["low", "medium", "high", "xhigh", "max"];
 
 /** The models endpoint only returns ids: "gpt-6.3-astra" is GPT-6.3 Astra. */
 function modelName(id: string): string | undefined {
@@ -320,7 +320,7 @@ function pushText(content: AssistantContent[], text: string) {
     else content.push({ type: "text", text });
 }
 
-function pickEffort(want: Effort, have: Effort[] | undefined): Effort {
+function pickEffort(want: EffortDepth, have: Effort[] | undefined): Effort {
     if (!have?.length || have.includes(want)) return want;
     const order: Effort[] = ["low", "medium", "high", "xhigh", "max"];
     const wi = order.indexOf(want);

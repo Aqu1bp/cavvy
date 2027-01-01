@@ -3,8 +3,10 @@
 // when it's been changed.
 
 import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
-import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, X } from "lucide-solid";
-import { MODE_LABELS, type ComputerAccessState, type EffortLevel, type FollowUpMode, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
+import { AlertTriangle, ArrowLeft, ChartNoAxesColumn, Check, KeyRound, CircleAlert, Copy, ExternalLink, Infinity as InfinityIcon, Info, Keyboard, Minus, Palette, Plus, Puzzle, RotateCcw, SlidersHorizontal, Smartphone, X } from "lucide-solid";
+import { type ComputerAccessState, type EffortLevel, type GuiSettings, type PermissionModeId, type ProviderInfo } from "@shared/protocol";
+import { IDLE_COMPACTION, idleChange, idleChoice } from "../../../src/config/idle-compaction";
+import { WEB_SEARCH } from "../../../src/config/web-search";
 import { app, linkFor, refreshModels, refreshProviders, refreshSettings, reportError, rpc, serversUi, setApp, toast } from "../state/app";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
@@ -16,24 +18,27 @@ import { themeTraits } from "../state/theme-traits";
 
 /** Settings → Appearance → Theme: loaded when Appearance first opens. */
 const ThemeGallery = lazy(() => import("./ThemeGallery").then((m) => ({ default: m.ThemeGallery })));
+const PhoneSettings = lazy(() => import("./PhoneSettings").then((m) => ({ default: m.PhoneSettings })));
 const SubscriptionGrid = lazy(() => import("./SubscriptionGrid"));
 import { setSettingsTab, settingsTab, type SettingsTab } from "../state/ui";
 import { loadSimulatorState } from "../state/simulator";
-import { canReveal, copyText, isDesktop, machine, mod, openExternal, os, revealPath } from "../lib/platform";
+import { canReveal, copyText, electron, isDesktop, machine, mod, openExternal, os, revealPath } from "../lib/platform";
 import { keybindingsFile, keymap, keyText, withShortcut } from "../state/keybindings";
 import { ACTIONS, CONTEXTS, KEYBINDINGS_DOCS, formatKeys } from "../../../src/keybindings/core";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { Accounts } from "./Accounts";
-import { resetToast } from "../lib/reset-toast";
-import { ProvidersAtContext, useProvidersAt, type ProvidersAt } from "../state/providers-at";
+import { providerBusy, providerKey, removeProvider } from "../state/provider-keys";
+import { ProvidersAtContext, useProvidersAt } from "../state/providers-at";
 import type { Rpc } from "../lib/rpc";
 import { createUpdateAction } from "./UpdateAction";
 import { MessageText } from "./ErrorCards";
 import { commandIn } from "../lib/error-text";
-import { ModeIcon, MODES } from "./ModePicker";
-import { EffortSlider, modelName, refLabel } from "./ModelPicker";
-import { effortLevels, effortOf } from "../lib/effort";
+import { ModeIcon } from "./ModePicker";
+import { enabledModes } from "../lib/permission-modes";
+import { modelName, REVIEW_DEFAULT, reviewerGroups, unlistedModel } from "../lib/model-catalog";
+import { autoSettleDays, DEFAULT_AUTO_SETTLE_DAYS, defaultEfforts, editorOptions, FOLLOW_UP_OPTIONS, followUpChange, followUpFor, keepAwakeChoice, SETTLE_OPTIONS, settleChange } from "../lib/general-settings";
+import { savedEffort } from "../lib/saved-effort";
 import { SidebarFrame } from "./Sidebar";
 import { NeedsYou } from "./Header";
 import { needsYou } from "../lib/rail";
@@ -48,9 +53,13 @@ const TABS: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "providers", label: "Providers", icon: KeyRound },
     { id: "plugins", label: "Plugins", icon: Puzzle },
     { id: "usage", label: "Usage", icon: ChartNoAxesColumn },
+    { id: "phone", label: "Phone", icon: Smartphone },
     { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
     { id: "about", label: "About", icon: Info },
 ];
+
+/** A window on a server changes that server's settings, also while its new sessions go to this computer. */
+const TITLE = machine ? `Settings on ${machine}` : "Settings";
 
 const tab = () => settingsTab() ?? "general";
 
@@ -70,7 +79,7 @@ export function SettingsNav() {
                     <kbd class="kbd">Esc</kbd>
                 </span>
             </button>
-            <h1 class="settings-title">Settings</h1>
+            <h1 class="settings-title">{TITLE}</h1>
             <nav class="settings-tabs" aria-label="Settings">
                 <For each={TABS}>
                     {(t) => (
@@ -174,13 +183,9 @@ function ComputerUse() {
 const SEL_W = 264;
 
 function ModelSelect(p: { value?: string; onChange: (v: string) => void; empty: string; label: string; apiOnly?: boolean }) {
-    // Claude Code and Codex run whole turns: they can't answer a one-off request.
-    const groups = () => (p.apiOnly ? app.models.filter((g) => app.providers.find((x) => x.id === g.provider.split("@")[0])?.kind !== "agent") : app.models);
-    const provider = () => (p.value ? app.models.find((g) => g.models.some((m) => m.ref === p.value)) : undefined);
-    // Saved but not listed (its provider removed or turned off, or a model typed by hand): shown as such, never blank or as its id.
-    const unlisted = () => (p.value && app.models.length && !provider() ? refLabel(p.value, app.models) : undefined);
+    const groups = createMemo(() => p.apiOnly ? reviewerGroups(app.models, app.providers) : app.models);
     const options = (): SelectOption[] => {
-        const u = unlisted();
+        const u = app.models.length ? unlistedModel(p.value, groups(), app.models) : undefined;
         return [
             { value: "", label: p.empty },
             ...(u ? [{ value: p.value!, label: u.provider ? `${u.name} · ${u.provider}` : u.name, disabled: true }] : []),
@@ -191,20 +196,28 @@ function ModelSelect(p: { value?: string; onChange: (v: string) => void; empty: 
     return <Select label={p.label} value={p.value ?? ""} options={options()} width={SEL_W} onChange={p.onChange} />;
 }
 
-/** The design's slider with named stops (settings/parts.tsx StopSlider). Arrow keys, Home and End move it. */
-function StopSlider(p: { value: string; stops: { id: string; name: string }[]; onChange: (v: string) => void; label: string }) {
+/**
+ * The design's slider with named stops (settings/parts.tsx StopSlider). Arrow keys, Home and End move it. `back`: the
+ * last stop is persistent effort's ∞, set apart from the others; pressed again while it's on, it goes there.
+ */
+function StopSlider(p: { value: string; stops: { id: string; name: string }[]; onChange: (v: string) => void; label: string; back?: string }) {
     const at = () => Math.max(0, p.stops.findIndex((s) => s.id === p.value));
     const last = () => p.stops.length - 1;
     const pick = (i: number) => {
         const s = p.stops[Math.min(last(), Math.max(0, i))]!;
         if (s.id !== p.value) p.onChange(s.id);
     };
-    const pos = (i: number) => `calc(7 * var(--sp) + (100% - 14 * var(--sp)) * ${last() ? i / last() : 0})`;
+    const inf = () => p.back !== undefined;
+    /** Where a stop is along the track, 0 to 1. */
+    const part = (i: number) => (!last() ? 0 : inf() && i < last() ? (i / (last() - 1)) * 0.82 : i / last());
+    const pos = (i: number) => `calc(7 * var(--sp) + (100% - 14 * var(--sp)) * ${part(i)})`;
+    const under = (x: number) => p.stops.reduce((best, _, i) => (Math.abs(part(i) - x) < Math.abs(part(best) - x) ? i : best), 0);
     return (
         <div class="stopslider">
             <span class="stopslider-label">{p.stops[at()]?.name}</span>
             <div
                 class="stopslider-track"
+                data-inf={inf() ? (at() === last() ? "on" : "off") : undefined}
                 role="slider"
                 tabIndex={0}
                 aria-label={p.label}
@@ -223,24 +236,34 @@ function StopSlider(p: { value: string; stops: { id: string; name: string }[]; o
                 onPointerDown={(e) => {
                     if (e.button !== 0) return;
                     const el = e.currentTarget;
+                    // Pressed on the ∞ while it's on, and not dragged off it: letting go turns it off.
+                    let again = inf() && at() === last();
                     const move = (x: number) => {
                         const box = el.getBoundingClientRect();
-                        pick(Math.round(((x - box.left - sp(7)) / (box.width - sp(14))) * last()));
+                        const i = under((x - box.left - sp(7)) / (box.width - sp(14)));
+                        if (i !== last()) again = false;
+                        pick(i);
                     };
                     move(e.clientX);
                     el.setPointerCapture(e.pointerId);
                     const onMove = (ev: PointerEvent) => move(ev.clientX);
-                    const onUp = () => {
+                    const onUp = (ev: PointerEvent) => {
+                        if (again && ev.type === "pointerup") p.onChange(p.back!);
                         el.removeEventListener("pointermove", onMove);
                         el.removeEventListener("pointerup", onUp);
+                        el.removeEventListener("pointercancel", onUp);
                     };
                     el.addEventListener("pointermove", onMove);
                     el.addEventListener("pointerup", onUp);
+                    el.addEventListener("pointercancel", onUp);
                 }}
             >
                 <span class="stopslider-fill" style={{ width: pos(at()) }} />
-                <For each={p.stops}>{(_, i) => <i class="stopslider-stop" data-on={i() <= at() || undefined} style={{ left: pos(i()) }} />}</For>
-                <span class="stopslider-thumb" style={{ left: pos(at()) }} />
+                <For each={inf() ? p.stops.slice(0, -1) : p.stops}>{(_, i) => <i class="stopslider-stop" data-on={i() <= at() || undefined} style={{ left: pos(i()) }} />}</For>
+                <Show when={inf()} fallback={<span class="stopslider-thumb" style={{ left: pos(at()) }} />}>
+                    <Show when={at() < last()}><span class="stopslider-thumb" style={{ left: pos(at()) }} /></Show>
+                    <span class="stopslider-inf" title="Persistent"><InfinityIcon size={13} /></span>
+                </Show>
             </div>
         </div>
     );
@@ -262,6 +285,7 @@ async function enableBypass() {
 function General() {
     const [confirmBypass, setConfirmBypass] = createSignal(false);
     const s = () => app.settings;
+    const idle = () => idleChoice(s());
     createEffect(
         on(
             () => app.conn,
@@ -271,13 +295,14 @@ function General() {
             },
         ),
     );
-    // The chosen editor stays listed when it's gone, so the choice isn't silently lost.
-    const editorChoices = () => editors().filter((e) => e.installed || e.id === s().editor);
-    const editorOptions = (): SelectOption[] => [
-        { value: "", label: s().editor ? "None" : "Choose an editor", disabled: !s().editor },
-        ...editorChoices().map((e) => ({ value: e.id, label: e.name, note: !e.installed ? "(not found)" : e.lines || e.id === "finder" ? undefined : "(without line numbers)" })),
-    ];
-    const effortStops = [{ id: "", name: "Provider's default" }, ...effortLevels(undefined).map((e) => ({ id: e.id as string, name: e.label }))];
+    const awake = createMemo(() => keepAwakeChoice(s()));
+    const settle = () => autoSettleDays(s().autoSettleDays);
+    const effort = createMemo(() => savedEffort(app.models, s()));
+    const effortStops = () => defaultEfforts(effort().persistent).map(({ id, label }) => ({ id, name: label }));
+    const setEffort = (v: string) => {
+        if (v === "persistent") setPrefs("effortBefore", "new", effort().value);
+        void update({ effort: v as EffortLevel });
+    };
     return (
         <>
             <Section title="Defaults for new sessions">
@@ -288,7 +313,7 @@ function General() {
                     <ModelSelect label="Small model" value={s().smallModel} empty="Provider's small default" onChange={(v) => void update({ smallModel: v })} />
                 </Row>
                 <Row title="Auto-mode reviewer" desc="Checks API models' actions in Auto">
-                    <ModelSelect apiOnly label="Auto-mode reviewer" value={s().reviewModel} empty="Sonnet 5.5, or the session's model" onChange={(v) => void update({ reviewModel: v })} />
+                    <ModelSelect apiOnly label="Auto-mode reviewer" value={s().reviewModel} empty={REVIEW_DEFAULT} onChange={(v) => void update({ reviewModel: v })} />
                 </Row>
                 <Row title="Permission mode" desc="Shift-Tab cycles it in the composer">
                     <Select
@@ -296,12 +321,12 @@ function General() {
                         width={SEL_W}
                         value={s().defaultMode ?? "default"}
                         onChange={(v) => void update({ defaultMode: v as PermissionModeId })}
-                        options={MODES.filter((m) => m !== "bypassPermissions" || s().allowBypass).map((m) => ({ value: m, label: MODE_LABELS[m].label, icon: <ModeIcon mode={m} size={14} /> }))}
+                        options={enabledModes(s().allowBypass).map((m) => ({ value: m.id, label: m.name, icon: <ModeIcon mode={m.id} size={14} /> }))}
                     />
                 </Row>
                 {/* Every level: it's where new sessions start, whatever their model. */}
-                <Row title="Reasoning effort">
-                    <StopSlider label="Reasoning effort" value={s().effort ?? ""} stops={effortStops} onChange={(v) => void update({ effort: v as EffortLevel })} />
+                <Row title="Reasoning effort" desc={effort().persistent ? "∞ keeps at long tasks, higher usage" : undefined}>
+                    <StopSlider label="Reasoning effort" value={effort().value ?? ""} back={effort().persistent ? prefs.effortBefore.new ?? "" : undefined} stops={effortStops()} onChange={setEffort} />
                 </Row>
             </Section>
             <Section title="Conversation">
@@ -315,19 +340,16 @@ function General() {
                         }}
                     />
                 </Row>
-                <Row title="Compact automatically" desc="When the context fills up">
+                <Row title="Compact automatically" desc="When an API model's context fills up">
                     <Toggle label="Compact automatically" checked={s().autoCompact !== false} onChange={(v) => void update({ autoCompact: v })} />
                 </Row>
                 <Row title="Messages sent while working" desc={`${mod}+Shift+Enter does the other for one message`}>
                     <Select
                         label="Messages sent while working"
                         width={SEL_W}
-                        value={s().followUpBehavior ?? "steer"}
-                        onChange={(v) => void update({ followUpBehavior: v as FollowUpMode })}
-                        options={[
-                            { value: "steer", label: "Steer the current turn" },
-                            { value: "queue", label: "Queue for after it" },
-                        ]}
+                        value={followUpFor(s().followUpBehavior)}
+                        onChange={(v) => { const patch = followUpChange(v); if (patch) void update(patch); }}
+                        options={FOLLOW_UP_OPTIONS}
                     />
                 </Row>
                 <Row title="Suggest tasks" desc="Agents offer a card for problems they come across">
@@ -342,15 +364,14 @@ function General() {
                     <Select
                         label="Compact while idle"
                         width={SEL_W}
-                        disabled={s().autoCompact === false}
-                        title={s().autoCompact === false ? "Turn on Compact automatically to use this" : undefined}
-                        value={s().autoCompact === false || s().idleCompaction === false ? "off" : s().idleCompaction === "always" ? "always" : "hour"}
-                        onChange={(v) => void update({ idleCompaction: v === "always" ? "always" : v === "off" ? false : true })}
-                        options={[
-                            { value: "hour", label: "After an hour away" },
-                            { value: "always", label: "After five minutes too" },
-                            { value: "off", label: "Off" },
-                        ]}
+                        disabled={!idle()}
+                        title={!idle() ? "Turn on Compact automatically to use this" : undefined}
+                        value={idle() ?? "off"}
+                        onChange={(v) => {
+                            const patch = idleChange(s(), v);
+                            if (patch) void update(patch);
+                        }}
+                        options={[...IDLE_COMPACTION]}
                     />
                 </Row>
                 <Row title="Web search">
@@ -359,14 +380,7 @@ function General() {
                         width={SEL_W}
                         value={s().webSearch ?? "auto"}
                         onChange={(v) => void update({ webSearch: v })}
-                        options={[
-                            { value: "auto", label: "Automatic" },
-                            { value: "anthropic", label: "Anthropic (built in)" },
-                            { value: "brave", label: "Brave" },
-                            { value: "tavily", label: "Tavily" },
-                            { value: "duckduckgo", label: "DuckDuckGo" },
-                            { value: "off", label: "Off" },
-                        ]}
+                        options={[...WEB_SEARCH]}
                     />
                 </Row>
                 <Row title="Browser" desc="Agents can open and use web pages">
@@ -388,32 +402,28 @@ function General() {
                 </Row>
             </Section>
             <Section title="Sidebar">
-                <Row title="Settle idle sessions after" changed={(s().autoSettleDays ?? 7) !== 7} reset={() => void update({ autoSettleDays: 7 })}>
+                <Row title="Settle idle sessions after" changed={settle() !== DEFAULT_AUTO_SETTLE_DAYS} reset={() => void update({ autoSettleDays: DEFAULT_AUTO_SETTLE_DAYS })}>
                     <Select
                         label="Settle idle sessions after"
                         width={SEL_W}
-                        value={String(s().autoSettleDays ?? 7)}
-                        onChange={(v) => void update({ autoSettleDays: Number(v) })}
-                        options={[
-                            { value: "0", label: "Off" },
-                            { value: "1", label: "1 day" },
-                            { value: "3", label: "3 days" },
-                            { value: "7", label: "7 days" },
-                            { value: "14", label: "14 days" },
-                        ]}
+                        value={String(settle())}
+                        onChange={(v) => {
+                            const patch = settleChange(v);
+                            if (patch) void update(patch);
+                        }}
+                        options={SETTLE_OPTIONS}
                     />
                 </Row>
             </Section>
             <Section title="This computer">
                 <Row title="Open files with">
-                    <Select label="Open files with" width={SEL_W} value={s().editor ?? ""} options={editorOptions()} onChange={(v) => void update({ editor: v })} />
+                    <Select label="Open files with" width={SEL_W} value={s().editor ?? ""} options={editorOptions(editors(), s().editor)} onChange={(v) => void update({ editor: v })} />
                 </Row>
                 <Row title="Notifications" desc="When a session finishes or needs you">
                     <Toggle label="Notifications" checked={prefs.notifications} onChange={(v) => setPrefs("notifications", v)} />
                 </Row>
-                <Row title="Keep computer awake while agents work" desc={s().keepAwakeUnavailable ? "Not available on this computer." : undefined}>
-                    {/* Unavailable: off, as it acts; the choice is kept for when it works (another computer, a fixed install). */}
-                    <Toggle label="Keep computer awake while agents work" checked={s().keepAwake !== false && !s().keepAwakeUnavailable} disabled={s().keepAwakeUnavailable} onChange={(v) => void update({ keepAwake: v })} />
+                <Row title="Keep computer awake while agents work" desc={awake().note}>
+                    <Toggle label="Keep computer awake while agents work" checked={awake().checked} disabled={awake().disabled} onChange={(v) => void update({ keepAwake: v })} />
                 </Row>
                 {/* On one of the user's servers Bypass can always be chosen: there's nothing to allow. */}
                 <Show when={!s().bypassAlways}>
@@ -450,6 +460,13 @@ function Appearance() {
     const pickAccent = (id: AccentId) => setPrefs("accent", id === "blue" ? undefined : id);
     // What a theme sets, the settings for it step aside for: the window's glass and tint under a scene, the accent it chooses.
     const scened = () => Boolean(themeTraits()?.scened);
+    const reduce = matchMedia("(prefers-reduced-transparency: reduce)");
+    const [reduced, setReduced] = createSignal(reduce.matches);
+    const sync = () => setReduced(reduce.matches);
+    reduce.addEventListener("change", sync);
+    onCleanup(() => reduce.removeEventListener("change", sync));
+    /** The window was opened opaque: the desktop shows through the next one. */
+    const glassWaits = () => electron?.seeThrough === false && prefs.glass !== "solid" && !reduced();
     const themeAccent = () => Boolean(themeTraits()?.accent);
     return (
         <>
@@ -490,7 +507,10 @@ function Appearance() {
                     </Row>
                 </Show>
                 <Show when={!scened()}>
-                    <Row title="Window" changed={prefs.glass !== PREF_DEFAULTS.glass} reset={() => setPrefs("glass", PREF_DEFAULTS.glass)}>
+                    <Row title="Window" desc={glassWaits() ? "Shows after a restart." : undefined} changed={prefs.glass !== PREF_DEFAULTS.glass} reset={() => setPrefs("glass", PREF_DEFAULTS.glass)}>
+                        <Show when={glassWaits()}>
+                            <button class="btn btn-sm" onClick={() => electron?.restart?.()}>Restart</button>
+                        </Show>
                         <Segmented
                             label="Window"
                             value={prefs.glass}
@@ -592,28 +612,12 @@ function Appearance() {
 const [servers, setServers] = createSignal<typeof import("./Servers")>();
 const serverList = () => servers()?.serverList() ?? [];
 
-/** connectCli (state/connect.ts) for a server shown from here: asked of the Cavvy there, whose providers are read again. */
-async function connectThere(pr: ProviderInfo, at: ProvidersAt, failed: (e: unknown) => void): Promise<boolean> {
-    try {
-        const r = await at.link.call("providers.connectCli", { provider: pr.id });
-        toast(`Using your ${pr.agentCli?.plan ?? pr.name} on ${at.server}`, "success");
-        if (r.warning) toast(r.warning, "warn");
-    } catch (e) {
-        failed(e);
-        return false;
-    }
-    await at.changed().catch(reportError);
-    return true;
-}
-
-const [removingProviders, setRemovingProviders] = createSignal<ReadonlySet<string>>(new Set());
-
 function ProviderRow(p: { pr: ProviderInfo }) {
     const at = useProvidersAt();
     const [confirmRemove, setConfirmRemove] = createSignal(false);
     const [adding, setAdding] = createSignal(false);
-    const [key, setKey] = createSignal("");
-    const [busy, setBusy] = createSignal(false);
+    let closed = false;
+    onCleanup(() => { closed = true; });
     // A failure of the row's own action (connecting, saving its key) shows on the row, with its fix,
     // for as long as it's true, and not also as an error card.
     const [failure, setFailure] = createSignal<{ message: string; tag: string }>();
@@ -630,58 +634,20 @@ function ProviderRow(p: { pr: ProviderInfo }) {
         const copied = await copyText(command);
         toast(copied ? `Copied ${command}` : "Couldn't copy the command", copied ? "success" : "info");
     };
-    const save = async () => {
-        setBusy(true);
-        try {
-            const r = await at.link.call("providers.setKey", { provider: p.pr.id, key: key() }).catch((e: unknown) => void failed(e, "Key not saved"));
-            if (!r) return;
-            setFailure(undefined);
-            toast(`Saved the ${p.pr.name} key ${r.masked}`, "success");
-            if (r.warning) toast(r.warning, "warn");
-            setAdding(false);
-            setKey("");
-            await at.changed();
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setBusy(false);
-        }
-    };
-    const remove = async () => {
-        const { name, agentCli } = p.pr;
-        // One machine's removal doesn't hold the same provider's row on another.
-        const id = `${at.server ?? ""}:${p.pr.id}`;
-        if (removingProviders().has(id)) return;
-        setRemovingProviders((ids) => new Set(ids).add(id));
-        try {
-            const r = await at.link.call("providers.removeKey", { provider: p.pr.id });
-            await at.changed();
-            toast(agentCli ? `Turned off ${name}; it stays signed in` : `Removed the ${name} key`);
-            resetToast(r?.reset);
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setRemovingProviders((ids) => {
-                const remaining = new Set(ids);
-                remaining.delete(id);
-                return remaining;
-            });
-        }
-    };
-    // connectCli's request (state/connect.ts), with its failure kept for the row: "Use my plan", and Check again.
+    const { value: key, edit: setKey, save, busy } = providerKey(at, {
+        provider: () => p.pr,
+        failed: (e) => failed(e, "Key not saved"),
+        saved: () => { setFailure(undefined); setAdding(false); },
+    });
+    const remove = () => removeProvider(at, p.pr).catch(reportError);
     const connect = async () => {
-        if (busy()) return;
-        setBusy(true);
+        const pr = p.pr;
         try {
-            // A failure shows on this row, not as an error card.
-            const refused = (e: unknown) => {
-                const code = (e as { code?: string }).code;
-                failed(e, code === "not_signed_in" ? "Not signed in" : code === "not_installed" ? "Not installed" : "Couldn't connect");
-            };
-            const ok = at.server ? await connectThere(p.pr, at, refused) : await connectCli(p.pr, refused);
-            if (ok) setFailure(undefined);
-        } finally {
-            setBusy(false);
+            if (await connectCli(at, pr, { where: at.server })) setFailure(undefined);
+        } catch (e) {
+            if (closed || p.pr.id !== pr.id) return reportError(e);
+            const code = (e as { code?: string }).code;
+            failed(e, code === "not_signed_in" ? "Not signed in" : code === "not_installed" ? "Not installed" : "Couldn't connect");
         }
     };
     const badTag = (tag: string) => (
@@ -714,6 +680,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
         : !p.pr.configured ? (p.pr.requiresKey ? "Not set up" : p.pr.id === "vertex" ? "Run cavvy auth add vertex in a terminal" : "Set up in the terminal")
         : p.pr.local ? "Running" : "Connected";
     const closeAdd = () => {
+        if (busy()) return;
         setAdding(false);
         setKey("");
     };
@@ -724,7 +691,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
                 onClose={() => setConfirmRemove(false)}
                 title={p.pr.agentCli ? `Turn off ${p.pr.name}?` : `Remove the ${p.pr.name} key?`}
                 confirmLabel={p.pr.agentCli ? "Turn off" : "Remove"}
-                busy={removingProviders().has(`${at.server ?? ""}:${p.pr.id}`)}
+                busy={providerBusy(at, p.pr.id)}
                 onConfirm={remove}
             >
                 {p.pr.agentCli ? "Its models leave the picker. Your sign-in stays." : "Sessions on its models stop until you add one again."}
@@ -813,6 +780,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
                                 autofocus
                                 aria-label={`${p.pr.name} key`}
                                 placeholder="Paste the key"
+                                readOnly={busy()}
                                 value={key()}
                                 onInput={(e) => setKey(e.currentTarget.value)}
                                 onKeyDown={(e) => {
@@ -826,7 +794,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
                             <button type="button" class="btn btn-sm btn-primary" disabled={!key().trim() || busy()} onClick={() => void save()}>
                                 {busy() ? "Saving…" : "Save"}
                             </button>
-                            <button type="button" class="btn btn-sm btn-ghost" onClick={closeAdd}>
+                            <button type="button" class="btn btn-sm btn-ghost" disabled={busy()} onClick={closeAdd}>
                                 Cancel
                             </button>
                         </form>
@@ -840,22 +808,7 @@ function ProviderRow(p: { pr: ProviderInfo }) {
 /** One machine's providers: the rows are the same for the window's own machine and for a server shown from it. */
 function ProviderSections(p: { noSubscriptions?: boolean; localOnly?: boolean; synced?: boolean }) {
     const at = useProvidersAt();
-    const [key, setKey] = createSignal("");
-    const [busy, setBusy] = createSignal(false);
-    const quickAdd = async () => {
-        setBusy(true);
-        try {
-            const r = await at.link.call("providers.setKey", { key: key() });
-            toast(`Saved a ${r.provider} key ${r.masked}`, "success");
-            if (r.warning) toast(r.warning, "warn");
-            setKey("");
-            await at.changed();
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setBusy(false);
-        }
-    };
+    const { value: key, edit: setKey, save: quickAdd, busy } = providerKey(at);
     // The server they're on: one shown from here, or the one this window is on. Undefined: this computer.
     const server = () => at.server ?? machine;
     const where = () => server() ?? "this computer";
@@ -878,7 +831,7 @@ function ProviderSections(p: { noSubscriptions?: boolean; localOnly?: boolean; s
             }}
         >
             <div class="paste-line">
-                <input class="input mono" type="password" aria-label="API key" placeholder="Paste a key from any provider" value={key()} onInput={(e) => setKey(e.currentTarget.value)} />
+                <input class="input mono" type="password" aria-label="API key" placeholder="Paste a key from any provider" readOnly={busy()} value={key()} onInput={(e) => setKey(e.currentTarget.value)} />
                 <button type="submit" class="btn" disabled={!key().trim() || busy()}>
                     {busy() ? "Adding…" : "Add"}
                 </button>
@@ -1257,7 +1210,7 @@ export function SettingsPage() {
                 {/* With the sections as pills under it (no sidebar), the pill names the section: the bar says Settings. */}
                 <h2 class="settings-top-title">
                     <span class="set-t-tab">{label()}</span>
-                    <span class="set-t-all">Settings</span>
+                    <span class="set-t-all">{TITLE}</span>
                 </h2>
                 <span class="grow" />
                 {/* Settings covers the rail and the title bar, where Needs you would be: it's here instead. */}
@@ -1295,6 +1248,11 @@ export function SettingsPage() {
                         </Match>
                         <Match when={tab() === "usage"}>
                             <UsageView />
+                        </Match>
+                        <Match when={tab() === "phone"}>
+                            <Suspense>
+                                <PhoneSettings />
+                            </Suspense>
                         </Match>
                         <Match when={tab() === "shortcuts"}>
                             <Shortcuts />

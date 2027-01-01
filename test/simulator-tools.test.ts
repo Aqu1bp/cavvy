@@ -12,6 +12,7 @@ isolate();
 const { SIMULATOR_TOOLS, SimulatorActTool, SimulatorControlTool, SimulatorSnapshotTool, nativeSimulatorCall, servedSimulatorName, servedSimulatorTool, simulatorAvailable, simulatorServerTools } = await import("../src/tools/simulator-tools");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { SimulatorSession, resetSimulators } = await import("../src/simulator/session");
+const { outline } = await import("../src/simulator/outline");
 const simctl = await import("../src/simulator/simctl");
 const { parseSimulatorInput } = await import("../src/server/engine");
 const { loadSettings, simulatorEnabled } = await import("../src/config/settings");
@@ -189,6 +190,8 @@ describe("a device another tool has taken input from", () => {
     const SLOW = join(W, "slow");
     // What the screen reads as, when this exists: the helper's answer.
     const TREE = join(W, "tree");
+    // Where the finger last went down, as fractions of the screen.
+    const DOWN = join(W, "down");
     // What the picture reads as, when this exists.
     const LINES = join(W, "lines");
     // Settings opens a field to type in half a second after it's tapped (while OPENS exists), as Safari's address does.
@@ -253,6 +256,9 @@ for await (const line of console) {
     if (["touch", "keys", "button"].includes(c.op) && existsSync(${JSON.stringify(SLOW)})) await Bun.sleep(400);
     if (c.op === "touch" && c.phase === "up" && existsSync(${JSON.stringify(OPENS)})) setTimeout(() => writeFileSync(${JSON.stringify(EDITING)}, ""), 500);
     tell();
+    if (c.op === "touch" && c.phase === "down") writeFileSync(${JSON.stringify(DOWN)}, JSON.stringify([c.x, c.y]));
+    // The app turns the screen as it's read.
+    if (c.op === "describe" && existsSync(${JSON.stringify(TREE)})) { const wide = JSON.parse(readFileSync(${JSON.stringify(TREE)}, "utf8")).wide; if (wide !== undefined) out({ event: "size", width: wide ? 2622 : 1206, height: wide ? 1206 : 2622, scale: 3 }); }
     if (c.op === "describe" && existsSync(${JSON.stringify(GONE)})) out({ id: c.id, tree: { role: "AXApplication" }, pid: 99999, gone: true, stillMs: 1000 });
     else if (c.op === "text" && existsSync(${JSON.stringify(LINES)})) out({ id: c.id, lines: JSON.parse(readFileSync(${JSON.stringify(LINES)}, "utf8")) });
     else if (c.op === "describe" && existsSync(${JSON.stringify(TREE)})) out({ id: c.id, stillMs: 1000, ...JSON.parse(readFileSync(${JSON.stringify(TREE)}, "utf8")) });
@@ -421,6 +427,26 @@ for await (const line of console) {
         s.dispose();
     });
 
+    test("taps that come from a phone together are made one after another", async () => {
+        const s = session();
+        await s.command("boot");
+        await Promise.all([0.1, 0.2, 0.3].map((x) => s.input({ kind: "touch", phase: "tap", x, y: 0.5 })));
+        expect(sent("touch")).toEqual(["down", "up", "down", "up", "down", "up"]);
+        s.dispose();
+    });
+
+    test("a viewer gets the screen as video or as pictures, whichever it asked for last", async () => {
+        const s = session();
+        const key = {};
+        await s.watch(key, () => undefined, 1000);
+        expect([s.pictured, s.videoViewers.length]).toEqual([true, 0]);
+        await s.watch(key, () => undefined, 1000, () => undefined);
+        expect([s.pictured, s.videoViewers.length]).toEqual([false, 1]);
+        await s.watch(key, () => undefined, 1000);
+        expect([s.pictured, s.videoViewers.length]).toEqual([true, 0]);
+        s.dispose();
+    });
+
     /** What was sent, by kind: each `keys` batch's strokes, each touch's phase. */
     const sent = (op: string) =>
         readFileSync(OPS, "utf8")
@@ -487,6 +513,24 @@ for await (const line of console) {
         const touches = sent("touch").length;
         await expect(s.tap({ ref: old })).rejects.toThrow(`There's no ref ${old}`);
         expect(sent("touch")).toHaveLength(touches);
+        s.dispose();
+    });
+
+    test("the app turns the screen as it's read, or before a tap: the outline and the tap go by the screen as it is", async () => {
+        const s = session();
+        const screen = (wide: boolean) => JSON.stringify({ wide, pid: 5, process: "Final", tree: { role: "AXApplication", children: [{ role: "AXButton", label: "Top", frame: [100, 100, 100, 40] }, { role: "AXButton", label: "Low", frame: [100, 700, 100, 40] }] } });
+        writeFileSync(TREE, screen(true));
+        const wide = await s.snapshot();
+        expect(wide).toContain("874×402 points");
+        expect(wide).not.toContain('"Low"');
+        writeFileSync(TREE, screen(false));
+        const tall = await s.snapshot();
+        expect(tall).toContain("402×874 points");
+        expect(tall).toContain('"Low"');
+        writeFileSync(TREE, screen(true));
+        await s.tap({ ref: /"Top" \[(e\d+)\]/.exec(tall)![1]! });
+        const [x, y] = JSON.parse(readFileSync(DOWN, "utf8")) as [number, number];
+        expect([Math.round(x * 874), Math.round(y * 402)]).toEqual([150, 120]);
         s.dispose();
     });
 
@@ -1460,6 +1504,7 @@ test("Claude Code and Codex call them as simulator_*, shown as the tools they ar
 
 test("the pane's input is checked: touches within the screen, known buttons, bounded text", () => {
     expect(parseSimulatorInput({ kind: "touch", phase: "down", x: 0.5, y: 1 })).toEqual({ kind: "touch", phase: "down", x: 0.5, y: 1 });
+    expect(parseSimulatorInput({ kind: "touch", phase: "tap", x: 0.5, y: 0.5 })).toEqual({ kind: "touch", phase: "tap", x: 0.5, y: 0.5 });
     expect(parseSimulatorInput({ kind: "touch", phase: "down", x: 1.5, y: 0 })).toBeUndefined();
     expect(parseSimulatorInput({ kind: "touch", phase: "hover", x: 0, y: 0 })).toBeUndefined();
     expect(parseSimulatorInput({ kind: "key", code: "KeyA", down: true })).toEqual({ kind: "key", code: "KeyA", down: true });
@@ -1516,4 +1561,14 @@ test("what a tap, a key or a button asks is said as one would say it, so a notif
     expect(await said({ action: "type", text: "hi" })).toBe('Type "hi" on the simulator');
     expect(await said({ action: "type", ref: "e3", clear: true })).toBe("Clear e3 on the simulator");
     expect(await said({ action: "type", clear: true })).toBe("Clear the field on the simulator");
+    // By the session's last snapshot, a ref is the element it stands for.
+    const { refs } = outline({ role: "AXApplication", children: [{ role: "AXTextField", value: "x", placeholder: 'New "item"', frame: [16, 100, 370, 44] }, { role: "AXButton", label: "Save", frame: [16, 200, 370, 44] }, { role: "AXCheckBox", frame: [16, 300, 370, 44] }] }, { width: 402, height: 874 }, [{ text: "Learn more", confidence: 1, frame: [16, 400, 100, 20] }]);
+    const simulator = new SimulatorSession({ settings: () => ({}) });
+    (simulator as unknown as { refs: typeof refs }).refs = refs;
+    const named = async (input: Record<string, unknown>) => (await SimulatorActTool.preview!(input as never, { state: { simulator } } as never))!.summary;
+    expect(await named({ action: "type", ref: "e1", text: "Eggs" })).toBe('Type "Eggs" into textfield "New \\"item\\"" on the simulator');
+    expect(await named({ action: "tap", ref: "[e2]" })).toBe('Tap button "Save" on the simulator');
+    expect(await named({ action: "swipe", direction: "left", ref: "e3" })).toBe("Swipe left from switch on the simulator");
+    expect(await named({ action: "tap", ref: "e4" })).toBe('Tap "Learn more" on the simulator');
+    expect(await named({ action: "tap", ref: "e9" })).toBe("Tap e9 on the simulator");
 });

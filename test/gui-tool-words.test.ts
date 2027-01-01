@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { resultEchoes, runningVerb, sameInARow, toolKind, toolLabel } from "../gui/src/lib/tool-words";
+import { callDuration, distinctCalls, resultEchoes, runningVerb, sameInARow, toolKind, toolLabel } from "../src/transcript/tool-words";
 
-// How a call is worded in the work log and on the live line (gui/src/lib/tool-words.ts): in words, never by a
+// How a call is worded in the work log and on the live line (src/transcript/tool-words.ts): in words, never by a
 // tool's internal name, an element ref or the code it ran.
 
 const call = (o: Record<string, unknown>) => ({ t: "tool", id: "c", status: "ok", input: {}, ...o }) as any;
@@ -98,6 +98,23 @@ test("the same call made again right after is counted in one row; a failure, or 
     expect(more.has("d")).toBe(false);
 });
 
+test("counted calls keep the first of each input and result, including summaries", () => {
+    const a = call({ summary: "same", durationMs: 1200 });
+    const b = call({ output: "same", summary: "different" });
+    const c = call({ output: "", summary: "same", durationMs: 500 });
+    const d = call({ input: { offset: 2 }, output: "same" });
+    expect(distinctCalls(a, [b, c, d, c])).toEqual([a, c, d]);
+    expect(callDuration(a, [b, c, d, c])).toBe("2s");
+    expect(callDuration(b)).toBeUndefined();
+    expect(callDuration(c)).toBeUndefined();
+    expect(callDuration(c, [c])).toBe("1s");
+
+    let reads = 0;
+    Object.defineProperty(a, "input", { get() { reads++; return {}; } });
+    expect(distinctCalls(a)[0]).toBe(a);
+    expect(reads).toBe(0);
+});
+
 test("a tool with no words of its own is said by its name in words, never as the tool spells it", () => {
     // Claude Code's ToolSearch showed as a row labelled "ToolSearch".
     const search = call({ name: "ToolSearch", title: "ToolSearch(select:Monitor)", input: { query: "select:Monitor" } });
@@ -139,6 +156,18 @@ test("a tool with no words of its own is said by its name in words, never as the
     // The ones with words keep them.
     expect(toolLabel(call({ name: "Read", title: "Read(a.ts)" }))).toEqual({ verb: "Read", arg: "a.ts" });
     expect(runningVerb(call({ name: "Grep", status: "queued" }))).toBe("Then search");
+});
+
+test("the simulator's steps say what was tapped or typed", () => {
+    const act = (input: Record<string, unknown>, output?: string) => toolLabel(call({ name: "SimulatorAct", input, output }));
+    expect(act({ action: "tap", ref: "e46" }, 'Tapped "Hide finished" [e46].\n\niPhone 18 Pro')).toEqual({ verb: "Tap", arg: '"Hide finished"' });
+    expect(act({ action: "type", ref: "e85", text: "Rice", submit: true }, 'Typed "Rice" and pressed Enter.\n\niPhone')).toEqual({ verb: "Type", arg: '"Rice"' });
+    expect(act({ action: "swipe", direction: "up" }, "Swiped from 201,650 to 201,217.")).toEqual({ verb: "Swipe", arg: "up" });
+    // A place on the screen, a password, one that hasn't run: nothing that means nothing to a reader.
+    expect(act({ action: "tap", x: 100, y: 200 }, "Tapped 100,200.")).toEqual({ verb: "Tap", arg: undefined });
+    expect(act({ action: "type", text: "hunter2" }, "Typed 7 characters, not shown as a password field is involved.")).toEqual({ verb: "Type", arg: undefined });
+    expect(runningVerb(call({ name: "SimulatorAct", input: { action: "type", text: "hunter2" }, status: "running" }))).toBe("Typing");
+    expect(runningVerb(call({ name: "BrowserAct", input: { action: "type", ref: "e1", text: "hi" }, status: "running" }))).toBe("Typing");
 });
 
 test("a Mac app's calls say what was done, in which app", () => {

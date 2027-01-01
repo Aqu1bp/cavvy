@@ -1,29 +1,32 @@
+import { peerServer, remotePeer } from "../../../src/agent/peer-address";
 import { RenderBoundary } from "./ui/ErrorBoundary";
-import { editInFolder } from "../lib/edit-folder";
 import { createComputed, createEffect, createMemo, createResource, createSignal, For, Index, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import { AlertTriangle, ArrowUpRight, ChevronRight, Clock, CornerDownRight, Folder, FolderGit2, GitFork, MessageSquareText, RotateCcw, Square, ExternalLink, SquareTerminal } from "lucide-solid";
 import { tip } from "../lib/tip";
-import type { AgentRun, Block, CompactBlock, FileDiff as Diff, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
-import { basename, firstChangedLine, plural, promptTime, shortPrompt, stripAnsi, tildify } from "../lib/format";
-import { cardShape, incompleteLine, placeName, PLACES_SHOWN, placeSub, placeRows, placesTotal, sharedLine, WHO_NAMED, workers, type OwnPlace } from "../lib/turn-places";
-import { agentProvider } from "../lib/agent-marks";
-import { liveLine, workedLabel, workSegments } from "../lib/live-line";
-import { formatSize } from "../lib/attachments";
-import { linesLabel, linesPhrase, splitComments } from "../lib/review-comments";
+import type { AgentRun, Block, CompactBlock, ImportedBlock, NoticeBlock, PeerBlock, SessionState, ShellBlock, TextBlock, ThinkingBlock, Turn, TurnPlace } from "@shared/protocol";
+import { basename, plural, promptTime, longPeerMessage, longPrompt, shellPrompt, shortPrompt, stripAnsi, tildify } from "../lib/format";
+import { placeName, PLACES_SHOWN, placeSub, placesTotal, WHO_NAMED } from "../lib/turn-places";
+import { createLiveLine, liveThoughtId, workedLabel, workSegments, writingId } from "../lib/live-line";
+import { formatSize, messageFileSize } from "../lib/attachments";
+import { linesLabel, linesPhrase, splitComments } from "../../../src/transcript/review-comments";
 import { prefs } from "../state/prefs";
-import { changedOutside, fetchGitChanges, gitRefreshGen, lastEnded, sessionReadReady, type GitView } from "../state/changes";
+import { changesOf, FILES_SHOWN, reviewable, type Changed, type ChangesProps } from "../state/turn-changes";
 import { openInEditor, openReview, openWorktreeReview } from "../state/actions";
 import { findReveal, setViewedImage } from "../state/ui";
 import { imagesReady, promptImages, wholePromptImages, type PromptImage } from "../state/images";
-import { ActivityGroup, groupBlocks, Stat, Thinking, WorkRun, type Item } from "./blocks/Activity";
+import { ActivityGroup, Stat, Thinking, WorkRun } from "./blocks/Activity";
 import { Markdown } from "./blocks/Markdown";
 import { CopyButton, Spinner } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { activate, app, awayMachine, handleFor, handleVersion, loadTurn, restoredFrom, toast } from "../state/app";
+import { activate, app, editorReaches, handleFor, loadTurn, machineOf, openFileLabel, senderSession, toast } from "../state/app";
 import { machine, os } from "../lib/platform";
 import { Notice } from "./blocks/Notices";
 import { tagsFor } from "../lib/tags-slot";
-import { hasCompactSummary, hasErrorCard, isWorkRow, leadingNotices, onlyLimit, quietBlocks, quietWake, shownBlocks } from "../lib/notices";
+import { commandLead } from "../lib/commands";
+import { replyText } from "../../../src/transcript/response";
+import { hasCompactSummary, isWorkRow } from "../../../src/transcript/notices";
+import { itemHasPart, type Item } from "../lib/activity";
+import { END_TEXT, promptNotices, sameLog, turnEnd, turnFooter, turnItems, wakeNotice, workLog } from "../lib/turn-layout";
 import { LiveLine, motionMs } from "./LiveLine";
 
 /** A work log opened by a click: segments drawn at once, then in each frame after. */
@@ -97,27 +100,21 @@ function PromptImages(p: { sessionId?: string; turn: Turn; count: number }) {
  */
 function PeerQuote(p: { from: { id: string; title: string }; /** The session it came to. */ in?: string; text: string; find?: string; reveal?: boolean }) {
     const [open, setOpen] = createSignal(false);
-    // Lines that show: Markdown's blank lines between paragraphs don't make a message long.
-    const long = () => p.text.split("\n").filter((l) => l.trim()).length > 10 || p.text.length > 900;
+    const long = () => longPeerMessage(p.text);
     createEffect(() => p.reveal && setOpen(true));
-    // One on another machine than the session it came to is named `<machine>/<id>`; one on the same, by its id alone.
-    const at = () => /^([^/]+)\/(.+)$/.exec(p.from.id);
-    const from = () => `“${p.from.title}”${at() ? ` on ${at()![1]}` : ""}`;
+    const on = () => remotePeer(p.from.id)?.on;
+    const from = () => `“${p.from.title}”${on() ? ` on ${on()}` : ""}`;
     const show = () => {
-        const m = at();
-        // The machine this session is on, as this window names it: a server's name, "" this computer, none the window's own.
-        const here = p.in === undefined ? undefined : awayMachine(p.in);
-        // To a session on a server, this computer goes by a name of its own (far-peers.ts HOME_NAME).
-        const home = os === "macos" ? "mac" : "desktop";
-        const on = !m ? here : m[1] === home && (here ?? machine) ? "" : m[1]!;
-        if (on !== undefined) restoredFrom(m ? m[2]! : p.from.id, on);
-        void activate(m ? m[2]! : p.from.id);
+        const here = (p.in === undefined ? machine : machineOf(p.in)) ?? "";
+        const id = senderSession(p.from.id, here, (name) => peerServer(name, !!here, os === "macos"));
+        if (id) void activate(id);
+        else toast("Couldn't locate this chat", "warn");
     };
     return (
         <div class="peer-card">
             <button class="peer-head" title={`Open ${from()}`} aria-label={`Message from ${from()}`} onClick={show}>
                 <MessageSquareText size={14} aria-hidden="true" />
-                <span class="truncate">{p.from.title}{at() ? ` · ${at()![1]}` : ""}</span>
+                <span class="truncate">{p.from.title}{on() ? ` · ${on()}` : ""}</span>
                 <ArrowUpRight size={14} aria-hidden="true" />
             </button>
             <div class={`peer-body ${long() && !open() ? "clamped" : ""}`} data-find={p.find}>
@@ -132,15 +129,18 @@ function PeerQuote(p: { from: { id: string; title: string }; /** The session it 
     );
 }
 
-export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (index: number) => void }) {
+export function UserPrompt(p: { turn: Turn; sessionId?: string; sideOf?: string; onRewind?: (index: number) => void }) {
     const [expanded, setExpanded] = createSignal(false);
     const raw = () => p.turn.prompt?.text ?? "";
     const canRewind = () => p.turn.prompt?.index != null && Boolean(p.onRewind) && !p.turn.archived;
     /** What was typed, and the review comments sent with it (drawn as cards, not markup). */
     const parts = createMemo(() => splitComments(raw()));
     const text = () => parts().text;
-    const long = () => text().split("\n").length > 14 || text().length > 1400;
-    const shell = () => text().startsWith("!");
+    const long = () => longPrompt(text());
+    const shell = () => shellPrompt(text(), p.sideOf);
+    /** A command's "/name", drawn as the composer draws it. */
+    const lead = () => (p.turn.prompt?.command ? commandLead(text()) : "");
+    const words = () => text().slice(lead().length);
     createEffect(on(findReveal, (r) => r?.turnId === p.turn.id && r.part === "prompt" && long() && setExpanded(true)));
     // A long prompt or message opens and closes.
     const clamped = () => (long() && !expanded() ? "clamped" : "");
@@ -186,7 +186,7 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
                         {(f) => (
                             <span class="msg-file" title={`${f.name} · ${formatSize(f.size)}${f.lines !== undefined ? ` · ${plural(f.lines, "line")}` : ""}`}>
                                 <span class="mono truncate">{f.name}</span>
-                                <span class="dim">{f.from === "side-chat" && f.lines !== undefined ? plural(f.lines, "line") : formatSize(f.size)}</span>
+                                <span class="dim">{messageFileSize(f)}</span>
                             </span>
                         )}
                     </For>
@@ -194,8 +194,8 @@ export function UserPrompt(p: { turn: Turn; sessionId?: string; onRewind?: (inde
             </Show>
             {/* Not for a message that's only attachments (a side chat's answer brought back, say). */}
             <Show when={text().trim()}>
-                <div class={`bubble user-bubble ${p.turn.prompt?.command ? "bubble-command" : ""} ${shell() ? "shell" : ""} ${clamped()} ${shortPrompt(text()) && !parts().comments.length ? "short" : ""}`} data-find="prompt">
-                    <Show when={shell()} fallback={<span class="user-text">{tagsFor(text())?.sentText(text(), p.turn.blocks.flatMap((b) => (b.t === "notice" ? [b.text] : []))) ?? text()}</span>}>
+                <div class={`bubble user-bubble ${shell() ? "shell" : ""} ${clamped()} ${shortPrompt(text()) && !parts().comments.length ? "short" : ""}`} data-find="prompt">
+                    <Show when={shell()} fallback={<span class="user-text"><Show when={lead()}><span class="hl-cmd">{lead()}</span></Show>{tagsFor(words())?.sentText(words(), promptNotices(p.turn.blocks)) ?? words()}</span>}>
                         <span class="user-text mono">
                             <SquareTerminal size={13} /> {text().slice(1)}
                         </span>
@@ -334,22 +334,6 @@ function Shell(p: { block: ShellBlock }) {
     );
 }
 
-/** `pathToken`: the name hides a registered value (GitFileDiff.pathToken): reviewed and opened by it. */
-type Changed = { path: string; status: Diff["status"]; added: number; removed: number; line?: number; pathToken?: string; since?: "changed" | "gone"; /** Moved: its old name. */ from?: string; change?: string };
-
-/** What a finished turn changed, file by file (its edits' diffs, added up), with where the first edit landed. */
-function turnChanges(t: Turn): Changed[] {
-    const files = new Map<string, Changed>();
-    for (const b of t.blocks) {
-        if (b.t !== "tool" || b.status !== "ok" || !b.diff) continue;
-        const f = files.get(b.diff.path) ?? { path: b.diff.path, status: b.diff.status, added: 0, removed: 0, line: firstChangedLine(b.diff) };
-        f.added += b.diff.added;
-        f.removed += b.diff.removed;
-        files.set(b.diff.path, f);
-    }
-    return [...files.values()];
-}
-
 /** The path relative to the project, split for the eye: a faint folder, a clear name. */
 export function SplitPath(p: { path: string; cwd?: string }) {
     const rel = () => (p.cwd && p.path.startsWith(p.cwd + "/") ? p.path.slice(p.cwd.length + 1) : p.path);
@@ -364,102 +348,19 @@ export function SplitPath(p: { path: string; cwd?: string }) {
     );
 }
 
-const FILES_SHOWN = 6;
-
-const recordedTurns = new Map<string, GitView>();
-const RECORDED_KEPT = 400;
-
-/** `branch`: the session's own folder's, for its row when the turn worked in other places too. */
-function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: string; busy: boolean; agents?: AgentRun[]; provider?: string }) {
-    const [again, setAgain] = createSignal(0);
-    /**
-     * It lists work committed on a branch the folder then left: whether the folder has it now is read again as each
-     * later turn ends, as This session is, and when the folder may have changed behind the session's back
-     * (changedOutside), as its Turn N is: the card and Turn N say the same.
-     */
-    const [left, setLeft] = createSignal(false);
-    const snapshotKey = createMemo(() => {
-        const t = p.turn.snapshotId, h = handleFor(p.sessionId);
-        return t === undefined || (h && !sessionReadReady(h)) ? undefined : `${p.sessionId}\0${t}\0${h?.epoch ?? handleVersion()}\0${+prefs.reviewIgnoreWhitespace}\0${gitRefreshGen()}\0${left() && h ? `${lastEnded(h.view.turns) ?? ""}:${changedOutside()}` : ""}\0${again()}`;
-    });
-    const [snapshot] = createResource(snapshotKey, (asked, was: { value?: { asked: string; view: GitView } }) => {
-        const key = asked.slice(0, asked.lastIndexOf("\0"));
-        const kept = recordedTurns.get(key);
-        if (kept) return { asked, view: kept };
-        const [id, t] = key.split("\0");
-        return fetchGitChanges(id!, "turn", undefined, undefined, +t!, undefined, undefined, { summary: true }).then((view) => {
-            if (!view.error && !view.incomplete) {
-                recordedTurns.set(key, view);
-                if (recordedTurns.size > RECORDED_KEPT) recordedTurns.delete(recordedTurns.keys().next().value!);
-            }
-            // A failed answer doesn't take the place of what the same turn's card showed.
-            return { asked, view: view.error && was.value?.asked.startsWith(`${id}\0${t}\0`) ? was.value.view : view };
-        });
-    });
-    // What it last said stays while it's asked again (its server away, a refresh), and when that fails: the card doesn't come and go.
-    const recorded = () => (snapshot()?.asked.startsWith(`${p.sessionId}\0${p.turn.snapshotId}\0`) ? snapshot()!.view : undefined);
-    createEffect(() => {
-        const r = recorded();
-        if (r && !r.error) setLeft(r.files.some((f) => f.since !== undefined || f.pieces !== undefined));
-    });
-    // Once, with the session idle: whether the answer came before or after it went idle.
-    createEffect(() => {
-        if (!p.busy && recorded()?.incomplete && untrack(again) === 0) setAgain(1);
-    });
-    const ok = () => {
-        const r = recorded();
-        return r?.repo && r.turnId === p.turn.snapshotId && !r.error ? r : undefined;
-    };
-    // The turn's own edits in this folder: another worktree's row has its own, and one outside both isn't the project's.
-    const edits = createMemo(() => {
-        const others = (ok()?.places ?? []).map((w) => w.path);
-        return turnChanges(p.turn).filter((f) => editInFolder(f.path, p.cwd, others, app.hello?.homeDir));
-    });
-    /**
-     * The snapshot was read and found nothing where the turn's edits wrote, and may not have read them (a file Git
-     * ignores): they're shown from the edits themselves, with no view of them to review, so a file opens in the editor.
-     * Where it read them all (editsSeen), nothing is what they left: an edit and its undo.
-     */
-    const editsOnly = () => {
-        const r = ok();
-        return !!r?.snapshotAvailable && !r.files.length && !r.more && edits().length > 0 && !r.editsSeen;
-    };
-    // The snapshot's files, unless only the edits can say what the turn did.
-    const snapshotDiff = () => !!ok()?.snapshotAvailable && !editsOnly();
-    // None until the snapshot's answer is in: drawn from the edits first, the card would come and go for an edit and its
-    // undo, and change its counts for the rest. A turn with no snapshot (ids start at 1), or an error for answer: the edits.
-    const files = (): (Changed & { at?: number })[] => (snapshotDiff() ? ok()!.files : recorded() || !p.turn.snapshotId ? edits() : []);
+function ChangesCard(p: ChangesProps) {
+    const [ok, editsOnly, snapshotDiff, files, total, places, own, shape, rows, who, incomplete, shared, cut] = changesOf(p);
+    const setAside = () => ok()?.setAside;
+    const one = () => places()[0]!;
+    /** The one place's files that aren't listed. */
+    const unlisted = () => (one().files ?? 0) - (one().top?.length ?? 0);
     const openFile = (f: Changed & { at?: number }) => void openInEditor(f.path, f.line ?? f.at, { sessionId: p.sessionId, gitToken: f.pathToken });
     // Of a turn cut off before its end there's no view: what's uncommitted is what there is to see.
     const reviewChanges = (path?: string, token?: string) => openReview(path, snapshotDiff() ? "turn" : "uncommitted", snapshotDiff() ? p.turn.snapshotId : undefined, token);
-    const total = () => files().reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 });
-    const [all, setAll] = createSignal(false);
-    // The other worktrees the turn worked in (sub-agents' own, one it entered): with its own folder, the card's places.
-    const places = () => (ok()?.places ?? []).filter((w) => w.files !== 0);
-    const setAside = () => ok()?.setAside;
-    // Who worked where is read from each one's calls: a turn sent folded hasn't all of them (long commands), nor its
-    // sub-agents' steps. Asked for when there's more than its own folder to say it of.
-    createEffect(() => {
-        if (places().length && p.turn.folded) void loadTurn(handleFor(p.sessionId), p.turn.id);
-    });
-    const own = createMemo<OwnPlace | undefined>(() => (files().length ? { files: files().length + (snapshotDiff() ? ok()?.more ?? 0 : 0), ...total() } : undefined));
-    const shape = () => cardShape(own(), places());
-    const rows = createMemo(() => placeRows(own(), places()));
-    const who = createMemo(() => workers(places(), { turnId: p.turn.id, agents: p.agents, blocks: p.turn.blocks, home: app.hello?.homeDir, provider: (a) => agentProvider(a, p.provider, p.agents), own: p.provider }));
-    const [allPlaces, setAllPlaces] = createSignal(false);
-    const incomplete = () => {
-        const r = ok();
-        return r && (r.incomplete || r.notes?.length) ? incompleteLine(r.notes, !!r.incomplete) : undefined;
-    };
-    /** What it changed isn't known, and it ran something that may have: a reply alone has no card. */
-    const cut = () => ok() && !snapshotDiff() && p.turn.blocks.some((b) => b.t === "tool" && b.status !== "denied");
-    const one = () => places()[0]!;
-    // Where others in this app worked too while the turn ran a command there: some of the files may be theirs.
-    const shared = () => sharedLine(places(), (id) => app.sessions.find((s) => s.id === id)?.title ?? app.archived.find((s) => s.id === id)?.title, snapshotDiff() ? ok()?.others : undefined);
     // What the turn did in another worktree it was already there for; one it made, its branch.
     const reviewPlace = (place: TurnPlace, path?: string, token?: string) => openWorktreeReview(place.path, path, token, place.from ? p.turn.snapshotId : undefined);
-    // Only a place summed up has something to review: one whose summary failed would open its whole branch.
-    const reviewable = (place: TurnPlace) => Boolean(place.from || place.base);
+    const [all, setAll] = createSignal(false);
+    const [allPlaces, setAllPlaces] = createSignal(false);
     return (
         <Show when={own() || places().length || cut() || setAside()}>
             <div class="chg" data-find-skip>
@@ -498,8 +399,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                             <Show when={f.since}>{(since) => <span class="tag">{since() === "gone" ? "not in folder" : "changed since"}</span>}</Show>
                                         </button>
                                         <Stat {...f} />
-                                        <Show when={f.status !== "deleted"}>
-                                            <button class="icon-btn icon-btn-sm open-editor" title="Open in editor" aria-label={`Open ${f.path} in editor`} onClick={() => openFile(f)}>
+                                        {/* A name kept from the screen can only be handed to an editor (gitToken). */}
+                                        <Show when={f.status !== "deleted" && (!f.pathToken || editorReaches(p.sessionId))}>
+                                            <button class="icon-btn icon-btn-sm open-editor" title={openFileLabel(p.sessionId)} aria-label={`Open ${f.path}`} onClick={() => openFile(f)}>
                                                 <ExternalLink size={13} />
                                             </button>
                                         </Show>
@@ -557,9 +459,9 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
                                     )}
                                 </For>
                             </ul>
-                            <Show when={(one().files ?? 0) > (one().top?.length ?? 0)}>
+                            <Show when={unlisted() > 0}>
                                 <button class="chg-more" onClick={() => reviewPlace(one())}>
-                                    {plural((one().files ?? 0) - (one().top?.length ?? 0), "more file")}
+                                    {plural(unlisted(), "more file")}
                                 </button>
                             </Show>
                         </Show>
@@ -647,35 +549,6 @@ function ChangesCard(p: { turn: Turn; cwd: string; branch?: string; sessionId: s
     );
 }
 
-const END_TEXT: Partial<Record<Turn["status"], string>> = {
-    aborted: "Stopped",
-    error: "Stopped with an error",
-    denied: "Stopped after a declined tool call",
-    max_turns: "Stopped at the turn limit",
-    blocked: "Blocked by a hook",
-};
-
-/**
- * How a command's row ends when its turn ended and it didn't: what the row says first (src/backends/codex-live.ts,
- * which leaves one running). It stays in the conversation, so it tells later that the turn's command outlived it.
- */
-const LEFT_RUNNING = "Still running in the background";
-
-/**
- * How a stopped turn's line reads. A command it started can outlast it (Codex leaves one running; any CLI's
- * background command does): then the line says so.
- */
-function stoppedText(turn: Turn, state: SessionState): string {
-    const calls = new Set(turn.blocks.flatMap((b) => (b.t === "tool" ? [b.id] : [])));
-    const left = (state.backgroundTasks ?? []).filter((t) => t.kind === "shell" && t.toolUseId !== undefined && calls.has(t.toolUseId));
-    if (left.some((t) => t.status === "running")) return "Stopped. A command it started is still running.";
-    // It ran on past the stop, however it ended since (by itself, by the user's Stop, with Cavvy). The list of what
-    // ran is only kept a while: the command's own row says so for good (LEFT_RUNNING).
-    const after = left.some((t) => turn.endedAt !== undefined && (t.endedAt ?? 0) > turn.endedAt);
-    if (after || turn.blocks.some((b) => b.t === "tool" && b.output?.startsWith(LEFT_RUNNING))) return "Stopped. A command it started ran on after that.";
-    return END_TEXT.aborted!;
-}
-
 type TurnViewProps = {
     turn: Turn;
     state: SessionState;
@@ -710,31 +583,26 @@ export function TurnView(p: TurnViewProps) {
 
 function TurnViewContent(p: TurnViewProps) {
     let article: HTMLElement | undefined;
-    // A limit's card takes the place of the turn's earlier "limit reached" (lib/notices.ts).
+    // A limit's card takes the place of the turn's earlier "limit reached" (src/transcript/notices.ts).
     const running = () => p.turn.status === "running";
-    // A turn a wake started (a watched pull request, a monitor, background work ending), not the user or another
-    // session: no prompt row says so. What woke it is a quiet line, the first of the turn's work (folding away with
-    // it), or over the reply alone when there's no work.
-    const quiet = untrack(() => quietWake(p.turn.prompt));
-    const wokenBy: NoticeBlock | undefined = quiet ? { t: "notice", id: "prompt", level: "info", text: untrack(() => p.turn.prompt!.text), wake: true } : undefined;
-    const items = createMemo(() => {
-        // With something after it, a quiet turn's "limit reached" is old news: what came next says how things stand.
-        const rows = groupBlocks(quietBlocks(shownBlocks(p.turn.blocks), quiet, p.last));
-        return wokenBy && rows.length ? [{ kind: "block" as const, block: wokenBy }, ...rows] : rows;
-    });
+    // Keep the wake row mounted while new blocks arrive.
+    const wokenBy = untrack(() => wakeNotice(p.turn.prompt));
+    const quiet = !!wokenBy;
+    const items = createMemo(() => turnItems(p.turn, p.last, wokenBy));
     const segs = createMemo(() => workSegments(items()));
     // Nothing of it to show (its CLI was stopped by a limit before it did anything): no gap for it either.
     const empty = () => quiet && !running() && !items().length;
     // Only what woke it and a line or a card (a limit's): close under the reply before it, as one in that reply's own turn is.
     const attached = () => quiet && !running() && !empty() && !items().some((it) => isWorkRow(it) || (it.kind === "block" && it.block.t === "text"));
     const live = () => running() && p.last && p.state.busy;
-    const writing = () => live() && p.state.activity?.label === "Writing";
+    const writing = createMemo(() => live() ? writingId(p.turn.blocks, p.state.activity) : undefined);
     // The turn's one indicator, at its end: what's under way now (nothing while the answer streams).
-    const line = createMemo(() => (live() ? liveLine({ blocks: p.turn.blocks, activity: p.state.activity, interactions: p.state.interactions, showThinking: prefs.showThinking, cwd: p.state.cwd, home: app.hello?.homeDir, rowsLive: p.rowsLive?.() }) : undefined));
-    const lastBlockId = () => p.turn.blocks[p.turn.blocks.length - 1]?.id;
-    /** The thought being written: the live line shows it, not a row. */
-    const liveThought = (b: ThinkingBlock) => line()?.kind === "think" && b.durationMs === undefined && b.id === lastBlockId();
-    const hasWork = () => segs().some((s) => s.kind === "work");
+    const line = createLiveLine(() => live() ? p.turn.blocks : undefined, () => ({
+        activity: p.state.activity, interactions: p.state.interactions, showThinking: prefs.showThinking,
+        cwd: p.state.cwd, home: app.hello?.homeDir, rowsLive: p.rowsLive?.(),
+    }));
+    const logged = createMemo(() => workLog(segs()), undefined, { equals: sameLog });
+    const hasWork = () => logged().inside.length > 0;
     // Over, and not carried on by a steer (the turn it started, or one after, still runs): its work folds away.
     // A memo, made before the computation below and the work's <Show>: they hear of a change in that order, so
     // the reader's open work is kept open before the <Show> would take it away (and remount it).
@@ -813,25 +681,12 @@ function TurnViewContent(p: TurnViewProps) {
     createEffect(
         on(findReveal, (r) => {
             if (r?.turnId !== p.turn.id || (r.part === "prompt" && !quiet)) return;
-            const has = (it: Item) => (it.kind === "block" ? it.block.id === r.part : it.steps.some((b) => b.id === r.part));
+            const has = (it: Item) => itemHasPart(it, r.part);
             if (segs().some((s) => (s.kind === "work" ? s.items.some(has) : s.interim && has(s.item)))) (setDrawnSegs(Infinity), unfold(true));
         }),
     );
     // A prompt stopped before anything came still says how it ended (its line is in the reply's place).
     const hasOutput = () => p.turn.blocks.length > 0 || running() || Boolean(p.turn.prompt && END_TEXT[p.turn.status]);
-    const lastText = () => {
-        for (let i = p.turn.blocks.length - 1; i >= 0; i--) {
-            const b = p.turn.blocks[i]!;
-            if (b.t === "text") return b.id;
-            if (b.t === "tool") return undefined;
-        }
-        return undefined;
-    };
-    const reply = () =>
-        p.turn.blocks
-            .filter((b): b is TextBlock => b.t === "text")
-            .map((b) => b.text)
-            .join("\n\n");
     const worked = () => workedLabel(p.turn.startedAt, p.turn.endedAt);
 
     // By position, not by object: the items are rebuilt on every streamed token, the rows mustn't be.
@@ -845,9 +700,9 @@ function TurnViewContent(p: TurnViewProps) {
                 {(b) => (
                     <Switch>
                         <Match when={b().t === "text" && (b() as TextBlock)}>
-                            {(t) => <Markdown text={t().text} streaming={writing() && t().id === lastText()} sessionId={p.state.id} find={t().id} class={leaving?.() ? "msg-agent leaving" : "msg-agent"} />}
+                            {(t) => <Markdown text={t().text} streaming={t().id === writing()} sessionId={p.state.id} find={t().id} class={leaving?.() ? "msg-agent leaving" : "msg-agent"} />}
                         </Match>
-                        <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Show when={!liveThought(t())}><Thinking block={t()} live={false} /></Show>}</Match>
+                        <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Show when={t().id !== liveThoughtId(line(), p.turn.blocks)}><Thinking block={t()} live={false} /></Show>}</Match>
                         <Match when={b().t === "notice" && (b() as NoticeBlock)}>{(n) => <Notice block={n()} state={p.state} leaving={leaving?.()} row={folds?.() || n() === wokenBy} />}</Match>
                         <Match when={b().t === "compact" && (b() as CompactBlock)}>{(c) => <Compacted block={c()} leaving={leaving?.()} />}</Match>
                         <Match when={b().t === "imported" && (b() as ImportedBlock)}>{(c) => <Imported block={c()} />}</Match>
@@ -892,35 +747,18 @@ function TurnViewContent(p: TurnViewProps) {
     // Who started it, for screen readers: read once (a turn's prompt never changes sender), as a live read here would
     // rebuild the turn's work each time the turn is replaced.
     const said = untrack(() => p.turn.prompt?.from) ? "Another session said" : "You said";
-    // How many of its first rows are notices from before its first step (lib/notices.ts).
-    const lead = createMemo(() => (hasWork() ? leadingNotices(segs()) : 0));
-    // In the box: the steps and what was said on the way, up to the last step; after it, the rest.
-    const logged = createMemo(() => {
-        const all = segs();
-        const end = all.findLastIndex((s) => s.kind === "work") + 1;
-        const inside: number[] = [];
-        const outside: number[] = [];
-        const every: number[] = [];
-        for (let n = lead(); n < all.length; n++) {
-            const s = all[n]!;
-            (n < end && (s.kind === "work" || s.interim) ? inside : outside).push(n);
-            every.push(n);
-        }
-        return { inside, outside, all: every };
-    }, undefined, { equals: (a, b) => !!a && a.all.join() === b.all.join() && a.inside.join() === b.inside.join() });
-
     return (
         <article class={`turn ${p.turn.archived ? "archived" : ""} ${p.turn.imported ? "imported" : ""} ${p.held ? "chained" : ""} ${foldable() ? "done" : ""} ${empty() ? "empty" : ""} ${attached() ? "attached" : ""}`} data-turn={p.turn.id} aria-busy={running()} ref={(el) => (article = el, p.onElement?.(el, p.turn.id))}>
             <Show when={!p.gone?.()}>
             <Show when={p.turn.prompt && !quiet}>
                 <h2 class="sr-only" data-find-skip>{said}</h2>
-                <UserPrompt turn={p.turn} sessionId={p.state.id} onRewind={p.onRewind} />
+                <UserPrompt turn={p.turn} sessionId={p.state.id} sideOf={p.state.sideOf} onRewind={p.onRewind} />
             </Show>
             <Show when={hasOutput()}>
                 <div class="reply">
                     <h2 class="sr-only" data-find-skip>{running() ? "Cavvy is working" : "Cavvy replied"}</h2>
                     {/* Notices from before its first step, where they happened: above "Worked for". */}
-                    <Index each={segs().slice(0, lead())}>{(seg, i) => renderSeg(seg, i)}</Index>
+                    <Index each={segs().slice(0, logged().lead)}>{(seg, i) => renderSeg(seg, i)}</Index>
                     <Show when={foldable() && hasWork() && !folding()}>
                         {/* The design's work log: its line, and opened, its rows on a rail. What isn't work (a plan's card,
                             a notice) stays out of it, after it, as it shows with the work folded. The line is the same
@@ -940,36 +778,38 @@ function TurnViewContent(p: TurnViewProps) {
                         <ChangesCard turn={p.turn} cwd={p.state.cwd} branch={p.state.branch} sessionId={p.state.id} busy={p.state.busy} agents={p.agents} provider={p.state.model?.provider} />
                     </Show>
                     <Show when={foldable() && p.turn.prompt}>
-                        {/* An error's card says how the turn ended: no second line under it. */}
-                        <Show when={END_TEXT[p.turn.status] && !(p.turn.status === "error" && hasErrorCard(p.turn.blocks))}>
-                            <div class={`stopped end-note end-${p.turn.status}`} role="status" data-find-skip>
-                                <span class="stopped-line" />
-                                <span class="stopped-label">
-                                    <Square size={9} fill="currentColor" stroke-width={0} />
-                                    {p.turn.status === "aborted" ? stoppedText(p.turn, p.state) : END_TEXT[p.turn.status]}
-                                </span>
-                                <span class="stopped-line" />
-                            </div>
+                        <Show when={turnEnd(p.turn, p.state)}>
+                            {(label) => (
+                                <div class={`stopped end-note end-${p.turn.status}`} role="status" data-find-skip>
+                                    <span class="stopped-line" />
+                                    <span class="stopped-label">
+                                        <Square size={9} fill="currentColor" stroke-width={0} />
+                                        {label()}
+                                    </span>
+                                    <span class="stopped-line" />
+                                </div>
+                            )}
                         </Show>
-                        <Show when={reply().trim() || (!onlyLimit(p.turn.blocks) && ((p.onFork && !p.turn.archived) || p.turn.endedAt))}>
-                        <div class="turn-foot" data-find-skip>
-                            <Show when={reply().trim()}>
-                                <CopyButton text={reply} label="Copy response" />
-                            </Show>
-                            <Show when={p.onFork && !p.turn.archived}>
-                                <button class="icon-btn" {...tip("Fork from here")} aria-label="Fork from here" onClick={() => p.onFork?.()}>
-                                    <GitFork size={14} />
-                                </button>
-                            </Show>
-                            {/* When the response came in. */}
-                            <Show when={p.turn.endedAt}>
-                                {(at) => (
-                                    <time class="turn-time" dateTime={new Date(at()).toISOString()} {...tip(new Date(at()).toLocaleString())}>
-                                        {promptTime(at())}
-                                    </time>
-                                )}
-                            </Show>
-                        </div>
+                        <Show when={turnFooter(p.turn, !!p.onFork)}>
+                            {(foot) => (
+                                <div class="turn-foot" data-find-skip>
+                                    <Show when={foot().copy}>
+                                        <CopyButton text={() => replyText(p.turn.blocks)} label="Copy response" />
+                                    </Show>
+                                    <Show when={foot().fork}>
+                                        <button class="icon-btn" {...tip("Fork from here")} aria-label="Fork from here" onClick={() => p.onFork?.()}>
+                                            <GitFork size={14} />
+                                        </button>
+                                    </Show>
+                                    <Show when={foot().at}>
+                                        {(at) => (
+                                            <time class="turn-time" dateTime={new Date(at()).toISOString()} {...tip(new Date(at()).toLocaleString())}>
+                                                {promptTime(at())}
+                                            </time>
+                                        )}
+                                    </Show>
+                                </div>
+                            )}
                         </Show>
                     </Show>
                     <Show when={live()}>

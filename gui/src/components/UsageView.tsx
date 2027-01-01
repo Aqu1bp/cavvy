@@ -2,16 +2,14 @@
 import { machine as windowMachine } from "../lib/platform";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Info, KeyRound, RotateCw } from "lucide-solid";
-import { creditLabel } from "@shared/plan-credits";
-import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary, type UsageTotals } from "@shared/protocol";
+import { planLimitKey, type UsageBucket, type UsageDays, type UsageSource, type UsageSummary } from "@shared/protocol";
 import { app, checkLimits, noModel, refreshLimits, rpc } from "../state/app";
 import { setSettingsTab } from "../state/ui";
 import { now } from "../lib/clock";
 import { plural, tokens } from "../lib/format";
-import { meterOf, planTitle, resetsBrief, windowTone } from "../lib/limits";
-import { costText, emptyText, liftsAt, rangeLabel, usd } from "../lib/usage-limits";
-import { scopedSummary, windowRow } from "../lib/rail-plans";
-import { axisTicks, byAccount, pct, periodName, processed, share, sourceOf, SOURCES, type AccountTotal } from "../lib/usage";
+import { meterOf, planTitle } from "../lib/limits";
+import { costText, emptyText, planDetails, rangeLabel, usd } from "../lib/usage-limits";
+import { amount, axisTicks, bucketSources, byAccount, byProvider, costFigure, figure, noKnownCost, pct, periodName, processed, share, SHORT, sourceOf, SOURCES, totalFigure, unpricedModels, usageByModel, usageSources, usageTypes, type Metric, type AccountTotal } from "../lib/usage";
 import { Segmented } from "./ui/bits";
 import { ProviderIcon } from "./ui/ProviderIcon";
 const RANGES = [1, 7, 30, 90].map(v => ({ value: String(v), label: v === 1 ? "24h" : `${v}d` }));
@@ -19,8 +17,6 @@ const VIEWS = [{ value: "cost", label: "Cost" }, { value: "tokens", label: "Toke
 const [days, setDays] = createSignal<UsageDays>(7);
 const lastSummary = new Map<UsageDays, UsageSummary>();
 
-/** How full a window's bar is: all of it at its limit, else its share. */
-const barShare = (w: { pct?: number; reached: boolean }) => (w.reached ? 100 : Math.max(0, Math.min(100, w.pct ?? 0)));
 /** A window's tint, as the design's bars take it. */
 const TONE = { normal: undefined, warn: "amber", danger: "red" } as const;
 
@@ -54,47 +50,45 @@ function Blank(p: { title: string; role?: "status"; children?: JSX.Element }) {
 
 /** Each plan as a card: its mark, plan and account, then a row per limit window. */
 function PlanLimitsGroup() {
-    const plans = () => Object.values(app.limits).map((l) => ({ l, m: meterOf(l, now()) })).filter((x) => x.m);
-    const name = (id: string) => app.providers.find((p) => p.id === id);
+    const plans = createMemo(() => Object.values(app.limits).flatMap((l) => {
+        const m = meterOf(l, now());
+        if (!m) return [];
+        const provider = app.providers.find((p) => p.id === l.provider);
+        return [{ plan: planDetails(l, m, provider), name: provider?.name, windows: m.windows }];
+    }));
     return (
         <Show when={plans().length} fallback={<Blank title="Plan limits show here after a turn on a plan." />}>
             <Section title="Plan limits">
                 <For each={plans()}>
-                    {({ l, m }) => (
+                    {({ plan, name, windows }) => (
                         <div class="card set-card limit-card">
                             <div class="card-head">
-                                <ProviderIcon id={l.provider} name={name(l.provider)?.name} size={15} />
-                                <span>{planTitle(name(l.provider), l.accountId, l.provider).title}</span>
-                                <Show when={m!.reached}>
-                                    <span class="tag plan-reached" data-tone={m!.usingCredits ? "amber" : "red"}>
-                                        Limit reached
-                                        <Show when={liftsAt(m!)}>{(at) => <> · resets {at()}</>}</Show>
-                                    </span>
+                                <ProviderIcon id={plan.provider} name={name} size={15} />
+                                <span>{plan.title}</span>
+                                <Show when={plan.reached}>
+                                    <span class="tag plan-reached" data-tone={plan.credits ? "amber" : "red"}>{plan.reached}</span>
                                 </Show>
-                                {/* Some models' limit reached (Fable's): amber, as the plan's other models go on, beside a stop of the plan's own. */}
-                                <Show when={m!.partly.length}>
-                                    <span class="tag plan-reached" data-tone="amber">{scopedSummary(m!.partly, () => undefined)}</span>
+                                <Show when={plan.partly}>
+                                    <span class="tag plan-reached" data-tone="amber">{plan.partly}</span>
                                 </Show>
                                 <span class="grow" />
-                                <Show when={m!.asOf}>
-                                    <span class="limit-asof">{m!.asOf}</span>
+                                <Show when={plan.asOf}>
+                                    <span class="limit-asof">{plan.asOf}</span>
                                 </Show>
                             </div>
-                            <Show when={creditLabel(l)}>{(b) => <div class="row limit-row num">{b()}</div>}</Show>
-                            <For each={m!.windows}>
+                            <Show when={plan.balance}>{(b) => <div class="row limit-row num">{b()}</div>}</Show>
+                            <For each={plan.windows}>
                                 {(w, i) => (<>
-                                    <Show when={windowRow(w).group && windowRow(w).group !== windowRow(m!.windows[i() - 1] ?? { label: "" }).group}>
-                                        <div class="limit-group">{windowRow(w).group}</div>
+                                    <Show when={w.group}>
+                                        <div class="limit-group">{w.group}</div>
                                     </Show>
-                                    <div class="row limit-row" data-tone={windowTone(w)}>
-                                        <span class="limit-label">{windowRow(w).label}</span>
-                                        {/* At its limit, full (as the rail's card draws it), whatever share the CLI last gave: the figure has that.
-                                            One that has reset since the report: empty, as usage started again then. */}
-                                        <span class="bar" data-tone={TONE[windowTone(w)]} role="meter" aria-label={`${w.label} limit used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={w.reset ? undefined : barShare(w)} aria-valuetext={w.reset ? `Reset ${w.reset}` : undefined}>
-                                            <i style={{ width: `${w.reset ? 0 : barShare(w)}%` }} />
+                                    <div class="row limit-row" data-tone={w.tone}>
+                                        <span class="limit-label">{w.label}</span>
+                                        <span class="bar" data-tone={TONE[w.tone]} role="meter" aria-label={`${windows[i()]!.label} limit used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={windows[i()]!.reset ? undefined : w.share} aria-valuetext={windows[i()]!.reset ? w.resets : undefined}>
+                                            <i style={{ width: `${w.share}%` }} />
                                         </span>
-                                        <span class="limit-pct num">{w.reset ? "" : w.pct !== undefined ? `${w.pct}%` : w.reached ? "Full" : "—"}</span>
-                                        <span class="limit-reset">{w.reset ? `Reset ${w.reset}` : w.resets ? `Resets ${resetsBrief(w.resets)}` : ""}</span>
+                                        <span class="limit-pct num">{w.pct}</span>
+                                        <span class="limit-reset">{w.resets}</span>
                                     </div>
                                 </>)}
                             </For>
@@ -107,15 +101,6 @@ function PlanLimitsGroup() {
 }
 
 
-type Metric = "cost" | "tokens";
-const SHORT: Record<UsageSource, string> = { "claude-code": "Claude Code", codex: "Codex", plans: "Other plans", api: "API" };
-/** Counted by provider, not by account: a key's usage, and a plan CLI's that Cavvy recorded itself. */
-const byProvider = (s: UsageSource) => s === "api" || s === "plans";
-const amount = (r: Pick<UsageTotals, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cost">, m: Metric) => (m === "tokens" ? processed(r) : r.cost);
-/** A cost as a figure: "$X+" when part of it had no price, "—" when none did, "~$X" when part is at an estimated price. Never "$0" for unpriced usage. */
-const costFigure = (r: { cost: number; unknown: boolean; estimated?: boolean }) => (r.unknown && !r.cost ? "—" : `${r.estimated ? "~" : ""}${usd(r.cost)}${r.unknown ? "+" : ""}`);
-const figure = (r: Parameters<typeof amount>[0] & { unknown: boolean }, m: Metric) => (m === "tokens" ? tokens(processed(r)) : costFigure(r));
-
 /**
  * Kept separate from loading so the actual dashboard can also be rendered in tests. One total, split the same
  * way three times (bar, names, numbers); what the tokens were; a stacked chart per period whose top line reads the
@@ -127,17 +112,13 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
     const [hl, setHl] = createSignal<UsageSource>();
     const m = () => p.metric;
     const total = () => amount(p.data.totals, m());
-    const sources = () => p.data.sources.filter((s) => processed(s) > 0 || s.cost > 0);
-    // Not one that has no price to find (`unlisted`): its row says so, and there's nothing to wait for.
-    const unpriced = () => [...new Set(p.data.rows.filter((r) => r.unknown && !r.unlisted).map((r) => r.model))];
+    const sources = createMemo(() => usageSources(p.data));
+    const unpriced = createMemo(() => unpricedModels(p.data));
     const accounts = createMemo(() => byAccount(p.data.accounts));
     const accountCount = (s: UsageSource) => accounts().filter((a) => a.source === s).length;
-    // Cost, and nothing used has a price: there's no figure, split or chart to draw, so say that once.
-    const noCost = () => m() === "cost" && p.data.totals.cost === 0 && p.data.totals.unknown;
-    const types = () => (m() === "tokens"
-        ? [["Cache reads", "Earlier context, read back from the cache", p.data.totals.cacheReadTokens], ["Cache writes", "New context, stored in the cache", p.data.totals.cacheWriteTokens], ["Uncached input", "New context sent without caching", p.data.totals.inputTokens], ["Output", "What the models wrote", p.data.totals.outputTokens]] as const
-        : [["Cache reads", "Earlier context, read back from the cache", p.data.totals.costByType.cacheRead], ["Cache writes", "New context, stored in the cache", p.data.totals.costByType.cacheWrite], ["Uncached input", "New context sent without caching", p.data.totals.costByType.input], ["Output", "What the models wrote", p.data.totals.costByType.output], ...(p.data.totals.costByType.unallocated ? [["Unallocated", "Cost the provider reported without a split", p.data.totals.costByType.unallocated] as const] : [])] as const);
-    const biggest = () => Math.max(0, ...types().map((t) => t[2]));
+    const noCost = () => noKnownCost(p.data.totals, m());
+    const types = createMemo(() => usageTypes(p.data.totals, m()));
+    const biggest = createMemo(() => Math.max(...types().map((t) => t[2])));
     return <div class="usage-dashboard" aria-label="Usage dashboard" data-hl={hl() ?? ""}>
         <Show when={!noCost()} fallback={<Blank title="No cost to show"><Show when={unpriced().length}><p class="usage-blank-sub">No price is known for {unpriced().join(", ")}.</p></Show></Blank>}><>
         <Section title="Total" sub={<>
@@ -145,7 +126,7 @@ export function UsageDashboard(p: { data: UsageSummary; metric: Metric }) {
             <Show when={m() === "cost" && unpriced().length}> No price is known for {unpriced().join(", ")}, so {unpriced().length === 1 ? "its" : "their"} usage isn't in the cost.</Show>
         </>}>
             <div class="card set-card usage-total">
-                <p class="usage-figure num">{m() === "tokens" ? `${tokens(processed(p.data.totals), 3)} tokens` : costFigure(p.data.totals)}</p>
+                <p class="usage-figure num">{totalFigure(p.data.totals, m())}</p>
                 <div class="usage-split" role="img" aria-label={sources().map((s) => `${SHORT[s.source]} ${pct(amount(s, m()), total())}`).join(", ")}>
                     <For each={sources()}>{(s) => <i data-source={s.source} data-src={s.source} data-on={hl() === s.source || undefined} style={{ "flex-grow": share(amount(s, m()), total()) }} />}</For>
                 </div>
@@ -276,7 +257,7 @@ function UsageChart(p: { data: UsageSummary; metric: Metric; lit?: UsageSource }
                     <span class="chart-read-when">{periodName(b().at, hourly())}</span>
                     <Show when={tot(b())} fallback={<span class="chart-read-total none">{processed(b()) > 0 ? (b().unknown ? "No known cost" : f(0)) : "No usage"}</span>}>
                         <span class="chart-read-total num">{f(tot(b()))}</span>
-                        <For each={SOURCES.filter((s) => b().sources[s] && amount(b().sources[s], p.metric) > 0)}>{(s) => <span class="chart-read-part" data-src={s} data-on={p.lit === s || undefined}>{SHORT[s]} <span class="num">{f(amount(b().sources[s], p.metric))}</span></span>}</For>
+                        <For each={bucketSources(b(), p.metric)}>{(s) => <span class="chart-read-part" data-src={s} data-on={p.lit === s || undefined}>{SHORT[s]} <span class="num">{f(amount(b().sources[s], p.metric))}</span></span>}</For>
                     </Show>
                     <Show when={note(shown())}><span class="chart-read-note">{note(shown())}</span></Show>
                 </p>}</Show>
@@ -284,7 +265,7 @@ function UsageChart(p: { data: UsageSummary; metric: Metric; lit?: UsageSource }
                     onPointerMove={pick} onPointerLeave={() => document.activeElement !== cols && setAt(undefined)} onKeyDown={key} onBlur={() => setAt(undefined)}>
                     <For each={series()}>{(b, i) => <span class="chart-col" data-on={at() === i() ? "" : undefined} aria-hidden="true">
                         <span class="chart-stack" style={{ height: tot(b) ? `${Math.max(1.5, (tot(b) / top()) * 100)}%` : "0" }}>
-                            <For each={SOURCES.filter((s) => b.sources[s] && amount(b.sources[s], p.metric) > 0)}>{(s) => <i data-source={s} data-src={s} data-on={p.lit === s || undefined} style={{ "flex-grow": share(amount(b.sources[s], p.metric), tot(b)) }} />}</For>
+                            <For each={bucketSources(b, p.metric)}>{(s) => <i data-source={s} data-src={s} data-on={p.lit === s || undefined} style={{ "flex-grow": share(amount(b.sources[s], p.metric), tot(b)) }} />}</For>
                         </span>
                     </span>}</For>
                 </div>
@@ -300,7 +281,7 @@ function UsageTable(p: { data: UsageSummary; metric: Metric; by: string; hl: (s?
     const hourly = () => p.data.interval === "hour";
     const last = () => p.data.series.length - 1;
     const periods = () => p.data.series.map((b, i) => ({ b, i })).filter((x) => x.b.sessions > 0 || processed(x.b) > 0).reverse();
-    const rows = () => p.data.rows.slice().sort((a, b) => amount(b, p.metric) - amount(a, p.metric));
+    const rows = () => usageByModel(p.data, p.metric);
     return <div class="card set-card usage-table-card" tabindex="0" role="region" aria-label="Usage breakdown table">
         <table class="usage-table"><caption class="sr-only">{p.by === "model" ? "Models" : "UTC periods"}: sessions, processed tokens and combined estimates</caption>
             <thead><tr><th scope="col" aria-sort={p.by === "model" ? undefined : "descending"}>{p.by === "model" ? "Model" : `${hourly() ? "Hour" : "Day"} (UTC)`}</th><th scope="col" class="r">Sessions</th><th scope="col" class="r" aria-sort={p.by === "model" && p.metric === "tokens" ? "descending" : undefined}>Tokens</th><th scope="col" class="r" aria-sort={p.by === "model" && p.metric === "cost" ? "descending" : undefined}>Cost</th><th scope="col" class="r">Share</th></tr></thead>

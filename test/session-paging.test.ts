@@ -59,6 +59,15 @@ test("earlier turns come as a page before a turn, back to a message's, or all; w
     expect(rt.snapshot().turns[5]!.status).toBe("done");
 });
 
+test("jumping to a message close to the loaded window includes the target in the capped page", () => {
+    const { rt } = runtime(100);
+    for (const target of [1, 50, 72, 83, 89]) {
+        const page = rt.turnsBefore("t90", { through: { seg: 0, index: 2 * target }, upTo: 12 })!;
+        expect(page.turns.length).toBeLessThanOrEqual(12);
+        expect(page.turns.map((t) => t.id)).toContain("t" + target);
+    }
+});
+
 test("an op for a turn the window hasn't been sent changes nothing; the page sent after has it", () => {
     const server = runtime(5);
     const windowView = { ...structuredClone(server.rt.snapshot(2)), earlier: 3 };

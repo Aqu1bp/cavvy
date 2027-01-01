@@ -11,7 +11,7 @@ import { displayUrl } from "./url-policy";
 export async function pageHeader(session: BrowserSession, page: Page): Promise<string[]> {
     const title = await page.readTitle();
     const id = session.idOf(page);
-    const lines = [`Tab [${id}]${title ? ` ${JSON.stringify(title)}` : ""} ${displayUrl(page.url || "about:blank")} — ${page.loading ? "still loading" : "loaded"}`];
+    const lines = [`Tab [${id}]${title ? ` ${JSON.stringify(title)}` : ""} ${displayUrl(page.address || "about:blank")} — ${page.loading ? "still loading" : page.failed ? `didn't load${page.failed.error ? ` (${page.failed.error})` : ""}` : "loaded"}`];
     if (page.documentStatus !== undefined && page.documentStatus >= 400) lines.push(`The page answered HTTP ${page.documentStatus}.`);
     if (page.crashed) lines.push("This tab's page crashed: reload it (BrowserNavigate action=reload).");
     if (page.dialog) lines.push(`A JavaScript ${page.dialog.type} dialog is waiting: ${JSON.stringify(redact(page.dialog.message).slice(0, 300))}${page.dialog.defaultPrompt ? ` (default ${JSON.stringify(redact(page.dialog.defaultPrompt).slice(0, 100))})` : ""}. Answer it with BrowserAct action=dialog accept=true or false${page.dialog.type === "prompt" ? " (text= is the answer)" : ""}.`);

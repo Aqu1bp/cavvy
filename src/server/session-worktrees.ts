@@ -73,6 +73,12 @@ export async function sessionWorktree(cwd: string, wanted: string): Promise<Work
     return { ...record, real: want, gitDir: own };
 }
 
+/** Whether two folders are in checkouts of one repository, a bare one's too. */
+export async function sameRepository(a: string, b: string): Promise<boolean> {
+    const [x, y] = await Promise.all([a, b].map((dir) => gitDir(dir, ["--path-format=absolute", "--git-common-dir"])));
+    return x !== undefined && x === y;
+}
+
 /** The folder a linked worktree's entry in <common>/worktrees/ names (its gitdir file holds <folder>/.git). */
 function backLink(entry: string): string | undefined {
     try {

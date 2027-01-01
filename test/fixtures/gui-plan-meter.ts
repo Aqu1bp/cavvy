@@ -1,3 +1,4 @@
+import { baseCli } from "../../src/backends/cli-id";
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
@@ -38,7 +39,7 @@ function mount(options: { plan?: number; reached?: boolean; unknown?: boolean; h
         app: { settings: { autoCompact: options.autoCompact ?? false }, providers: [{ id: "cli", name: "CLI", agentCli: { plan: "Pro", defaultAccount: "work", get accounts() { return catalog(); } } }], get limits() { return limits(); }, get activeId() { return activeId(); } },
         handleFor: () => ({ view: { get state() { return state(); } } }), contextCardOpen: open, setContextCardOpen: setOpen, keysHere: (pane: { focused: () => boolean }) => pane.focused(), usePane: () => ({ focused: () => true, parked: () => false, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }),
         rpc: { call: (...args: any[]) => { calls.push(args); return args[0] === "accounts.list" ? pending.promise : Promise.resolve(); } },
-        now: () => timestamp, planLimitKey, limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, servedFor: () => ({}), windowLine, contextView, cost, tokens,
+        now: () => timestamp, baseCli, planLimitKey, limitAlternatives, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, servedFor: () => ({}), windowLine, contextView, cost, tokens,
         // Another machine's session has that machine's providers and limits, asked over the connection to it.
         providersFor: () => (options.away === undefined ? [{ id: "cli", name: "CLI", agentCli: { plan: "Pro", defaultAccount: "work", get accounts() { return catalog(); } } }] : options.machineProviders ?? []),
         limitsFor: () => (options.away === undefined ? limits() : options.machineLimits ?? {}),
@@ -225,7 +226,7 @@ test("context is measured to where it compacts, and the numbers say where that c
         m.setState({ ...m.state(), compactAt: 100_000 });
         expect(text(m.root)).toContain("Context50k / 100k");
         expect(m.trigger().props["aria-label"]).toBe("Context: 50% used");
-        expect(numbers().props.title).toBe("CLI compacts at 100k, your setting. The model holds 200k.");
+        expect(numbers().props.title).toBe("CLI compacts at 100k. The model holds 200k.");
         // A setting past the model's window: the window wins.
         m.setState({ ...m.state(), compactAt: 500_000 });
         expect(text(m.root)).toContain("50k / 200k");

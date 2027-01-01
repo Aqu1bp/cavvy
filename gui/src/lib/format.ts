@@ -1,3 +1,6 @@
+import { ageWords, recentAge } from "../../../src/util/age";
+export { ageWords, since } from "../../../src/util/age";
+
 // Formatters built once: toLocale*String builds one on every call, and opening a long session formats every turn's
 // time (a long session's open spent ~10 ms of its slow frame there, measured). A formatter keeps the time zone it was
 // built in, so at most once a minute the zone is looked up, and they're built again if the computer's moved.
@@ -22,11 +25,16 @@ function formats() {
 }
 
 export function ago(ms: number, now = Date.now()): string {
-    const s = Math.max(0, Math.round((now - ms) / 1000));
-    if (s < 45) return "now";
-    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
-    if (s < 86400) return `${Math.round(s / 3600)}h`;
-    if (s < 86400 * 7) return `${Math.round(s / 86400)}d`;
+    return recentAge(ms, now) ?? calendarDate(ms, now);
+}
+
+/** In a sentence: “just now”, “6m ago”, or a date on its own. */
+export function agoText(ms: number, now = Date.now()): string {
+    const age = recentAge(ms, now);
+    return age === undefined ? calendarDate(ms, now) : ageWords(age);
+}
+
+function calendarDate(ms: number, now: number): string {
     const d = new Date(ms);
     const f = formats();
     return (d.getFullYear() !== new Date(now).getFullYear() ? f.dayYear : f.day).format(d);
@@ -59,21 +67,26 @@ export function promptTime(ms: number, now = Date.now()): string {
     return (d.getFullYear() !== today.getFullYear() ? f.dayYearTime : f.dayTime).format(d);
 }
 
+/** A side chat takes even a leading exclamation mark as part of the question. */
+export function shellPrompt(text: string, sideOf?: string): boolean {
+    return !sideOf && text.startsWith("!");
+}
+
+/** Blank lines between Markdown paragraphs do not make a quoted message long. */
+export function longPeerMessage(text: string): boolean {
+    return text.length > 900 || text.split("\n").filter((line) => line.trim()).length > 10;
+}
+
+export function longPrompt(text: string): boolean {
+    return text.length > 1400 || text.split("\n").length > 14;
+}
+
 /** A prompt short enough to be a rounder bubble, like a message: one line of under 60 characters. */
 export function shortPrompt(text: string): boolean {
     return text.length < 60 && !text.includes("\n");
 }
 
-export { duration, turnDuration } from "../../../src/server/duration";
-
-/** A command that only waits (`sleep 240`, `sleep 4m; echo done`): how long, in seconds. */
-export function sleepSeconds(command: unknown): number | undefined {
-    if (typeof command !== "string") return undefined;
-    const m = /^\s*sleep\s+(\d+(?:\.\d+)?)([smh]?)\s*(?:(?:;|&&)\s*echo(?:\s+[\w .,:!-]*)?)?\s*;?\s*$/.exec(command);
-    if (!m) return undefined;
-    const s = Number(m[1]) * (m[2] === "h" ? 3600 : m[2] === "m" ? 60 : 1);
-    return s > 0 ? s : undefined;
-}
+export { duration, turnDuration } from "../../../src/util/duration";
 
 const TOKEN_UNITS = [["k", 1e3], ["M", 1e6], ["B", 1e9], ["T", 1e12]] as const;
 
@@ -124,17 +137,8 @@ export function plural(n: number, word: string, many = `${word}s`): string {
     return `${n} ${n === 1 ? word : many}`;
 }
 
-/** "Read(src/a.ts)" -> { verb: "Read", arg: "src/a.ts" } */
-export function splitTitle(title: string): { verb: string; arg?: string } {
-    const m = title.match(/^([\w .-]+?)\((.*)\)$/s);
-    if (m) return { verb: m[1]!, arg: m[2] };
-    return { verb: title };
-}
-
-export function stripAnsi(s: string): string {
-    // eslint-disable-next-line no-control-regex
-    return s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]/g, "");
-}
+export { sleepSeconds, splitTitle } from "../../../src/transcript/tool-title";
+export { stripAnsi } from "../../../src/util/ansi";
 
 export function dayGroup(ms: number, now = new Date()): string {
     const d = new Date(ms);
@@ -144,35 +148,6 @@ export function dayGroup(ms: number, now = new Date()): string {
     if (ms >= start - 6 * 86400_000) return "Previous 7 days";
     if (ms >= start - 29 * 86400_000) return "Previous 30 days";
     return d.toLocaleDateString(undefined, { month: "long", year: "numeric" });
-}
-
-export function langOf(path: string): string | undefined {
-    const ext = path.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
-    const name = basename(path).toLowerCase();
-    if (name === "dockerfile") return "dockerfile";
-    if (name === "makefile") return "make";
-    const map: Record<string, string> = {
-        ts: "typescript", tsx: "tsx", js: "javascript", jsx: "jsx", mjs: "javascript", cjs: "javascript", json: "json", jsonc: "jsonc",
-        md: "markdown", mdx: "mdx", py: "python", rs: "rust", go: "go", rb: "ruby", java: "java", kt: "kotlin", swift: "swift",
-        c: "c", h: "c", cc: "cpp", cpp: "cpp", hpp: "cpp", cs: "csharp", php: "php", sh: "shellscript", bash: "shellscript", zsh: "shellscript",
-        yml: "yaml", yaml: "yaml", toml: "toml", html: "html", css: "css", scss: "scss", sql: "sql", vue: "vue", svelte: "svelte",
-        lua: "lua", ex: "elixir", exs: "elixir", zig: "zig", dart: "dart", scala: "scala", graphql: "graphql", proto: "proto", xml: "xml",
-        ini: "ini", tf: "hcl", nix: "nix", r: "r", jl: "julia", hs: "haskell", ml: "ocaml", clj: "clojure", erl: "erlang",
-    };
-    return ext ? map[ext] : undefined;
-}
-
-/** "now", "5m", "3h", "2d", "1w", "4mo", "2y": for narrow places like the sidebar. */
-export function since(ms: number, now = Date.now()): string {
-    const s = Math.max(0, Math.round((now - ms) / 1000));
-    if (s < 45) return "now";
-    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
-    if (s < 86400) return `${Math.round(s / 3600)}h`;
-    const d = Math.floor(s / 86400);
-    if (d < 7) return `${d}d`;
-    if (d < 35) return `${Math.floor(d / 7)}w`;
-    if (d < 365) return `${Math.max(1, Math.floor(d / 30))}mo`;
-    return `${Math.floor(d / 365)}y`;
 }
 
 /** Two letters for a project: "cavvy" -> "MH", "api" -> "AP". */

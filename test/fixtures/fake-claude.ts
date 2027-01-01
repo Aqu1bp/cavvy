@@ -398,6 +398,9 @@ let steeringWake: (() => void) | undefined;
 const spentFile = process.env.FAKE_LOG ? `${process.env.FAKE_LOG}.spent-${sessionId}` : undefined;
 let spent = spentFile && existsSync(spentFile) ? Number(readFileSync(spentFile, "utf-8")) : 0;
 
+/** How 2.1.354 ends a turn whose question or plan was denied with `interrupt`. */
+const turnedDown = () => result("error_during_execution", { terminal_reason: "aborted_tools", errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"] });
+
 function result(subtype: string, extra: Record<string, unknown> = {}) {
     const old = process.env.FAKE_OLD_RESULTS === "1";
     spent += 0.5;
@@ -424,6 +427,8 @@ function result(subtype: string, extra: Record<string, unknown> = {}) {
 const bgTasks = new Map<string, { task_id: string; task_type: string; description: string }>();
 /** Tasks stopped by the host (stop_task): they don't finish or report later. */
 const stoppedTasks = new Set<string>();
+/** The background sub-agent's permission request waiting for an answer (agent-background-ask). */
+let agentAsk: string | undefined;
 /** FAKE_STOP_TASK=late: each task's first stop, answered later. */
 const lateStops = new Map<string, Promise<void>>();
 function backgroundChanged() {
@@ -1216,7 +1221,9 @@ async function turn(content: any[], uuid?: string) {
             sub(id, "assistant", [{ type: "tool_use", id: "toolu_sub_bash", name: "Bash", input }]);
             const request_id = `req-${++seq}`;
             out({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_name: "Bash", display_name: "Bash", input, tool_use_id: "toolu_sub_bash", agent_id: "agent-1", permission_suggestions: [] } });
+            agentAsk = request_id;
             const r: any = await new Promise((resolve) => pending.set(request_id, resolve));
+            agentAsk = undefined;
             log({ backgroundAsk: r.behavior });
             sub(id, "user", [{ type: "tool_result", tool_use_id: "toolu_sub_bash", content: r.behavior === "allow" ? "ok" : String(r.message), is_error: r.behavior !== "allow" }]);
             if (stoppedTasks.has("agent-1")) return;
@@ -1245,7 +1252,15 @@ async function turn(content: any[], uuid?: string) {
     }
     if (scenario === "compact-midway") {
         for (const [i, file] of ["a.ts", "b.ts"].entries()) {
-            if (i) out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
+            if (i) {
+                // FAKE_COMPACT_MS: how long it takes. FAKE_COMPACT_FAILS=1: it can't, and goes on as it was.
+                const fails = process.env.FAKE_COMPACT_FAILS === "1";
+                out({ type: "system", subtype: "status", status: "compacting", session_id: sessionId });
+                await Bun.sleep(Number(process.env.FAKE_COMPACT_MS ?? 0));
+                out({ type: "system", subtype: "status", status: null, compact_result: fails ? "failed" : "success", ...(fails ? { compact_error: "too_few_groups" } : {}), session_id: sessionId });
+                if (!fails) out({ type: "system", subtype: "compact_boundary", session_id: sessionId });
+                await Bun.sleep(Number(process.env.FAKE_AFTER_COMPACT_MS ?? 0));
+            }
             toolUse(`toolu_cm${prompts}_${i}`, "Read", { file_path: join(cwd, file) });
             toolResult(`toolu_cm${prompts}_${i}`, "(read)", false);
         }
@@ -1278,7 +1293,7 @@ async function turn(content: any[], uuid?: string) {
         text("done");
         return result("success");
     }
-    if (scenario === "write") go = await use("toolu_1", "Write", { file_path: join(cwd, "out.txt"), content: "hi\n" });
+    if (scenario === "write") go = await use("toolu_1", "Write", { file_path: join(cwd, "out.txt"), content: process.env.FAKE_CONTENT ?? "hi\n" });
     else if (scenario === "write-config") go = await use("toolu_c", "Write", { file_path: join(cwd, process.env.FAKE_CONFIG_FILE ?? ".claude/settings.json"), content: "{}" });
     else if (scenario === "read-secret") go = await use("toolu_r", "Read", { file_path: join(cwd, "secret.txt") });
     else if (scenario === "rm") go = await use("toolu_rm", "Bash", { command: "rm victim.txt", description: "Remove it" });
@@ -1362,11 +1377,13 @@ async function turn(content: any[], uuid?: string) {
         toolUse("toolu_q", "AskUserQuestion", input);
         const r = await ask("AskUserQuestion", input, "toolu_q");
         toolResult("toolu_q", JSON.stringify(r), r.behavior !== "allow");
+        if (r.interrupt) return turnedDown();
     } else if (scenario === "plan") {
         const input = { plan: process.env.FAKE_PLAN ?? "1. Do the thing" };
         toolUse("toolu_p", "ExitPlanMode", input);
         const r = await ask("ExitPlanMode", input, "toolu_p");
         toolResult("toolu_p", JSON.stringify(r), r.behavior !== "allow");
+        if (r.interrupt) return turnedDown();
     } else if (scenario === "hang") {
         toolUse("toolu_h", "Bash", { command: "sleep 1000" });
         const fgTask = process.env.FAKE_FG_TASK === "1";
@@ -1572,6 +1589,10 @@ for await (const chunk of Bun.stdin.stream()) {
                         },
                     },
                 });
+            } else if (sub === "get_context_usage") {
+                // FAKE_CONTEXT_USAGE: the figures it gives (as 2.1.354); none without it, as an older one refuses.
+                const usage = process.env.FAKE_CONTEXT_USAGE;
+                out({ type: "control_response", response: usage ? { subtype: "success", request_id: m.request_id, response: JSON.parse(usage) } : { subtype: "error", request_id: m.request_id, error: "Unsupported control request subtype: get_context_usage" } });
             } else if (sub === "mcp_set_servers") {
                 if (process.env.FAKE_MCP_REFUSE === "hang") continue;
                 if (process.env.FAKE_MCP_REFUSE === "exit") process.exit(3);
@@ -1698,6 +1719,11 @@ for await (const chunk of Bun.stdin.stream()) {
                 if (bgTasks.has(m.request.task_id)) out({ type: "system", subtype: "task_updated", task_id: m.request.task_id, patch: { status: "killed" }, session_id: sessionId });
                 bgTasks.delete(m.request.task_id);
                 stoppedTasks.add(m.request.task_id);
+                // What the sub-agent was asking is cancelled first (live probe, 2.1.304): no answer is waited for.
+                if (m.request.task_id === "agent-1" && agentAsk) {
+                    pending.delete(agentAsk);
+                    out({ type: "control_cancel_request", request_id: agentAsk });
+                }
                 // As in Claude Code: stopping a sub-agent kills the shells it started (shell-background-nested's).
                 if (m.request.task_id === "agent-1" && process.env.FAKE_SCENARIO === "shell-background-nested" && bgTasks.delete("background-1")) stoppedTasks.add("background-1");
                 backgroundChanged();

@@ -12,9 +12,11 @@ import { ATTACH_LIMITS, type FileChip, type WireFile } from "./protocol";
 import { RpcError } from "./rpc-error";
 import { MEDIA_BUDGET, base64Size } from "../util/media";
 import type { AttachedPart, FilePart, ImagePart } from "../providers/types";
-import { formatBytes, isInside, looksBinary } from "../util/files";
+import { attachmentContent, textSource, wireFile } from "../util/attachment";
+import { lineCount } from "../util/file-content";
+import { formatBytes, isInside } from "../util/files";
 import { redact } from "../util/redact";
-import { imageSize } from "../ui/images";
+import { imageSize } from "../util/image-header";
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -37,11 +39,6 @@ export function sanitizeName(raw: string, fallback = "file"): string {
         s = s.slice(0, ATTACH_LIMITS.nameChars - ext.length - 1) + "…" + ext;
     }
     return s || fallback;
-}
-
-function lineCount(text: string): number {
-    if (!text) return 0;
-    return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
 /** Saves a file that can't go to the model inline, and says where it is. */
@@ -79,7 +76,16 @@ export function fileSaver(cwd: string, session: string): SaveFile {
  * RpcError naming the file when it can't be either. Model support is checked at send time.
  */
 export function checkFiles(raw: unknown, save?: SaveFile): FilePart[] {
-    if (raw === undefined || raw === null) return [];
+    if (raw == null) return [];
+    const prepared = prepareFiles(raw, save);
+    prepared.saveFiles?.();
+    return prepared.files;
+}
+
+/** A comparison must validate every attachment before asking for confirmation,
+ * but can only write the saved files after the entire request is accepted. */
+export function prepareFiles(raw: unknown, save?: SaveFile): { files: FilePart[]; saveFiles?: () => void } {
+    if (raw == null) return { files: [] };
     if (!Array.isArray(raw)) throw new RpcError("files must be a list");
     if (raw.length > ATTACH_LIMITS.files) throw new RpcError(`A message can carry ${ATTACH_LIMITS.files} files at most; this one has ${raw.length}.`);
     const out: FilePart[] = [];
@@ -92,8 +98,8 @@ export function checkFiles(raw: unknown, save?: SaveFile): FilePart[] {
     };
     for (const f of raw as Partial<WireFile>[]) {
         if (typeof f?.name !== "string" || typeof f.data !== "string") throw new RpcError("Each file needs a name and its data");
-        const pasted = f.pasted === true;
-        const from = !pasted && f.from === "side-chat" ? f.from : undefined;
+        const source = textSource(f);
+        const { pasted } = source;
         const name = pasted ? "Pasted text" : sanitizeName(f.name);
         // Over every file's cap, don't even decode it.
         if (f.data.length > Math.ceil((ATTACH_LIMITS.totalBytes * 4) / 3) + 4) throw new RpcError(`${name} is too large to attach (files in one message can come to ${formatBytes(ATTACH_LIMITS.totalBytes)} at most).`);
@@ -102,17 +108,20 @@ export function checkFiles(raw: unknown, save?: SaveFile): FilePart[] {
         total += bytes.length;
         stored += bytes.length;
         if (total > ATTACH_LIMITS.totalBytes) throw new RpcError(`These files come to more than ${formatBytes(ATTACH_LIMITS.totalBytes)}, the most one message can carry.`);
+        const content = attachmentContent(bytes, source, true);
         /** Kept in the project rather than in the message (once all of them pass): `why` when there's nowhere to keep it. */
         const saved = (why: string, kept: Uint8Array = bytes, code?: string): FilePart => {
             if (!save) throw new RpcError(why, code);
             stored -= bytes.length;
-            const part = { type: "file" as const, kind: "saved" as const, name: pasted ? "Pasted text.txt" : name, size: kept.length, path: "" };
+            // It may be edited on disk before it's returned to the composer.
+            // Preserve the format, never attribute changed bytes to the user.
+            const textOnly = content.kind === "text" && (source.pasted || source.from || source.textOnly);
+            const part = { type: "file" as const, kind: "saved" as const, name: pasted ? "Pasted text.txt" : name, size: kept.length, path: "", ...(textOnly ? { textOnly: true } : {}) };
             toSave.push({ part, bytes: kept });
             return part;
         };
-        // Pasted text is text, whatever it starts with.
-        if (!pasted && bytes.subarray(0, 5).toString("latin1") === "%PDF-") {
-            if (bytes.length > ATTACH_LIMITS.pdfBytes) {
+        if (content.kind === "pdf") {
+            if (!content.inline) {
                 out.push(saved(`${name} is ${formatBytes(bytes.length)}; PDFs can be ${formatBytes(ATTACH_LIMITS.pdfBytes)} at most.`));
                 continue;
             }
@@ -120,30 +129,27 @@ export function checkFiles(raw: unknown, save?: SaveFile): FilePart[] {
             out.push({ type: "file", kind: "pdf", name, size: bytes.length, mediaType: "application/pdf", data: f.data });
             continue;
         }
-        let text: string | undefined;
-        try {
-            text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
-        } catch {
-            text = undefined;
-        }
-        if (text === undefined || looksBinary(bytes)) {
+        if (content.kind === "file") {
             out.push(saved(`${name} isn't a text file or a PDF, so it can't be attached.`, bytes, "not_text"));
             continue;
         }
         // Redacted whether it's sent or saved: the model reads a saved one too.
-        text = redact(text);
+        const text = redact(content.text);
         // Stored redacted: what comes back to the box when it's edited must fit again.
-        if (bytes.length > ATTACH_LIMITS.textBytes || Buffer.byteLength(text) > ATTACH_LIMITS.textBytes) {
-            const why = bytes.length > ATTACH_LIMITS.textBytes ? `${name} is ${formatBytes(bytes.length)}; text files can be ${formatBytes(ATTACH_LIMITS.textBytes)} at most.` : `${name} is too large to attach once the secrets in it are redacted (text files can be ${formatBytes(ATTACH_LIMITS.textBytes)} at most).`;
+        if (!content.inline || Buffer.byteLength(text) > ATTACH_LIMITS.textBytes) {
+            const why = !content.inline ? `${name} is ${formatBytes(bytes.length)}; text files can be ${formatBytes(ATTACH_LIMITS.textBytes)} at most.` : `${name} is too large to attach once the secrets in it are redacted (text files can be ${formatBytes(ATTACH_LIMITS.textBytes)} at most).`;
             out.push(saved(why, Buffer.from(text, "utf-8")));
             continue;
         }
         stored += Buffer.byteLength(text) - bytes.length;
         storedFits();
-        out.push({ type: "file", kind: "text", name, size: bytes.length, lines: lineCount(text), text, ...(pasted ? { pasted: true } : {}), ...(from ? { from } : {}) });
+        out.push({ type: "file", kind: "text", name, size: bytes.length, lines: lineCount(text), text, ...source });
     }
-    for (const { part, bytes } of toSave) part.path = save!(part.name, bytes);
-    return out;
+    if (!toSave.length) return { files: out };
+    return { files: out, saveFiles() {
+        for (const { part, bytes } of toSave) part.path = save!(part.name, bytes);
+        toSave.length = 0;
+    } };
 }
 
 /** Refuse oversized attachments early, before serializers have to leave any out. */
@@ -233,13 +239,13 @@ export function toWire(parts: readonly AttachedPart[] | undefined): { images?: {
         if (p.kind === "saved") {
             // Back from where it was saved; gone from there (the folder deleted), it can't come back.
             try {
-                return [{ name: p.name, data: readFileSync(p.path).toString("base64") }];
+                return [wireFile(p, readFileSync(p.path).toString("base64"))];
             } catch {
                 return [];
             }
         }
         const data = p.kind === "pdf" ? p.data : Buffer.from(p.text, "utf-8").toString("base64");
-        return [{ name: p.name, data, ...(p.kind === "text" && p.pasted ? { pasted: true } : {}), ...(p.kind === "text" && p.from ? { from: p.from } : {}) }];
+        return [wireFile(p, data)];
     });
     return { ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) };
 }

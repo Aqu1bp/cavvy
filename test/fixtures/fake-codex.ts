@@ -35,6 +35,11 @@
 //                     FAKE_CHILD_ASK_MS (default 50) in, after its parent's turn is over unless that hangs (as 0.163's
 //                     did, #310); the answer is logged (childAsked), and it ends the sub-agent's turn: completed once
 //                     approved, else interrupted (as Codex does)
+// FAKE_SCENARIO=helper  the turn starts a sub-agent (thread thr-helper; one started before is messaged again), as
+//                     multi_agent_v2 does, and waits for it (FAKE_AGENT_PARENT=done: ends at once). The sub-agent runs a
+//                     command under the policy its thread was loaded with (helper: its turn and policy are logged),
+//                     asking first where that says so, or works on until it's interrupted (FAKE_HELPER=works, read per
+//                     turn). As 0.177: that policy stays until the thread is archived; FAKE_NO_ARCHIVE=1 refuses that
 // FAKE_SCENARIO=hang   the turn runs a foreground command (FAKE_HANG_PHASE=tool, default) or streams text
 //                     (FAKE_HANG_PHASE=stream) until interrupted (or FAKE_HANG_MS, default 10000); FAKE_HANG_ASK=1: it asks
 //                     about the command first, and the command then runs on past its turn, named only by
@@ -61,6 +66,8 @@
 //                     elicit: an MCP tool call Codex asks about (an elicitation of its own, FAKE_ELICIT=approval,
 //                     the default), or an MCP server's form (FAKE_ELICIT=form) or link (FAKE_ELICIT=url)
 //                     web: a web search whose query comes only when it completes
+//                     rest: as a persistent turn, it rests on its clock (FAKE_REST_MS, default 600000) until steered
+//                       (with FAKE_STEER_PENDING=1 and FAKE_STEER_WAKES=1) or interrupted, as 0.177.4 does
 // FAKE_PHASES=1       agent messages say their phase (commentary, final_answer), as current models' do
 // FAKE_CODEX_SCENARIO  overrides FAKE_SCENARIO here (a fake Claude Code and Codex in one test)
 // FAKE_ONE_TURN=1     turn/start is refused while a turn of the thread runs ("a turn is already running")
@@ -103,7 +110,7 @@
 // FAKE_STEER_WAKES=1  turn/steer is refused unless its expectedTurnId is the turn running now; in the "slow"
 //                     scenario a steer ends the first turn's wait, and its answer repeats what was steered
 // FAKE_MCP_CALLS      the "mcp" scenario's calls to servers from the thread's config: [{ server?, tool, args }]
-//                     A tool whose approval_mode is "auto" goes by the policy, as 0.177 does it: "never" runs it, its
+//                     A tool whose approval_mode is "prompt" goes by the policy, as 0.177 does it: "never" runs it, its
 //                     reviewer (auto_review) approves it or, with FAKE_REVIEW_DENY=1, denies it, and otherwise it asks.
 // FAKE_RATE_LIMITS    a JSON file: account/rateLimits/read's result (without it, the method is unknown, as to an
 //                     older Codex); FAKE_LIMIT_UPDATE a JSON file: an account/rateLimits/updated's params, sent as a
@@ -361,6 +368,8 @@ function dropPending(t: NonNullable<typeof current>) {
     for (const s of (t.pending ?? []).splice(0)) log({ steerDropped: { turnId: t.turnId, text: textOf(s.input) } });
 }
 /** Sub-agents' turns still working (bgagent), by their thread. */
+/** The helper scenario's sub-agent thread, once started: the policy it was loaded with (none: let go, by the archive). */
+const helper = { started: false, turns: 0, loaded: undefined as any };
 const childTurns = new Map<string, { turnId: string; stop: (status: string) => void }>();
 type Tokens = { totalTokens: number; inputTokens: number; cachedInputTokens: number; cacheWriteInputTokens: number; outputTokens: number; reasoningOutputTokens: number };
 /** Each thread's token usage: its running total, its last response's, and the turn that was in. */
@@ -388,7 +397,7 @@ const mcpServers = new Map<string, McpServerRef & { decides?: Set<string> }>();
 async function startMcp(config: any) {
     for (const [name, cfg] of Object.entries<any>(config?.mcp_servers ?? {})) {
         if (!cfg?.url) continue;
-        const decides = new Set(Object.entries<any>(cfg.tools ?? {}).flatMap(([tool, t]) => (t.approval_mode === "auto" ? [tool] : [])));
+        const decides = new Set(Object.entries<any>(cfg.tools ?? {}).flatMap(([tool, t]) => (t.approval_mode === "prompt" ? [tool] : [])));
         const s = { url: cfg.url, headers: cfg.http_headers ?? {}, decides };
         try {
             const c = await connect(s);
@@ -506,6 +515,42 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         }
         notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: "Started it in the background.", ...phase("final_answer") } });
         spend(threadId, turnId, tokens(120, 20, 30, 5));
+        return finish(t.interrupted ? "interrupted" : "completed");
+    }
+    if (scenario === "helper") {
+        const child = "thr-helper";
+        const childTurn = `turn-helper-${++helper.turns}`;
+        const item = { type: "subAgentActivity", id: `act-${turnId}`, kind: helper.started ? "interacted" : "started", agentThreadId: child, agentPath: "/root/helper", model: "gpt-test", reasoningEffort: "medium" };
+        helper.started = true;
+        const under = (helper.loaded ??= { approvalPolicy: policy.approvalPolicy, sandbox: policy.sandboxPolicy?.type });
+        // FAKE_HELPER_EARLY=1: its turn starts (and works) before the main thread says it messaged it.
+        const early = process.env.FAKE_HELPER_EARLY === "1";
+        const named = () => (notify("item/started", { threadId, turnId, item }), notify("item/completed", { threadId, turnId, item }));
+        if (!early) named();
+        else setTimeout(named, 200);
+        log({ helper: { turn: childTurn, ...under } });
+        const over = new Promise<void>((resolve) => {
+            const stop = (status: string) => {
+                if (!childTurns.delete(child)) return;
+                notify("turn/completed", { threadId: child, turn: { id: childTurn, rootTurnId: turnId, status, error: null } });
+                if (status === "completed") resolve();
+            };
+            childTurns.set(child, { turnId: childTurn, stop });
+        });
+        notify("turn/started", { threadId: child, turn: { id: childTurn, rootTurnId: turnId, status: "inProgress" } });
+        if (process.env.FAKE_HELPER !== "works")
+            setTimeout(async () => {
+                if (childTurns.get(child)?.turnId !== childTurn) return;
+                const command = "touch from-helper";
+                const cmd = { type: "commandExecution", id: `h-${childTurn}`, command: `/bin/zsh -lc '${command}'`, cwd, status: "inProgress", commandActions: [{ type: "unknown", command }], aggregatedOutput: null, exitCode: null };
+                notify("item/started", { threadId: child, turnId: childTurn, item: cmd });
+                const d = under.approvalPolicy === "never" ? "accept" : (await serverRequest("item/commandExecution/requestApproval", { threadId: child, turnId: childTurn, itemId: cmd.id, command: cmd.command, cwd, commandActions: cmd.commandActions, availableDecisions: ["accept", "decline", "cancel"] }))?.decision;
+                log({ helperRan: { turn: childTurn, asked: under.approvalPolicy !== "never", ran: d === "accept" } });
+                notify("item/completed", { threadId: child, turnId: childTurn, item: { ...cmd, status: d === "accept" ? "completed" : "declined", exitCode: d === "accept" ? 0 : null, aggregatedOutput: "" } });
+                childTurns.get(child)?.stop("completed");
+            }, 80);
+        if (process.env.FAKE_AGENT_PARENT !== "done") await Promise.race([over, new Promise<void>((r) => (t.wake = r))]);
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: "That's what it did.", ...phase("final_answer") } });
         return finish(t.interrupted ? "interrupted" : "completed");
     }
     if (scenario === "bgagent") {
@@ -659,6 +704,18 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
         notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg2-${turnId}`, text: "Finished.", ...phase("final_answer") } });
         return finish("completed");
     }
+    if (scenario === "rest") {
+        const durationMs = Number(process.env.FAKE_REST_MS ?? 600_000);
+        const rest = { type: "sleep", id: `rest-${turnId}`, durationMs };
+        notify("item/started", { threadId, turnId, item: rest });
+        await Promise.race([new Promise<void>((r) => (t.wake = r)), Bun.sleep(durationMs)]);
+        // Interrupted, the rest never completes: the turn is just over.
+        if (t.interrupted) return finish("interrupted");
+        notify("item/completed", { threadId, turnId, item: rest });
+        takePending(t);
+        notify("item/completed", { threadId, turnId, item: { type: "agentMessage", id: `msg-rested-${turnId}`, text: t.steered?.length ? `Heard: ${t.steered.join(" | ")}` : "Rested." } });
+        return finish("completed");
+    }
     if (scenario === "edit") {
         // A patch to FAKE_EDIT_FILE (default a.ts) writing FAKE_EDIT_TEXT; then (FAKE_EDIT_WAIT ms, default 3000)
         // it works on, until steered (with FAKE_STEER_WAKES=1), and its answer repeats what it heard.
@@ -713,6 +770,7 @@ async function runTurn(threadId: string, turnId: string, policy: { approvalPolic
                     log({ elicitation: e });
                     if (e?.action !== "accept") {
                         refused("user rejected MCP tool call");
+                        if (t.interrupted) return finish("interrupted");
                         continue;
                     }
                 }
@@ -1017,7 +1075,7 @@ async function handle(m: any) {
                     { id: "gpt-hidden", model: "gpt-hidden", displayName: "Hidden", hidden: true, isDefault: false, supportedReasoningEfforts: [], inputModalities: ["text"] },
                     { id: "gpt-other", model: "gpt-other", displayName: "Other", hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }], inputModalities: ["text"] },
                     // As Codex 0.163 lists it: the tier is "priority", the legacy field still says "fast".
-                    { serviceTiers: [{ id: "priority", name: "Fast", description: "Fast service" }], additionalSpeedTiers: ["fast"], defaultServiceTier: null, id: "gpt-test", model: "gpt-test", displayName: "GPT Test", hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }], inputModalities: ["text", "image"] },
+                    { serviceTiers: [{ id: "priority", name: "Fast", description: "Fast service" }], additionalSpeedTiers: ["fast"], defaultServiceTier: null, id: "gpt-test", model: "gpt-test", displayName: "GPT Test", hidden: false, isDefault: true, ...(process.env.FAKE_PERSISTENT === "1" ? { defaultReasoningEffort: "low" } : {}), supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }, ...(process.env.FAKE_PERSISTENT === "1" ? [{ reasoningEffort: "persistent" }] : [])], inputModalities: ["text", "image"] },
                 ],
                 nextCursor: null,
             });
@@ -1188,6 +1246,8 @@ async function handle(m: any) {
         case "turn/interrupt":
             // FAKE_IGNORE_INTERRUPT=1: answers, and the turn goes on.
             if (process.env.FAKE_IGNORE_INTERRUPT === "1") return reply({});
+            // FAKE_IGNORE_INTERRUPT=helper: the helper's goes on.
+            if (process.env.FAKE_IGNORE_INTERRUPT === "helper" && p.threadId === "thr-helper") return reply({});
             // Answered, but not active yet (FAKE_STARTED_LATE_MS): Codex says no, and the turn runs on (#439).
             if (startingTurn !== undefined && p.turnId === startingTurn) {
                 log({ interruptRefused: { threadId: p.threadId, turnId: p.turnId } });
@@ -1245,6 +1305,13 @@ async function handle(m: any) {
             }
             return accept();
         }
+        case "thread/archive":
+        case "thread/unarchive":
+            if (process.env.FAKE_NO_ARCHIVE === "1") return fail(`unknown method ${m.method}`);
+            if (p.threadId === "thr-helper" && m.method === "thread/archive") helper.loaded = undefined;
+            return reply({});
+        case "thread/loaded/list":
+            return reply({ data: ["thr-new", ...(helper.loaded ? ["thr-helper"] : [])], nextCursor: null });
         case "thread/compact/start": {
             reply({});
             // As 0.163 runs it: a turn, which first reports the usage as it was, then the compaction's.

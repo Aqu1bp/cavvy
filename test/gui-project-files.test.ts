@@ -12,7 +12,7 @@ const { Engine } = await import("../src/server/engine");
 const { startMockLlm } = await import("../scripts/mock-llm");
 const { searchProject, ripgrepPath, preview, queryRegExp, PREVIEW_CHARS } = await import("../src/server/project-search");
 const { MAX_VIEW_TEXT } = await import("../src/server/file-view");
-const { FileIndex } = await import("../src/ui/mentions");
+const { FileIndex } = await import("../src/agent/mentions");
 import type { FileContent, ProjectSearchResult, SessionSnapshot } from "../src/server/protocol";
 
 const mock = startMockLlm({ delayMs: 0 });
@@ -247,6 +247,18 @@ describe("fs.search", () => {
         const second = call<ProjectSearchResult>("fs.search", { sessionId: repoId, query: "needle" });
         expect((await first).cancelled).toBe(true);
         expect((await second).cancelled).toBeUndefined();
+    });
+
+    test("Search in folder works on the inspected Home project before opening a session", async () => {
+        const cwd = realpathSync(tempDir("search-home-"));
+        writeFileSync(join(cwd, "one.txt"), "searchable");
+        const params = { cwd, query: "searchable" };
+        await rejects(call("fs.search", params), "not_open");
+        await call("projects.inspect", { path: cwd, home: true });
+        const answer = await call<ProjectSearchResult>("fs.search", params);
+        expect(answer.files.map((f) => f.path)).toEqual(["one.txt"]);
+        await call("projects.inspect", { path: plain, home: true });
+        await rejects(call("fs.search", params), "not_open");
     });
 
     test("fs.searchCancel stops it", async () => {

@@ -14,6 +14,7 @@ import { ConsoleLog, NetworkLog, type ConsoleLevel } from "./logs";
 import { RefTable } from "./refs";
 import { allowedPage, checkUrl, displayUrl, hostOf, type BrowserApproval } from "./url-policy";
 import { FarStream } from "./far-stream";
+import type { Weight } from "./pace";
 import { frameSize, pictureSize } from "./frame-size";
 
 /** A failure the agent can act on: its message says what to do. */
@@ -80,6 +81,16 @@ const STREAM_QUALITY = 90;
  * a page scrolling in a 549 by 642 pane at scale 2: 25 pictures a second of 146 KB, where it had been 13 of 334 KB.
  */
 const FAR_QUALITY = 45;
+/**
+ * Lighter pictures, for a phone on a slow connection (pace.ts): the stream's quality, drawn at the page's own pixels
+ * (half the browser's each way), and the still's, as WebP. A phone's page of text, measured with Chrome 158: 122 to
+ * 275 KB as it is for a window here; 22 to 51 and 51 to 130 at the first weight, 18 to 41 and 34 to 91 at the second.
+ */
+const LIGHT = { 1: { moving: FAR_QUALITY, still: 80 }, 2: { moving: 30, still: 40 } };
+/** A picture made this size, in pixels. */
+async function shrunk(data: string, width: number, height: number, quality: number): Promise<string> {
+    return Buffer.from(await new Bun.Image(Buffer.from(data, "base64")).resize(width, height, { fit: "fill" }).webp({ quality }).bytes()).toString("base64");
+}
 const SETTLE_MS = 200;
 /** How long after a still a frame may still be the repaint that taking it caused. */
 const STILL_ECHO_MS = 60;
@@ -133,7 +144,6 @@ function shown(o: RemoteObject): string {
     return o.description ?? o.type;
 }
 
-/** Why a navigation failed, with what to do about it. */
 /** The browser's own error page and a blank tab aren't places. */
 function nowhere(url: string): boolean {
     return url === "" || url === "about:blank" || url.startsWith("chrome-error:");
@@ -147,15 +157,38 @@ function originOf(url: string): string | undefined {
     }
 }
 
-/** `person`: the one at the pane typed or clicked the address, not the agent: no advice about the agent's tools. */
-function navigationFailure(url: string, error: string, person = false): string {
+/** Why a navigation failed, for the agent: with what to do about it. */
+function navigationFailure(url: string, error: string): string {
     const where = displayUrl(url);
-    if (/ERR_CONNECTION_REFUSED/.test(error)) return person ? `Nothing is running at ${where}.` : `Couldn't load ${where}: nothing is listening there (${error}). If it's a dev server, start it first (Bash with run_in_background) and wait for it to be ready.`;
-    if (/ERR_PROXY_CONNECTION_FAILED/.test(error)) return person ? `Can't reach the server right now. Try again in a moment.` : `Couldn't load ${where}: the browser tunnel to the server is temporarily down (${error}). It reconnects automatically; try again in a moment.`;
+    if (/ERR_CONNECTION_REFUSED/.test(error)) return `Couldn't load ${where}: nothing is listening there (${error}). If it's a dev server, start it first (Bash with run_in_background) and wait for it to be ready.`;
+    if (/ERR_PROXY_CONNECTION_FAILED/.test(error)) return `Couldn't load ${where}: the browser tunnel to the server is temporarily down (${error}). It reconnects automatically; try again in a moment.`;
     if (/ERR_NAME_NOT_RESOLVED/.test(error)) return `Couldn't load ${where}: the host name doesn't resolve (${error}).`;
     if (/ERR_ABORTED/.test(error)) return `Couldn't load ${where}: the load was aborted (${error}). It may be a download (downloads are blocked here), or a page that redirected itself elsewhere.`;
     if (/ERR_BLOCKED_BY_CLIENT/.test(error)) return `Couldn't load ${where}: the browser here doesn't open that kind of address.`;
     return `Couldn't load ${where}: ${error}`;
+}
+
+/** Why a page didn't load, for the person at the pane, which says it where the page would be. `error`: Chrome's (net::ERR_…), when it gave one. */
+export function loadFailure(url: string, error = ""): string {
+    const where = placeOf(url);
+    const code = /ERR_[A-Z0-9_]+/.exec(error)?.[0] ?? "";
+    if (code === "ERR_CONNECTION_REFUSED") return `Nothing is running at ${where}`;
+    if (code === "ERR_PROXY_CONNECTION_FAILED") return "Can't reach the server right now";
+    if (code === "ERR_NAME_NOT_RESOLVED") return `There's no site at ${where}`;
+    if (code === "ERR_INTERNET_DISCONNECTED") return "No internet connection";
+    if (code === "ERR_BLOCKED_BY_CLIENT") return `${where} can't be opened here`;
+    if (/TIMED_OUT$/.test(code)) return `${where} didn't answer`;
+    if (/^ERR_CERT_/.test(code)) return `${where}'s certificate isn't trusted (${code})`;
+    return `${where} didn't load${code ? ` (${code})` : ""}`;
+}
+
+/** The host of an address, with its port, or the address where it has none (a file). */
+function placeOf(url: string): string {
+    try {
+        return new URL(url).host || displayUrl(url);
+    } catch {
+        return displayUrl(url);
+    }
 }
 
 /** The objects kept in a page for the dropdown the pane shows: let go when the list closes. */
@@ -220,6 +253,12 @@ const WAKE_WAIT_MS = 1000;
 /** How long a shared worker has to answer each time it's asked and then to tell of its script, and to go, if it failed, once it's let go of (sharedScript). */
 const SHARED_ASK_MS = 1000;
 const SHARED_GO_MS = 50;
+/** A page that hasn't answered for this long as it's about to be left is hung (endIfHung). */
+const HUNG_MS = 2000;
+/** A person's address waits for as long as the site takes: they can go elsewhere meanwhile. */
+const PERSON_LOAD_MS = 10 * 60_000;
+/** How long the error page of a load that failed has to show. */
+const ERROR_PAGE_MS = 2000;
 /** A shared worker's script is asked for right after the worker is made known: one known for longer than this is another tab's. */
 const SHARED_NEW_MS = 1000;
 
@@ -232,6 +271,16 @@ export class Page {
     title = "";
     loading = false;
     crashed = false;
+    /** The page that didn't load, while the browser's error page is in its place (`url` is that one's), and Chrome's reason. */
+    failed?: { url: string; error?: string; loaderId?: string };
+    /** The last document that failed to load, by its load: told before the error page is. */
+    private lastFailure?: { loaderId: string; error: string };
+    /** The last download of the person's refused in this tab, counted. */
+    download?: { id: number; name: string };
+    /** Its page is being ended for the next one (endIfHung), then has been, until there is one: no crash to tell of. */
+    private ending?: "asked" | "ended";
+    /** It, the page that opened it and the ones it opened (openedBy), while they're open. */
+    private kin = new Set<Page>([this]);
     dialog?: PendingDialog;
     choice?: PendingChoice;
     /** The dropdown `choice` is about, held in the page; and the press that opened it, whose release isn't the page's either. */
@@ -262,6 +311,10 @@ export class Page {
     /** Which document the tab shows, counted: a new one for every page loaded in it. */
     get loaded(): number {
         return this.documents;
+    }
+    /** Where the tab is, for whoever reads it: the address that didn't load, not the browser's error page. */
+    get address(): string {
+        return this.failed?.url ?? this.url;
     }
     /** Approved navigations under way (gotoApproved). */
     private approving = 0;
@@ -295,6 +348,8 @@ export class Page {
     private settleTimer?: ReturnType<typeof setTimeout>;
     /** Taking a still can itself repaint a frame of the same picture; frames until then don't call for another. */
     private stillUntil = 0;
+    /** How many pixels the longer side of the stream's pictures is drawn at, when nobody needs more (a chat's preview). */
+    private side?: number;
     private approvedFile?: string;
     /** The host the agent was let open in this tab, or a person went to: its ask rules don't stop the page moving about on it. */
     private approvedHost?: string;
@@ -458,7 +513,7 @@ export class Page {
         this.on("Runtime.executionContextsCleared", () => {
             this.choiceWorld = undefined;
         });
-        this.on("Page.frameNavigated", (p: { frame: { id: string; parentId?: string; url: string; loaderId?: string } }) => {
+        this.on("Page.frameNavigated", (p: { frame: { id: string; parentId?: string; url: string; loaderId?: string; unreachableUrl?: string } }) => {
             if (p.frame.parentId) return;
             // Its dropdown, and the world it was looked at in, went with the page before.
             this.setChoice(undefined);
@@ -468,6 +523,9 @@ export class Page {
             this.url = p.frame.url;
             this.title = "";
             this.crashed = false;
+            this.ending = undefined;
+            const { unreachableUrl, loaderId } = p.frame;
+            this.failed = unreachableUrl ? { url: unreachableUrl, loaderId, ...(this.lastFailure?.loaderId === loaderId ? { error: this.lastFailure?.error } : {}) } : undefined;
             this.refs.invalidate();
             this.network.forgetInflight();
             this.frameDocuments.clear();
@@ -483,6 +541,8 @@ export class Page {
             const why = this.refusal(this.url);
             if (why) void this.block(this.url, why);
             this.changed();
+            // Now, not only once it has loaded: a page that never does is one to go back from.
+            void this.refreshHistory();
         });
         this.on("Page.navigatedWithinDocument", (p: { frameId: string; url: string }) => {
             if (!mainFrame(p)) return;
@@ -511,7 +571,8 @@ export class Page {
         this.on("Inspector.targetCrashed", () => {
             this.setChoice(undefined);
             this.choiceWorld = undefined;
-            this.crashed = true;
+            if (this.ending) this.ending = "ended";
+            else this.crashed = true;
             this.loading = false;
             this.changed();
         });
@@ -619,6 +680,14 @@ export class Page {
             this.requestEnded(p.requestId);
             this.network.fail(p.requestId, p.errorText, Boolean(p.canceled));
             this.wake();
+        });
+        this.on("Network.loadingFailed", (p: { requestId: string; type?: string; errorText: string }) => {
+            if (p.type !== "Document") return;
+            this.lastFailure = { loaderId: p.requestId, error: p.errorText };
+            if (this.failed && !this.failed.error && this.failed.loaderId === p.requestId) {
+                this.failed.error = p.errorText;
+                this.changed();
+            }
         });
         // Only from the desktop app's view of the page (host.ts): its real size, and the person using it directly.
         this.on("Cavvy.viewSize", (p: { width: number; height: number; scale: number }) => {
@@ -814,6 +883,14 @@ export class Page {
         }
     }
 
+    /** A download it started was refused: the agent reads it in the log, the person is told by the pane. */
+    downloadRefused(name: string) {
+        this.console.add("download", `A download was blocked: ${name}. Downloads aren't saved.`);
+        if (this.control.owner !== "human") return;
+        this.download = { id: (this.download?.id ?? 0) + 1, name };
+        this.changed();
+    }
+
     /** Called with what the browser knows of the target, when it changes. */
     targetChanged(info: { title?: string; url?: string }) {
         if (info.title !== undefined && info.title !== this.title) {
@@ -866,11 +943,14 @@ export class Page {
     // -----------------------------------------------------------------------
     // Navigation
 
-    /** Runs `start`, which makes the page navigate, and waits for the new page to load. False if it hadn't within `timeoutMs`. */
-    private async navigate(start: () => Promise<void>, signal: AbortSignal | undefined, timeoutMs: number): Promise<boolean> {
+    /**
+     * Runs `start`, which makes the page navigate, and waits for the new page to load. False if it hadn't within
+     * `timeoutMs`. `start` answers false when there is no new page to wait for.
+     */
+    private async navigate(start: () => Promise<void | false>, signal: AbortSignal | undefined, timeoutMs: number): Promise<boolean> {
         const before = this.navigations;
-        await start();
         const deadline = Date.now() + timeoutMs;
+        if ((await start()) === false) return true;
         // A navigation that changes nothing (the same fragment) or is refused leaves the count where it was: not waited for long.
         if (!(await this.waitUntil(() => this.navigations > before, Math.min(timeoutMs, 5000), signal))) return true;
         const loaded = await this.waitUntil(() => !this.loading, deadline - Date.now(), signal);
@@ -879,16 +959,68 @@ export class Page {
     }
 
     /**
+     * Before the tab goes elsewhere: a page that hangs (an endless loop) never lets go of it, so one that doesn't
+     * answer is ended. Asked before, not after: Chrome neither asks nor ends a page that is on its way somewhere, so
+     * a load under way is stopped first.
+     */
+    private async endIfHung(signal: AbortSignal | undefined) {
+        if (signal) this.stillAgent(signal);
+        // One holding a dialog answers nothing either, and isn't hung. The page that opened it, or one it opened, would
+        // end with it (they share a process), and what was typed there: then it's left as it is.
+        if (this.crashed || this.ending || this.dialog || this.kin.size > 1) return;
+        let answered = false;
+        const answer = () => {
+            answered = true;
+            this.wake();
+        };
+        if (this.loading) this.send("Page.stopLoading").catch(() => undefined);
+        this.send("Runtime.evaluate", { expression: "0" }).then(answer, answer);
+        if ((await this.waitUntil(() => answered || this.dialog !== undefined, HUNG_MS, signal)) || this.kin.size > 1) return;
+        this.ending = "asked";
+        // Not waited for: the page is gone before it could answer.
+        this.send("Page.crash").catch(() => undefined);
+        try {
+            await this.waitUntil(() => this.ending === "ended", HUNG_MS, signal);
+        } finally {
+            if (this.ending === "asked") this.ending = undefined;
+        }
+    }
+
+    /** Opened by `opener`, a tab of the same browser. */
+    openedBy(opener: Page) {
+        this.kin = opener.kin;
+        this.kin.add(this);
+    }
+
+    /**
      * Opens `url` (already checked by the URL policy) and waits for the load. False if it was still loading after
-     * `timeoutMs`. `person`: asked for at the pane, not by the agent.
+     * `timeoutMs`. `person`: asked for at the pane, not by the agent: the pane says itself that a page didn't load
+     * (`failed`) or was a download, so neither is an error.
      */
     goto(url: string, signal?: AbortSignal, timeoutMs = LOAD_TIMEOUT_MS, person = false): Promise<boolean> {
         this.ready();
         return this.navigate(async () => {
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
-            const r = await this.send<{ errorText?: string }>("Page.navigate", { url });
-            if (r.errorText) throw new BrowserError(navigationFailure(url, r.errorText, person));
+            const before = this.documents;
+            const r = await (person ? this.sentByPerson(url) : this.send<{ errorText?: string }>("Page.navigate", { url }));
+            if (!r.errorText) return;
+            if (!person) throw new BrowserError(navigationFailure(url, r.errorText));
+            // Left for another page before it came, a download, or an answer with no page: the tab stays where it is.
+            if (/ERR_ABORTED/.test(r.errorText)) return false;
+            if (!(await this.waitUntil(() => this.documents > before, ERROR_PAGE_MS, signal))) throw new BrowserError(`${loadFailure(url, r.errorText)}.`);
         }, signal, timeoutMs);
+    }
+
+    /** Page.navigate, answered once the site has: however long it takes, or as the tab is closed. */
+    private async sentByPerson(url: string): Promise<{ errorText?: string }> {
+        const over = new AbortController();
+        const left = { errorText: "net::ERR_ABORTED" };
+        try {
+            return await Promise.race([this.send<{ errorText?: string }>("Page.navigate", { url }, 2 * PERSON_LOAD_MS), this.waitUntil(() => false, PERSON_LOAD_MS, over.signal).then(() => left, () => left)]);
+        } finally {
+            over.abort();
+        }
     }
 
     /**
@@ -924,6 +1056,7 @@ export class Page {
             const h = await this.send<{ currentIndex: number; entries: { id: number }[] }>("Page.getNavigationHistory");
             const entry = h.entries[h.currentIndex + delta];
             if (!entry) throw new BrowserError(delta < 0 ? "This tab has no earlier page to go back to." : "This tab has no later page to go forward to.");
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
             await this.send("Page.navigateToHistoryEntry", { entryId: entry.id });
         }, signal, timeoutMs);
@@ -933,6 +1066,7 @@ export class Page {
         if (this.closed) return Promise.reject(new BrowserError("This tab was closed."));
         return this.navigate(async () => {
             // A crashed tab and one holding a dialog are what a reload is for.
+            await this.endIfHung(signal);
             if (signal) this.stillAgent(signal);
             if (this.dialog) await this.send("Page.handleJavaScriptDialog", { accept: false }).catch(() => undefined);
             if (signal) this.stillAgent(signal);
@@ -952,6 +1086,20 @@ export class Page {
         }
         await this.applyViewport();
     }
+
+    /**
+     * The size it's streamed at (undefined: the agent's again). One in the desktop app takes it while its window doesn't
+     * show it; one it shows keeps the window's.
+     */
+    async streamedAt(v?: Viewport) {
+        if (!this.o.hosted) return this.setViewport(v ?? AGENT_VIEWPORT);
+        if (!v && !this.sizedAway) return;
+        this.sizedAway = v !== undefined;
+        // An app from before this keeps the size it has.
+        await this.send("Cavvy.setSize", v ? { width: v.width, height: v.height } : {}).catch(() => undefined);
+    }
+    /** In the desktop app, it was asked to take such a size. */
+    sizedAway = false;
 
     /** The page's size as Chrome lays it out: the latest one set, which another call may have set while this one waited. */
     private applyViewport() {
@@ -1098,22 +1246,28 @@ export class Page {
      * Frames of the page go to the hooks, at the page's size and scale. `stillScale`: its pane is watched over a
      * network, so they're lighter while the page moves (FAR_QUALITY, and the page drawn at 1x: BrowserSession.drawn),
      * and the still when it stops is the sharp one, drawn again at the pane's scale, or the browser's if that's more
-     * (still).
+     * (still). `weight`: lighter ones still (LIGHT). `side`: how many pixels its longer side is drawn at, where that's less.
      */
-    async startScreencast(stillScale?: number) {
+    async startScreencast(stillScale?: number, weight: Weight = 0, side?: number) {
+        const light = weight ? LIGHT[weight] : undefined;
+        if (light) stillScale ??= this.viewport.scale;
         const far = stillScale !== undefined;
-        const [width, height] = [this.viewport.width * this.viewport.scale, this.viewport.height * this.viewport.scale];
+        const drawn = light ? 1 : this.viewport.scale;
+        // Whatever shape the page has: the agent may give it another while this runs.
+        const [width, height] = side ? [side, side] : [this.viewport.width * drawn, this.viewport.height * drawn];
+        this.side = side;
         this.streaming = true;
         this.streamEpoch++;
         this.fullFrames = 0;
         this.far?.stop();
         this.far = far
             ? new FarStream({
+                  ...(weight === 2 ? { stoppedMs: 400 } : {}),
                   show: (frame) => this.streaming && !this.closed && this.o.hooks.frame(this, frame),
                   still: async () => {
                       if (!this.streaming || this.closed) return undefined;
                       const { width, height } = this.viewport;
-                      const data = await this.still(stillScale);
+                      const data = await this.still(stillScale!, light?.still);
                       return { frame: { data, width, height }, key: Bun.hash(data) };
                   },
               })
@@ -1123,7 +1277,7 @@ export class Page {
         await this.send("Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))", awaitPromise: true }, 1000).catch(() => undefined);
         // One size and quality throughout: a stream that changed them while scrolling (restarting it each time) saved a
         // few milliseconds and cost a blur, a stall and a pop on every gesture.
-        await this.send("Page.startScreencast", { format: "jpeg", quality: far ? FAR_QUALITY : STREAM_QUALITY, maxWidth: Math.round(width), maxHeight: Math.round(height), everyNthFrame: 1 });
+        await this.send("Page.startScreencast", { format: "jpeg", quality: light?.moving ?? (far ? FAR_QUALITY : STREAM_QUALITY), maxWidth: Math.round(width), maxHeight: Math.round(height), everyNthFrame: 1 });
         // An idle page doesn't repaint for a new stream: it starts from a still unless a frame beats it.
         if (this.far) this.far.start();
         else this.settleLater();
@@ -1169,7 +1323,7 @@ export class Page {
      * still came back, the page sent none for 24 changes of 32 at scale 1 and at 1.5 (Chrome 158 on Linux); drawn at
      * the browser's scale, none of 32 was lost. The pane draws a picture at the page's size, whatever its pixels.
      */
-    private async still(scale: number): Promise<string> {
+    private async still(scale: number, webp?: number): Promise<string> {
         const at = Math.max(scale, BROWSER_SCALE);
         const { width, height, scale: drawn } = this.viewport;
         // Drawn again at another scale: a clip, which is in the page's coordinates, so where it's scrolled to.
@@ -1178,8 +1332,10 @@ export class Page {
             const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
             clip = { x: v.pageX, y: v.pageY, width, height, scale: at / drawn };
         }
-        const { data } = await this.capture({ format: "jpeg", quality: STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
-        return data;
+        const k = this.side ? this.side / (Math.max(width, height) * at) : 1;
+        const { data } = await this.capture({ format: webp && k >= 1 ? "webp" : "jpeg", quality: (k >= 1 && webp) || STREAM_QUALITY, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
+        // Made smaller here: taken smaller, frames after it go missing (above).
+        return k < 1 ? await shrunk(data, Math.max(1, Math.round(width * at * k)), Math.max(1, Math.round(height * at * k)), webp ?? 80).catch(() => data) : data;
     }
 
     async stopScreencast() {
@@ -1199,6 +1355,7 @@ export class Page {
     dispose() {
         if (this.closed) return;
         this.closed = true;
+        this.kin.delete(this);
         this.streaming = false;
         this.streamEpoch++;
         clearTimeout(this.settleTimer);

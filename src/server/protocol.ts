@@ -5,9 +5,16 @@
 // Requests:  client -> { id, method, params }      server -> { id, result } | { id, error }
 // Events:    server -> { event }                   (session timelines, sidebar updates, notifications)
 
+import type { RpcFailure } from "./rpc-error";
+import type { PermissionInfo, PermissionOption, ToolCategory } from "../permissions/approval-info";
+export type { PermissionOption } from "../permissions/approval-info";
+import type { ScheduleAction, ScheduleInfo } from "../agent/schedule-info";
+export type { ScheduleAction, ScheduleInfo } from "../agent/schedule-info";
+import type { NotifyKind } from "../agent/turn-end";
 import type { SuggestionNote } from "../agent/suggestion-notes";
 import type { DiagnosticReport } from "../lsp/diagnostics";
 import type { BackgroundTaskInfo } from "../backends/live/info";
+import type { TodoItem as TodoEntry } from "../transcript/steps";
 
 export type { BackgroundTaskInfo } from "../backends/live/info";
 
@@ -24,20 +31,8 @@ export type * from "./github/types";
 
 export const PROTOCOL_VERSION = 1;
 
-/**
- * What a message can carry besides images. The composer refuses a file over
- * these before sending; the server checks every one again. The total keeps a
- * message's base64 (4/3 of the bytes, about 27 MB) well inside the
- * WebSocket's 48 MB, and a PDF stays under the request size Anthropic takes
- * (32 MB) even resent with the rest of the conversation.
- */
-export const ATTACH_LIMITS = {
-    textBytes: 512 * 1024,
-    pdfBytes: 10 * 1024 * 1024,
-    files: 10,
-    totalBytes: 20 * 1024 * 1024,
-    nameChars: 120,
-};
+import type { AttachedFrom, TextSource } from "../util/attachment";
+export { ATTACH_LIMITS, type AttachedFrom } from "../util/attachment";
 
 // Lives in src/util because provider serializers use it too and cannot import server code.
 export { MEDIA_BUDGET, base64Size } from "../util/media";
@@ -46,17 +41,10 @@ export { MEDIA_BUDGET, base64Size } from "../util/media";
 export const LONG_PASTE = { chars: 4000, lines: 80 };
 
 /** A file as it travels: its bytes and the name it was given. The server decides what it is. */
-export interface WireFile {
+export interface WireFile extends TextSource {
     name: string;
     data: string /* base64 */;
-    /** Pasted into the box rather than a file. */
-    pasted?: boolean;
-    /** Text brought back from the session's side chat (its answer, or part of it), not a file. */
-    from?: AttachedFrom;
 }
-
-/** Where attached text came from, when it isn't a file or the user's own paste. */
-export type AttachedFrom = "side-chat";
 
 /** What a prompt shows of an attached file: never its contents. */
 export interface FileChip {
@@ -68,9 +56,11 @@ export interface FileChip {
     from?: AttachedFrom;
 }
 
-export type PermissionModeId = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
-export type ToolCategoryId = "read" | "edit" | "execute" | "network" | "meta" | "mcp";
+import type { PermissionMode as PermissionModeId } from "../permissions/mode-list";
+export type { PermissionModeId };
+/** "persistent": only where a model's effortLevels has it. */
+export type EffortLevel = import("../config/effort").Effort;
+export type ToolCategoryId = ToolCategory;
 
 /** A deleted session that session.restore can still put back. */
 export interface TrashedSessionSummary {
@@ -89,13 +79,7 @@ export interface ServersTrash {
     silent: string[];
 }
 
-export const MODE_LABELS: Record<PermissionModeId, { label: string; description: string }> = {
-    default: { label: "Manual", description: "Ask before edits and commands" },
-    acceptEdits: { label: "Accept edits", description: "Edit workspace files without asking" },
-    plan: { label: "Plan", description: "Plan first; change nothing until approved" },
-    auto: { label: "Auto", description: "A reviewer model approves routine actions" },
-    bypassPermissions: { label: "Bypass", description: "Run everything without asking (sandboxes only)" },
-};
+export { MODE_LABELS } from "../permissions/mode-list";
 
 // ---------------------------------------------------------------------------
 // Diffs
@@ -431,7 +415,7 @@ export interface TurnPrompt {
     /** Each image's width and height as shown (0, 0 when unknown): its place is kept while it's fetched. */
     imageSizes?: [number, number][];
     files?: FileChip[];
-    /** Started by a slash command (/init, /review, custom commands). */
+    /** Started by a slash command (/init, /review, custom commands, one its agent CLI runs itself). */
     command?: boolean;
     /** Started by a schedule, not the user: what it is ("Scheduled (every 10m)"). */
     scheduled?: string;
@@ -482,48 +466,14 @@ export interface Turn {
 // ---------------------------------------------------------------------------
 // Interactions: things the agent waits on the user for.
 
-export interface PermissionOption {
-    id: "yes" | "session" | "always" | "session-edits" | "no";
-    label: string;
-    /** Its button's words, when the label says more than a button needs (the project it's saved for): what it allows stays in them. */
-    short?: string;
-}
-
-export interface PermissionInteraction {
+export interface PermissionInteraction extends PermissionInfo {
     kind: "permission";
     id: string;
     toolId?: string;
-    toolName: string;
-    category?: ToolCategoryId;
-    title: string;
-    /** What it is, in a few words: "Run a shell command", "Edit file". */
-    heading: string;
-    /** Where it acts, under the heading: the page a browser call is on, the MCP server a tool is from. */
-    where?: string;
-    command?: string;
-    description?: string;
-    path?: string;
-    url?: string;
-    hosts?: string[];
-    json?: string;
     diff?: FileDiff;
     preview?: string;
-    summary?: string;
-    dangerous?: boolean;
-    reason?: string;
-    classifierReason?: string;
-    /** One plain-English line on what the action does and what makes it risky, written by a model; shown above the command. */
-    plain?: string;
-    /** How to label `plain` so it isn't taken for the command itself ("AI summary"). */
-    plainLabel?: string;
-    agentLabel?: string;
     /** The sub-agent asking (an AgentRun id), when one is. */
     agentId?: string;
-    /** Another agent of the work this session leads asks, in a chat of its own; unanswered by `until`, it counts as no. */
-    member?: { session: string; title: string; model?: string; machine?: string; until?: number };
-    /** The secrets a command gets in its environment (run_with_secrets), by name. */
-    secrets?: string[];
-    options: PermissionOption[];
 }
 
 export interface QuestionInteraction {
@@ -535,6 +485,8 @@ export interface QuestionInteraction {
     question: string;
     options: { label: string; description?: string }[];
     multi: boolean;
+    /** Send a form value exactly as typed. Keep abandoned values out of chat drafts. */
+    formText?: boolean;
     /** Images and files can go with the answer. */
     attach?: boolean;
 }
@@ -693,6 +645,8 @@ export interface ModelSummary {
     supportsPdf?: boolean;
     supportsReasoning?: boolean;
     effortLevels?: EffortLevel[];
+    /** The one it runs at when none is asked for, where its provider says (Codex). */
+    defaultEffort?: EffortLevel;
     supportsFastMode?: boolean;
     deprecated?: boolean;
     /** Its provider was removed or turned off: it can't run until another model is picked. */
@@ -704,11 +658,7 @@ export interface ModelSummary {
     steers?: false;
 }
 
-export interface TodoEntry {
-    content: string;
-    status: "pending" | "in_progress" | "completed";
-    activeForm?: string;
-}
+export type { TodoEntry };
 
 export type SessionStatus = "idle" | "running" | "waiting" | "error";
 
@@ -939,23 +889,6 @@ export type QueuedMode = "steer" | "queue" | "turn" | "held";
 
 /** What a message sent while a turn runs does (the followUpBehavior setting, or the opposite key). */
 export type FollowUpMode = "steer" | "queue";
-/** A schedule as a list shows it (src/agent/schedule.ts keeps the jobs). */
-export interface ScheduleInfo {
-    id: string;
-    kind: "loop" | "cron" | "resume";
-    prompt: string;
-    /** "every 10m", "weekdays at 9:00 AM", "once, Tue 21 Oct, 2:30 PM". */
-    when: string;
-    recurring: boolean;
-    durable: boolean;
-    paused: boolean;
-    nextAt?: number;
-    expiresAt?: number;
-    lastRunAt?: number;
-    runs: number;
-    /** Came due while the session was busy: runs as soon as it isn't. */
-    due: boolean;
-}
 
 /** A /goal set in the session (src/agent/goal.ts): it keeps working, turn after turn, until a check finds the condition holds. */
 export interface GoalState {
@@ -1010,6 +943,8 @@ export interface SessionState {
     id: string;
     cwd: string;
     projectName: string;
+    /** As SessionSummary.from: here too, as one not sent yet is in no list. */
+    from?: string;
     title?: string;
     createdAt: number;
     /** Saved to disk (after the first message). */
@@ -1045,8 +980,8 @@ export interface SessionState {
     contextTokens: number;
     /**
      * Context, in tokens, at which this session compacts on its own: an agent CLI's auto-compact setting for
-     * this model and account (Claude Code's /autocompact window, Codex's model_auto_compact_token_limit), or
-     * Cavvy's own threshold. Absent when compaction is off here, or the CLI decides.
+     * this model and account (Claude Code's /autocompact window, Codex's model_auto_compact_token_limit), where Claude
+     * Code says it compacts by itself, or Cavvy's own threshold. Absent when compaction is off here, or the CLI decides.
      */
     compactAt?: number;
     cost: number;
@@ -1198,6 +1133,15 @@ export interface WorkPlace {
     problem?: string;
 }
 
+/** Which turns to include when a window opens a chat, imports it or opens a fork. */
+interface SessionFirstPage {
+    last?: number;
+    budget?: number;
+    fold?: boolean;
+    /** The window can apply history.counts after a first page with provisional totals. */
+    historyCounts?: boolean;
+}
+
 export interface SessionSnapshot {
     state: SessionState;
     turns: Turn[];
@@ -1205,7 +1149,8 @@ export interface SessionSnapshot {
     seq: number;
     /** Whose `seq` it is: the session as the server has it read in now (session.open's `since`). */
     epoch?: string;
-    /** Turns before these that weren't sent (session.open's `last`): session.turns has them. */
+    /** Turns before these that weren't sent (session.open's `last`): session.turns has them.
+     * A first page returned while older segments load has a lower bound until history.counts. */
     earlier?: number;
     /** Sub-agents not sent (finished, of those turns): session.agentList has them. */
     agentsMore?: AgentsMore;
@@ -1267,6 +1212,8 @@ export type SessionOp =
     | { op: "append"; turnId: string; blockId: string; field: "text" | "progress" | "output"; text: string }
     /** `earlier`: turns before these that weren't sent (session.turns has them), as a long session opens. */
     | { op: "reset"; turns: Turn[]; agents?: AgentRun[]; earlier?: number; agentsMore?: AgentsMore }
+    /** The whole chat, once a first open has built its older segments. Each window has its own page of it. */
+    | { op: "history.counts"; turns: number; agents: number; failed: number }
     /** A sub-agent started (or replaced, with the same id). */
     | { op: "agent"; agent: AgentRun }
     | { op: "agent.patch"; id: string; patch: Partial<Omit<AgentRun, "id" | "blocks">> }
@@ -1331,6 +1278,18 @@ export interface SessionSummary {
     making?: true;
 }
 
+export interface SessionLists {
+    sessions: SessionSummary[];
+    archived: SessionSummary[];
+    seq: number;
+    /** A phone may keep this exact answer as the starting point for its next list. */
+    version?: string;
+    /** Present only for a matching version. Start with that list, drop these ids, then put in the rows above. */
+    changes?: { from: string; removed: string[] };
+    /** Just the first screen. Ask again without `front` for everything else. */
+    partial?: true;
+}
+
 export type RunOutcome = "working" | "done" | "stopped";
 
 /** A session's place in a run: which run, and which of its models it is. */
@@ -1350,6 +1309,15 @@ export interface RunMember {
 
 /** How a provider is paid for: the user's plan (Claude Code, Codex), on this machine, or per token through a key. */
 export type Billing = "plan" | "local" | "api";
+
+export const MIN_MODELS = 2;
+export const MAX_MODELS = 4;
+
+/** Check the same known capabilities before sending a comparison and before starting any worktrees. */
+export function comparisonMediaProblem(model: Pick<ModelSummary, "name" | "supportsImages" | "supportsPdf">, images: boolean, pdf: boolean) {
+    if (pdf && model.supportsPdf === false) return `${model.name} can't read PDFs. Remove the PDF or pick another model.`;
+    if (images && model.supportsImages === false) return `${model.name} can't read images. Remove the image or pick another model.`;
+}
 
 /** The same prompt to 2-4 models, each in a new worktree of `path`'s repository from its HEAD. */
 export interface StartRunParams {
@@ -1451,6 +1419,8 @@ export interface SessionSearchResult {
     hits: SessionSearchHit[];
     /** The time or size budget ran out before every session was read. */
     partial: boolean;
+    /** A machine did not answer. Unlike a partial scan this does not trigger another round. */
+    unavailable?: boolean;
     /** A newer search from the same window replaced this one; its hits are dropped. */
     stale?: boolean;
     /** These are this machine's own: its servers hadn't answered yet. Asked again with `rest`, theirs come with them. */
@@ -2495,6 +2465,10 @@ export interface BrowserTabInfo {
     crashed: boolean;
     /** The browser's own id for the tab: the desktop app shows that view of it in the pane (browser/host.ts). */
     targetId?: string;
+    /** Why there's nothing to show of the page at `url`, in a line: it didn't load, or it crashed. */
+    failed?: string;
+    /** The last download the person started in the tab, refused (all are), counted: another is a new `id`. */
+    download?: { id: number; name: string };
     /** A confirm or prompt waiting for an answer. */
     dialog?: { type: string; message: string; defaultPrompt?: string };
     /** A dropdown the person clicked in the pane: its options, which the pane lists (browser.choose picks one). */
@@ -2511,6 +2485,8 @@ export interface BrowserState {
     error?: string;
     tabs: BrowserTabInfo[];
     active?: number;
+    /** When the agent last did something in it (not just read it). Missing: not yet, or an older machine. */
+    agentAt?: number;
     /** On a server: this session's pages are open on the user's Mac (for viewers other than the lending Mac). */
     onMac?: boolean;
 }
@@ -2563,7 +2539,8 @@ export type SimulatorInputKind = "touch" | "keyboard" | "buttons";
 
 /** What a person did in the Simulator pane. A touch is at a fraction of the screen (0…1 each way); a key by KeyboardEvent.code. */
 export type SimulatorInput =
-    | { kind: "touch"; phase: "down" | "move" | "up"; x: number; y: number }
+    /** `tap`: down and up in one, for a window whose messages may be held up on the way. */
+    | { kind: "touch"; phase: "down" | "move" | "up" | "tap"; x: number; y: number }
     | { kind: "key"; code: string; down: boolean }
     | { kind: "button"; name: "home" | "lock" }
     /** Text as it is (a paste, an input method's result), not keys. */
@@ -2658,6 +2635,8 @@ export interface MachineOverview {
     state: "connecting" | "connected" | "unreachable" | "stopped" | "needs-you" | "disconnected" | "removed";
     /** Its sessions as last heard, the archived among them. While it isn't heard from, none of them is shown at work. */
     sessions: SessionSummary[];
+    /** Still listing. Absence here says nothing about whether a session was deleted. */
+    partial?: true;
     /** Connected, to a Cavvy that's another build than this one and not a newer one: updating it is offered. */
     behind?: boolean;
 }
@@ -2665,6 +2644,8 @@ export interface MachineOverview {
 /** Why something on a server didn't happen, in words for the user: what, ssh's own line, and what to do. */
 export interface ServerProblem {
     message: string;
+    /** It refused this computer's keys, and says it takes a password too (Cavvy signs in with keys only): the command that asks for it once and puts the key there. */
+    password?: string;
     detail?: string;
     fix?: string;
 }
@@ -2738,7 +2719,7 @@ export type ServerEvent =
      * it's said for several at once (more of them ask than are passed on one by one). `lent`: it's this computer
      * that asks, for a session there that uses a tool it lends: the server itself says nothing of it.
      */
-    | { type: "servers.notify"; name?: string; sessionId: string; kind: "done" | "permission" | "question" | "plan" | "error"; title: string; body: string; lent?: true }
+    | { type: "servers.notify"; name?: string; sessionId: string; kind: NotifyKind; title: string; body: string; lent?: true }
     /** What this machine has for a server's session that's lent its tools changed (offers.session), to its windows that are on that server. */
     | { type: "offers.session"; name: string; sessionId: string; lent: LentSession }
     /**
@@ -2761,14 +2742,17 @@ export type ServerEvent =
     /**
      * A picture of the session's simulator screen, for a window watching it (simulator.watch), sent after it acknowledges the last
      * (simulator.ack). `data`: a JPEG, binary on the picture socket and base64 on the RPC connection; `width` and `height`:
-     * the screen's size in device pixels (the picture may be smaller).
+     * the screen's size in device pixels (the picture may be smaller). `video`: `data` is one of a video's (HEVC, each NAL unit after
+     * its length), for one that asked for it; `key` needs none before it, and `sets` are the parameter sets it's decoded with (base64).
      */
-    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number }
+    | { type: "simulator.frame"; sessionId: string; frameId: string; data: Uint8Array | string; width: number; height: number; video?: { key: boolean; sets?: string[] } }
     /**
      * `pos`: where in the shell's output this ends (the window gives it back to
      * terminal.attach). `reset`: the window's screen is to be reset before `data`,
      * which replays all the output kept.
      */
+    /** The phones let in, the pairing code on screen or who's connected changed (phones.state). */
+    | { type: "phones.changed"; state: PhonesState }
     /** An agent added or removed a server (ServerAdd, ServerRemove): how many this machine knows now. */
     | { type: "servers.changed"; count: number }
     | { type: "terminal.data"; id: string; data: string; pos: number; reset?: boolean }
@@ -2785,7 +2769,7 @@ export type ServerEvent =
           type: "notify";
           sessionId: string;
           /** background: a background task ended on its own (task says which, and how). */
-          kind: "done" | "permission" | "question" | "plan" | "error" | "background";
+          kind: NotifyKind | "background";
           title: string;
           body: string;
           /** Names what it's about: one notification per tag (a background task's). */
@@ -2902,6 +2886,31 @@ export interface HelloResult {
     far?: boolean;
 }
 
+/** A phone this machine lets in (src/link). */
+export interface PhoneInfo {
+    /** Its public key. */
+    id: string;
+    name: string;
+    addedAt: number;
+    /** When it last connected. */
+    seenAt?: number;
+    connected: boolean;
+}
+
+/** `code`: the pairing code on screen, as its QR says it. */
+export interface PhonesState {
+    phones: PhoneInfo[];
+    code?: { url: string; expiresAt: number };
+}
+
+/** Where a machine is found by a phone, and what it's called: `id` its public key, `platform` its icon. */
+export interface MachineCardInfo {
+    id: string;
+    relay?: string;
+    name: string;
+    platform: string;
+}
+
 /** How late the server ran what was due, in ms, since `since` (ms since the epoch): over that many ticks, and the worst. */
 export interface LoopLag {
     since: number;
@@ -2927,6 +2936,9 @@ export interface ServerMemory {
     extraMB?: number;
     types?: [string, number][];
 }
+
+/** What an image is asked to fit in, in pixels: scaled down to it, never up. */
+export interface ImageBox { width: number; height: number }
 
 export interface Methods {
     // Servers: other machines this Cavvy runs on, reached over SSH (src/servers/manager.ts). Not offered by a
@@ -2972,6 +2984,17 @@ export interface Methods {
     "peers.send": { params: { id: string; message: string; from: { id: string; title: string; mode: string } }; result: unknown };
     /** A new session on this server in `cwd`, started by a session on another machine (`from`), with `prompt` as its first message. */
     "peers.start": { params: { cwd: string; prompt: string; title?: string; model?: string; effort?: string; from: { id: string; title: string; mode: string } }; result: unknown };
+    /** The phones this machine lets in. */
+    "phones.state": { params: Record<string, never>; result: PhonesState };
+    /** A new pairing code, good once, for two minutes; and off the screen again. */
+    "phones.showCode": { params: Record<string, never>; result: PhonesState };
+    "phones.hideCode": { params: Record<string, never>; result: null };
+    /** No longer let in, here and on the user's servers: what it has open is cut now. */
+    "phones.remove": { params: { id: string }; result: null };
+    /** On a server, from the user's own computer: lets in a phone paired there. */
+    "phones.allow": { params: { id: string; name: string; pairedAt?: number }; result: MachineCardInfo };
+    /** On a server, from the user's own computer: the phones only it had let in go (the server is being removed there). */
+    "phones.leave": { params: Record<string, never>; result: null };
     "servers.list": { params: Record<string, never>; result: { servers: ServerSummary[] } };
     /**
      * Each server's sessions, kept up to date from then on (servers.overview events) for the window that asks, which
@@ -3024,12 +3047,15 @@ export interface Methods {
     "browser.state": { params: { id: string }; result: BrowserState };
     /**
      * The window shows the session's current tab, in a pane of this size (CSS pixels; `scale`: device pixels per CSS pixel):
-     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes.
+     * the page takes that size, and frames come as browser.frame until browser.unwatch. Another call with a new size resizes. `adapt`: they're as heavy as its
+     * connection takes, and may be WebP (src/browser/pace.ts); it says in its browser.ack how long a word there and back takes, in ms.
+     * A chat preview follows the existing viewport. Its dimensions are a fallback for older machines. `side`: how many pixels its
+     * longer side is drawn at, so its pictures needn't have more; they may be WebP.
      */
-    "browser.watch": { params: { id: string; width: number; height: number; scale: number }; result: BrowserState };
+    "browser.watch": { params: { id: string; width: number; height: number; scale: number; adapt?: boolean; preview?: boolean; side?: number }; result: BrowserState };
     "browser.unwatch": { params: { id: string }; result: null };
     /** The window has received this frame; decoding independently retains only the latest waiting picture. */
-    "browser.ack": { params: { id: string; frameId: string }; result: null };
+    "browser.ack": { params: { id: string; frameId: string; trip?: number }; result: null };
     /** What the person did in the pane; the agent is told of it (a pointer only moving isn't). */
     "browser.input": { params: { id: string; tab?: number; input: BrowserInput }; result: null };
     /** The address bar and the tab strip: the person opening or leaving a page drives the tab. */
@@ -3041,6 +3067,11 @@ export interface Methods {
      * `list` is that list's id: a pick made in a list that's been replaced since picks nothing.
      */
     "browser.choose": { params: { id: string; index?: number; tab?: number; list?: number }; result: null };
+    /**
+     * What the page has the focus on to type in, once the last input has reached it: a phone opens its keyboard for it. `kind`
+     * is an input's type or inputmode, absent when there's nothing to type in. `reveal` scrolls it into view.
+     */
+    "browser.typing": { params: { id: string; tab?: number; reveal?: boolean }; result: { kind?: string } };
     /** The pane's find bar, in a page of the headless browser: `query` ("" clears what it marked); `step` 0 searches anew, 1 and -1 go to the next and previous match. `active` counts from 1 (0: none). */
     "browser.find": { params: { id: string; query: string; step?: number; tab?: number }; result: { matches: number; active: number } };
     /**
@@ -3053,9 +3084,10 @@ export interface Methods {
     "simulator.state": { params: { id: string }; result: SimulatorState };
     /**
      * The window shows the session's simulator: its pictures come as simulator.frame until simulator.unwatch. `side`: the longest
-     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes).
+     * side the pane draws the screen at, in device pixels, so pictures aren't larger than shown (called again when it changes). `video`: from a window across a
+     * network, which can show video: it gets that where the Mac can make it. Called again, it starts afresh.
      */
-    "simulator.watch": { params: { id: string; side?: number }; result: SimulatorState };
+    "simulator.watch": { params: { id: string; side?: number; video?: boolean }; result: SimulatorState };
     "simulator.unwatch": { params: { id: string }; result: null };
     /** The window has received this picture. */
     "simulator.ack": { params: { id: string; frameId: string }; result: null };
@@ -3118,21 +3150,33 @@ export interface Methods {
      * Both lists at once, and `seq`: the last change to them sent before they were made (Engine.listSeq). A window replays
      * the changes it heard while it waited that came after it, as the list doesn't have them.
      */
-    "sessions.lists": { params: { limit?: number }; result: { sessions: SessionSummary[]; archived: SessionSummary[]; seq: number } };
+    "sessions.lists": {
+        params: {
+            limit?: number;
+            /** Phone: "" to start, then the last list's version. */
+            since?: string;
+            /** Rows edited since that list, to read back even if unchanged on the server. */
+            refresh?: string[];
+            /** A first screen ahead of a large history. */
+            front?: boolean;
+        };
+        result: SessionLists;
+    };
     /** Prompts and replies in every session containing `query` (literal, any case, 2–200 characters). `archived` limits it to archived (true) or other (false) sessions. */
-    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string }; result: SessionSearchResult };
+    "sessions.search": { params: { query: string; limit?: number; archived?: boolean; /** The rest of the search just asked: with what its servers found (SessionSearchResult.pending). */ rest?: boolean; /** From a window on a server (its name), of the user's own computer: its sessions and the other servers', that server searching its own. */ others?: string; /** This computer's sessions only, not its servers' (a phone asks each of them itself). */ alone?: boolean }; result: SessionSearchResult };
     /** Search is about to be used (its box opened): what it reads is read meanwhile. Answered at once. */
     "sessions.searchWarm": { params: Record<string, never>; result: null };
     /**
      * `worktree`: in a worktree of its own, on a new branch named from `about` (its first message), where the folder is in
      * a Git repository with a commit; elsewhere in the folder, as without it (an older server ignores it). See ProjectInfo.ownWorktree.
      * `from`: the branch it starts from, by its full name (refs/heads/…, refs/remotes/…); none: ProjectInfo.worktreeFrom.
+     * `project`: the project it's listed under, when `cwd` is another checkout of the same repository (a pull request's worktree).
      */
-    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string; from?: string } }; result: SessionSnapshot };
+    "session.create": { params: { cwd: string; model?: string; mode?: PermissionModeId; worktree?: { about: string; from?: string }; project?: string }; result: SessionSnapshot };
     /** `last`: only the last that many turns (the rest are counted in `earlier`); all without it. */
     /** `last`: no more than this many of its latest turns; `budget`: and no more than fit this many bytes (at least one). */
     /** `since`: what the window had (its snapshot's epoch, the last seq it applied): what it missed, if it can be had. */
-    "session.open": { params: { id: string; last?: number; budget?: number; fold?: boolean; since?: { epoch: string; seq: number } }; result: SessionSnapshot | SessionResumed };
+    "session.open": { params: SessionFirstPage & { id: string; since?: { epoch: string; seq: number } }; result: SessionSnapshot | SessionResumed };
     /** A turn whole: one sent folded (Turn.folded), as its work is shown. Null when it's gone (a rewind). */
     "session.turn": { params: { id: string; turnId: string }; result: { turn: Turn; agents: AgentRun[] } | null };
     /**
@@ -3140,23 +3184,25 @@ export interface Methods {
      * message `through`, or all of them with `all`. Fails with `gone` when the window's turns were replaced (a rewind).
      */
     "session.turns": { params: { id: string; before: string; count?: number; through?: { seg: number; index: number }; all?: boolean; fold?: boolean; upTo?: number; after?: string }; result: SessionTurnsPage };
+    /** That page on the way up to Show earlier. Null if too large to send speculatively. */
+    "session.turnsAhead": { params: { id: string; before: string; fold?: boolean }; result: SessionTurnsPage | null };
     /** A sub-agent whole: its steps, instructions and report (one the window has only part of: AgentRun.partial). */
     "session.agent": { params: { id: string; agentId: string }; result: AgentRun | null };
     /** Every sub-agent, as its row in the Agents list shows it (AgentRun.partial): those a window wasn't sent (agentsMore). */
     "session.agentList": { params: { id: string }; result: AgentRun[] };
     /**
      * Find, in the turns before `before` (the first the window has): where `query` appears, counted as the window
-     * counts it (gui/src/lib/find-text.ts), at most MAX_MATCHES. All the turns without `before`. And in `turns` (those
+     * counts it (src/transcript/find-text.ts), at most MAX_MATCHES. All the turns without `before`. And in `turns` (those
      * it was sent folded: it can't count them itself), in order with the rest.
      */
     "session.find": { params: { id: string; query: string; before?: string; turns?: string[]; gap?: { after: string; before: string } }; result: { matches: SessionFindMatch[] } };
     "session.close": { params: { id: string }; result: null };
     /** The session's side chat (opened if it has none), with `text` sent to it. */
     "session.sideChat": { params: { id: string; text?: string }; result: { id: string } };
-    /** Close the session's side chat: it's discarded, once a while for Undo has passed. */
-    "session.closeSideChat": { params: { id: string }; result: null };
-    /** The side chat closed a moment ago, back (Undo). Fails once it's been discarded. */
-    "session.reopenSideChat": { params: { id: string }; result: { id: string } };
+    /** Close the side chat the user saw. Older clients name only the parent. */
+    "session.closeSideChat": { params: { id: string; chat?: string }; result: null };
+    /** Undo that close. An expired action must not reopen a later chat. */
+    "session.reopenSideChat": { params: { id: string; chat?: string }; result: { id: string } };
     /** The session this window has on screen, or none: the others' words can come less often. */
     /**
      * `reading`: those on screen there that can be read (`id` and a split's other pane; not covered, their transcripts
@@ -3165,7 +3211,14 @@ export interface Methods {
     "session.shown": { params: { id?: string; reading?: string[] }; result: null };
     /** `literal`: send a leading /word as a message. Unknown commands fail with `unknown_command`, so clients keep the draft. */
     /** `mode`: what it does if a turn is running (default: the followUpBehavior setting). */
-    "session.send": { params: { id: string; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
+    /**
+     * `once`: a mark of the sender's own; sent again with it (the answer was lost with the connection), it's answered as the first was.
+     * `after`: the last turn as the sender knew it (null: none). Refused (`moved`) if there's been another since, or something is asked:
+     * for a message that waited for a connection.
+     */
+    "session.send": { params: { id: string; once?: string; after?: { id: string; at?: number } | null; text: string; images?: { mediaType: string; data: string }[]; files?: WireFile[]; literal?: boolean; mode?: FollowUpMode }; result: { queued: boolean } };
+    /** Whether a message with this `once` came. `epoch`: the session's (SessionSnapshot) as it was sent; another now, and nobody knows. */
+    "session.had": { params: { id: string; once: string; epoch?: string }; result: { had?: boolean } };
     "session.interrupt": { params: { id: string }; result: null };
     /** The machines agents can run on, for work started in `cwd`. */
     "orchestrate.places": { params: { cwd: string }; result: WorkPlace[] };
@@ -3195,7 +3248,7 @@ export interface Methods {
      * conversation as built; open it (session.open) for the fork itself. Calls on it wait until it's made, and fail
      * as making it did.
      */
-    "session.fork": { params: { id: string; index: number; text: string; turn: string; last?: number; budget?: number; fold?: boolean; soon?: boolean }; result: SessionSnapshot };
+    "session.fork": { params: SessionFirstPage & { id: string; index: number; text: string; turn: string; soon?: boolean }; result: SessionSnapshot };
     "session.changes": { params: { id: string }; result: ChangesInfo };
     /**
      * `worktree`: another worktree of the session's repository to look at (a path `session.worktrees` lists);
@@ -3250,8 +3303,8 @@ export interface Methods {
     /** One thing done there as the person signed in; `number`: the pull request or issue. `repo`: the one on screen; refused when the folder's is another by now. */
     "github.act": { params: { cwd: string; sessionId?: string; repo?: string; number: number; action: GhAction }; result: GhActed };
     "github.createIssue": { params: { cwd: string; sessionId?: string; repo?: string; title: string; body?: string; labels?: string[]; assignees?: string[] }; result: { number: number; url: string } };
-    /** The guide kept for a pull request, and whether one is being written. `write`: write it now (a model's one-off), and answer once it's there. */
-    "github.guide": { params: { cwd: string; sessionId?: string; repo?: string; number: number; write?: boolean }; result: { guide?: GhGuide; writing?: boolean } };
+    /** The saved guide and whether one is being written. `wait` can join that request. Only `write` can start one. */
+    "github.guide": { params: { cwd: string; sessionId?: string; repo?: string; number: number; write?: boolean; wait?: boolean }; result: { guide?: GhGuide; writing?: boolean } };
     /** The views saved for the repository. `save`: keep one first; without a name, forget it. */
     "github.views": { params: { cwd: string; sessionId?: string; save?: Partial<GhView> & { id: string } }; result: GhView[] };
     "session.gitPublishInfo": { params: { id: string }; result: GitPublishInfo };
@@ -3339,11 +3392,11 @@ export interface Methods {
     /** A block of a turn whole: one sent without all of itself (ThinkingBlock.omitted). Null when it's gone. */
     "session.block": { params: { id: string; turnId: string; blockId: string }; result: Block | null };
     /** The images a prompt carried, by its turn's `pos` (TurnPrompt only says how many). */
-    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. */
-    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean }; result: { images: { mediaType: string; data: string }[] } };
-    "session.toolImage": { params: { id: string; key: string; thumb?: boolean }; result: { mediaType: string; data: string } };
+    /** `thumb`: each as its row shows it (a small WebP), for a window across a network; the images themselves otherwise. `box`: as fs.image's. */
+    "session.promptImages": { params: { id: string; seg: number; index: number; thumb?: boolean; box?: ImageBox }; result: { images: { mediaType: string; data: string; copy?: true }[] } };
+    "session.toolImage": { params: { id: string; key: string; thumb?: boolean; box?: ImageBox }; result: { mediaType: string; data: string; copy?: true } };
     /** One of the session's schedules: pause, resume, run now, or delete. `found` false: it's gone already. */
-    "session.schedule": { params: { id: string; scheduleId: string; action: "pause" | "resume" | "run" | "delete" }; result: { found: boolean } };
+    "session.schedule": { params: { id: string; scheduleId: string; action: ScheduleAction }; result: { found: boolean } };
     /** Pick up again by itself once the usage limit that stopped the last turn resets (after "Don't continue"). Refused, with why, when it can't. */
     "session.resumeAfterLimit": { params: { id: string }; result: null };
     /** By the message's id (queueIds). With `edit`, the message comes back to put in the input box, images and files too. */
@@ -3388,16 +3441,17 @@ export interface Methods {
     /** Recent Claude Code and Codex sessions that ran in this folder. */
     "cliSessions.list": { params: { cwd: string }; result: CliSessionsList };
     /** Import one into a Cavvy session (or open the one that already holds it). */
-    "cliSessions.import": { params: { cwd: string; source: string; id: string }; result: SessionSnapshot };
+    "cliSessions.import": { params: SessionFirstPage & { cwd: string; source: string; id: string }; result: SessionSnapshot };
     "projects.recent": { params: Record<string, never>; result: ProjectInfo[] };
     /** This window's browser before a session is started. No chat or worktree is created. */
     /** `server`: the folder is on that server of this machine's, so its pages open here as that server's sessions' do (lent). */
     "projects.browser": { params: { cwd: string; server?: string }; result: { id: string } };
     /**
      * The first message was sent: the window's new-session pages open in `sessionId`'s browser instead (the same
-     * addresses and tab). Null when it had none. `id`: the session here that lends its browser, for a server's.
+     * addresses and tab). Null if empty or replaced since the window opened `projectId`. Older clients omit it.
+     * `id`: the session here that lends its browser, for a server's.
      */
-    "projects.browserMove": { params: { sessionId: string; title?: string }; result: { state: BrowserState; id?: string } | null };
+    "projects.browserMove": { params: { sessionId: string; title?: string; projectId?: string }; result: { state: BrowserState; id?: string } | null };
     "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
     /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
     "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
@@ -3437,8 +3491,8 @@ export interface Methods {
     "fs.open": { params: { sessionId?: string; cwd?: string; path?: string; gitToken?: string; line?: number; col?: number; folder?: boolean }; result: { editor: string } };
     /** Which of these paths (from agent text) are files inside the session's roots: each one's absolute path, or null. At most 200. */
     "fs.exists": { params: { sessionId?: string; cwd?: string; paths: string[] }; result: (string | null)[] };
-    /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. */
-    "fs.image": { params: { sessionId?: string; cwd?: string; path: string }; result: { mediaType: string; data: string } };
+    /** A PNG, JPEG, GIF or WebP file anywhere on this machine (judged by its bytes; a relative path is the session's), for showing an image the model's reply names. `box`: a copy of it that fits there, when that's fewer bytes (a phone's; `copy` says it's one), with the `version` of the file it's of: asked with that, a file that isn't it any more is refused ("changed"). `have`: the `version` of the copy the asker holds; while the file is that still, the answer is `same`, with no `data`. */
+    "fs.image": { params: { sessionId?: string; cwd?: string; path: string; box?: ImageBox; version?: string; have?: string }; result: { mediaType: string; data: string; copy?: true; version?: string; same?: true } };
     /** Go to file: the files of the session's folder (as @-mentions list them: ignored ones left out) that best match `query`, best first. */
     "fs.files": { params: { sessionId?: string; cwd?: string; query: string; limit?: number }; result: { paths: string[] } };
     /**
@@ -3476,7 +3530,7 @@ export interface Methods {
     "limits.refresh": { params: { plans?: { provider: string; accountId?: string }[]; force?: boolean }; result: null };
     /** Tokens and cost per provider and model, from the session transcripts. */
     /** `brief`: without `buckets`, for another machine adding this one's to its own. */
-    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
+    "usage.summary": { params: { days: UsageDays; brief?: boolean; /** This computer's own at once if its servers are slow (UsageSummary.waiting), for a window that then asks for the rest. */ first?: boolean; /** This machine's own, without its servers': a phone asks each itself. */ alone?: boolean; /** The rest of the summary just asked for: with the servers it was waiting for. */ rest?: boolean }; result: UsageSummary };
     /** Whether the desktop app is behind origin/main, as of the last check. */
     "app.update.get": { params: Record<string, never>; result: AppUpdateInfo };
     /** Fetch origin/main now and compare it with the installed build. `maxAgeMs`: unless the last check is newer than that. */
@@ -3533,4 +3587,4 @@ export type ParamsOf<M extends Method> = Methods[M]["params"];
 export type ResultOf<M extends Method> = Methods[M]["result"];
 
 export type ClientMessage = { id: number; method: Method; params: unknown };
-export type ServerMessage = { id: number; result: unknown } | { id: number; error: { message: string; code?: string; folder?: string } } | { event: ServerEvent };
+export type ServerMessage = { id: number; result: unknown } | { id: number; error: RpcFailure } | { event: ServerEvent };

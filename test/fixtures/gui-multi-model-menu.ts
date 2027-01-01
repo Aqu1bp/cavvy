@@ -1,15 +1,17 @@
+import * as catalog from "../../gui/src/lib/model-catalog";
+import { createComparison, compareLabel, PICK_MODELS } from "../../gui/src/lib/comparison";
 import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createEffect, createSignal, onCleanup } from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text, type Node } from "../helpers/gui-render";
 import { menuIndex, menuTypeahead, mountMenu } from "../../gui/src/lib/menu";
-import { effortBeside, effortKey, effortLevels, effortOf, takesEffort } from "../../gui/src/lib/effort";
+import { effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort } from "../../gui/src/lib/effort";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort } from "../../gui/src/lib/limits";
 import { covers } from "../../src/server/plan-meter";
 import { tokens } from "../../gui/src/lib/format";
 import { planLimitKey } from "../../src/server/protocol";
 
-import { offeredAccounts, sendsAccountPick } from "../../gui/src/lib/account-pick";
+import { pickerAccounts, sendsAccountPick } from "../../gui/src/lib/account-pick";
 
 
 const cleanups: (() => void)[] = [];
@@ -18,7 +20,7 @@ function test(_name: string, run: () => void) {
 }
 const source = (name: string) => readFileSync(new URL(`../../gui/src/components/${name}.tsx`, import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "");
 
-function picker(available = true, more: { groups?: any[]; providers?: any[]; machineProviders?: any[]; machineLimits?: Record<string, any>; limits?: Record<string, any> | (() => Record<string, any>); away?: string; /** A session on `current`, whose CLI served it as `served`. */ session?: { current: string; served?: string } } = {}) {
+function picker(available = true, more: { groups?: any[]; providers?: any[]; machineProviders?: any[]; machineLimits?: Record<string, any>; limits?: Record<string, any> | (() => Record<string, any>); away?: string; /** A session on `current`, whose CLI served it as `served`. */ session?: { current: string; served?: string; accounts?: Record<string, string> } } = {}) {
     const root = node("root");
     const body = node("body");
     let active: any = body;
@@ -83,26 +85,28 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
         },
     });
     const [open, setOpen] = createSignal(false);
-    const [comparePicks, setComparePicks] = createSignal<string[]>();
     const chosen: string[] = [];
     const warnings: string[] = [];
     const accountPicks: string[] = [];
     const models = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"].map((name) => ({ ref: `mock:${name}`, id: name, name, provider: "mock" }));
+    const [listed, setListed] = createSignal(models);
+    const modelsFor = () => [{ provider: "mock", providerName: "Mock", models: listed() }, ...(more.groups ?? [])];
+    const comparison = createComparison(() => "home", modelsFor, (message) => warnings.push(message));
     const ModelPicker = component(source("ModelPicker"), "ModelPicker", {
         pickerSlot: {},
-        Menu, menuIndex, menuTypeahead, comparePicks, setComparePicks, planLimitKey, meterOf, nearLimit, limitBadge, limitFor, limitName, windowShort, planTitle, covers, resolvedOn, servedFor: () => ({}), tokens, now: () => 0,
+        Menu, menuIndex, menuTypeahead, ...catalog, comparison, compareLabel, PICK_MODELS, planLimitKey, meterOf, nearLimit, limitBadge, limitFor, limitName, windowShort, planTitle, covers, resolvedOn, servedFor: () => ({}), tokens, now: () => 0,
         // The effort of the model in use, under the list (none of these models takes one).
-        takesEffort, effortLevels, effortOf, effortBeside, effortKey, setEffort: async () => true, setFastMode() {},
+        takesEffort, effortLevels, effortOf, effortOn, effortStep, effortBeside, effortKey, setEffort: async () => true, setFastMode() {},
         // None of the window's own: what's offered is the session's machine's (modelsFor), whichever that is.
         app: { models: [], providers: more.providers ?? [], get limits() { return (typeof more.limits === "function" ? more.limits() : more.limits) ?? {}; } },
         refreshModelsFor() {}, connFor: () => "open", awayMachine: () => more.away,
-        modelsFor: () => [{ provider: "mock", providerName: "Mock", models }, ...(more.groups ?? [])],
+        modelsFor,
         // Another machine's session has that machine's providers, never the window's own.
         providersFor: () => (more.away === undefined ? more.providers : more.machineProviders) ?? [],
         // And that machine's accounts' limits.
         limitsFor: () => (more.away === undefined ? (typeof more.limits === "function" ? more.limits() : more.limits) : more.machineLimits) ?? {},
-        sendsAccountPick, offeredAccounts, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
-        prefs: { favoriteModels: [] }, setPrefs() {}, handleFor: () => (more.session ? { view: { state: { servedModel: more.session.served, accounts: {} } } } : undefined), noModel: () => false, refreshModels() {},
+        sendsAccountPick, pickerAccounts, setAccount: (provider: string, id: string) => accountPicks.push(`${provider}:${id}`),
+        prefs: { favoriteModels: [], effortBefore: {} }, setPrefs() {}, handleFor: () => (more.session ? { view: { state: { servedModel: more.session.served, accounts: more.session.accounts ?? {} } } } : undefined), noModel: () => false, refreshModels() {},
         setModel: (ref: string) => chosen.push(ref), setAddAccountFor() {}, setSettingsTab() {}, toast: (msg: string) => warnings.push(msg),
         isMod: (e: any) => e.ctrlKey, mod: "Ctrl", withShortcut: (label: string, action: string) => (action === "chat:modelPicker" ? `${label} (Ctrl+/)` : label), ProviderIcon: () => node("icon"),
         ...Object.fromEntries(["Brain", "Check", "ChevronDown", "CircleAlert", "Layers", "Plus", "RefreshCw", "Search", "Settings2", "Star", "UserRound", "Zap", "Spinner"].map((name) => [name, () => node("icon")])),
@@ -122,7 +126,9 @@ function picker(available = true, more: { groups?: any[]; providers?: any[]; mac
     };
     trigger.focus(); trigger.click();
     for (const [id, cb] of frames) { frames.delete(id); cb(); }
-    return { root, doc, trigger, key, open, comparePicks, chosen, warnings, accountPicks, find,
+    return { root, doc, trigger, key, open, comparePicks: comparison.picks,
+        omit: (id: string) => setListed(models.filter((m) => m.id !== id)),
+        problem: () => comparison.problem({ available: true }), chosen, warnings, accountPicks, find,
         tabs: () => all(root).filter((n) => n.props.role === "tab").map(adapt),
         accountButton: () => find((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-account")),
         accountButtons: () => all(root).filter((n) => n.tag === "button" && (n.props.class ?? "").split(" ").includes("mp-account")).length,
@@ -188,6 +194,20 @@ test("unavailable Compare is disabled and excluded from keyboard focus", () => {
     f.toggle().click();
     expect(f.comparePicks()).toBeUndefined();
     expect(text(f.root)).toContain("Requires a Git project");
+});
+
+test("a missing selection can be removed without losing other models or sending silently", () => {
+    const f = picker();
+    f.toggle().click();
+    f.options()[1].click();
+    f.options()[2].click();
+    expect(f.comparePicks()).toEqual(["mock:Alpha", "mock:Bravo", "mock:Charlie"]);
+    f.omit("Bravo");
+    expect(f.problem()).toContain("Bravo");
+    expect(f.comparePicks()).toHaveLength(3);
+    f.find((n) => n.tag === "button" && text(n).includes("Remove Bravo")).click();
+    expect(f.comparePicks()).toEqual(["mock:Alpha", "mock:Charlie"]);
+    expect(f.problem()).toBeUndefined();
 });
 
 test("the model chip's tooltip and accessible name say whose model it is", () => {
@@ -329,6 +349,23 @@ test("the plan at its limit: rows say so where the account's badge isn't shown (
     // Searched: no badge in view, so the row does.
     f.search().props.onInput({ currentTarget: { value: "opus" } });
     expect(mark()).toEqual([expect.stringMatching(/^Weekly limit reached, resets /)]);
+});
+
+test("a named instance shows the session's account on its CLI and keeps its own model", () => {
+    const provider = "codex@studio";
+    const cli = { ref: provider + ":fast", id: "fast", name: "Fast", provider };
+    const accounts = [{ id: "default", name: "Default" }, { id: "p", name: "Personal" }];
+    const f = picker(true, {
+        session: { current: cli.ref, accounts: { codex: "p" } },
+        groups: [{ provider, providerName: "Studio", models: [cli] }],
+        providers: [{ id: "codex", name: "Codex", agentCli: { accounts, defaultAccount: "default" } }],
+    });
+    f.tabs()[2].click();
+    expect(f.accountButtons()).toBe(1);
+    expect(text(f.accountButton())).toBe("Personal");
+    f.accountButton().focus(); f.key("Enter");
+    f.accountItems()[0].click();
+    expect(f.accountPicks).toEqual(["codex@studio:default"]);
 });
 
 test("another machine's session opened here is offered that machine's accounts, not this computer's, limits or Add account", () => {

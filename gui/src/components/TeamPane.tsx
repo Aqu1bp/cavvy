@@ -11,7 +11,7 @@ import { counted, doneOf, live, taskLine, teamLine } from "../lib/orchestrate";
 import { now } from "../lib/clock";
 import { plural, turnDuration } from "../lib/format";
 import { machineLabel } from "../lib/team-names";
-import { shortModelRef } from "../lib/tool-words";
+import { shortModelRef } from "../../../src/transcript/tool-words";
 import { AgentMark } from "./ui/AgentMark";
 import { Menu } from "./ui/Menu";
 

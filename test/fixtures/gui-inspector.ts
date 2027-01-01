@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import * as solid from "../../gui/node_modules/solid-js/dist/solid.js";
 import { all, component, node, renderer, text } from "../helpers/gui-render";
-import { neighborTab, tabName } from "../../gui/src/lib/inspector";
+import { coalesce } from "../../src/server/coalesce";
+import { dirOf, nameOf, neighborTab, tabName } from "../../gui/src/lib/inspector";
 
 const review = readFileSync(new URL("../../gui/src/components/ReviewPane.tsx", import.meta.url), "utf8");
 const panel = readFileSync(new URL("../../gui/src/components/RightPanel.tsx", import.meta.url), "utf8");
@@ -41,20 +42,100 @@ function folderChanges(reply: () => Promise<unknown>) {
     const errors: unknown[] = [];
     const [git, setGit] = solid.createSignal<any>(undefined);
     const [busy, setBusy] = solid.createSignal(false);
-    const use = component(between(panel, "function useFolderChanges(", "const TITLES:"), "useFolderChanges", {
+    const state = readFileSync(new URL("../../gui/src/state/changes.ts", import.meta.url), "utf8");
+    const use = component(between(state, "type RecordView =", "/** Git's answer"), "useFolderChanges", {
+        coalesce, changedOutside: () => 0,
         useGitChanges: () => [git],
         // The session's own folder: no other worktree it works in.
         whereWorks: () => undefined,
         sessionReadReady: () => true,
-        reportError: (e: unknown) => errors.push(e),
         rpc: { call: (method: string) => (calls.push(method), reply()) },
     });
     const handle = { id: "s1", view: { state: { filesChanged: 0, get busy() { return busy(); } } } };
     let changes!: () => any;
-    const dispose = solid.createRoot((d: () => void) => ((changes = use(() => handle)), d));
+    const dispose = solid.createRoot((d: () => void) => ((changes = use(() => handle, (e: unknown) => errors.push(e)).changes), d));
     return { calls, errors, setGit, setBusy, changes, dispose };
 }
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+test("Home keeps an open row through a refresh and drops it when the machine changes", async () => {
+    const read = (path: string) => readFileSync(new URL(`../../gui/src/${path}`, import.meta.url), "utf8");
+    const state = read("state/project-changes.ts");
+    const ui = read("components/ProjectChanges.tsx");
+    const [machine, move] = solid.createSignal("one");
+    const [online, connect] = solid.createSignal(true);
+    const [shown, show] = solid.createSignal(false);
+    const held = Promise.withResolvers<any>();
+    const reads: string[] = [];
+    let rev = 0;
+    const link = {
+        async call(method: string, p: { cwd: string; path?: string }) {
+            expect(method).toBe("git.changes");
+            expect(p.cwd).toBe("/same");
+            reads.push(machine() + " " + (p.path ?? "list"));
+            if (p.path && rev === 2) return held.promise;
+            if (rev === 3) throw new Error("Cannot read changes");
+            const file = { path: "a.ts", added: rev, removed: 0, hunks: [], note: `Lines ${rev}` };
+            return { repo: true, more: 0, files: [file] };
+        },
+    };
+    const source = state.slice(state.indexOf("const message")) + "\n" + ui.slice(ui.indexOf("const KIND:")).replace("export default ", "");
+    const Home = component(source + `
+        function Home() {
+            const { changes, refresh } = projectChanges(shown);
+            return <ProjectChanges changes={changes} retry={refresh} />;
+        }`, "Home", {
+        app: { homeCwd: "/same" }, homeOn: machine, connOn: () => online() ? "open" : "closed", rpcFor: () => link,
+        changedOutside: () => 0, shown, nameOf, dirOf, ChevronRight: () => node("icon"), Counts: () => node("counts"),
+    });
+    const root = node("root");
+    const dispose = renderer.render(Home, root);
+    const row = () => all(root).find((n) => n.props.class === "pc-row");
+    try {
+        expect(reads).toEqual([]);
+        show(true);
+        await settle();
+        const original = row()!;
+        expect(reads).toEqual(["one list"]);
+        original.props.onClick();
+        await settle();
+        expect(text(root)).toContain("Lines 0");
+        connect(false);
+        rev++;
+        expect(text(root)).toContain("Lines 0");
+        connect(true);
+        await settle();
+        expect(row()).toBe(original);
+        expect(text(root)).toContain("Lines 1");
+        expect(reads).toEqual(["one list", "one a.ts", "one list", "one a.ts"]);
+        rev++;
+        connect(false);
+        connect(true);
+        await settle();
+        expect(reads.slice(4)).toEqual(["one list", "one a.ts"]);
+        rev++;
+        move("two");
+        expect(row()).toBeUndefined();
+        await settle();
+        expect(text(root)).toContain("Cannot read changes");
+        rev++;
+        all(root).find((n) => text(n) === "Try again" && n.tag === "button")!.props.onClick();
+        await settle();
+        expect(row()).not.toBe(original);
+        expect(row()?.props["aria-expanded"]).toBe(false);
+        held.resolve({ files: [{ path: "a.ts", hunks: [], note: "Late lines" }] });
+        await settle();
+        expect(text(root)).not.toContain("Late lines");
+        expect(reads.slice(6)).toEqual(["two list", "two list"]);
+        row()!.props.onClick();
+        await settle();
+        expect(text(root)).toContain("Lines 4");
+        expect(reads.at(-1)).toBe("two a.ts");
+    } finally {
+        held.resolve({ files: [] });
+        dispose();
+    }
+});
 
 test("outside a repository, Cavvy's record is asked for once per change, not again for each git reply", async () => {
     const f = folderChanges(async () => ({ files: [{ path: "notes.md", status: "added", added: 2, removed: 0, hunks: [] }], added: 2, removed: 0, tracked: true }));
@@ -84,7 +165,7 @@ test("outside a repository, a failed request says so and leaves the reader reach
     try {
         f.setGit({ repo: false, files: [], added: 0, removed: 0, bases: [], more: 0 });
         await settle();
-        expect(f.changes()).toMatchObject({ repo: false, count: 0, files: [], error: "session is gone" });
+        expect(f.changes()).toMatchObject({ repo: false, count: 0, error: "session is gone" });
         expect(f.errors).toHaveLength(1);
     } finally {
         f.dispose();

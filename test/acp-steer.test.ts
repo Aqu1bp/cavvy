@@ -22,6 +22,7 @@ const { backendModel } = await import("../src/backends/types");
 type AgentEvent = import("../src/agent/agent").AgentEvent;
 type CliEvent = import("../src/backends/live/types").CliEvent;
 type SessionHost = import("../src/backends/types").SessionHost;
+type PermissionAnswer = import("../src/backends/types").PermissionAnswer;
 type SteerSource = import("../src/backends/acp/connection").SteerSource;
 type SteerMessage = import("../src/backends/types").SteerMessage;
 type TurnSink = import("../src/backends/types").TurnSink;
@@ -555,9 +556,10 @@ for (const cli of ["opencode", "grok"] as const) {
             for (const k of ["FAKE_GROK_STEPS_DROP", "FAKE_GROK_CANCEL_TAKES", "FAKE_GROK_RECORD_MS", "FAKE_GROK_NO_MARKER", "FAKE_GROK_ANSWER_MS", "FAKE_GROK_EXIT_AFTER_CANCEL_MS"]) delete process.env[k];
         });
 
-        function turn(prompt: string, o: { holdMs?: number; liveAfterHold?: boolean; signal?: AbortSignal } = {}) {
+        function turn(prompt: string, o: { holdMs?: number; liveAfterHold?: boolean; signal?: AbortSignal; answer?: () => Promise<PermissionAnswer> } = {}) {
             const events: AgentEvent[] = [];
             const { h, usage } = host();
+            if (o.answer) h.permission = o.answer;
             const q = queueSink(events, o);
             const run = backend.runTurn({
                 prompt,
@@ -707,6 +709,27 @@ for (const cli of ["opencode", "grok"] as const) {
             expect(texts(a.events)).not.toContain("banana");
             expect(texts(a.events)).not.toContain("Fallback");
         });
+
+        if (cli === "grok")
+            test("a message still going as the user says no, with words: Grok goes on with those, and one sent then joins it", async () => {
+                process.env.FAKE_GROK_INTERJECT_MS = "300";
+                try {
+                    const a = turn("[[run:make]]", { answer: () => new Promise((r) => (say = r)) });
+                    let say: ((a: PermissionAnswer) => void) | undefined;
+                    await until(() => say !== undefined);
+                    a.send({ text: "apple" });
+                    await until(() => steersSent().length === 1);
+                    say!({ allow: false, message: "[[steps:6]]", stop: false, fromUser: true });
+                    await until(() => sentPrompts().length === 2);
+                    delete process.env.FAKE_GROK_INTERJECT_MS;
+                    await until(() => a.events.filter((e) => e.type === "tool_start").length > 1);
+                    a.send({ text: "banana" });
+                    expect(await a.run).toMatchObject({ reason: "done", text: expect.stringContaining("banana") });
+                    expect(steersSent()).toEqual(["apple", "banana"]);
+                } finally {
+                    delete process.env.FAKE_GROK_INTERJECT_MS;
+                }
+            });
 
         if (cli === "grok")
             test("an interjection that comes as its prompt ends runs as Grok's own prompt: the turn waits for it, and counts its tokens", async () => {

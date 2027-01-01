@@ -318,10 +318,11 @@ test("Claude Code: start_session on a model there isn't is refused with the mode
             process.env.FAKE_MCP_CALLS = JSON.stringify([{ server: "cavvy", tool: "start_session", args: { prompt: "Review the auth module.", model: "claude-code:fable-5.2", effort: "high" } }]);
             const open = h.engine.runtimes.size;
             await h.send("start a session on Fable 5.2");
-            const result = h.lines().find((l: any) => l.mcpResult)?.mcpResult;
-            expect(result?.isError).toBe(true);
-            expect(result?.text).toContain('Claude Code has no model "fable-5.2"');
-            expect(result?.text).toContain("claude-code:opus (Opus; effort low, medium, high, xhigh, max)");
+            // Refused as Claude Code asks: the call is never made.
+            expect(h.lines().some((l: any) => l.mcpResult)).toBe(false);
+            const said = JSON.stringify(h.turns());
+            expect(said).toContain("Claude Code has no model");
+            expect(said).toContain("claude-code:opus (Opus; effort low, medium, high, xhigh, max)");
             expect(h.rt.status).not.toBe("waiting");
             expect(h.engine.runtimes.size).toBe(open);
         },

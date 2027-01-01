@@ -148,6 +148,18 @@ export class SignInReplaced extends McpError {
     }
 }
 
+/** A short wait on shutdown, longer when starting servers for a one-shot run.
+ * Clear the timer as soon as they're done so it can't hold an SDK process open. */
+export async function waitForMcp(work: Promise<unknown>, ms = 1500) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((done) => { timer = setTimeout(done, ms); });
+    try {
+        await Promise.race([work, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 export class McpManager {
     servers = new Map<string, ServerState>();
     onChange?: () => void;
@@ -319,7 +331,7 @@ export class McpManager {
             client.onExit = () => {
                 if (!superseded() && st.status === "connected") {
                     st.status = "failed";
-                    st.error = maskConfigValues(`server exited${c.stderrTail() ? `: ${c.stderrTail()}` : ""}`, st.config);
+                    st.error = `server exited${c.stderrTail() ? `: ${c.stderrTail()}` : ""}`;
                     this.onChange?.();
                 }
             };
@@ -389,7 +401,7 @@ export class McpManager {
             }
             st.status = "failed";
             const tail = client?.stderrTail();
-            st.error = maskConfigValues(`${(e as Error).message}${tail ? `\n${tail}` : ""}`, st.config);
+            st.error = `${maskConfigValues((e as Error).message, st.config)}${tail ? `\n${tail}` : ""}`;
             st.client = undefined;
         }
         this.onChange?.();
@@ -657,7 +669,7 @@ export class McpManager {
         if (!this.interactive) return undefined;
         return mcpInput(visibleName(st.name), {
             ...asker,
-            askQuestion: asker.askQuestion && ((q, options, multi) => asker.askQuestion!(maskConfigValues(q, st.config), options.map((o) => ({ ...o, label: maskConfigValues(o.label, st.config), ...(o.description ? { description: maskConfigValues(o.description, st.config) } : {}) })), multi)),
+            askQuestion: asker.askQuestion && ((q, options, multi, formText) => asker.askQuestion!(maskConfigValues(q, st.config), options.map((o) => ({ ...o, label: maskConfigValues(o.label, st.config), ...(o.description ? { description: maskConfigValues(o.description, st.config) } : {}) })), multi, formText)),
         });
     }
 

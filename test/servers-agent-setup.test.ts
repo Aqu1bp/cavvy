@@ -49,7 +49,7 @@ const { expectHostKey, forgetOldScripts, forgetScript, forgetServerKey, freshKey
 const { setupTiming } = await import("../src/servers/agent-setup");
 const { ownKnownHosts } = await import("../src/servers/ssh");
 const { checkedCloud, getServer, listServers, removeServer } = await import("../src/servers/store");
-const { ServerAddTool, ServerKeyTool, ServerRemoveTool, serverServerTools } = await import("../src/tools/server-tools");
+const { lazyServerSetup, ServerAddTool, ServerKeyTool, ServerRemoveTool, serverServerTools } = await import("../src/tools/server-tools");
 const { PermissionChecker } = await import("../src/permissions/checker");
 const { sandboxPolicy } = await import("../src/permissions/sandbox");
 const { BashTool } = await import("../src/tools/bash");
@@ -76,6 +76,44 @@ afterAll(async () => {
     mock.stop();
     fake.cleanup();
     iso.cleanup();
+});
+
+test("server tools share one lazy setup and refresh the list after each attempted change", async () => {
+    const loaded = Promise.withResolvers<ServerSetup>();
+    const changes: Array<string | undefined> = [];
+    let starts = 0;
+    const tools = lazyServerSetup(() => {
+        starts++;
+        return loaded.promise;
+    }, (removed) => changes.push(removed));
+    expect(starts).toBe(0);
+    const first = Promise.all([tools.names(), tools.get("test"), tools.hasKey("test")]);
+    expect(starts).toBe(1);
+    const signal = new AbortController().signal;
+    loaded.resolve({
+        names: async () => ["test"],
+        get: async (name) => ({ destination: name }),
+        hasKey: async (name) => name === "test",
+        makeKey: async (name) => ({ userDataFile: name }),
+        copy: async (name) => name,
+        add: async (spec, opts) => {
+            expect(opts.signal).toBe(signal);
+            return { lacks: [spec.name] };
+        },
+        remove: async (name, opts) => {
+            expect(opts.signal).toBe(signal);
+            throw new Error(`Kept ${name}`);
+        },
+    });
+    expect(await first).toEqual([["test"], { destination: "test" }, true]);
+    expect(await tools.copy("test")).toBe("test");
+    expect(await tools.makeKey("test")).toEqual({ userDataFile: "test" });
+    expect(changes).toEqual([]);
+    const options = { signal, progress() {}, trust: async () => false, signIn: async () => false };
+    expect(await tools.add({ name: "second", address: "example.com" }, options)).toEqual({ lacks: ["second"] });
+    await expect(tools.remove("test", options)).rejects.toThrow("Kept test");
+    expect(changes).toEqual([undefined, "test"]);
+    expect(starts).toBe(1);
 });
 
 describe("the keys Cavvy makes for a new server", () => {

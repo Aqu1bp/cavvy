@@ -1,20 +1,30 @@
 // Review comments sent from the GUI's diff pane quote the lines they're on.
 
-const REVIEW_BLOCK = /<review_comment file="[^"]*" lines="[^"]*">\n([\s\S]*?)\n<\/review_comment>/g;
+export const REVIEW_BLOCK = /<review_comment file="([^"]*)" lines="[^"]*">\n([\s\S]*?)\n<\/review_comment>/g;
+
+/** The last matching fence encloses the quoted lines. An earlier diff can be the author's own example. */
+export function reviewQuote(body: string) {
+    const closing = body.lastIndexOf("\n");
+    const fence = body.slice(closing + 1);
+    if (!/^`{3,}$/.test(fence)) return undefined;
+    const marker = `\n\n${fence}diff\n`;
+    const at = body.lastIndexOf(marker, closing);
+    if (at < 0) return undefined;
+    return { at, snippet: body.slice(at + marker.length, closing) };
+}
+
 /**
- * The text without each review comment's quoted diff lines (gui/src/lib/review-comments): the
- * repository's code, not something the user named, so @path and $skill mentions aren't looked
- * for there. What the user wrote above it still counts, a diff of their own in it too. The
- * quote is found from the block's end, as the GUI reads it back: its fence is longer than any
- * run of backticks inside it, and a closing tag inside is escaped.
+ * File and skill mentions come from the author's words, including any diff they wrote.
+ * Skip the header and quoted repository lines. The composer needs positions in the original text.
  */
-export function withoutReviewQuotes(text: string): string {
+export function withoutReviewQuotes(text: string, keepOffsets = false): string {
     if (!text.includes("<review_comment ")) return text;
-    return text.replace(REVIEW_BLOCK, (block, body: string) => {
-        const closing = body.lastIndexOf("\n");
-        const fence = body.slice(closing + 1);
-        if (!/^`{3,}$/.test(fence)) return block;
-        const open = body.lastIndexOf(`\n\n${fence}diff\n`, closing);
-        return open < 0 ? block : block.slice(0, block.indexOf(">\n") + 2) + body.slice(0, open) + "\n</review_comment>";
+    return text.replace(REVIEW_BLOCK, (block, _path, body: string) => {
+        const quote = reviewQuote(body);
+        if (!quote) return block;
+        const words = body.slice(0, quote.at);
+        if (!keepOffsets) return `\n${words}\n`;
+        const start = block.indexOf(">\n") + 2;
+        return " ".repeat(start) + words + " ".repeat(block.length - start - words.length);
     });
 }

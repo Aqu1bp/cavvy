@@ -3,7 +3,7 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { Bookmark, CircleDot, GitPullRequest, Layers, MessageSquare, RefreshCw, Search, TriangleAlert, X } from "lucide-solid";
 import type { GhIssueRow, GhPullRow, GhView } from "@shared/protocol";
-import { checkWords, ISSUE_VIEWS, OPEN, PULL_VIEWS, pullGroups, type PullItem } from "../../lib/github";
+import { ISSUE_WORDS, PULL_WORDS, checkWords, ISSUE_VIEWS, OPEN, PULL_VIEWS, pullGroups, type PullItem } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { composingKey } from "../../lib/composer-menu";
 import { toast } from "../../state/app";
@@ -11,10 +11,11 @@ import { openGithub } from "../../state/ui";
 import { ahead, failureOf, listEntry, moreOf, saveView, viewsEntry, type Place } from "../../state/github";
 import { Counts } from "../blocks/DiffView";
 import { Spinner } from "../ui/bits";
-import { Avatar, CheckRing, Drop, IssueIcon, ISSUE_WORDS, Label, PullIcon, PULL_WORDS, Trouble, Waiting, When } from "./bits";
+import { Avatar, CheckRing, Drop, IssueIcon, Label, PullIcon, Trouble, Waiting, When } from "./bits";
 
 /** The query each list was left on, so coming back from an item finds it as it was. */
 const left: Record<string, string> = {};
+export const issueQuery = (p: Place) => left[`${p.key}\nissue`] ?? OPEN;
 
 const REVIEW = { approved: "Approved", changes: "Changes requested", required: "Review needed" } as const;
 

@@ -1,9 +1,10 @@
-import { batch, createMemo, createResource, createSignal } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createRoot, createSignal, on, onCleanup } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { ChangesInfo, GitChangesInfo, GitScope, Turn } from "@shared/protocol";
 import { coalesce, type Slot } from "@shared/coalesce";
 import type { SessionHandle } from "./app";
-import { app, connFor, overLink, reportError, rpc } from "./app";
+import { connFor, overLink, rpc } from "./app";
+import { whereWorks, workView } from "../lib/working-in";
 import { prefs } from "./prefs";
 import { defaultScope, refusesScope, sessionShownBy } from "../lib/review-stack";
 
@@ -16,25 +17,80 @@ export function sessionReadReady(handle: SessionHandle): boolean {
     return connFor(handle.id) === "open" && handle.ready();
 }
 
-/** Visible work that can still edit the folder; the server also enforces idle. */
-export function commitUnavailable(handle: SessionHandle | undefined): string | undefined {
-    if (!handle) return "This session is no longer open.";
-    const state = handle.view.state;
-    if ((state.busy && !state.activity?.idle) || state.queued.length || state.interactions.length || state.shells.some((s) => s.running && !s.monitor) || handle.view.agents.some((a) => !a.replayed && (a.status === "running" || a.status === "waiting"))) return "Wait for the session's responses, questions, shells, and tasks to finish before committing.";
-    if (!state.trusted) return "Trust this folder before committing: Git runs the repository's hooks.";
+/** Cavvy's own edits, including their lines. The count and the reader can open or close in either order. */
+type RecordView = ChangesInfo & { error?: string };
+function watchChanges(handle: SessionHandle) {
+    return createRoot((dispose) => {
+        const pending = new Map<string, Slot<RecordView | undefined>>();
+        let closed = false;
+        onCleanup(() => { closed = true; });
+        const [record, { refetch }] = createResource(
+            () => {
+                if (!sessionReadReady(handle)) return false;
+                const s = handle.view.state;
+                return { n: s.filesChanged, edits: s.edits, busy: s.busy, side: s.sideChat?.status, outside: changedOutside() };
+            },
+            () => coalesce<RecordView | undefined>(pending, handle.id, async () => {
+                // The last reader may have left while this refresh was queued behind an earlier read.
+                if (closed || !sessionReadReady(handle)) return;
+                try {
+                    return await rpc.call("session.changes", { id: handle.id });
+                } catch (e) {
+                    return { files: [], added: 0, removed: 0, tracked: true, error: e instanceof Error ? e.message : String(e) };
+                }
+            }),
+        );
+        return { record, refetch, dispose, users: 0 };
+    }, null);
 }
 
-/** What the agent's edit tools changed in a session; fetched again as edits land and when a turn ends. */
-export function useChanges(handle: () => SessionHandle) {
-    return createResource(
-        () => sessionReadReady(handle()) && { id: handle().id, n: handle().view.state.filesChanged, edits: handle().view.state.edits, busy: handle().view.state.busy },
-        async ({ id }) =>
-            rpc.call("session.changes", { id }).catch((e): ChangesInfo => {
-                if (sessionReadReady(handle())) reportError(e);
-                return { files: [], added: 0, removed: 0, tracked: true };
-            }),
-    );
+const records = new WeakMap<SessionHandle, ReturnType<typeof watchChanges>>();
+
+export function useChanges(handle: () => SessionHandle, visible: () => boolean = () => true) {
+    // A fresh git reply for the same non-repository mustn't recreate the record.
+    const owner = createMemo(() => visible() ? handle() : undefined);
+    const reader = createMemo(() => {
+        const h = owner();
+        if (!h) return;
+        const entry = records.get(h) ?? watchChanges(h);
+        if (!entry.users) records.set(h, entry);
+        entry.users++;
+        onCleanup(() => {
+            if (--entry.users) return;
+            records.delete(h);
+            entry.dispose();
+        });
+        return entry;
+    });
+    return [() => reader()?.record(), {
+        refetch: () => reader()?.refetch(),
+        loading: () => reader()?.record.loading ?? false,
+    }] as const;
 }
+
+/** The header and side panel count the view the reader opens on. Git only needs to send a summary. */
+export function useFolderChanges(handle: () => SessionHandle, report?: (error: string) => void) {
+    const workingIn = () => whereWorks(handle().view.state)?.path;
+    const of = createMemo(() => {
+        const h = handle();
+        const scope = () => workingIn() ? workView(h.view.state) : h.view.state.ownBranch ? "branch" : defaultView(h.id);
+        return useGitChanges(() => h, scope, undefined, undefined, workingIn, undefined, { summary: true })[0];
+    });
+    const git = () => of()();
+    const [edits] = useChanges(handle, () => !workingIn() && git()?.repo === false && !git()?.worktree);
+    if (report) createEffect(on(edits, (e) => {
+        if (e?.error) report(e.error);
+    }));
+    const changes = createMemo(() => {
+        const g = git();
+        if (!g || g.worktree !== workingIn()) return;
+        if (g.repo || g.worktree !== undefined) return { repo: g.repo, count: g.files.length + g.more, atLeast: Boolean(g.moreAtLeast), added: g.added, removed: g.removed, error: g.error };
+        const e = edits();
+        if (e) return { repo: false, count: e.files.length, atLeast: false, added: e.added, removed: e.removed, error: e.error };
+    });
+    return { changes, workingIn };
+}
+
 
 /** Git's answer, or why there isn't one (a base that's gone, a folder too big); `worktree`: the other worktree it's of, if it is. */
 export type GitView = GitChangesInfo & { error?: string; worktree?: string };

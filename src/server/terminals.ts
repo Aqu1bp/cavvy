@@ -6,6 +6,7 @@ import { statSync } from "fs";
 import { basename, resolve, isAbsolute } from "path";
 import { userInfo } from "os";
 import { childEnv } from "../util/env";
+import { noBrowser } from "../util/no-browser";
 import { RpcError } from "./rpc-error";
 import { disarmGuard, parentGuard } from "../util/parent-guard";
 import { isTerminalReply } from "./terminal-reply";
@@ -337,7 +338,7 @@ export class Terminals {
      * `script` / `login` name the tab for a window that comes back to it.
      * `command` is server-built login argv/env, used only at spawn; its output is live-only.
      */
-    open(owner: Owner, id: string, cwd: string, cols: unknown, rows: unknown, opts: { input?: string; script?: TerminalScript; login?: TerminalLogin; command?: { argv: string[]; env: Record<string, string> }; onExit?: () => void } = {}) {
+    open(owner: Owner, id: string, cwd: string, cols: unknown, rows: unknown, opts: { input?: string; script?: TerminalScript; login?: TerminalLogin; command?: { argv: string[]; env: Record<string, string> }; onExit?: () => void; far?: boolean } = {}) {
         const size = terminalSize(cols, rows);
         if (!/^[a-zA-Z0-9-]{1,80}$/.test(id) || this.shells.has(id)) throw new RpcError("Invalid or duplicate terminal id", "invalid");
         // Detached ones, and ones that exited, count until they're closed or expire.
@@ -392,7 +393,7 @@ export class Terminals {
         // a PTY it creates in spawn. Without one, Ctrl+C (SIGINT) and resizes (SIGWINCH) reach no
         // process, and shells that need one for job control (dash, zsh) go without.
         // (On a failed spawn, Bun closes the PTY it made.)
-        const proc = Bun.spawn(opts.command?.argv ?? [shell, "-il"], { cwd, env: opts.command ? { ...terminalEnv(false), ...opts.command.env } : terminalEnv(), terminal: ptyOptions, detached: true });
+        const proc = Bun.spawn(opts.command?.argv ?? [shell, "-il"], { cwd, env: opts.command ? { ...terminalEnv(false), ...opts.command.env } : { ...terminalEnv(), ...(opts.far ? { BROWSER: noBrowser() } : {}) }, terminal: ptyOptions, detached: true });
         const terminal = proc.terminal!;
         let guard: ReturnType<typeof parentGuard>;
         try { guard = parentGuard(proc.pid, "terminal-parent-guard"); }

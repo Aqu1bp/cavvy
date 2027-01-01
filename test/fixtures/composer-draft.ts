@@ -24,6 +24,55 @@ assert.equal(paste.kind, "text");
 assert.ok(paste.kind === "text" && paste.pasted);
 const files = [image, textFile, pdf, paste];
 
+// The first question opens a side chat. On refusal keep the whole question
+// including files. On success keep subsequent edits and new attachments.
+for (const ok of [false, true]) {
+    const parent = "aside:parent-" + ok, id = "chat-" + ok;
+    const first = mount(parent);
+    first.setText("/help");
+    first.setAttachments([image]);
+    const question = first.capture();
+    first.setText("/help with this");
+    first.setAttachments([image, pdf]);
+    first.openedChat(question, id, ok);
+    if (ok) first.clearSent(question);
+    first.dispose();
+    const chat = mount(id);
+    assert.equal(chat.text(), ok ? " with this" : "/help with this");
+    assert.deepEqual(chat.attachments(), ok ? [pdf] : [image, pdf]);
+    chat.dispose();
+    const back = mount(parent);
+    assert.equal(back.text(), "");
+    assert.deepEqual(back.attachments(), []);
+    back.dispose();
+}
+const switched = mount("aside:switched");
+switched.setText("first draft");
+const opening = switched.capture();
+switched.dispose();
+const newBox = mount("aside:switched");
+newBox.setText("new draft");
+switched.openedChat(opening, "prior-chat", false);
+assert.equal(newBox.text(), "new draft");
+assert.equal(composerDrafts.has("prior-chat"), false);
+newBox.dispose();
+
+// A comparison can finish after a new message has been typed. The original
+// attachment leaves the box, even if the same file was attached again.
+const comparison = mount("after-comparison");
+comparison.setText("compare");
+comparison.setAttachments([image]);
+const compared = comparison.capture();
+const again = { ...image };
+comparison.setText("next prompt");
+comparison.setAttachments([image, again, pdf]);
+comparison.clearHome(compared);
+assert.equal(comparison.text(), "next prompt");
+assert.equal(comparison.attachments().length, 2);
+assert.equal(comparison.attachments()[0], again);
+assert.equal(comparison.attachments()[1], pdf);
+comparison.dispose();
+
 // Home unmounts when a successful send opens the session, before its completion callback runs.
 const home = mount("home");
 home.setText("send this");

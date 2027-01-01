@@ -7,7 +7,9 @@
 // a server that's working, a copy) says so in what it returns, and the
 // window calls again with the answer.
 
-import { PROTOCOL_VERSION, RELAYED_ARCHIVE_OFFER, RELAYED_SESSION_METHODS, type AddResult, type ConnectResult, type MachineOverview, type ServerCheck, type ServerProblem, type ServerSummary, type ServerSyncItemResult, type UnknownHost, type UpdateResult } from "../server/protocol";
+import { replyError } from "../server/rpc-error";
+import { localCredentials, socketProtocols } from "../server/socket-wire";
+import { PROTOCOL_VERSION, type AddResult, type ConnectResult, type MachineOverview, type ServerCheck, type ServerProblem, type ServerSummary, type ServerSyncItemResult, type UnknownHost, type UpdateResult } from "../server/protocol";
 import { existsSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from "fs";
 import { dirname, join, relative, sep } from "path";
 import { cavvyHome, ensureDir } from "../config/paths";
@@ -19,7 +21,8 @@ import type { HostCheck } from "./host";
 import { ServerBusy, setUpServer, type SetupProgress } from "./install";
 import { probeServer } from "./remote";
 import { NotSetUp, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, StoppedThere } from "./service";
-import { hostOf, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
+import { relayedCall, type RelayAnswer } from "./relay";
+import { hostOf, keyCopyCommand, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
 import { SocksForward, type BrowserProxy } from "./socks";
 import { draftServer, getServer, listServers, removeServer, requireServer, saveServer, ServerError, thisDesktop, type ServerEntry } from "./store";
 import { syncedWatchTargets, syncTo } from "./sync";
@@ -73,9 +76,13 @@ export interface ServerLinkEvent {
     problem?: ServerProblem;
 }
 
-function problemOf(e: unknown): ServerProblem {
+/** `entry`: the server it's about, for what the user can run about it. */
+export function problemOf(e: unknown, entry?: ServerEntry): ServerProblem {
     // Some of these words are a server's own: nothing in them may draw on a screen.
-    if (e instanceof SshError) return { message: printable(e.message, 2000), ...(e.detail ? { detail: printable(e.detail) } : {}), ...(e.fix ? { fix: printable(e.fix) } : {}) };
+    if (e instanceof SshError) {
+        const password = entry && e.kind === "auth" && /\((?=[^)]*\b(?:password|keyboard-interactive)\b)/.test(e.detail ?? "");
+        return { message: printable(e.message, 2000), ...(password ? { password: keyCopyCommand(entry) } : {}), ...(e.detail ? { detail: printable(e.detail) } : {}), ...(e.fix ? { fix: printable(e.fix) } : {}) };
+    }
     if (e instanceof ServerError) return { message: printable(e.message, 2000) };
     return { message: printable(String((e as Error)?.message ?? e), 2000) };
 }
@@ -95,6 +102,11 @@ interface Linked {
     opening?: boolean;
     /** Callers waiting for it to say where it stands next (it's coming back by itself). */
     waiting?: Set<() => void>;
+}
+
+/** After signIn has both parts of the local connection. */
+function connectedTo(link: Linked): ConnectResult {
+    return { status: "connected", ...localCredentials({ port: link.localPort!, token: link.token! }) };
 }
 
 /**
@@ -204,34 +216,11 @@ export class ServerLinks {
      * Asks a server's Cavvy for something a session's row offers (rename, pin, archive, delete and the like), for a
      * window that isn't on that server. Only those: anything else is done in a window that's on it.
      */
-    async relay(name: string, method: string, params: Record<string, unknown>): Promise<{ worktree: true } | { unsaved: true } | { title: string } | null> {
-        const known = method === RELAYED_ARCHIVE_OFFER ? RELAYED_ARCHIVE_OFFER : RELAYED_SESSION_METHODS.find((m) => m === method);
-        if (!known) throw new Error("Open the session to do that.");
-        const id = params.id;
-        if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) throw new Error("That isn't a session's id.");
+    async relay(name: string, method: string, params: Record<string, unknown>): Promise<RelayAnswer> {
+        const ask = relayedCall(method, params.id, params);
         const w = this.watches.get(name);
         if (!w) throw new Error(`${name} isn't one of this Cavvy's servers.`);
-        // Each with what it takes and nothing else (archiving never removes a worktree from here), and nothing of
-        // what the server answers is passed on, but the two flags and the new title below.
-        const sent =
-            known === "session.rename" ? { id, title: typeof params.title === "string" ? params.title.slice(0, 300) : "" }
-            : known === "session.pin" ? { id, pinned: params.pinned === true }
-            : known === "session.settle" ? { id, settled: params.settled === true }
-            : known === "session.archive" ? { id, archived: params.archived === true }
-            : known === "session.neverSettle" ? { id, on: params.on === true }
-            : known === "session.snooze" ? { id, until: typeof params.until === "number" && Number.isFinite(params.until) ? params.until : null }
-            : { id };
-        const answer = await w.call(known, sent);
-        // Only that it has one: where it is and what removing it would take are that machine's to ask about.
-        if (known === RELAYED_ARCHIVE_OFFER) return answer && typeof answer === "object" && (answer as { worktree?: unknown }).worktree ? { worktree: true } : null;
-        // A delete there that had nothing to put in its trash: no Undo here either.
-        if (known === "session.delete") return answer && typeof answer === "object" && (answer as { unsaved?: unknown }).unsaved === true ? { unsaved: true } : null;
-        // The title it was given there, for the row's toast and its Undo here.
-        if (known === "session.regenerateTitle") {
-            const title = answer && typeof answer === "object" ? (answer as { title?: unknown }).title : undefined;
-            return typeof title === "string" ? { title: title.slice(0, 300) } : null;
-        }
-        return null;
+        return ask((m, p) => w.call(m, p));
     }
 
     /** This machine asks its user something for a session on a server (it lends it a tool), or no longer does: its row there says it waits. */
@@ -368,7 +357,7 @@ export class ServerLinks {
             if (unknown) return { status: "unknown-host", unknown };
             // It's there and working, on its own version: added, and updated another time.
             if (e instanceof ServerBusy) note = "It's working, so Cavvy there wasn't updated.";
-            else return { status: "failed", problem: problemOf(e) };
+            else return { status: "failed", problem: problemOf(e, entry) };
         }
         saveServer(entry);
         if (this.watching) this.watchAll();
@@ -501,16 +490,15 @@ export class ServerLinks {
 
     private async reach(name: string, o: { retry?: boolean; renew?: boolean; quiet?: boolean }): Promise<ConnectResult> {
         const had = this.links.get(name);
-        const here = (l: Linked): ConnectResult => ({ status: "connected", url: `ws://127.0.0.1:${l.localPort}/ws`, token: l.token! });
         const up = (l: Linked) => l.link.state.state === "connected" && l.token !== undefined && l.localPort !== undefined;
         if (had && up(had)) {
-            if (!o.renew && Date.now() - (had.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS)) return here(had);
+            if (!o.renew && Date.now() - (had.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS)) return connectedTo(had);
             try {
                 const pairing = await had.link.pair();
                 had.token = await exchangeCode(had.localPort!, pairing.code);
                 had.run = pairing.run;
                 had.signedAt = Date.now();
-                return here(had);
+                return connectedTo(had);
             } catch {
                 // Not through this connection: made again below.
             }
@@ -524,7 +512,7 @@ export class ServerLinks {
             }
             await this.changed(had, 20_000);
             if (this.links.get(name) === had) {
-                if (up(had)) return here(had);
+                if (up(had)) return connectedTo(had);
                 const s = had.link.state;
                 if (s.state === "reconnecting") return { status: "failed", problem: problemOf(s.error) };
             }
@@ -570,7 +558,7 @@ export class ServerLinks {
             }
             await this.signIn(made, s);
             made.opening = false;
-            return { status: "connected", url: `ws://127.0.0.1:${made.localPort}/ws`, token: made.token! };
+            return connectedTo(made);
         };
         /** Nothing of a failed attempt is left running: its tunnel may be up though the sign-in failed. */
         const end = async () => {
@@ -663,22 +651,26 @@ export class ServerLinks {
     async remove(name: string): Promise<null> {
         this.socks.get(name)?.stop();
         this.socks.delete(name);
-        // Synced with this machine and reachable now: its keys are taken off it first, by the connection there is,
-        // while the list already goes without it. One out of reach keeps them (and is told when it's put back).
+        // Reachable now: what it has of this machine's is taken off it first, by the connection there is, while the list
+        // already goes without it: the phones this machine had it let in, and its keys when it's synced. One out of
+        // reach keeps them (and is told when it's put back).
         const w = this.watches.get(name);
-        const leaving = getServer(name)?.sync === true && w?.overview().state === "connected" ? w : undefined;
+        const leaving = w?.overview().state === "connected" ? w : undefined;
+        const synced = getServer(name)?.sync === true;
+        const entry = removeServer(name);
         if (leaving) {
             leaving.forget();
+            // Off the list of those connected at once: no phone is introduced to it any more.
             this.watches.delete(name);
             rmSync(keptFile(name), { force: true });
             rmSync(pendingFile(name), { force: true });
             this.o.onOverview?.({ name, state: "removed", sessions: [] });
         }
-        const entry = removeServer(name);
         forgetPort(name);
         this.removed.set(name, entry);
         if (this.watching) this.watchAll();
-        const takeBack = leaving ? Promise.race([leaving.syncNow((ask) => syncAllTo(ask, { includeSecrets: false })).catch(() => undefined), new Promise((r) => setTimeout(r, 20_000))]).finally(() => leaving.stop()) : Promise.resolve();
+        const told = leaving && Promise.all([leaving.ask("phones.leave", {}, 4000), synced && leaving.syncNow((ask) => syncAllTo(ask, { includeSecrets: false }))].map((p) => Promise.resolve(p).catch(() => undefined)));
+        const takeBack = leaving ? Promise.race([told, new Promise((r) => setTimeout(r, 20_000))]).finally(() => leaving.stop()) : Promise.resolve();
         const out = takeBack
             .then(() => this.drop(name, false))
             .then(() => revokeOverSsh(entry, thisDesktop().id))
@@ -698,6 +690,11 @@ export class ServerLinks {
         saveServer(entry);
         this.removed.delete(name);
         if (this.watching) this.watchAll();
+    }
+
+    /** Once server `name` is connected to, or can't be for now. */
+    async reached(name: string): Promise<boolean> {
+        return (await this.watches.get(name)?.connectNow(5000)) ?? false;
     }
 
     /** The servers connected now, to ask about their sessions (src/server/far-peers.ts), by name. */
@@ -864,7 +861,7 @@ export class ServerLinks {
 
     /** Opens a short-lived WebSocket to run syncAllTo when no MachineWatch is already connected (e.g. CLI `cavvy servers sync`). */
     private async syncOverDirectWs(url: string, token: string, sync: (ask: (method: string, params: Record<string, unknown>) => Promise<unknown>) => Promise<SyncRunResult | undefined>) {
-        const ws = new WebSocket(url, ["cavvy.v1", `auth.${token}`]);
+        const ws = new WebSocket(url, socketProtocols(token));
         let nextId = 1;
         const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
         await new Promise<void>((resolve, reject) => {
@@ -880,13 +877,13 @@ export class ServerLinks {
         });
         ws.onmessage = (ev) => {
             try {
-                const msg = JSON.parse(String(ev.data)) as { id?: number; result?: unknown; error?: { message?: string; code?: string } };
-                if (typeof msg.id !== "number") return;
+                const msg = JSON.parse(String(ev.data)) as { id?: number; result?: unknown; error?: unknown } | null;
+                if (typeof msg?.id !== "number") return;
                 const p = pending.get(msg.id);
                 if (!p) return;
                 pending.delete(msg.id);
                 clearTimeout(p.timer);
-                if (msg.error) p.reject(Object.assign(new Error(msg.error.message ?? "Sync failed."), msg.error.code ? { code: msg.error.code } : {}));
+                if ("error" in msg) p.reject(replyError(msg.error, "Sync failed."));
                 else p.resolve(msg.result);
             } catch {
                 // ignore malformed frames

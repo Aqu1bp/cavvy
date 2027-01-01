@@ -464,10 +464,16 @@ describe("the manager: resources, prompts and the model's resource tools", () =>
 
     test("a tool call's form goes to the session's question dialog (ctx.ui.askQuestion)", async () => {
         const asked: string[] = [];
-        const ctx = { ui: { askQuestion: async (q: string) => (asked.push(q), ["Grace"]) }, signal: new AbortController().signal } as any;
+        const ctx = {
+            ui: { askQuestion: async (q: string, _options: unknown, _multi: boolean, formText?: boolean) => {
+                asked.push(q);
+                return [formText ? "  Grace  " : "Grace"];
+            } },
+            signal: new AbortController().signal,
+        } as any;
         const tool = m.tools().find((t) => t.name === "mcp__mod__ask_name")!;
         const r = await tool.run({}, ctx);
-        expect(JSON.parse(r.content)).toEqual({ action: "accept", content: { name: "Grace" } });
+        expect(JSON.parse(r.content)).toEqual({ action: "accept", content: { name: "  Grace  " } });
         expect(asked[0]).toBe("The mod MCP server asks: What's your name?\n\nName");
     });
 
@@ -538,6 +544,30 @@ describe("@server:uri mentions", () => {
         expect(findMcpMentions("email@srv:x", ["srv"])).toEqual([]);
         expect(findMcpMentions("@srv:", ["srv"])).toEqual([]);
         expect(findMcpMentions("no mentions", [])).toEqual([]);
+    });
+
+    test("a resource reference in a review uses the author's words, skipping the file name and quoted code", async () => {
+        const { buildComment, withComments } = await import("../src/transcript/review-comments");
+        const comment = buildComment({
+            id: "c", path: "examples @docs:fixture://pixel test.ts", text: "Please read @docs:fixture://readme",
+            lines: [{ t: "add", text: "compare @docs:fixture://gone and @offline:fixture://demo", b: 2 }],
+        })!;
+        const prompt = withComments("Look here", [comment]);
+        const m = new McpManager(WORK, () => ({ mcpServers: { docs: stdio("legacy") } }), false, undefined, true);
+        managers.push(m);
+        m.load();
+        await m.startAll();
+        const asked: string[] = [];
+        const read = m.readResource.bind(m);
+        m.readResource = (server, uri, ...rest) => {
+            asked.push(uri);
+            return read(server, uri, ...rest);
+        };
+        const result = await expandMcpMentions(prompt, m, {});
+        expect(asked).toEqual(["fixture://readme"]);
+        expect(result.notices).toEqual([]);
+        expect(result.attached).toEqual(["docs:fixture://readme"]);
+        expect(findMcpMentions(prompt, ["docs"]).map((r) => r.uri)).toEqual(asked);
     });
 
     test("expandMcpMentions attaches text and images, and notes what it couldn't read", async () => {
@@ -630,6 +660,15 @@ describe("helpers", () => {
                 ],
             }),
         ).toBe("User: a\n[image omitted]\n\nAssistant: b");
+    });
+
+    test("only free text fields ask for spaces to be preserved, including when optional", async () => {
+        const properties = { name: { type: "string" }, option: { type: "string", enum: ["me"] }, n: { type: "integer" }, flag: { type: "boolean" } };
+        const result = await askForm("Say", { type: "object", properties }, async (questions) => {
+            expect(questions.map((q) => q.formText)).toEqual([true, undefined, undefined, undefined]);
+            return [["  me "], ["me"], ["2"], ["Yes"]];
+        }, () => {});
+        expect(result).toEqual({ action: "accept", content: { name: "  me ", option: "me", n: 2, flag: true } });
     });
 
     test("askForm: dismissed or a required field left empty declines; a form it can't show warns", async () => {

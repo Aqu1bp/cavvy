@@ -1,16 +1,17 @@
 // One pull request or issue: what it is, what was said of it, and what to do about it.
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, on, Show, type JSX } from "solid-js";
 import { ArrowRight, ExternalLink, GitPullRequestDraft, Link, MoreHorizontal, Pencil, Play } from "lucide-solid";
 import type { GhIssue, GhIssueRow, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { copyText, openExternal } from "../../lib/platform";
-import type { Job } from "../../lib/github";
+import { ISSUE_WORDS, PULL_WORDS, otherPull, repoAt, type Job } from "../../lib/github";
 import { plural } from "../../lib/format";
 import { github, openGithub, setSettingsTab } from "../../state/ui";
-import { act, doing, filesEntry, issueEntry, pullEntry, rowOf, startIssue, workOn, type Entry, type Place } from "../../state/github";
+import { TITLE_LIMIT } from "../../../../src/server/github/edits";
+import { act, doing, itemEditForm, issueEntry, pullEntry, rowOf, startIssue, warmFiles, watchItem, workOn, type Entry, type Place } from "../../state/github";
 import { Counts } from "../blocks/DiffView";
 import { Dialog } from "../ui/Dialog";
 import { Segmented, Spinner } from "../ui/bits";
-import { Avatar, Caret, CheckRing, Drop, Item, IssueIcon, ISSUE_WORDS, PullIcon, PULL_WORDS, Repo, Trouble, Waiting, When } from "./bits";
+import { Avatar, Caret, CheckRing, Drop, Item, IssueIcon, PullIcon, Repo, Trouble, Waiting, When } from "./bits";
 import { Composer, Said, Timeline } from "./Talk";
 import { Assignees, Closes, Labels, Reviewers, Stack } from "./Side";
 import { MergeCard } from "./Merge";
@@ -19,53 +20,23 @@ import { Checks } from "./Checks";
 import { Guide } from "./Guide";
 import { Bar } from "./Bar";
 
-/** Kept up to date while it's on screen: again when the window is come back to, and sooner while GitHub is working something out. */
-function useLive(entry: () => Entry<any>, soon: () => number | undefined) {
-    // Read a moment ago, as the pointer came to it: that's it.
-    createEffect(on(entry, (e) => { if (Date.now() - e.at > 5000) void e.load(); }));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    createEffect(() => {
-        const e = entry();
-        void e.at;
-        const wait = e.loading ? undefined : soon();
-        clearTimeout(timer);
-        if (wait !== undefined) timer = setTimeout(() => { if (!document.hidden) void e.load(); }, wait);
-    });
-    const back = () => { if (!document.hidden && Date.now() - entry().at > 15_000) void entry().load(); };
-    onMount(() => {
-        window.addEventListener("focus", back);
-        document.addEventListener("visibilitychange", back);
-    });
-    onCleanup(() => (clearTimeout(timer), window.removeEventListener("focus", back), document.removeEventListener("visibilitychange", back)));
-}
-
 /** Read again without success: what's shown is from before. */
 const Old = (p: { of: Entry<any> }) => <Show when={p.of.error}>{(x) => <div class="note gh-old" data-tone="amber" role="status"><span class="note-body">{x().text}</span><button class="link-btn" onClick={() => void p.of.load()}>Try again</button></div>}</Show>;
 
 type Tab = "talk" | "files" | "checks" | "guide";
 /** To where a mention was followed from, else to the list. */
 export const goBack = () => openGithub(github().from ?? { page: github().page });
-const repoAt = (url: string | undefined) => /^https:\/\/github\.com\/([^/]+\/[^/]+)\//.exec(url ?? "")?.[1] ?? "";
 export function Pull(p: { place: Place; number: number }) {
     const e = createMemo(() => pullEntry(p.place, p.number));
     const v = () => e().data;
     /** What's known of it so far: all of it, or its row in the list. */
     const top = () => v() ?? (github().url ? undefined : rowOf(p.place, "pr", p.number));
-    // Its files are what's looked at next, and the slowest to come: read while the rest is.
-    createEffect(on(() => top() && p.number, (n) => { if (n) { const f = filesEntry(p.place, n); if (!f.data && !f.error) void f.load(); } }));
-    let tries = 0;
-    createEffect(on(() => p.number, () => (tries = 0)));
-    useLive(e, () => {
-        const d = v();
-        if (!d) return undefined;
-        if (d.merge.status === "checking") return tries < 6 ? 1500 * 2 ** tries++ : undefined;
-        tries = 0;
-        return d.checks?.pending || d.merge.status === "queued" || (d.merge.auto && d.state === "open") ? 20_000 : undefined;
-    });
+    warmFiles(() => top() ? p.place : undefined, () => p.number);
+    watchItem(e);
     // A session's branch can be pushed to another repository than the project's: the same number there is another pull request.
     createEffect(() => {
         const url = github().url;
-        if (url && (v() ? v()!.url.toLowerCase() !== url.toLowerCase() : e().error?.code === "not_found")) (setSettingsTab(undefined), void openExternal(url));
+        if (url && otherPull(url, v(), e().error?.code)) (setSettingsTab(undefined), void openExternal(url));
     });
     const tab = (): Tab => github().tab ?? "talk";
     const [at, setAt] = createSignal<string>();
@@ -146,7 +117,7 @@ export function Pull(p: { place: Place; number: number }) {
                         <Show when={tab() === "files"}><Files place={p.place} pull={d()} at={at()} /></Show>
                         <Show when={tab() === "checks"}><div class="gh-main"><Checks place={p.place} pull={d()} onJob={(j) => void work(j)} /></div></Show>
                         <Show when={tab() === "guide"}><Guide place={p.place} pull={d()} /></Show>
-                        <Show when={editing()}><EditDialog place={p.place} of={d()} base={d().base} onClose={() => setEditing(false)} /></Show>
+                        <Show when={editing()}><EditDialog place={p.place} of={d()} onClose={() => setEditing(false)} /></Show>
                     </>
                 )}
             </Show>
@@ -186,23 +157,15 @@ function More(p: { place: Place; of: GhPull | GhIssue; onEdit: () => void }) {
         </Drop>
     );
 }
-function EditDialog(p: { place: Place; of: GhPull | GhIssue; base?: string; issue?: boolean; onClose: () => void }) {
-    const [title, setTitle] = createSignal(p.of.title);
-    const [base, setBase] = createSignal(p.base ?? "");
-    const [busy, setBusy] = createSignal(false);
-    const changed = () => title().trim() && (title().trim() !== p.of.title || (p.base !== undefined && base().trim() && base().trim() !== p.base));
-    const save = async () => {
-        setBusy(true);
-        const t = title().trim();
-        const b = base().trim();
-        await act(p.place, p.of.number, { do: "edit", ...(t !== p.of.title ? { title: t } : {}), ...(p.base !== undefined && b && b !== p.base ? { base: b } : {}) }, { issue: p.issue }).then(p.onClose, () => undefined);
-        setBusy(false);
-    };
+function EditDialog(p: { place: Place; of: GhPull | GhIssue; onClose: () => void }) {
+    const { title, base, editTitle, editBase, busy, ready, problem, save } = itemEditForm(() => p.place, () => p.of);
+    const submit = async () => { if (await save()) p.onClose(); };
     return (
-        <Dialog open onClose={() => !busy() && p.onClose()} width={480} title={`Edit #${p.of.number}`} footer={<><button class="btn" disabled={busy()} onClick={() => p.onClose()}>Cancel</button><button class="btn btn-primary" disabled={!changed() || busy()} onClick={() => void save()}><Show when={busy()}><Spinner size={12} /></Show>Save</button></>}>
-            <form class="gh-form" onSubmit={(e) => (e.preventDefault(), changed() && void save())}>
-                <label class="field"><span class="field-label">Title</span><input class="input" autofocus maxLength={256} readOnly={busy()} value={title()} onInput={(e) => setTitle(e.currentTarget.value)} /></label>
-                <Show when={p.base !== undefined}><label class="field"><span class="field-label">Merge into</span><input class="input mono" spellcheck={false} readOnly={busy()} value={base()} onInput={(e) => setBase(e.currentTarget.value)} /></label></Show>
+        <Dialog open onClose={() => !busy() && p.onClose()} width={480} title={`Edit #${p.of.number}`} footer={<><button class="btn" disabled={busy()} onClick={() => p.onClose()}>Cancel</button><button class="btn btn-primary" disabled={!ready()} onClick={() => void submit()}><Show when={busy()}><Spinner size={12} /></Show>Save</button></>}>
+            <form class="gh-form" onSubmit={(e) => (e.preventDefault(), void submit())}>
+                <label class="field"><span class="field-label">Title</span><input class="input" autofocus maxLength={TITLE_LIMIT} readOnly={busy()} value={title()} onInput={(e) => editTitle(e.currentTarget.value)} /></label>
+                <Show when={base() !== undefined}><label class="field"><span class="field-label">Merge into</span><input class="input mono" spellcheck={false} readOnly={busy()} value={base()} onInput={(e) => editBase(e.currentTarget.value)} /></label></Show>
+                <Show when={problem()}><p class="field-error" role="alert">{problem()}</p></Show>
                 <button type="submit" hidden />
             </form>
         </Dialog>
@@ -213,7 +176,7 @@ export function Issue(p: { place: Place; number: number }) {
     const e = createMemo(() => issueEntry(p.place, p.number));
     const v = () => e().data;
     const top = () => v() ?? (github().url ? undefined : rowOf(p.place, "issue", p.number));
-    useLive(e, () => undefined);
+    watchItem(e);
     // Named as "#12", it can be a pull request.
     createEffect(() => { if (github().either && e().error?.code === "not_found" && !v()) openGithub({ ...github(), page: "pulls", either: undefined }); });
     const [starting, setStarting] = createSignal(false);
@@ -254,7 +217,7 @@ export function Issue(p: { place: Place; number: number }) {
                                             <Labels place={p.place} of={d()} issue />
                                         </aside>
                                     </div>
-                                    <Show when={editing()}><EditDialog place={p.place} of={d()} issue onClose={() => setEditing(false)} /></Show>
+                                    <Show when={editing()}><EditDialog place={p.place} of={d()} onClose={() => setEditing(false)} /></Show>
                                 </>
                             )}
                         </Show>

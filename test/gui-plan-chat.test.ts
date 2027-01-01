@@ -4,12 +4,13 @@
 // and the strip itself showing and going (StepsTray.tsx, compiled with Solid).
 
 import { describe, expect, test } from "bun:test";
+import { planParts } from "../src/transcript/plan";
 import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 
-const { cardOf } = await import("../gui/src/lib/cards");
+const { cardOf } = await import("../src/transcript/cards");
 const lib = await import("../gui/src/lib/plan-chat");
 const { linkOwner, planBody, planCalls, planState, planTitle, stepsKey, stepsLine, stepsStale } = lib;
 
@@ -21,6 +22,17 @@ test("a plan that was stopped before it was written makes no card", () => {
     expect(call("streaming")).toBe("plan");
     expect(call("error")).toBeUndefined();
     expect(call("error", "# Add a greeting")).toBe("plan");
+});
+
+test("checking a visible list only reads the steps' text after the user has hidden it", () => {
+    let reads = 0;
+    const step = { get content() { reads++; return "Check"; }, status: "pending" as const };
+    const view = { state: { todos: [step], interactions: [] }, turns: [] } as unknown as Parameters<typeof lib.showSteps>[0];
+    expect(lib.showSteps(view)).toBe(true);
+    expect(reads).toBe(0);
+    const key = stepsKey(view.state.todos);
+    expect(lib.showSteps(view, key)).toBe(false);
+    expect(lib.showSteps(view, "older")).toBe(true);
 });
 
 describe("the Steps line", () => {
@@ -37,6 +49,7 @@ describe("the Steps line", () => {
 
     test("without an -ing form, the step's own words", () => {
         expect(stepsLine([todo("Add the SSO strategy", "in_progress")]).now).toBe("Add the SSO strategy");
+        expect(stepsLine([{ ...todo("Check", "in_progress"), activeForm: true } as any]).now).toBe("Check");
     });
 
     test("nothing under way: the next step to do", () => {
@@ -183,6 +196,7 @@ describe("the Steps strip (StepsTray.tsx, real Solid reactivity in an in-memory 
     /** Renders the strip for a session whose todos and requests can change; `drawn()` is whether its line is there. */
     function mount() {
         const resolve = (v: any): any => (typeof v === "function" ? resolve(v()) : v);
+        let hide!: () => void;
         const renderer = {
             ...solid,
             effect: solid.createRenderEffect,
@@ -190,7 +204,11 @@ describe("the Steps strip (StepsTray.tsx, real Solid reactivity in an in-memory 
             createElement: (tag: string) => ({ tag, props: {} as Record<string, unknown> }),
             createTextNode: () => ({}),
             insertNode() {},
-            setProp: (n: any, k: string, v: unknown) => { n.props[k] = v; return v; },
+            setProp: (n: any, k: string, v: unknown) => {
+                n.props[k] = v;
+                if (n.props["aria-label"] === "Hide the steps") hide = () => n.props.onClick();
+                return v;
+            },
             insert: (_n: any, v: any) => solid.createRenderEffect(() => resolve(v)),
         };
         const source = readFileSync(new URL("../gui/src/components/StepsTray.tsx", import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
@@ -207,8 +225,22 @@ describe("the Steps strip (StepsTray.tsx, real Solid reactivity in an in-memory 
         solid.createRoot((d: () => void) => { dispose = d; out = StepsTray({ sessionId: "s", view }); });
         // What the component's <Show> holds now: the tray, or nothing.
         const drawn = () => resolve(out)?.props?.class === "tray tray-steps";
-        return { setTodos, setAsks, drawn, dispose };
+        return { setTodos, setAsks, drawn, hide: () => hide(), dispose };
     }
+
+    test("a hidden tray stays hidden across a request and returns on a same-length edit", () => {
+        const s = mount();
+        s.setTodos([todo("Read", "pending")]);
+        expect(s.drawn()).toBe(true);
+        s.hide();
+        expect(s.drawn()).toBe(false);
+        s.setAsks([{ kind: "plan", id: "p" }]);
+        s.setAsks([]);
+        expect(s.drawn()).toBe(false);
+        s.setTodos([todo("Edit", "pending")]);
+        expect(s.drawn()).toBe(true);
+        s.dispose();
+    });
 
     test("drawn while there are todos and no request card; gone without them", () => {
         const s = mount();
@@ -224,4 +256,13 @@ describe("the Steps strip (StepsTray.tsx, real Solid reactivity in an in-memory 
         expect(s.drawn()).toBe(false);
         s.dispose();
     });
+});
+
+test("a pending plan moves only a leading heading into the approval card title", () => {
+    for (const heading of ["#", "##", "###"]) {
+        expect(planParts(`\n${heading}   Plan: Add **SSO** \n\n1. Go\n2. Test`)).toEqual({ title: "Plan: Add **SSO**", body: "1. Go\n2. Test" });
+    }
+    for (const body of ["", "# Only the title", "Intro\n# Later\nMore", "#### Part\nNext"]) {
+        expect(planParts(body)).toEqual({ title: undefined, body });
+    }
 });

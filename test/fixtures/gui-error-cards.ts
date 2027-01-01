@@ -254,14 +254,16 @@ test("floating inspectors keep error actions stable as cards change the measured
 // ---- A provider's row: its own failure shows on it, not as a card ----
 
 function providerRow(info: Record<string, any>, handler: (method: string, params: any) => Promise<any>) {
-    const source = strip(read("Settings"));
+    const keys = readFileSync(new URL("../../gui/src/state/provider-keys.ts", import.meta.url), "utf8");
+    const connect = readFileSync(new URL("../../gui/src/state/connect.ts", import.meta.url), "utf8");
+    const source = strip(keys) + "\n" + strip(connect) + "\n" + strip(read("Settings"));
     const calls: string[] = [];
     const reported: unknown[] = [];
     const toasts: [string, string][] = [];
     const copied: string[] = [];
     // Every imported name gets a stand-in; the ones the row uses are real or recorded.
     const imported = [...read("Settings").matchAll(/^import (?:type )?\{([^}]*)\}/gm)].flatMap((m) => m[1]!.split(",").map((n) => n.trim().replace(/^type /, "").split(" as ").pop()!).filter(Boolean));
-    const stubs = Object.fromEntries(imported.filter((n) => !(n in solid)).map((n) => [n, icon]));
+    const stubs = Object.fromEntries(imported.filter((n) => !(n in solid) && !["providerBusy", "providerKey", "removeProvider", "connectCli"].includes(n)).map((n) => [n, icon]));
     const s = store();
     const MessageText = component(strip(read("ErrorCards")), "MessageText", { ...s.deps, ...errorText, settingsTab: () => undefined, CircleAlert: icon, Copy: icon, X: icon });
     const link = { call: (method: string, params: any) => { calls.push(method); return handler(method, params); } };
@@ -275,20 +277,6 @@ function providerRow(info: Record<string, any>, handler: (method: string, params
         toast: (m: string, level = "info") => toasts.push([m, level]),
         copyText: async (v: string) => { copied.push(v); return true; },
         refreshProviders: async () => {}, refreshModels: async () => {}, refreshSettings: async () => {},
-        // As state/actions.ts has it: the RPC's failure goes to the caller's `failed`, a success to a toast.
-        connectCli: async (pr: any, failed: (e: unknown) => void = (e) => reported.push(e)) => {
-            let r: any;
-            try {
-                calls.push("providers.connectCli");
-                r = await handler("providers.connectCli", { provider: pr.id });
-            } catch (e) {
-                failed(e);
-                return false;
-            }
-            toasts.push([`Using your ${pr.agentCli?.plan ?? pr.name}`, "success"]);
-            if (r.warning) toasts.push([r.warning, "warn"]);
-            return true;
-        },
         Accounts: (p: any) => { const n = node("accounts"); n.props.onConnect = p.onConnect; return n; },
         ConfirmDialog: () => null, Spinner: () => node("spinner"),
     });
@@ -366,4 +354,48 @@ test("a key that isn't saved says so on its row; the row clears once the provide
     } finally {
         r.dispose();
     }
+});
+
+test("a provider key save ignores repeats and cannot close or clear a later edit", async () => {
+    const gate = Promise.withResolvers<void>();
+    const sent: any[] = [];
+    const r = providerRow({ id: "sample", name: "Sample", requiresKey: true, agentCli: undefined }, async (_method, params) => {
+        sent.push(params);
+        await gate.promise;
+        return { masked: "demo…1234", warning: "Try a model" };
+    });
+    try {
+        button(r.root, "Add key")!.props.onClick();
+        const field = () => all(r.root).find((n) => n.tag === "input")!;
+        const save = button(r.root, "Save")!;
+        field().props.onInput({ currentTarget: { value: "sample-one" } });
+        save.props.onClick();
+        all(r.root).find((n) => n.tag === "form")!.props.onSubmit({ preventDefault() {} });
+        expect(sent).toEqual([{ provider: "sample", key: "sample-one" }]);
+        expect(field().props.readOnly).toBe(true);
+        expect(button(r.root, "Cancel")!.props.disabled).toBe(true);
+        // The last input event might have already been sent.
+        field().props.onInput({ currentTarget: { value: "sample-two" } });
+        gate.resolve();
+        await settle();
+        expect(field().props.value).toBe("sample-two");
+        expect(r.toasts).toEqual([["Saved the Sample key demo…1234", "success"], ["Try a model", "warn"]]);
+        button(r.root, "Save")!.props.onClick();
+        await settle();
+        expect(sent[1]).toEqual({ provider: "sample", key: "sample-two" });
+        expect(button(r.root, "Add key")).toBeDefined();
+    } finally { gate.resolve(); r.dispose(); }
+});
+
+test("a refused key is reported if the user left the row during the save", async () => {
+    const gate = Promise.withResolvers<void>();
+    const r = providerRow({ id: "sample", name: "Sample", requiresKey: true, agentCli: undefined }, () => gate.promise);
+    button(r.root, "Add key")!.props.onClick();
+    all(r.root).find((n) => n.tag === "input")!.props.onInput({ currentTarget: { value: "sample" } });
+    button(r.root, "Save")!.props.onClick();
+    r.dispose();
+    const refusal = new Error("Rejected by the provider");
+    gate.reject(refusal);
+    await settle();
+    expect(r.reported).toEqual([refusal]);
 });

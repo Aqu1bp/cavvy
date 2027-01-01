@@ -3,7 +3,7 @@ import { createContext, createEffect, createSignal, For, on, onCleanup, onMount,
 import { Bot, Check, ChevronDown, CircleCheck, CircleDot, CircleSlash, CircleX, Clock, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, MessageSquare, Search, User, Users } from "lucide-solid";
 import type { GhActor, GhCheck, GhCheckCounts, GhIssueRow, GhLabel, GhPullState, GhReviewState } from "@shared/protocol";
 import { logoFor } from "../../lib/avatars";
-import { checksTotal, checkWords, githubWords, labelHue, refOf } from "../../lib/github";
+import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, checksTotal, checkWords, githubWords, labelHue, refOf } from "../../lib/github";
 import { github, openGithub } from "../../state/ui";
 import { ago, promptTime } from "../../lib/format";
 import { now } from "../../lib/clock";
@@ -57,7 +57,6 @@ export function When(p: { at: number; bare?: boolean }) {
     return <time class="gh-when" title={promptTime(p.at, now())}>{p.bare || words() === "now" ? words() : /\d[mhd]$/.test(words()) ? `${words()} ago` : words()}</time>;
 }
 
-export const PULL_WORDS: Record<GhPullState, string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" };
 export function PullIcon(p: { state: GhPullState; size?: number }) {
     const s = () => p.size ?? 16;
     return (
@@ -66,7 +65,6 @@ export function PullIcon(p: { state: GhPullState; size?: number }) {
         </span>
     );
 }
-export const ISSUE_WORDS: Record<GhIssueRow["state"], string> = { open: "Open", done: "Done", dropped: "Not planned" };
 export function IssueIcon(p: { state: GhIssueRow["state"]; size?: number }) {
     const s = () => p.size ?? 16;
     return <span class="gh-state-icon" data-state={p.state} title={ISSUE_WORDS[p.state]}>{p.state === "done" ? <CircleCheck size={s()} /> : p.state === "dropped" ? <CircleSlash size={s()} /> : <CircleDot size={s()} />}</span>;
@@ -109,7 +107,6 @@ export function CheckIcon(p: { status: GhCheck["status"]; size?: number }) {
     const s = () => p.size ?? 15;
     return <span class="gh-check-icon" data-status={p.status}>{p.status === "passed" ? <CircleCheck size={s()} /> : p.status === "failed" ? <CircleX size={s()} /> : p.status === "pending" ? <Clock size={s()} /> : <CircleSlash size={s()} />}</span>;
 }
-export const REVIEW_WORDS: Record<GhReviewState, string> = { approved: "Approved", changes: "Changes requested", commented: "Commented", dismissed: "Dismissed", pending: "Not submitted" };
 export function ReviewIcon(p: { state?: GhReviewState; size?: number }) {
     const s = () => p.size ?? 15;
     return <span class="gh-check-icon" data-status={p.state === "approved" ? "passed" : p.state === "changes" ? "failed" : "none"} title={p.state ? REVIEW_WORDS[p.state] : "Waiting for a review"}>{p.state === "approved" ? <CircleCheck size={s()} /> : p.state === "changes" ? <CircleX size={s()} /> : p.state === "commented" ? <MessageSquare size={s()} /> : p.state === "dismissed" ? <CircleSlash size={s()} /> : <Clock size={s()} />}</span>;
@@ -198,7 +195,7 @@ export function Picker<T>(p: { items: readonly T[] | undefined; name: (t: T) => 
 }
 
 /** Writing on GitHub: text, how it'll look, and what to do with it. Mod+Enter does the first. */
-export function Writer(p: { value: string; onInput: (text: string) => void; placeholder: string; submit: string; busy?: boolean; onSubmit: () => void; onCancel?: () => void; extra?: JSX.Element; rows?: number; autofocus?: boolean; /** Whether it can be sent, when that isn't whether something's written. */ ready?: boolean; label?: string }) {
+export function Writer(p: { value: string; onInput: (text: string) => void; placeholder: string; submit: string; busy?: boolean; readOnly?: boolean; onSubmit: () => void; onCancel?: () => void; extra?: JSX.Element; rows?: number; autofocus?: boolean; /** Whether it can be sent, when that isn't whether something's written. */ ready?: boolean; label?: string }) {
     const [mode, setMode] = createSignal<"write" | "preview">("write");
     let ta: HTMLTextAreaElement | undefined;
     const fit = () => {
@@ -217,7 +214,7 @@ export function Writer(p: { value: string; onInput: (text: string) => void; plac
             else if (e.key === "Enter" && isMod(e)) (e.preventDefault(), ready() && p.onSubmit());
         }}>
             <Show when={mode() === "write"} fallback={<div class="gh-writer-preview"><Show when={p.value.trim()} fallback={<span class="gh-dim">Nothing to preview</span>}><Words text={p.value} /></Show></div>}>
-                <textarea ref={(el) => { ta = el; if (p.autofocus) requestAnimationFrame(() => (el.focus({ preventScroll: true }), el.setSelectionRange(el.value.length, el.value.length))); }} rows={p.rows ?? 3} readOnly={p.busy} value={p.value} placeholder={p.placeholder} aria-label={p.label ?? p.placeholder} onInput={(e) => p.onInput(e.currentTarget.value)} />
+                <textarea ref={(el) => { ta = el; if (p.autofocus) requestAnimationFrame(() => (el.focus({ preventScroll: true }), el.setSelectionRange(el.value.length, el.value.length))); }} rows={p.rows ?? 3} readOnly={p.busy || p.readOnly} value={p.value} placeholder={p.placeholder} aria-label={p.label ?? p.placeholder} onInput={(e) => p.onInput(e.currentTarget.value)} />
             </Show>
             <div class="gh-writer-foot">
                 <Show when={p.value.trim()}><Segmented size="sm" label="Write or preview" value={mode()} options={[{ value: "write", label: "Write" }, { value: "preview", label: "Preview" }]} onChange={setMode} /></Show>

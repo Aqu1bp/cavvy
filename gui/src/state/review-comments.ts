@@ -5,7 +5,7 @@
 
 import { createRoot, createSignal } from "solid-js";
 import { matchesSecretPattern } from "../../../src/util/secret-patterns";
-import { AROUND, type ReviewComment } from "../lib/review-comments";
+import { AROUND, buildComment, type ReviewComment } from "../../../src/transcript/review-comments";
 
 export const REVIEW_COMMENTS_KEY = "cavvy.reviewComments.v1";
 export const MAX_AGE = 30 * 24 * 60 * 60 * 1000;
@@ -181,8 +181,8 @@ export function createReviewCommentStore(storage: () => Storage | undefined, now
                 setAll((old) => new Map(old).set(id, (old.get(id) ?? EMPTY).map((x) => (x.id === c.id ? next : x))));
                 changed();
             },
-            remove(id: string, commentIds: readonly string[]) {
-                const gone = new Set(commentIds);
+            remove(id: string, ids: string | readonly string[]) {
+                const gone = new Set(typeof ids === "string" ? [ids] : ids);
                 const p = ops(id);
                 for (const g of gone) {
                     p.put.delete(g);
@@ -228,3 +228,11 @@ if (typeof window !== "undefined") {
 
 let n = 0;
 export const newCommentId = () => `rc-${Date.now().toString(36)}-${(n++).toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+/** Both file readers leave the same comment in the session's draft. */
+export function leaveComment(session: string, file: { path: string; pathToken?: string }, input: Omit<Parameters<typeof buildComment>[0], "id" | "path" | "fileKey">): boolean {
+    const c = buildComment({ ...input, id: newCommentId(), path: file.path, fileKey: file.pathToken });
+    if (!c) return false;
+    reviewComments.add(session, c);
+    return true;
+}

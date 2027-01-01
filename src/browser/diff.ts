@@ -11,9 +11,10 @@ const indent = (line: string) => line.length - line.trimStart().length;
 
 /**
  * The lines of `next` that `prev` didn't have, each under the lines it sits in, and those that went away. Undefined
- * when the change is too large to be worth telling apart from the page.
+ * when the change is too large to be worth telling apart from the page. `once`: an element that's still there, changed, isn't
+ * also given as it was.
  */
-export function outlineDiff(prev: string, next: string): string | undefined {
+export function outlineDiff(prev: string, next: string, o: { once?: boolean } = {}): string | undefined {
     const before = prev ? prev.split("\n") : [];
     const after = next ? next.split("\n") : [];
     const left = new Map<string, number>();
@@ -24,6 +25,9 @@ export function outlineDiff(prev: string, next: string): string | undefined {
         if (n > 0) left.set(l, n - 1);
         else added.add(i);
     });
+    // The line's own, not one in its text: only its states come after it.
+    const ref = (l: string) => l.match(/ \[(e\d+)\](?: \([^"]*\))?$/)?.[1];
+    const there = o.once ? new Set([...added].map((i) => ref(after[i]!))) : undefined;
     const removed = before.filter((l) => {
         const n = left.get(l) ?? 0;
         if (n > 0) left.set(l, n - 1);
@@ -47,10 +51,11 @@ export function outlineDiff(prev: string, next: string): string | undefined {
     after.forEach((l, i) => {
         if (shown.has(i)) out.push(`${added.has(i) ? "+" : " "} ${l}`);
     });
-    if (removed.length) {
+    const gone = there ? removed.filter((l) => !there.has(ref(l))) : removed;
+    if (gone.length) {
         out.push("Gone:");
-        for (const l of removed.slice(0, MAX_REMOVED)) out.push(`  ${l.trim()}`);
-        if (removed.length > MAX_REMOVED) out.push(`  … ${removed.length - MAX_REMOVED} more`);
+        for (const l of gone.slice(0, MAX_REMOVED)) out.push(`  ${l.trim()}`);
+        if (gone.length > MAX_REMOVED) out.push(`  … ${gone.length - MAX_REMOVED} more`);
     }
     const text = out.join("\n");
     return text.length > next.length * WORTH_IT ? undefined : text;

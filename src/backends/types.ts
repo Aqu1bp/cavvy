@@ -4,6 +4,8 @@
 // sees, reads or stores their credentials; it starts the official program,
 // sends it the prompt, shows what it does and answers its permission prompts.
 
+import type { UserQuestion } from "../agent/question";
+import type { ReportedCompactAt } from "./compact-at";
 import type { AgentEvent, TurnEndReason } from "../agent/agent";
 import type { NativeGoal } from "../agent/goal";
 import type { ImagePart, ModelInfo, PdfPart, ProviderClient, Usage } from "../providers/types";
@@ -52,7 +54,7 @@ export interface BackendPermission {
     widens?: { read: string[]; write: string[] };
     /**
      * The backend asks about every command (Codex in untrusted mode), or
-     * holds every call (Grok's gate), so the ask says nothing of its own: a
+     * every change (OpenCode), so the ask says nothing of its own: a
      * command, read, search or listing Cavvy would run without asking for
      * its own models is approved. False: it does say something.
      * Left out, a read-only agent's asks count as saying nothing (they come
@@ -66,11 +68,6 @@ export interface BackendPermission {
     /** What PreToolUse hooks said of it (the backend ran them before asking): allow approves it unless a rule denies it. */
     hookDecision?: "allow" | "ask";
     /**
-     * A command the backend runs in this folder, outside the session's (Grok; Codex's come as `cd <folder> && …`):
-     * asked about, whatever the rules say, but in Bypass, where it's checked as run there.
-     */
-    elsewhere?: string;
-    /**
      * The CLI asked while running in its own bypass mode (Claude Code) because the user said to: a hook or a rule of
      * theirs (usersOwnAsk, claude-code.ts). So this one is theirs to answer, in Bypass too.
      */
@@ -78,26 +75,13 @@ export interface BackendPermission {
     /** The backend asked only because PreToolUse hooks needed to see it: approve what the mode allows. */
     hooksOnly?: boolean;
     /**
-     * The agent CLI runs in its own counterpart of the session's mode (Claude Code in every mode, Codex's and Grok's
-     * own reviewers in auto), which decided this needs the user: Cavvy adds nothing of its own mode. Its deny rules
+     * The agent CLI runs in its own counterpart of the session's mode (Claude Code in every mode, Codex's
+     * own reviewer in auto), which decided this needs the user: Cavvy adds nothing of its own mode. Its deny rules
      * and protections refuse, its allow rules and session choices approve, hooks have their say, and otherwise the
      * user is asked. (In bypass, whatever any backend asks about runs but a catastrophic command: see
      * Agent.backendPermission.)
      */
     ownMode?: boolean;
-    /** Decided as in this mode, not the session's: Auto picked during a turn, whose CLI has its reviewer from the next one (Grok). */
-    asMode?: PermissionMode;
-    /**
-     * One of the backend's own the mode doesn't decide (Grok's bookkeeping, its plan file in plan mode): deny
-     * rules and Cavvy's protections refuse it, as in bypass; otherwise it's approved without asking. A change to
-     * Cavvy's or git's configuration is decided as any other.
-     */
-    exempt?: boolean;
-    /**
-     * With `exempt`: this file, the input's file_path, is the backend's own plan file (Grok's, under its home, for the
-     * session Cavvy opened), as it checked: not taken for the agent's configuration, though its home is.
-     */
-    planFile?: string;
     /** The backend's sub-agent asking, by its type (a Cavvy agent Claude Code runs natively): its own mode applies. */
     agentType?: string;
     /**
@@ -106,21 +90,19 @@ export interface BackendPermission {
      */
     asker?: string;
     /**
-     * The CLI's own ask, from a CLI that runs as it does on its own (Antigravity): the user's to answer, with Allow and
+     * The CLI's own ask, from a CLI that runs as it does on its own (Antigravity, Grok): the user's to answer, with Allow and
      * Deny. Cavvy's rules, mode and hooks decide none of it; the rest of this is only how it's shown.
      */
     native?: boolean;
-    /**
-     * Its input isn't all of the call (the backend cut some of it, as Grok's gate does a long one): a yes covers this
-     * call only, never remembered, and "don't ask again" isn't offered.
-     */
-    incomplete?: boolean;
+    /** With `native`: its own choice that lasts, in its words ("Don't ask again for bash commands"). It keeps it itself. */
+    always?: string;
 }
 
 export type PermissionAnswer =
     | {
           allow: true;
           /** The user switched modes from the prompt ("allow all edits"). */ mode?: PermissionMode;
+          /** They picked the CLI's own choice that lasts (BackendPermission.always). */ always?: boolean;
           /** A PermissionRequest hook approved this input in place of the one asked about (already checked against the rules). */
           updatedInput?: Record<string, unknown>;
       }
@@ -133,11 +115,7 @@ export type PermissionAnswer =
           fromUser?: boolean;
       };
 
-export interface BackendQuestion {
-    question: string;
-    header?: string;
-    options: { label: string; description?: string }[];
-    multiSelect?: boolean;
+export interface BackendQuestion extends UserQuestion {
     /**
      * The agent's own question, not an MCP server's form: its answer can carry what the user attached, named in it as
      * text, and goes in the conversation for the next model (src/agent/asked.ts). A form's goes to its server only.
@@ -209,9 +187,13 @@ export interface SessionHost {
     mode(): PermissionMode;
     /** Fast mode now: a sub-agent's follows its session, which can change during its turn. BackendTurn.fastMode otherwise. */
     fastMode?(): boolean;
+    /** The effort now, for a turn the backend starts between the session's. BackendTurn.effort otherwise. */
+    effort?(): Effort | undefined;
     permission(req: BackendPermission): Promise<PermissionAnswer>;
-    /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. */
-    askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void): Promise<string[][] | undefined>;
+    /** One answer list per question; undefined when the user dismissed them. `shown`: gets the answers as the chat shows them. `withdrawn`: the backend no longer waits for them, so the question goes. */
+    askQuestions(questions: BackendQuestion[], shown?: (answers: AnsweredQuestion[]) => void, withdrawn?: AbortSignal): Promise<string[][] | undefined>;
+    /** Whether someone can answer a question here (not in a sub-agent or a non-interactive run). Left out: yes. */
+    canAsk?(): boolean;
     approvePlan(plan: string): Promise<{ approved: boolean; mode?: PermissionMode; feedback?: string; handoff?: boolean }>;
     /** The backend changed modes itself (a plan was approved). */
     setMode(m: PermissionMode): void;
@@ -219,6 +201,8 @@ export interface SessionHost {
     usage(u: Usage, opts: { contextTokens?: number; contextWindow?: number }): void;
     /** The context as the backend works (from its last request), before the turn's usage comes; nothing is counted. `window`: its size, until the usage says it. */
     context?(contextTokens: number, window?: number): void;
+    /** Where the CLI says it compacts by itself (compact-at.ts). */
+    compactsAt?(r: ReportedCompactAt): void;
     /** The backend's own session or thread id, and whether its handshake offered native forks. */
     sessionId(id: string, canFork?: boolean): void;
     /** The plan's usage limits, as the CLI reported them (`partial`: only some windows; `full`: all of the account's, replacing what was known). */
@@ -320,6 +304,11 @@ export interface BackendTurn {
      * agentCli.liveSessions setting (on unless it's false). A backend without live sessions ignores it.
      */
     liveSessions?: boolean;
+    /**
+     * Nothing of the turn goes to the CLI before this settles (the folder's snapshot as the prompt found it): its process
+     * can start meanwhile. Only on a live process, of a backend that says it `holdsPrompt`.
+     */
+    held?: Promise<unknown>;
     /** Start a turn that tells the CLI when a background command it started ends after its turn (Codex; default true). */
     wakeOnBackgroundCommand?: boolean;
     additionalDirectories: string[];
@@ -457,12 +446,18 @@ export interface AgentBackendClient extends ProviderClient {
     /** The user changed the permission mode while a turn runs. */
     setMode(m: PermissionMode): void;
     /**
-     * They changed it with no turn of the agent's running here. Only for a backend whose CLI goes by a mode of its own
-     * in a turn it starts by itself (Claude Code); the others go by the session's mode as each turn starts.
+     * They changed it with no turn of the agent's running here. Only for a backend whose CLI works on by
+     * itself under a mode of its own: a turn it starts (Claude Code, Codex), or a sub-agent left working (Codex). The
+     * others go by the session's mode as each turn starts.
      */
     setIdleMode?(): void;
     /** It can take over a turn its CLI started by itself (BackendTurn.adopt). */
     readonly adoptsTurns?: boolean;
+    /**
+     * On its live process, it can start its CLI while a turn's prompt is held, and send the prompt after (BackendTurn.held).
+     * Not where the CLI has hooks of its own that run as it starts: they can write in the folder.
+     */
+    holdsPrompt?(cwd: string, accountId?: string): boolean;
     /**
      * Ask for background tasks of a session to stop (these, or every one): how each went. A stop counts once
      * the task is reported not running (SessionEvent background_task); none here means the backend can't.

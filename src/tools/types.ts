@@ -1,3 +1,5 @@
+import type { AskQuestion } from "../agent/question";
+import type { ToolCategory } from "../permissions/approval-info";
 import type { ThemeEntry } from "../themes/format";
 import type { ThemeReplaced, ThemeReport } from "../server/protocol";
 import type { SecretStore } from "../agent/secrets";
@@ -32,7 +34,7 @@ export type ConfirmRequest = Omit<ConfirmInteraction, "kind" | "id" | "toolId">;
 export type Sampler = (system: string, prompt: string, signal: AbortSignal, maxTokens?: number) => Promise<{ text: string; model: string; stopReason?: string }>;
 export type JsonSchema = Record<string, unknown>;
 
-export type ToolCategory = "read" | "edit" | "execute" | "network" | "meta" | "mcp";
+export type { ToolCategory } from "../permissions/approval-info";
 
 export interface ToolDisplay {
     /** One-line result summary shown under the call, e.g. "Read 120 lines". */
@@ -52,6 +54,8 @@ export interface ToolResult {
     content: string;
     images?: ImagePart[];
     isError?: boolean;
+    /** A CLI can report the same error for a refusal and for Stop. Set only on an answered call. */
+    declined?: boolean;
     display?: ToolDisplay;
 }
 
@@ -162,7 +166,9 @@ export interface UiBridge {
     /** Whether the session is on screen in a window (undefined: no window says, so taken as on screen). */
     onScreen?(): boolean;
     /** Ask the user a multiple-choice question (AskUserQuestion tool). */
-    askQuestion?(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined>;
+    askQuestion?: AskQuestion;
+    /** A run nobody watches (-p, the SDK): its askQuestion never gets an answer. */
+    unattended?: boolean;
     /**
      * The same, while the agent goes on working: `whileWorking` aborts once only the answer is waited for. Missing
      * where nobody can answer, or not beside the work (the terminal): the question is then said as text.
@@ -173,7 +179,7 @@ export interface UiBridge {
      * for the model (`content`), or, for an answer that's text only, saved and named (`paths`: each a text or saved
      * file). Missing where nothing can be attached: askQuestion then.
      */
-    askQuestionAttaching?(question: string, options: { label: string; description?: string }[], multi: boolean, as: "content" | "paths"): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined>;
+    askQuestionAttaching?(question: string, options: { label: string; description?: string }[], multi: boolean, as: "content" | "paths", withdrawn?: AbortSignal): Promise<{ answers: string[]; attached: AttachedPart[] } | undefined>;
     /**
      * Present a plan for approval (ExitPlanMode). Returns the chosen next mode or undefined if rejected.
      * `handoff`: not approved here because the user is carrying it out in another session; `feedback` says where.
@@ -207,6 +213,8 @@ export interface UiBridge {
 export interface ToolContext {
     state: ToolState;
     settings: Settings;
+    /** As they are by now, for a tool that can wait before it runs. */
+    settingsNow?: () => Settings;
     signal: AbortSignal;
     mode: () => PermissionMode;
     setMode: (m: PermissionMode) => void;
@@ -215,6 +223,8 @@ export interface ToolContext {
     callId?: string;
     /** For a call of a tool another machine lends: that machine's mode it was decided under here (Agent.prepare), sent with it. */
     lentAs?: PermissionMode;
+    /** An agent CLI's own mode decided on this call (Claude Code's, Codex's): Cavvy puts no limit of its own on top. */
+    cliDecided?: boolean;
     onProgress?: (text: string) => void;
     ui: UiBridge;
     /** Runs a sub-agent (Task tool), on `model` (provider:model) when given. */

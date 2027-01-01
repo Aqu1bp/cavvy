@@ -32,10 +32,30 @@ test("the steps, open, lie over the conversation: only then do they float", asyn
 });
 
 test("the conversation fades out under the title bar and before the dock, so nothing passes behind either", async () => {
-    const stage = parseRules(await read("styles/stage.css"));
+    const css = await read("styles/stage.css");
+    const stage = parseRules(css);
     const mask = stage.findLast((r) => r.selectors.includes(".stage .transcript") && r.decls.has("mask-image"))?.decls.get("mask-image") ?? "";
     expect(mask).toContain("var(--bar-h");
     expect(mask).toContain("var(--dock-h)");
+    // The scrolled area stays paint-contained through the crossfade in either direction.
+    const scroller = stage.find((r) => r.selectors.includes(".transcript-hold > .transcript"));
+    expect(scroller?.decls.get("contain")).toBe("layout size paint");
+    // Over a solid sheet only the edges need painting. The fades leave the scrollbar and pointer alone.
+    expect(css).toContain("@media (forced-colors: none)");
+    const solid = (part: string, prop: string) => stage.find((r) => r.selectors.includes(`:root:not([data-themed="scene"]) ${part}`) && r.decls.has(prop))?.decls.get(prop);
+    expect(solid(".transcript-hold > .transcript", "mask-image")).toBe("none");
+    expect(solid(".transcript-hold > .transcript", "will-change")).toBe("scroll-position");
+    for (const edge of [".transcript-hold::after", ".transcript-fade"]) {
+        expect(solid(edge, "pointer-events")).toBe("none");
+        expect(solid(edge, "right")).toBe("var(--scrollbar-w)");
+        expect(solid(edge, "background")).toContain("var(--sheet)");
+    }
+    // Both treatments end at the same height, including in the side chat with its zero-height bar.
+    expect(stage.find((r) => r.selectors.includes(".stage") && r.decls.has("--bar-fade-h"))?.decls.get("--bar-fade-h")).toBe("calc(var(--bar-h, 52px) + 18px)");
+    expect(mask).toContain("#000 var(--bar-fade-h)");
+    expect(solid(".transcript-hold::after", "height")).toBe("var(--bar-fade-h)");
+    expect(solid(".transcript-fade", "height")).toBe("var(--fade-h)");
+    expect(solid(".transcript-fade", "--fade-h")).toContain("var(--dock-h)");
     // No ground or blur under the title bar for it to scroll behind.
     const header = await read("styles/header.css");
     expect(header).not.toContain(".header::before");

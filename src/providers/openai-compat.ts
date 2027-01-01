@@ -19,7 +19,7 @@ import {
     type StreamEvent,
     type Usage,
 } from "./types";
-import type { Effort } from "../config/settings";
+import type { Effort, EffortDepth } from "../config/settings";
 import { plainErrorText } from "../util/html";
 
 type Json = Record<string, any>;
@@ -179,8 +179,8 @@ function deepMerge(a: Json | undefined, b: Json): Json {
     return out;
 }
 
-function supportedEfforts(value: unknown): Effort[] {
-    return Array.isArray(value) ? value.filter((e): e is Effort => ["low", "medium", "high", "xhigh", "max"].includes(e)) : [];
+function supportedEfforts(value: unknown): EffortDepth[] {
+    return Array.isArray(value) ? value.filter((e): e is EffortDepth => ["low", "medium", "high", "xhigh", "max"].includes(e)) : [];
 }
 
 /** Only documented model/endpoint pairs: reasoning output alone is not effort support. */
@@ -205,7 +205,7 @@ export function compatModelInfo(def: ProviderDef, id: string): ModelInfo {
     return { provider: def.id, id, ...(levels !== undefined ? { supportsReasoning: effortLevels.length > 0, effortLevels } : {}) };
 }
 
-function effortFor(def: ProviderDef, model: ModelInfo, effort: Effort | undefined): string | undefined {
+function effortFor(def: ProviderDef, model: ModelInfo, effort: EffortDepth | undefined): string | undefined {
     if (!effort || !model.supportsReasoning) return undefined;
     const levels = model.effortLevels;
     if (levels?.length) {
@@ -496,7 +496,7 @@ export class OpenAICompatProvider implements ProviderClient {
                     };
                 }
                 const efforts: string[] = r.reasoning?.supported_efforts ?? [];
-                const ours = efforts.filter((e): e is Effort => ["low", "medium", "high", "xhigh", "max"].includes(e));
+                const ours = efforts.filter((e): e is EffortDepth => ["low", "medium", "high", "xhigh", "max"].includes(e));
                 if (ours.length) info.effortLevels = ours;
             } else if (def.id === "mistral") {
                 if (r.capabilities && r.capabilities.function_calling === false) continue;
@@ -507,7 +507,7 @@ export class OpenAICompatProvider implements ProviderClient {
                 if (r.pricing && (r.pricing.input || r.pricing.output)) info.pricing = { input: Number(r.pricing.input) || 0, output: Number(r.pricing.output) || 0 };
             } else if (def.id === "deepseek") {
                 const lv: string[] = r.effort?.supported_levels ?? [];
-                const ours = lv.filter((e): e is Effort => ["low", "medium", "high", "xhigh", "max"].includes(e));
+                const ours = lv.filter((e): e is EffortDepth => ["low", "medium", "high", "xhigh", "max"].includes(e));
                 if (ours.length) {
                     info.effortLevels = ours;
                     info.supportsReasoning = true;

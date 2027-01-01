@@ -4,46 +4,25 @@
 // Marketplaces is where catalogs are added. Every change goes through the server, which reloads each open
 // folder's settings, commands and MCP servers.
 
-import { createMemo, createSignal, For, Match, onMount, Show, Switch, type JSX } from "solid-js";
+import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { Activity, Briefcase, CodeXml, Database, Ellipsis, ExternalLink, FlaskConical, GraduationCap, Palette, Puzzle, RefreshCw, Rocket, RotateCw, Search, Shield, Trash2, X } from "lucide-solid";
 import "../styles/plugins.css";
-import type { PluginActionParams, PluginInfo, PluginMarketplaceInfo, PluginScope, PluginsInfo } from "@shared/protocol";
-import { app, awayMachine, awayUnopened, linkFor, machineOf, reportError, rpc, toast } from "../state/app";
+import type { PluginActionParams, PluginInfo, PluginMarketplaceInfo, PluginScope } from "@shared/protocol";
+import { reportError, rpc } from "../state/app";
+import { pluginCatalog, pluginFolder } from "../state/plugin-catalog";
 import { machine as windowMachine, os } from "../lib/platform";
-import { ago, tildify } from "../lib/format";
+import { agoText, tildify } from "../lib/format";
 import { openExternal } from "../lib/platform";
 import { logoFor } from "../lib/avatars";
-import { categoryOf, logoOwner, type CategoryIcon } from "../lib/plugins";
+import { canInstallHere, categoryOf, countsText, isInstalled, logoOwner, pluginIndex, pluginSearchText, SCOPE_DONE, installChoices, SUGGESTED, uninstallText, whereText, type CategoryIcon } from "../lib/plugins";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Dialog } from "./ui/Dialog";
 import { Menu } from "./ui/Menu";
 import { Segmented, Spinner, Toggle } from "./ui/bits";
 
-/** Offered when no marketplace is added yet. */
-const SUGGESTED = "anthropics/claude-plugins-official";
-
 type View = "installed" | "discover" | "marketplaces";
 type Act = (key: string, params: PluginActionParams, done?: () => void) => Promise<void>;
 type Confirm = { title: string; body: string; label: string; run: () => Promise<void> };
-
-const SCOPES: { value: PluginScope; label: string; title: (project?: string) => string }[] = [
-    { value: "user", label: "For me", title: () => "On in every project, just for you" },
-    { value: "project", label: "This project", title: (p) => `Shared with everyone in ${p ?? "the project"}` },
-    { value: "local", label: "Just me, here", title: (p) => `Only you, only in ${p ?? "this project"}` },
-];
-const SCOPE_DONE: Record<PluginScope, string> = { user: "for me", project: "for this project", local: "just for me, here" };
-
-export function countsText(c: NonNullable<PluginInfo["installed"]>["counts"]): string {
-    const parts: string[] = [];
-    const add = (n: number, one: string) => n && parts.push(`${n} ${one}${n === 1 ? "" : "s"}`);
-    add(c.commands, "command");
-    add(c.agents, "agent");
-    add(c.skills, "skill");
-    add(c.hooks, "hook");
-    add(c.mcpServers, "MCP server");
-    add(c.lspServers, "language server");
-    return parts.join(", ");
-}
 
 const projectName = (cwd?: string) => (cwd ? (cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd) : undefined);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -79,10 +58,8 @@ function Blank(p: { title: string; children?: JSX.Element }) {
 }
 
 export function Plugins() {
-    const [info, setInfo] = createSignal<PluginsInfo>();
-    const [loading, setLoading] = createSignal(true);
-    /** What's under way: an action key ("install:fmt@m"), so only that row shows a spinner. */
-    const [busy, setBusy] = createSignal<string>();
+    const { info, loading, busy, load, close, change } = pluginCatalog();
+    onCleanup(close);
     const [view, setView] = createSignal<View>("installed");
     const [query, setQuery] = createSignal("");
     const [category, setCategory] = createSignal<string>();
@@ -97,97 +74,44 @@ export function Plugins() {
     const [where, setWhere] = createSignal("");
     /** The user's servers, to pick from (in a window on this computer; a window on a server has its own only). */
     const [servers, setServers] = createSignal<string[]>([]);
-    /** Where the rows shown came from: what's done to one is done there, in the folder it was listed for. */
-    let origin: { link: typeof rpc; cwd?: string } | undefined;
-    let asked = 0;
-    /** The folder in view, when it's on that machine: its project's own plugins count there, and nowhere else. */
-    const folderOn = (on: string) => {
-        const id = app.activeId;
-        // By name, each as the user's own computer names it ("" itself): the window's own machine is a server's
-        // name in a window on one, where "" from awayMachine is this computer's.
-        const own = windowMachine ?? "";
-        const its = awayMachine(id) ?? (awayUnopened(id) ? (machineOf(id!) ?? "") : own);
-        return its === (on || own) ? app.homeCwd : undefined;
-    };
     let searchEl: HTMLInputElement | undefined;
     let sourceEl: HTMLInputElement | undefined;
 
-    const load = async () => {
-        const mine = ++asked;
-        const on = where();
-        try {
-            // The window's own Cavvy, or that server's, reached first.
-            const from = { link: on ? await linkFor(on) : rpc, cwd: folderOn(on) };
-            const got = await from.link.call("plugins.list", { cwd: from.cwd });
-            // Another machine was picked meanwhile: its list is on its way.
-            if (mine !== asked) return;
-            origin = from;
-            setInfo(got);
-        } catch (e) {
-            if (mine !== asked) return;
-            // Nothing of the machine shown before stays under this one's name.
-            origin = undefined;
-            setInfo(undefined);
-            reportError(e);
-        } finally {
-            if (mine === asked) setLoading(false);
-        }
-    };
+    const read = (on: string) => load(on, pluginFolder(on)).catch(reportError);
     const pick = (on: string) => {
         // The one shown, picked again, only when its list didn't come: tried again.
-        if ((on === where() && origin) || busy()) return;
+        if ((on === where() && info()) || busy()) return;
         setWhere(on);
         setDetails(undefined);
         setConfirm(undefined);
         // What was typed for one machine (a marketplace's path there) isn't sent to another.
         setSource("");
-        origin = undefined;
-        setInfo(undefined);
-        setLoading(true);
-        void load();
+        void read(on);
     };
     onMount(() => {
         if (!windowMachine) void rpc.call("servers.list", {}).then((r) => setServers(r.servers.map((s) => s.name)), () => undefined);
-        void load().then(() => {
-            const i = info();
+        void read(where()).then((i) => {
             // First visit with nothing installed: show what there is to install.
-            if (i && !i.plugins.some((p) => p.installed || p.missing)) setView(i.marketplaces.length ? "discover" : "marketplaces");
+            if (i && !i.plugins.some(isInstalled)) setView(i.marketplaces.length ? "discover" : "marketplaces");
         });
     });
 
     const act: Act = async (key, params, done) => {
-        const from = origin;
-        if (busy() || !from) return;
-        setBusy(key);
-        try {
-            const r = await from.link.call("plugins.action", { ...params, cwd: from.cwd } as PluginActionParams);
-            if (origin === from) setInfo(r);
-            toast(r.message.split("\n")[0]!.replace(/^✔\s*/, ""), "success");
-            done?.();
-        } catch (e) {
-            reportError(e);
-        } finally {
-            setBusy(undefined);
-        }
+        if (await change(key, params)) done?.();
     };
     const install = (pl: PluginInfo, scope: PluginScope = "user", done?: () => void) => act(`install:${pl.id}`, { action: "install", id: pl.id, scope }, done);
 
     const markets = () => info()?.marketplaces ?? [];
-    const match = (p: PluginInfo) => {
-        const q = query().trim().toLowerCase();
-        return !q || `${p.name} ${p.description ?? ""} ${p.author ?? ""} ${p.marketplace} ${categoryOf(p.category).name}`.toLowerCase().includes(q);
-    };
-    const installed = createMemo(() => (info()?.plugins ?? []).filter((p) => p.installed || p.missing));
-    const available = createMemo(() => (info()?.plugins ?? []).filter((p) => !p.installed && !p.missing));
-    /** Discover's categories, in a stable order (most plugins first), each with what the search leaves in it. */
-    const categories = createMemo(() => {
-        const counts = new Map<string, number>();
-        for (const p of available()) counts.set(categoryOf(p.category).name, (counts.get(categoryOf(p.category).name) ?? 0) + 1);
-        return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name]) => ({ name, hue: categoryOf(available().find((p) => categoryOf(p.category).name === name)?.category).hue, n: available().filter((p) => categoryOf(p.category).name === name && match(p)).length }));
+    const installed = createMemo(() => (info()?.plugins ?? []).filter(isInstalled));
+    const available = createMemo(() => (info()?.plugins ?? []).filter((p) => !isInstalled(p)));
+    const index = createMemo(() => view() === "discover" ? pluginIndex(available()) : undefined);
+    const found = createMemo(() => index()?.(query()) ?? { matches: [], groups: [] });
+    const discovered = createMemo(() => category() ? found().groups.find((c) => c.name === category())?.items ?? [] : found().matches);
+    const installedShown = createMemo(() => {
+        const q = view() === "installed" && query().trim().toLowerCase();
+        return q ? installed().filter((p) => pluginSearchText(p).includes(q)) : installed();
     });
-    const discovered = () => available().filter((p) => (!category() || categoryOf(p.category).name === category()) && match(p));
-    const installedShown = () => installed().filter(match);
-    const projectScopes = () => Boolean(info()?.cwd && info()?.trusted);
+    const projectScopes = () => canInstallHere(info());
     const project = () => projectName(info()?.cwd);
 
     const show = (v: View) => {
@@ -259,7 +183,7 @@ export function Plugins() {
                     {/* The list didn't come (the machine didn't answer): not an empty one, which would offer to add a marketplace there. */}
                     <Match when={!info()}>
                         <Blank title={where() || windowMachine ? `Couldn't load ${where() || windowMachine}'s plugins` : "Couldn't load plugins"}>
-                            <button class="btn btn-sm" onClick={() => (setLoading(true), void load())}>
+                            <button class="btn btn-sm" onClick={() => void read(where())}>
                                 Try again
                             </button>
                         </Blank>
@@ -307,15 +231,15 @@ export function Plugins() {
                             }
                         >
                             <Show when={available().length} fallback={<Blank title="Everything here is installed" />}>
-                                <Show when={categories().length > 1}>
+                                <Show when={found().groups.length > 1}>
                                     <div class="chips" role="radiogroup" aria-label="Category">
                                         <button class="chip" role="radio" aria-checked={!category()} onClick={() => setCategory(undefined)}>
-                                            All <span class="chip-n num">{available().filter(match).length}</span>
+                                            All <span class="chip-n num">{found().matches.length}</span>
                                         </button>
-                                        <For each={categories().filter((c) => c.n || c.name === category())}>
+                                        <For each={found().groups.filter((c) => c.items.length || c.name === category())}>
                                             {(c) => (
                                                 <button class="chip" role="radio" aria-checked={category() === c.name} onClick={() => setCategory(category() === c.name ? undefined : c.name)}>
-                                                    {c.name} <span class="chip-n num">{c.n}</span>
+                                                    {c.name} <span class="chip-n num">{c.items.length}</span>
                                                 </button>
                                             )}
                                         </For>
@@ -417,7 +341,7 @@ function PluginDetails(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]
     const [scope, setScope] = createSignal<PluginScope>("user");
     const pl = p.plugin;
     const cat = categoryOf(pl.category);
-    const scopes = () => (p.projectScopes ? SCOPES : SCOPES.filter((s) => s.value === "user"));
+    const scopes = () => installChoices(p.projectScopes);
     const installing = () => p.busy === `install:${pl.id}`;
     let group: HTMLDivElement | undefined;
     const move = (e: KeyboardEvent) => {
@@ -488,19 +412,6 @@ function PluginDetails(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]
             </div>
         </Dialog>
     );
-}
-
-/** Where an installed plugin is on: "On for you everywhere", "Off here". */
-function whereText(pl: PluginInfo): string {
-    if (!pl.enabled) return "Off here";
-    const on = (["local", "project", "user"] as const).find((s) => pl.scopes[s]);
-    return on === "local" ? "On just for you here" : on === "project" ? "On for everyone in this project" : "On for you everywhere";
-}
-
-/** What uninstalling takes it out of: the settings it's set in (as the server removes it: every scope that names it, on or off). */
-function uninstallText(pl: PluginInfo): string {
-    const here = pl.scopes.project !== undefined || pl.scopes.local !== undefined;
-    return here && pl.scopes.user !== undefined ? "It's removed from this project and from your own settings." : here ? "It's removed from this project." : "It's removed from your own settings.";
 }
 
 function PluginRow(p: { plugin: PluginInfo; markets: PluginMarketplaceInfo[]; busy?: string; working?: string; act: Act; confirm: (c: Confirm) => void; details: () => void; sameName?: boolean }) {
@@ -620,7 +531,7 @@ function MarketRow(p: { m: PluginMarketplaceInfo; busy?: string; act: Act; insta
                 </Show>
                 <span class="row-sub">
                     <span class="mono">{local() ? tildify(m().source) : m().source}</span> · {plural(m().plugins, "plugin")}
-                    <Show when={!Number.isNaN(updated())}> · updated {ago(updated()) === "now" ? "just now" : `${ago(updated())} ago`}</Show>
+                    <Show when={!Number.isNaN(updated())}> · updated {agoText(updated())}</Show>
                 </span>
                 <Show when={m().description}>
                     <span class="row-sub">{m().description}</span>

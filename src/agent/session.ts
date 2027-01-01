@@ -40,6 +40,8 @@ export interface SessionMeta {
     from?: string;
     /** The branch the user picked for that worktree to start from. */
     startedOn?: string;
+    /** Its folder is on a branch already (a pull request's, a plan's, a suggested task's): its agent isn't told to make one. */
+    onBranch?: true;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
     /** Part of orchestrated work (src/agent/orchestrate.ts): the lead's session id, and what this one is in it. */
@@ -747,8 +749,14 @@ export class Session {
         if (this.accountId(provider) === id) return false;
         let place: AccountPlace | undefined;
         try { place = accountPlace(provider, id); } catch { /* not resolvable now: a new thread */ }
-        if (this.backends.has(provider) && !this.continuesIn(provider, place, id)) this.parkBackend(provider);
-        this.unpark(provider, place);
+        // Every named instance signs in with the same CLI account. Each
+        // keeps its own native thread, including ones parked on a prior switch.
+        const threads = new Set([...this.backends.keys(), ...this.parked.map((p) => p.provider)]);
+        for (const key of threads) {
+            if (baseCli(key) !== provider) continue;
+            if (this.backends.has(key) && !this.continuesIn(key, place, id)) this.parkBackend(key);
+            this.unpark(key, place);
+        }
         this.accounts[provider] = id;
         this.write({ t: "account", provider, id });
         return true;
@@ -1294,7 +1302,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}), ...(validWork(l.work) ? { work: l.work } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(l.onBranch === true ? { onBranch: true as const } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}), ...(validWork(l.work) ? { work: l.work } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it
@@ -2339,10 +2347,10 @@ export function listSessions(cwd: string, limit = 50): SessionSummary[] {
     return out.slice(0, limit);
 }
 
-/** A session file's title (its first prompt if it has none) and folder, without loading it: a trashed one's, say. */
-export function sessionLabel(file: string): { title: string; cwd?: string } {
+/** A session file's title (its first prompt if it has none), folder and project (SessionMeta.from), without loading it: a trashed one's, say. */
+export function sessionLabel(file: string): { title: string; cwd?: string; from?: string } {
     const head = sessionHead(file);
-    return { title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120), cwd: head.cwd };
+    return { title: (head.title ?? head.first ?? "(untitled)").replace(/\s+/g, " ").trim().slice(0, 120), cwd: head.cwd, from: head.from };
 }
 
 /** The folder a session file records, without loading it. */

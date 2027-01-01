@@ -6,15 +6,16 @@
 //
 // A message carries its sender's id as the receiving machine would name it, so its answer goes back the same way.
 
+import { peerHome, remotePeer } from "../agent/peer-address";
 import { homedir } from "os";
 import { findMatch, parseRule } from "../permissions/rules";
 import { MCP_SERVER_NAME } from "../config/name";
 import { checkMessage, PeerError, PeerUnsure, type Delivery, type FarPeers, type FarStart, type PeerSummary, type ReadChoice, type StartChoice } from "../agent/peers";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { EFFORTS, type Effort } from "../config/settings";
 import type { PermissionMode } from "../permissions/modes";
 
 /** What the user's own computer is called on its servers. */
-export const HOME_NAME = process.platform === "darwin" ? "mac" : "desktop";
+export const HOME_NAME = peerHome(process.platform === "darwin");
 
 /** `first`: the number of the first turn read; none from a Cavvy that can't be asked for earlier ones (`before`). */
 type Read = { text: string; title: string; turns: number; first?: number } | undefined;
@@ -33,13 +34,6 @@ export interface PeerOps {
 /** A connection to a server's Cavvy, asked as this computer (watch.ts ask). */
 export interface ServerAsk {
     ask(method: string, params: Record<string, unknown>): Promise<unknown>;
-}
-
-/** `<machine>/<id>`, split. */
-function split(id: string): { on: string; id: string } | undefined {
-    const at = id.indexOf("/");
-    if (at <= 0 || at === id.length - 1) return undefined;
-    return { on: id.slice(0, at), id: id.slice(at + 1) };
 }
 
 const PEERS_MS = 30_000;
@@ -85,7 +79,7 @@ function startedOn(on: string, v: unknown): Started {
     const row = rowFrom(v, on);
     // The session and where it is: one without a folder isn't one it started.
     if (!row?.cwd.trim()) throw new PeerUnsure(`${on} didn't say which session it started. It may have started one all the same: ${LOOK_FIRST}`);
-    const effort = EFFORT_LEVELS.find((e) => e === (v as { effort?: unknown }).effort);
+    const effort = EFFORTS.find((e) => e === (v as { effort?: unknown }).effort);
     return { ...row, ...(effort ? { effort } : {}) };
 }
 
@@ -141,7 +135,7 @@ const newest = (rows: PeerSummary[], limit: number) => rows.sort((a, b) => b.upd
  */
 export function homeFarPeers(servers: () => Map<string, ServerAsk>): FarPeers {
     const at = (id: string) => {
-        const s = split(id);
+        const s = remotePeer(id);
         const link = s && servers().get(s.on);
         if (!s || !link) throw new PeerError(`No session ${id}: ${s ? `${s.on} isn't one of the user's machines, or isn't connected right now` : "a session on another machine is named <machine>/<id>"}. ListSessions (all: true) shows the ones there are.`);
         return { ...s, link };
@@ -221,7 +215,7 @@ export async function answerPeers(asker: string, op: string, params: Record<stri
         return startedOn(machine, await link.ask("peers.start", { ...o, from }).catch(startRefused));
     }
     const id = str(params.id, 300);
-    const s = split(id);
+    const s = remotePeer(id);
     if (!s) throw new PeerError(`No session ${id}. ListSessions (all: true) shows the ones there are.`);
     // Its own machine's, named as another machine would name it.
     if (s.on === asker) throw new PeerError(`${id} is on this machine: a session here goes by its id alone (${s.id}).`);
@@ -263,7 +257,7 @@ export function serverFarPeers(call: (op: string, params: Record<string, unknown
             return newest(
                 (Array.isArray(rows) ? rows : []).flatMap((r) => {
                     // Each already named as this machine names it (`mac/<id>`, `box/<id>`).
-                    const s = r && typeof r === "object" ? split(String((r as { id?: unknown }).id ?? "")) : undefined;
+                    const s = r && typeof r === "object" ? remotePeer(String((r as { id?: unknown }).id ?? "")) : undefined;
                     const row = s && /^[\w.-]{1,40}$/.test(s.on) ? rowFrom({ ...(r as object), id: s.id }, s.on) : undefined;
                     return row ? [row] : [];
                 }),
@@ -275,7 +269,7 @@ export function serverFarPeers(call: (op: string, params: Record<string, unknown
         start: async (o, from) => {
             const v = await call("start", { ...o, from }).catch(startRefused);
             // Already named as this machine names it (`mac/<id>`, `box/<id>`).
-            const s = v && typeof v === "object" ? split(String((v as { id?: unknown }).id ?? "")) : undefined;
+            const s = v && typeof v === "object" ? remotePeer(String((v as { id?: unknown }).id ?? "")) : undefined;
             if (!s || !/^[\w.-]{1,40}$/.test(s.on)) throw new PeerUnsure(`The user's computer didn't say which session was started. One may have been all the same: ${LOOK_FIRST}`);
             return startedOn(s.on, { ...(v as object), id: s.id });
         },

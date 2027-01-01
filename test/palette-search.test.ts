@@ -33,6 +33,14 @@ describe("palette message search", () => {
         ]);
     });
 
+    test("a machine that did not answer is reported without repeating the request", async () => {
+        const s = server([{ hits: [hit("a")], partial: false, unavailable: true }]);
+        const shown: SearchProgress[] = [];
+        await searchRounds(s.ask, () => true, (p) => shown.push(p));
+        expect(s.calls()).toBe(1);
+        expect(shown).toEqual([{ hits: [hit("a")], more: false, incomplete: true }]);
+    });
+
     test("a whole answer is asked once", async () => {
         const s = server([{ hits: [hit("a")], partial: false }]);
         const shown: SearchProgress[] = [];

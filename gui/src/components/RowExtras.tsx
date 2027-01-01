@@ -3,106 +3,17 @@
 // folder). And the whole menu of several rows picked together (BulkItems), which a click on one row never needs.
 
 import "../styles/snooze.css";
-import { batch, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { AlarmClock, AlarmClockOff, Anchor, Archive, ArchiveRestore, Check, CheckCheck, Ellipsis, Plus, Sparkles, Trash2, Undo2, X } from "lucide-solid";
+import { isSnoozed } from "../lib/session-order";
 import type { SessionSummary } from "@shared/protocol";
-import { app, handleFor, reportError, rpc, setApp, toast } from "../state/app";
-import { freeRail } from "../state/ui";
-import { unselect } from "../state/sidebar";
+import { activeSummary, neverSettle, regenerateTitle, snoozeProblem, snoozeSessions, wakeSessions } from "../state/row-actions";
 import { sessionCount, type BulkPlan } from "../lib/rail-select";
-import { archiveSessions, deleteSessions, newSession, rename, settleSessions } from "../state/actions";
+import { archiveSessions, deleteSessions, newSession, settleSessions } from "../state/actions";
 import { customProblem, fromLocalInput, localInput, nextMorning, snoozeChoices } from "../lib/snooze";
-import { wakeTime } from "../lib/format";
 import { Dialog } from "./ui/Dialog";
 import { Submenu } from "./ui/Submenu";
-
-const summary = (id: string) => app.sessions.find((s) => s.id === id);
-
-/** Its row moves at once, not when the server answers; `back` puts it where it was. */
-function setUntil(ids: readonly string[], until: (id: string) => number | undefined) {
-    batch(() => {
-        freeRail();
-        for (const id of ids) setApp("sessions", (s) => s.id === id, "snoozedUntil", until(id));
-    });
-}
-
-/** Each through `one`, a few at a time: the ids done and those that failed, with the first failure. */
-async function each(ids: readonly string[], one: (id: string) => Promise<unknown>) {
-    const done: string[] = [];
-    const failed: string[] = [];
-    let error: unknown;
-    await Promise.all(ids.map((id) => one(id).then(() => done.push(id), (e) => (failed.push(id), (error ??= e)))));
-    return { done, failed, error };
-}
-
-/** Snoozed until `at`; the toast's Undo puts back what each was before (awake, or snoozed until another time). */
-export async function snoozeSessions(ids: readonly string[], at: number) {
-    const before = new Map(ids.map((id) => [id, summary(id)?.snoozedUntil]));
-    setUntil(ids, () => at);
-    const r = await each(ids, (id) => rpc.call("session.snooze", { id, until: at }));
-    setUntil(r.failed, (id) => before.get(id));
-    if (r.failed.length) reportError(r.error);
-    if (!r.done.length) return;
-    unselect(r.done);
-    toast(r.done.length === 1 ? `Snoozed until ${wakeTime(at, Date.now(), true)}` : `${sessionCount(r.done.length)} snoozed`, "info", {
-        label: "Undo",
-        run: async () => {
-            // One whose old time has passed meanwhile is just woken.
-            const was = (id: string) => {
-                const t = before.get(id);
-                return t !== undefined && t > Date.now() ? t : undefined;
-            };
-            setUntil(r.done, was);
-            const back = await each(r.done, (id) => rpc.call("session.snooze", { id, until: was(id) ?? null }));
-            if (back.failed.length) throw back.error;
-        },
-    });
-}
-
-/** Back in the list now. */
-export async function wakeSessions(ids: readonly string[]) {
-    const before = new Map(ids.map((id) => [id, summary(id)?.snoozedUntil]));
-    setUntil(ids, () => undefined);
-    const r = await each(ids, (id) => rpc.call("session.snooze", { id, until: null }));
-    setUntil(r.failed, (id) => before.get(id));
-    if (r.failed.length) reportError(r.error);
-    unselect(r.done);
-}
-
-/** Sessions being named again: a second click meanwhile does nothing. */
-const naming = new Set<string>();
-
-/**
- * Named again by the small model from the conversation so far (the row's menu, or the title bar's). Undo puts the old
- * title back; a failure leaves it as it was and says why.
- */
-export async function regenerateTitle(id: string) {
-    if (naming.has(id)) return;
-    naming.add(id);
-    const before = summary(id)?.title ?? handleFor(id)?.view.state.title;
-    let title: string;
-    try {
-        ({ title } = await rpc.call("session.regenerateTitle", { id }));
-    } catch (e) {
-        // The server says why: nothing to name it after yet, no model that can, or that it couldn't.
-        return void toast((e instanceof Error && e.message) || "Couldn't make a title.", "warn");
-    } finally {
-        naming.delete(id);
-    }
-    // The model came back with the title it has: nothing to undo.
-    if (title === before) return void toast("Title unchanged", "info");
-    toast("Title regenerated", "info", before ? { label: "Undo", run: () => rename(id, before) } : undefined);
-}
-
-/** Never settled by itself when it's been idle (Settings → General), or as any other again. */
-async function neverSettle(id: string, on: boolean) {
-    setApp("sessions", (s) => s.id === id, "neverSettle", on || undefined);
-    await rpc.call("session.neverSettle", { id, on }).catch((e) => {
-        setApp("sessions", (s) => s.id === id, "neverSettle", !on || undefined);
-        reportError(e);
-    });
-}
 
 /** Custom…: a dialog of its own (a field to type in can't be in a menu, whose keys move between its items). */
 function askCustom(ids: readonly string[]) {
@@ -146,14 +57,14 @@ export default function RowExtras(p: { ids: readonly string[]; close: () => void
 
 /** What's used less, a step away: More ▸. New session in its folder: the row's project (or worktree), on its machine. */
 function MoreItems(p: { id: string; close: () => void }) {
-    const s = () => summary(p.id);
+    const s = () => activeSummary(p.id);
     return (
         <Submenu icon={<Ellipsis size={14} />} label="More" width={264}>
             <TitleItem id={p.id} close={p.close} />
             <KeepItem id={p.id} close={p.close} />
             <Show when={s()}>
                 {(s) => (
-                    <button role="menuitem" class="menu-item" title={s().cwd} onClick={() => (p.close(), newSession(s().from ?? s().cwd, s()))}>
+                    <button role="menuitem" class="menu-item" title={s().from ?? s().cwd} onClick={() => (p.close(), newSession(s().from ?? s().cwd, s()))}>
                         <Plus size={14} /><span class="menu-item-name">New session in {s().projectName}</span>
                     </button>
                 )}
@@ -212,7 +123,7 @@ function TitleItem(p: { id: string; close: () => void }) {
 
 /** Never auto-settle, checked when it's set. Not for an archived one: it's out of the list. */
 function KeepItem(p: { id: string; close: () => void }) {
-    const s = () => summary(p.id);
+    const s = () => activeSummary(p.id);
     return (
         <Show when={s() && !s()!.archived}>
             <button role="menuitemcheckbox" aria-checked={Boolean(s()!.neverSettle)} class="menu-item" onClick={() => (p.close(), void neverSettle(p.id, !s()!.neverSettle))}>
@@ -224,10 +135,12 @@ function KeepItem(p: { id: string; close: () => void }) {
 }
 
 function SnoozeItems(p: { ids: readonly string[]; close: () => void }) {
-    const rows = () => p.ids.map(summary).filter((s): s is SessionSummary => s !== undefined);
-    // Not one waiting for you (it's asking now), nor an archived one (it's out of the list already).
-    const snoozable = () => rows().length > 0 && rows().every((s) => !s.archived && s.status !== "waiting");
-    const snoozed = () => rows().length > 0 && rows().every((s) => s.snoozedUntil !== undefined);
+    const every = (accept: (row: SessionSummary) => boolean) => p.ids.length > 0 && p.ids.every((id) => {
+        const row = activeSummary(id);
+        return !!row && accept(row);
+    });
+    const snoozable = () => every((s) => !snoozeProblem(s.id, s));
+    const snoozed = () => every(isSnoozed);
     const choose = (at: number) => {
         p.close();
         void snoozeSessions(p.ids, at);

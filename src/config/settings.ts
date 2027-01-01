@@ -4,18 +4,31 @@ import { dirname, isAbsolute, join, basename, resolve } from "path";
 import { ensureDir, paths } from "./paths";
 import type { PermissionMode } from "../permissions/modes";
 import { normalizeHooks, type HookEvent, type HookType } from "./hook-config";
-import type { FollowUp } from "../agent/queue-store";
+import type { FollowUp } from "../agent/queue";
 import type { LspServerConfig } from "../lsp/config";
 import { stripJsonComments } from "../util/jsonc";
 import { applyPlugins, mergeEnabled, pluginsFor } from "../plugins/loader";
 import { localSaved, localTrusted } from "./trust";
 import { localFolderOf } from "./shared-local";
 import { inProjectDir } from "./legacy";
+import type { WebSearch } from "./web-search";
+import type { Effort } from "./effort";
+export { EFFORT_LEVELS, EFFORTS, effortFor, isEffort, type Effort, type EffortDepth } from "./effort";
 
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
-export const EFFORT_LEVELS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 export type NotificationMode = "auto" | "terminal" | "bell" | "system" | "off";
 export const NOTIFICATION_MODES: NotificationMode[] = ["auto", "terminal", "bell", "system", "off"];
+
+const DEFAULT_NOTIFY_AFTER_SECONDS = 30;
+
+export function notificationMode(s: Settings): NotificationMode {
+    return s.notifications && NOTIFICATION_MODES.includes(s.notifications) ? s.notifications : "auto";
+}
+
+export function notifyAfterMs(s: Settings): number {
+    const n = s.notifyAfterSeconds;
+    return (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : DEFAULT_NOTIFY_AFTER_SECONDS) * 1000;
+}
+
 
 export interface McpServerConfig {
     /**
@@ -120,7 +133,7 @@ export interface Settings {
     /** Upper bound for max output tokens per response. */
     maxOutputTokens?: number;
     /** Web search backend: auto picks the first available. */
-    webSearch?: "auto" | "anthropic" | "brave" | "tavily" | "duckduckgo" | "off";
+    webSearch?: WebSearch;
     /** Bash tool default timeout in ms. */
     bashTimeout?: number;
     /**
@@ -656,11 +669,26 @@ function ensureLocalGitignore(cwd: string) {
     }
 }
 
+/** Only user settings can supply a sign-in. Preserve unrelated entries,
+ * including ones this version doesn't know how to read. */
+export function saveSignInRecipe(cwd: string, recipe: Omit<import("../agent/sign-in-recipes").SignInRecipe, "status">) {
+    updateSettings("user", cwd, (s) => {
+        const current = Array.isArray(s.signIns) ? s.signIns : [];
+        s.signIns = [...current.filter((r) => (r as { id?: unknown })?.id !== recipe.id), recipe];
+    });
+}
+
 export function addPermissionRule(scope: SettingsScope, cwd: string, list: "allow" | "deny" | "ask", rule: string) {
+    addPermissionRules(scope, cwd, list, [rule]);
+}
+
+/** An approval covering several commands is one change to one settings file. */
+export function addPermissionRules(scope: SettingsScope, cwd: string, list: "allow" | "deny" | "ask", rules: readonly string[]) {
+    if (!rules.length) return;
     updateSettings(scope, cwd, (s) => {
         const p = (s.permissions ??= {});
         const arr = (p[list] ??= []);
-        if (!arr.includes(rule)) arr.push(rule);
+        for (const rule of rules) if (!arr.includes(rule)) arr.push(rule);
     });
 }
 

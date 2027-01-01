@@ -57,6 +57,12 @@ test("a ref stands for the center of the part of the element that's on screen", 
     expect(o.refs.get("e5")).toMatchObject({ x: 201, y: 862 });
 });
 
+test("a ref stands for where iOS presses the element, when that's told and on it", () => {
+    const at = (press?: number[]) => [...outline({ role: "AXApplication", children: [{ role: "AXCheckBox", label: "Wi-Fi", value: "0", frame: [16, 209, 370, 54], ...(press ? { press } : {}) }] }, SCREEN).refs.values()][0];
+    expect(at([340.5, 236])).toMatchObject({ x: 340.5, y: 236 });
+    for (const press of [undefined, [0, 0], [201, 900], [385, 236], []]) expect(at(press)).toMatchObject({ x: 201, y: 236 });
+});
+
 test("an element wholly off screen is left out; a silent group shows its children in its place", () => {
     const o = outline(tree, SCREEN);
     expect(o.text).not.toContain("Below");
@@ -94,7 +100,7 @@ describe("text read from the picture", () => {
             '- seen "Learn more" [e5]',
             '- seen "Privacy" [e6]',
         ]);
-        expect(o.refs.get("e5")).toEqual({ x: 60, y: 349, frame: [20, 340, 80, 18], name: "Learn more" });
+        expect(o.refs.get("e5")).toEqual({ x: 60, y: 349, frame: [20, 340, 80, 18], name: "Learn more", what: '"Learn more"' });
         expect(o.texts).toContain("Example Domain");
     });
 

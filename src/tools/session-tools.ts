@@ -4,9 +4,10 @@
 // server, checked as these. The terminal offers the first two: it can't drive
 // sessions another process has open.
 
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import { remotePeer } from "../agent/peer-address";
+import type { ServedRun, ServerTool, ServerToolResult } from "../mcp/server";
 import { checkMessage, deliveryText, farId, farListText, listText, PEER_LIMITS, PeerError, readText, type Delivery, type ReadChoice, type SessionPeers, type StartChoice } from "../agent/peers";
-import { EFFORT_LEVELS } from "../config/settings";
+import { EFFORTS } from "../config/settings";
 import { redactedLine } from "../util/redact";
 import { ORCHESTRATE_SERVED, ORCHESTRATE_TOOLS, orchestrateTools, servedOrchestrate } from "./orchestrate-tools";
 import type { Role } from "../agent/orchestrate";
@@ -54,7 +55,7 @@ const START_SCHEMA = {
         prompt: { type: "string", description: "Its first message: the task, self-contained (it hasn't seen this conversation)." },
         title: { type: "string", description: "A short title for the session list (a few words). Default: the prompt's start." },
         model: { type: "string", description: "provider:model to run on, e.g. as ListSessions shows sessions'. Default: this session's model." },
-        effort: { type: "string", enum: EFFORT_LEVELS, description: "Reasoning effort, one the model takes. Default: this session's, where the model takes it." },
+        effort: { type: "string", enum: EFFORTS, description: "Reasoning effort, one the model takes. Default: this session's, where the model takes it." },
         machine: { type: "string", description: "Another of the user's machines to start it on, as ListSessions (all: true) names them before the / of an id: mac, or a server's name. Leave out for this machine." },
         folder: { type: "string", description: "With machine: the folder on that machine to start in (an absolute path, or one from ~)." },
         here: { type: "boolean", description: "true: in this session's folder itself, sharing its files. Default false: a worktree of its own." },
@@ -116,7 +117,7 @@ export async function readSession(peers: SessionPeers | undefined, input: Record
 
 const SENT: Record<Delivery, string> = { started: "Sent; it started working", joined: "Sent; it reads it next step", held: "Sent; waits for the user", waiting: "Sent; waits for the user", limited: "Sent; it reads it later" };
 
-export async function sendToSession(peers: SessionPeers | undefined, input: Record<string, unknown>): Promise<R> {
+export async function sendToSession(peers: SessionPeers | undefined, input: Record<string, unknown>, cliDecided = false): Promise<R> {
     if (!peers) return unreachable();
     if (!peers.send) return cannotDrive();
     const id = str(input.id).trim();
@@ -130,7 +131,7 @@ export async function sendToSession(peers: SessionPeers | undefined, input: Reco
             const sent = await reach.send(id, message);
             return { text: sent.text, summary: SENT[sent.delivery] };
         }
-        const r = await peers.send(id, message);
+        const r = await peers.send(id, message, { cliDecided });
         return { text: deliveryText(r.summary, r.delivery), summary: SENT[r.delivery] };
     } catch (e) {
         if (e instanceof PeerError) return fail(e.message);
@@ -210,7 +211,7 @@ const previewSend = async (input: { id?: unknown; message?: unknown }, ctx: Tool
     const id = str(input.id).trim();
     const title = id && id !== ctx.state.peers?.self && !farId(id) ? ctx.state.peers?.read(id)?.summary.title : undefined;
     // One on another machine: which machine, at least (its title is that machine's to say).
-    const on = id && farId(id) ? id.slice(0, id.indexOf("/")) : undefined;
+    const on = remotePeer(id)?.on;
     return { summary: title ? `Send a message to “${title}”` : on ? `Send a message to a session on ${on}` : "Send a message to another session", body: str(input.message).trim() || undefined };
 };
 
@@ -234,7 +235,7 @@ export const SendToSessionTool: Tool<{ id: string; message: string }> = {
     readOnly: false,
     title: (i) => `SendToSession(${idOf(i)})`,
     preview: previewSend,
-    run: async (input, ctx) => asResult(await sendToSession(ctx.state.peers, input)),
+    run: async (input, ctx) => asResult(await sendToSession(ctx.state.peers, input, ctx.cliDecided)),
 };
 
 export const StartSessionTool: Tool<{ prompt: string; title?: string; model?: string; effort?: string; machine?: string; folder?: string; here?: boolean }> = {
@@ -271,9 +272,9 @@ function served(text: string): string {
 
 /**
  * The session tools for an agent CLI: the read ones always, sending and starting where the host can. `run` takes a
- * call through Cavvy's checks (rules, mode, hooks, the user), as the same tool called by a model Cavvy runs.
+ * call through what's left to check once the CLI's own mode has let it through, or all of it (Agent.runServed).
  */
-export function sessionServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>, drives: boolean): ServerTool[] {
+export function sessionServerTools(run: ServedRun, drives: boolean): ServerTool[] {
     return SESSION_SERVER_TOOLS.filter((name) => drives || SESSION_READ_TOOLS.includes(SERVED[name]!)).map((name) => {
         const tool = SERVED[name]!;
         return {
@@ -282,8 +283,8 @@ export function sessionServerTools(run: (tool: Tool<any>, input: Record<string, 
             description: served(tool.description),
             inputSchema: tool.parameters,
             annotations: tool.readOnly === true ? { readOnlyHint: true, openWorldHint: false } : { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-            call: async (args, { signal, meta }) => {
-                const r = await run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined);
+            call: async (args, { signal, meta, cli }) => {
+                const r = await run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli);
                 return { ...r, text: served(r.text) };
             },
         };

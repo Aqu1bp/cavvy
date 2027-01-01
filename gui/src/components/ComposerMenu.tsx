@@ -1,16 +1,12 @@
 // The message box's menu (Composer.tsx): / commands, @ files, tasks and resources, $ skills. Loaded when one first opens.
 import { For, Match, Show, Switch } from "solid-js";
 import { Database, FileText, Folder, Lightbulb, Slash, Sparkles } from "lucide-solid";
-import type { CommandInfo, McpResourceInfo, SuggestionMatch } from "@shared/protocol";
+import type { MenuItem, MenuStatus } from "../lib/completions";
 
 /** A mention's own name: `email.ts` of `src/auth/email.ts`, `auth/` of `src/auth/`. */
 const fileName = (path: string) => path.replace(/\/$/, "").split("/").pop()! + (path.endsWith("/") ? "/" : "");
 /** The folder it's in, said after its name: `src/auth` of `src/auth/email.ts`; "" at the top. */
 const fileDir = (path: string) => path.replace(/\/$/, "").split("/").slice(0, -1).join("/");
-
-/** `mention`: a skill picked from the $ menu, which goes in where the $ is. */
-export type MenuItem = { kind: "command"; cmd: CommandInfo; mention?: boolean } | { kind: "file"; path: string } | { kind: "resource"; res: McpResourceInfo } | { kind: "task"; task: SuggestionMatch };
-export type MenuStatus = "loading" | "empty" | "error" | "no-skills";
 
 export default function ComposerMenu(p: { id: string; items: MenuItem[]; sel: number; onSel: (i: number) => void; status?: MenuStatus; searchedResources: boolean; attachments: number; ref: (el: HTMLDivElement) => void; onPick: (item: MenuItem) => void }) {
     return (
@@ -89,7 +85,7 @@ export default function ComposerMenu(p: { id: string; items: MenuItem[]; sel: nu
                 <div class="suggest-empty" role="status">
                     {p.status === "loading" ? "Searching…" : p.status === "empty" ? (p.searchedResources ? "No matching files or resources" : "No matching files") : p.status === "no-skills" ? (
                         <>No skills yet. Add one as <span class="mono">&lt;name&gt;/SKILL.md</span> in <span class="mono">~/.cavvy/skills</span> or the project's <span class="mono">.cavvy/skills</span>.</>
-                    ) : "Could not search files"}
+                    ) : p.status === "commands-error" ? "Could not load commands" : "Could not search files"}
                 </div>
             </Show>
         </div>

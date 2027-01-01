@@ -17,10 +17,11 @@ import { pageReport } from "../browser/report";
 import { BrowserSession } from "../browser/session";
 import { checkUrl, displayUrl } from "../browser/url-policy";
 import { lent } from "./lent";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool } from "../mcp/server";
 import { PermissionChecker } from "../permissions/checker";
 import { fitImage } from "../providers/images";
 import type { ImagePart } from "../providers/types";
+import { densitySuffix } from "../util/image-scale";
 import { imageWidth, MAX_SHOWN_IMAGE } from "../util/files";
 import { base64Size } from "../util/media";
 import { redact } from "../util/redact";
@@ -168,6 +169,7 @@ action: goto (default; needs url), back, forward, reload, new_tab (url optional)
             if (action === "list_tabs") return { content: b.tabsText() };
             if (action === "switch_tab") {
                 await b.switchTab(input.tab!);
+                b.agentUsed();
                 return { content: await pageReport(b, await b.page(input.tab)) };
             }
             if (action === "close_tab") {
@@ -206,7 +208,7 @@ action: goto (default; needs url), back, forward, reload, new_tab (url optional)
                         done = `Opened ${displayUrl(url!)}.`;
                 }
                 const note = loaded ? "" : " The page was still loading after 30 seconds; this is what it shows so far.";
-                return { content: `${done}${note}\n\n${await pageReport(b, page)}`, display: { summary: displayUrl(page.url) } };
+                return { content: `${done}${note}\n\n${await pageReport(b, page)}`, display: { summary: displayUrl(page.address) } };
             });
         }),
 };
@@ -230,9 +232,9 @@ export const BrowserSnapshotTool: Tool<{ tab?: number; screenshot?: boolean }> =
             const page = await b.page(input.tab);
             return page.exclusive(async () => {
                 const content = await pageReport(b, page);
-                if (!input.screenshot || page.crashed || page.dialog) return { content, display: { summary: displayUrl(page.url) } };
+                if (!input.screenshot || page.crashed || page.dialog) return { content, display: { summary: displayUrl(page.address) } };
                 const shot = await page.screenshot();
-                return { content, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: displayUrl(page.url) } };
+                return { content, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: displayUrl(page.address) } };
             });
         }),
 };
@@ -403,13 +405,6 @@ export async function saveScreenshot(shot: ImagePart & { width: number }): Promi
     }
 }
 
-/** `@2x` (or `@1.5x`) when an image `pixels` wide shows a page `css` wide; nothing at 1×, or when either isn't known. */
-export function densitySuffix(pixels: number | undefined, css: number): string {
-    if (!pixels || !(css > 0)) return "";
-    const scale = Math.round((pixels / css) * 100) / 100;
-    return scale > 1.05 ? `@${scale}x` : "";
-}
-
 /**
  * Removes screenshots older than SCREENSHOT_DAYS, each on its own: one already gone (another Cavvy sharing the home
  * removed it first), or that can't go, is passed over, and doesn't keep the rest, or the new one, from their turn.
@@ -476,7 +471,7 @@ export const BrowserScreenshotTool: Tool<{ tab?: number; fullPage?: boolean; ref
                 // Taken for a session on another machine: saved there (keptHereBrowser), not on the Mac as well.
                 const file = ctx.state.forAnother ? undefined : await saveScreenshot(shot);
                 const show = file ? ` Saved as ${file}: to show it to the user, put ${imageMarkdown(file)} in your last message.${element ? "" : SMALL_IN_CHAT}` : "";
-                return { content: `Screenshot of ${what} of tab [${b.idOf(page)}] (${shot.width}×${shot.height} CSS pixels) at ${displayUrl(page.url)}.${show}`, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: `${shot.width}×${shot.height}` } };
+                return { content: `Screenshot of ${what} of tab [${b.idOf(page)}] (${shot.width}×${shot.height} CSS pixels) at ${displayUrl(page.address)}.${show}`, images: [{ type: "image", mediaType: shot.mediaType, data: shot.data }], display: { summary: `${shot.width}×${shot.height}` } };
             });
         }),
 };
@@ -767,7 +762,7 @@ const SERVED_TITLES = ["Open a page", "Read the page", "Act on the page", "Scree
  * The browser tools for Claude Code and Codex, which have no browser of their own here. `run` takes a call through
  * Cavvy's checks (rules, mode, hooks, the user), as the same tool called by a model Cavvy runs.
  */
-export function browserServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>): ServerTool[] {
+export function browserServerTools(run: ServedRun): ServerTool[] {
     return BROWSER_SERVER_TOOLS.map((name, i) => {
         const tool = SERVED_NAMES[name]!;
         const reads = tool.readOnly === true;
@@ -778,7 +773,7 @@ export function browserServerTools(run: (tool: Tool<any>, input: Record<string, 
             inputSchema: tool.parameters,
             annotations: { readOnlyHint: reads, destructiveHint: false, openWorldHint: !reads },
             // Codex sends its call's id: the permission prompt goes with that call.
-            call: (args, { signal, meta }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined),
+            call: (args, { signal, meta, cli }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli),
         };
     });
 }

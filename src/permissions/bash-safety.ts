@@ -808,9 +808,11 @@ const READ_ONLY_PROGRAMS = new Set([
 
 const GIT_READ_ONLY = new Set([
     "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "check-ignore", "blame", "describe", "shortlog", "reflog",
-    "grep", "cat-file", "merge-base", "name-rev", "for-each-ref", "show-ref", "whatchanged", "count-objects", "version", "help",
+    "grep", "cat-file", "merge-base", "name-rev", "for-each-ref", "show-ref", "whatchanged", "count-objects", "version",
 ]);
 
+const ANY_VERSION_FLAG = ["--version", "-V", "--help", "-h"];
+const VERSION_FLAGS = new Set(ANY_VERSION_FLAG);
 // Asking a well-known program for its version or help is harmless. Only
 // dash forms (`rm help` deletes a file called "help"), and only for tools we
 // know: `./deploy.sh --help` would just run the script.
@@ -819,7 +821,6 @@ const KNOWN_CLIS = new Set([
     "gcc", "g++", "clang", "cmake", "bat", "yq", "curl", "wget", "ssh", "openssl", "sqlite3", "psql", "mysql", "php",
     "perl", "lua", "zig", "tar", "zip", "unzip", "gzip", "rsync", "ffmpeg", "bash", "zsh", "sh",
 ]);
-const VERSION_FLAGS = new Set(["--version", "-V", "--help", "-h"]);
 /**
  * The version or help flags that, for that program, aren't: they read a script
  * from stdin and run it (`bash -h <<EOF`, `… | zsh -V`): to the shells they're
@@ -827,12 +828,23 @@ const VERSION_FLAGS = new Set(["--version", "-V", "--help", "-h"]);
  * Checked by running each flag here with stdin left open: these waited for it,
  * and ran a script given there. dash, which is sh on Debian and Ubuntu, takes
  * -V as its vi option (bash only rejects -V, so it's no loss there).
+ * And those that run the project's own code before they answer: pytest's help
+ * its conftest.py, yarn the release its settings name, prettier's -V (not a
+ * flag of its) its config, mvn and rails what the project's folder gives them.
  */
-const NOT_VERSION_FLAGS: Record<string, string[]> = { bash: ["-h", "-V"], sh: ["-h", "-V"], zsh: ["-h", "-V"], npx: ["-V"], python: ["-v"], python3: ["-v"] };
+const NOT_VERSION_FLAGS: Record<string, string[]> = {
+    bash: ["-h", "-V"], sh: ["-h", "-V"], zsh: ["-h", "-V"], npx: ["-V"], python: ["-v"], python3: ["-v"],
+    pytest: ["--help", "-h"], prettier: ["-V"], yarn: ANY_VERSION_FLAG, mvn: ANY_VERSION_FLAG, rails: ANY_VERSION_FLAG,
+};
 const versionFlag = (base: string, flag: string) => !NOT_VERSION_FLAGS[base]?.includes(flag);
 const INTERPRETER_VERSION_FLAGS = new Set(["--version", "-v", "-V", "--help", "-h"]);
 
 const positional = (args: string[]) => args.filter((a) => !a.startsWith("-") || a === "-");
+/** Like positional, with every word after a `--` counted, a dash first or not. */
+const operands = (args: string[]) => {
+    const end = args.indexOf("--");
+    return end < 0 ? positional(args) : [...positional(args.slice(0, end)), ...args.slice(end + 1)];
+};
 
 // sed commands that only print or edit the pattern space. `w`/`W` write
 // files, `e` and `s///e` run commands, `r`/`R` read other files.
@@ -845,6 +857,12 @@ function sedScriptSafe(script: string): boolean {
     return script.split(/[;\n{}]/).every((part) => SED_CMD.test(part));
 }
 
+// sed options that only change how it reads and prints. Any other is refused: BSD's -I and GNU's -i edit in
+// place, -f reads a script we can't see, and -l takes a value to GNU's and none to BSD's, so what
+// follows it could be the script or a file. GNU's also takes any start of a long one (`--in-pl`).
+const SED_SHORT = /^[nErsuzH]$/;
+const SED_LONG = new Set(["--quiet", "--silent", "--regexp-extended", "--separate", "--unbuffered", "--null-data", "--zero-terminated", "--posix", "--debug", "--sandbox"]);
+
 function sedReadOnly(args: string[]): boolean {
     const scripts: string[] = [];
     let explicit = false;
@@ -852,28 +870,26 @@ function sedReadOnly(args: string[]): boolean {
         const a = args[i]!;
         if (a === "--") break;
         if (a.startsWith("--")) {
-            if (a.startsWith("--in-place") || a.startsWith("--file")) return false;
             if (a === "--expression") {
                 scripts.push(args[++i] ?? "");
                 explicit = true;
             } else if (a.startsWith("--expression=")) {
                 scripts.push(a.slice(13));
                 explicit = true;
-            }
+            } else if (!SED_LONG.has(a) && !/^--line-length=\d+$/.test(a)) return false;
             continue;
         }
         if (!a.startsWith("-") || a === "-") continue;
-        // Short options: -i edits in place, -f reads a script we can't see,
         // -e takes the script (attached or as the next argument).
         for (let k = 1; k < a.length; k++) {
             const c = a[k]!;
-            if (c === "i" || c === "f") return false;
             if (c === "e") {
                 const rest = a.slice(k + 1);
                 scripts.push(rest || (args[++i] ?? ""));
                 explicit = true;
                 break;
             }
+            if (!SED_SHORT.test(c)) return false;
         }
     }
     if (!explicit) {
@@ -965,6 +981,7 @@ function gitReadOnly(args: string[]): boolean {
     if (subArgs.some((a) => /^--(output|ext-diff|open-files-in-pager)(=|$)/.test(a) || (sub === "grep" && (/^-[a-zA-Z0-9]*O/.test(a) || longPrefixOf(a, "open-files-in-pager", 2))))) return false;
     // Only its reading forms: expire, delete, drop and write change the reflogs. A ref without `show` is refused too,
     // as a new subcommand would look like one.
+    if (sub === "help") return !subArgs.some((a) => /^-[a-z]*w/.test(a) || longPrefixOf(a, "web", 1)); // it opens the browser the config names
     if (sub === "reflog") return subArgs[0] === undefined || subArgs[0].startsWith("-") || ["show", "exists", "list"].includes(subArgs[0]);
     if (GIT_READ_ONLY.has(sub)) return true;
     if (sub === "branch") return gitBranchListsOnly(subArgs);
@@ -979,6 +996,18 @@ function gitReadOnly(args: string[]): boolean {
     if (sub === "worktree") return subArgs[0] === "list";
     return false;
 }
+
+/**
+ * The package managers' commands that only look things up. Any other word is a
+ * script of package.json's to pnpm, yarn and bun (`bun ls`, `pnpm explain`), so
+ * each has its own. pnpm runs the project's .pnpmfile.cjs for the ones it
+ * leaves out here, and yarn the project's own copy of itself for every one.
+ */
+const PACKAGE_LOOKUPS: Record<string, string[]> = {
+    npm: ["ls", "list", "view", "info", "outdated", "why", "explain", "audit"],
+    pnpm: ["view", "info"],
+    bun: ["list", "info", "outdated", "why", "audit"],
+};
 
 /** Is this single command free of side effects? */
 export function isReadOnlySimple(argv0: string[]): boolean {
@@ -997,35 +1026,40 @@ export function isReadOnlySimple(argv0: string[]): boolean {
     if (base === "stat" && args.some((a) => /^-[a-zA-Z]*[AH]/.test(a))) return false;
     if (base === "find") return !args.some((a) => /^-(exec|execdir|ok|okdir|delete|fprint|fprintf|fls)/.test(a));
     if (base === "sed") return sedReadOnly(args);
-    if (base === "sort") return !args.some((a) => /^-[a-zA-Z]*o/.test(a) || a.startsWith("--output") || a.startsWith("--compress-program"));
-    if (base === "uniq" || base === "xxd") return positional(args).length <= 1; // a second operand is the output file
-    if (base === "base64") return !args.some((a) => /^-[a-zA-Z]*o/.test(a) || a.startsWith("--output"));
+    // Long options can be shortened: `sort --o=f` writes f.
+    if (base === "sort") return !args.some((a) => /^-[a-zA-Z]*o/.test(a) || longPrefixOf(a, "output", 1) || longPrefixOf(a, "compress-program", 1));
+    if (base === "uniq" || base === "xxd") return operands(args).length <= 1; // a second operand is the output file
+    if (base === "base64") return !args.some((a) => /^-[a-zA-Z]*o/.test(a) || longPrefixOf(a, "output", 1));
+    if (base === "arch") return args.length === 0; // `arch -arm64 make` runs make
     if (base === "rg") return !args.some((a) => /^--(pre|hostname-bin)(=|$)/.test(a));
-    if (base === "ag") return !args.some((a) => a.startsWith("--pager"));
+    if (base === "ag") return !args.some((a) => longPrefixOf(a, "pager", 1));
     if (base === "fd") return !args.some((a) => /^-[a-zA-Z]*[xX]/.test(a) || /^--exec(-batch)?(=|$)/.test(a));
-    if (base === "tree") return !args.some((a) => /^-[a-zA-Z]*o/.test(a) || a.startsWith("--output"));
-    if (base === "file") return !args.some((a) => /^-[a-zA-Z]*C/.test(a) || a === "--compile");
+    if (base === "tree") return !args.some((a) => /^-[a-zA-Z]*[oR]/.test(a) || a.startsWith("--output")); // -R writes 00Tree.html files
+    if (base === "file") return !args.some((a) => /^-[a-zA-Z]*C/.test(a) || longPrefixOf(a, "compile", 1));
     if (base === "man") return args.every((a) => !a.startsWith("-") || ["-k", "-f", "-a", "-w"].includes(a));
-    if (base === "hostname") return positional(args).length === 0; // `hostname name` sets it
+    if (base === "hostname") return args.every((a) => /^(-[sfdiIAay]+|--(short|fqdn|long|domain|alias|nis|yp|ip-address|all-fqdns|all-ip-addresses))$/.test(a)); // `hostname name` and `-F file` set it
     // `date 0101` and `date -s …` set the clock; an operand only reads with BSD's -j, and +FORMAT always does.
-    if (base === "date") return !args.some((a) => /^-[a-zA-Z]*s/.test(a) || a.startsWith("--set")) && (args.some((a) => /^-[a-zA-Z]*j/.test(a)) || positional(args).every((a) => a.startsWith("+")));
+    if (base === "date") return !args.some((a) => /^-[a-zA-Z]*s/.test(a) || longPrefixOf(a, "set", 1)) && (args.some((a) => /^-[a-zA-Z]*j/.test(a)) || positional(args).every((a) => a.startsWith("+")));
     if (base === "ls") return true;
     if (base === "git") return gitReadOnly(args);
-    if (["npm", "pnpm", "yarn", "bun"].includes(base)) {
-        const sub = args[0];
-        return ["ls", "list", "view", "info", "outdated", "why", "explain", "audit"].includes(sub ?? "") && !args.includes("fix");
-    }
-    if (base === "cargo") return ["tree", "metadata", "search"].includes(args[0] ?? "");
+    // view of a package by git address clones it, with the git the project's .npmrc names: only by name (`react@18`, `@scope/x`).
+    if (Object.hasOwn(PACKAGE_LOOKUPS, base) && ["view", "info"].includes(args[0] ?? "") && operands(args.slice(1)).some((a) => a.includes(":") || a.replace(/^@[^/]*\//, "").includes("/"))) return false;
+    if (Object.hasOwn(PACKAGE_LOOKUPS, base)) return PACKAGE_LOOKUPS[base]!.includes(args[0] ?? "") && !args.some((a) => /^(--)?fix(=|$)/.test(a));
+    // tree, and metadata with dependencies, run the compiler the project's .cargo/config.toml names.
+    if (base === "cargo") return args[0] === "search" || (args[0] === "metadata" && args.includes("--no-deps"));
     if (base === "go") {
-        if (args.some((a) => /^--?(toolexec|vettool|exec|overlay|modfile)(=|$)/.test(a))) return false;
-        if (args[0] === "env" && args.some((a) => a === "-w" || a === "-u")) return false;
+        if (args.some((a, i) => /^--?(toolexec|vettool|exec|overlay|modfile|fix|pkgdir|debug-[a-z-]+)(=|$)|^--?mod=mod$/.test(a) || (a === "mod" && /^--?mod$/.test(args[i - 1] ?? "")))) return false;
+        if (args[0] === "env" && args.some((a) => /^--?[wu](=|$)/.test(a))) return false;
         return ["version", "env", "list", "doc", "vet"].includes(args[0] ?? "");
     }
     if (base === "docker") return ["ps", "images", "logs", "inspect", "version", "info"].includes(args[0] ?? "");
+    // A kubeconfig can name a program to sign in with (`config` only reads it); the others write files.
+    if (base === "kubectl" && args[0] !== "config" && args.some((a) => /^--kubeconfig(=|$)/.test(a))) return false;
+    if (base === "kubectl" && args.some((a) => /^--(profile|profile-output|cache-dir|log-file|log-dir)(=|$)/.test(a))) return false;
     if (base === "kubectl") return ["get", "describe", "logs", "version", "explain", "api-resources", "config"].includes(args[0] ?? "") && !(args[0] === "config" && !["view", "get-contexts", "current-context"].includes(args[1] ?? ""));
     if (base === "gh") return ["status"].includes(args[0] ?? "") || (["pr", "issue", "run", "repo", "release"].includes(args[0] ?? "") && ["list", "view", "status", "diff", "checks"].includes(args[1] ?? ""));
-    if (base === "brew") return ["list", "info", "search", "outdated", "deps", "--prefix", "config"].includes(args[0] ?? "");
-    if (base === "pip" || base === "pip3") return ["list", "show", "freeze"].includes(args[0] ?? "");
+    if (base === "brew") return ["list", "info", "search", "outdated", "deps", "--prefix", "config"].includes(args[0] ?? "") && (args[0] === "search" || !args.some((a) => /\/|\.rb$/.test(a))); // a file, URL or someone's tap is Ruby that runs
+    if (base === "pip" || base === "pip3") return ["list", "show", "freeze"].includes(args[0] ?? "") && !args.some((a) => /^--(log|local-log)/.test(a)); // --log writes a file
     if (base === "node" || base === "python" || base === "python3" || base === "ruby") return args.length === 1 && INTERPRETER_VERSION_FLAGS.has(args[0]!) && versionFlag(base, args[0]!);
     // `env CMD` runs CMD; only the bare form just prints.
     if (base === "env") return args.length === 0;

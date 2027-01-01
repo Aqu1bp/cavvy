@@ -7,6 +7,7 @@
 // uses the path helpers too.
 
 import type { AgentRun, ToolBlock, WorktreeAgent } from "./protocol";
+import { agentLive } from "./timeline";
 
 /** Tool calls, from the latest back, whose paths decide a sub-agent's worktree. */
 const RECENT = 20;
@@ -258,9 +259,6 @@ export function agentWorktree(a: Pick<AgentRun, "blocks">, worktrees: string[], 
     }
     return best;
 }
-
-/** A sub-agent that's working now (not one from before the session was reopened). */
-export const agentLive = (a: AgentRun) => !a.replayed && (a.status === "running" || a.status === "waiting");
 
 /** The running sub-agents in each of `worktrees` (keyed by its path as listed). */
 export function agentsByWorktree(worktrees: string[], runs: { sessionId: string; agent: AgentRun }[], home?: string): Map<string, WorktreeAgent[]> {

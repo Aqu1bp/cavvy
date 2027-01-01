@@ -3,7 +3,7 @@
 // a Solid store's produce(), so only what changed re-renders). Pure: no Bun,
 // Node or DOM imports.
 
-import type { AgentRun, AgentsMore, Block, PlanLimits, SessionOp, SessionState, ToolBlock, Turn } from "./protocol";
+import type { AgentRun, AgentsMore, Block, PlanLimits, SessionOp, SessionState, ToolBlock, ToolStatus, Turn } from "./protocol";
 
 export interface SessionView {
     state: SessionState;
@@ -18,6 +18,31 @@ export interface SessionView {
      * fetched around a turn far up (a jump to it), not every turn down to those it had (SessionTurnsPage.skipped).
      */
     gap?: { after: string; count: number };
+}
+
+/** All arguments are in and the call isn't finished yet. Its target is
+ * ready to search, and the step log can record it ahead of its result. */
+export const pendingToolResult = (status: ToolStatus) =>
+    status === "running" || status === "queued" || status === "awaiting";
+
+/** The live line and interrupted histories also count unfinished arguments. */
+export const toolLive = ({ status }: Pick<ToolBlock, "status">) => status === "streaming" || pendingToolResult(status);
+
+/** Keep the steps of a running agent, including while it waits for an answer. */
+export const unfinishedAgent = (a: Pick<AgentRun, "status">) => a.status === "running" || a.status === "waiting";
+
+/** A run from the previous session can no longer touch a worktree. */
+export const agentLive = (a: Pick<AgentRun, "status" | "replayed">) => !a.replayed && unfinishedAgent(a);
+
+/** What the Agents list keeps until the full turn or agent is opened. */
+export function agentListing(a: AgentRun): AgentRun {
+    const { blocks: _b, prompt: _p, report: _r, ...listed } = a;
+    return { ...listed, blocks: [], partial: true };
+}
+
+/** Active agents can still receive steps even after the turn that started them is off screen. */
+export function agentsAfterDrop(agents: readonly AgentRun[], gone: ReadonlySet<string>): AgentRun[] {
+    return agents.map((a) => !gone.has(a.turnId) || a.partial || unfinishedAgent(a) ? a : agentListing(a));
 }
 
 /** A sub-agent's activity keeps this many blocks (the rest are counted in `dropped`). */
@@ -153,6 +178,17 @@ export function applyOp(view: SessionView, op: SessionOp): void {
             if (op.agents) view.agents = op.agents;
             if (op.agents && (view.agentsMore || op.agentsMore)) view.agentsMore = op.agentsMore;
             return;
+        case "history.counts": {
+            if (!view.earlier) return;
+            view.earlier = Math.max(0, op.turns - view.turns.length - (view.gap?.count ?? 0));
+            const count = op.agents - view.agents.length;
+            if (count > 0) {
+                let failed = op.failed;
+                for (const a of view.agents) if (a.status === "failed") failed--;
+                view.agentsMore = { count, failed: Math.max(0, failed) };
+            } else if (view.agentsMore) view.agentsMore = undefined;
+            return;
+        }
         case "agent": {
             const i = view.agents.findIndex((a) => a.id === op.agent.id);
             if (i >= 0) view.agents[i] = op.agent;
@@ -199,6 +235,7 @@ export function applyOp(view: SessionView, op: SessionOp): void {
 function blocksTouched(op: SessionOp): string[] | "all" {
     switch (op.op) {
         case "state":
+        case "history.counts":
         case "agent":
         case "agent.patch":
         case "agent.block":

@@ -189,31 +189,26 @@ describe("maskKey", () => {
         expect(maskKey("123456789012")).toBe("•".repeat(12));
     });
 
-    test.each([FAKE.anthropic, FAKE.openai, FAKE.openrouter, FAKE.gemini, FAKE.deepseek, "gsk_" + "k".repeat(48), "github_pat_" + "y".repeat(60), "tvly-dev-" + "t".repeat(24), "plainalphanumerickey0123456789"])(
-        "%s shows at most a 10-char prefix and the last 4",
-        (key) => {
-            const m = maskKey(key);
-            const [head, tail] = m.split("…") as [string, string];
-            expect(tail).toBe(key.slice(-4));
-            expect(key.startsWith(head)).toBe(true);
-            expect(head.length).toBeLessThanOrEqual(10);
-            // Never the secret body
-            expect(key.length - head.length - tail.length).toBeGreaterThanOrEqual(key.length - 14);
-        },
-    );
-
-    test("known prefixes are shown whole", () => {
-        expect(maskKey(FAKE.anthropic)).toBe("sk-ant-…xxxx");
-        expect(maskKey("sk-proj-" + "a".repeat(30) + "WXYZ")).toBe("sk-proj-…WXYZ");
-        expect(maskKey("plainalphanumerickey0123456789")).toBe("plai…6789");
+    test.each([
+        [FAKE.anthropic, "sk-ant-…xxxx"],
+        [FAKE.openai, "sk-proj-…xxxx"],
+        [FAKE.openrouter, "sk-or-…aaaa"],
+        [FAKE.gemini, "AIza…xxxx"],
+        [FAKE.deepseek, "sk-…aaaa"],
+        ["sk-proj-" + "a".repeat(30) + "WXYZ", "sk-proj-…WXYZ"],
+        ["gsk_" + "k".repeat(48), "gsk_…kkkk"],
+        ["github_pat_" + "y".repeat(60), "github_pat…yyyy"],
+        ["tvly-dev-" + "t".repeat(24), "tvly-dev-…tttt"],
+        ["plainalphanumerickey0123456789", "plai…6789"],
+    ])("shows only a prefix of at most ten characters and the last four of %s", (key, masked) => {
+        expect(maskKey(key)).toBe(masked);
     });
 
-    test("never reveals the whole key", () => {
-        // 13-14 character keys with an early dash: prefix + last 4 cover everything.
+    test("even a 13 or 14 character key keeps at least eight characters hidden", () => {
         for (const key of ["abcdefgh-ijkl", "abcdefghi-jklm", "ab-cdefghijklm", "abcdefghijklm"]) {
             const m = maskKey(key);
             const visible = m.replace("…", "");
-            expect({ key, hidden: key.length - visible.length >= 4 }).toEqual({ key, hidden: true });
+            expect(key.length - visible.length).toBeGreaterThanOrEqual(8);
         }
     });
 });

@@ -1,0 +1,272 @@
+// What changed: the views the window's diff reader offers (gui/src/components/ReviewPane.tsx), the files of the one
+// picked, and each file's lines once it's opened. A file is a view of its own, so opening one sends that one.
+
+import { gitUnavailable } from "@shared/git-availability";
+import { createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
+import type { GitFileDiff, GitPrInfo, GitScope } from "@shared/protocol";
+import { canCommit } from "../../../../gui/src/lib/commit-form";
+import { askToCommit } from "../../../../gui/src/state/git-commit";
+import { createFileDiff, useFileChanges } from "../../../../gui/src/state/file-diff";
+import { ago, plural } from "../../../../gui/src/lib/format";
+import { locate, nearIn } from "../../../../src/transcript/review-comments";
+import { BLURB, fileTag, kindOf, viewLabel, viewMenu } from "../../../../gui/src/lib/review-menu";
+import { pieceDiffs, shownFor, SINCE } from "../../../../gui/src/lib/review-stack";
+import { incompleteLine, unrecorded } from "../../../../gui/src/lib/turn-places";
+import { pickScope, pickWorktree, ownOnScreen, requestWorktree, type ReviewPlace } from "../../../../gui/src/lib/worktree-work";
+import { handleFor, rpc, toast, type SessionHandle } from "../../../../gui/src/state/app";
+import { changedOutside, refreshGitChanges, sessionShown, useChanges, type ReviewScope } from "../../../../gui/src/state/changes";
+import { projectChanges, projectDiff } from "../../../../gui/src/state/project-changes";
+import { watchPullRequest } from "../../../../gui/src/state/pull-request";
+import { projectKey } from "../../../../gui/src/state/file-panel";
+import { inView } from "../../../../gui/src/state/github";
+import { setPrefs, prefs } from "../../../../gui/src/state/prefs";
+import { leaveComment, reviewComments } from "../../../../gui/src/state/review-comments";
+import { review, setReview } from "../../../../gui/src/state/ui";
+import { act } from "../act";
+import { asked, page, type PageRow } from "../page";
+import { short } from "../paths";
+import { diffRows } from "../rows";
+import { view } from "../view";
+
+type File = GitFileDiff;
+const prLine = (p: GitPrInfo) => ({ num: `#${p.number}`, text: p.title, state: `${p.state} · ${p.checks} checks`, url: p.url, number: p.number });
+const keyOf = (f: File) => f.pathToken ?? f.path;
+const readers = new Map<string, ReturnType<typeof makeReader> & { end: () => void }>();
+
+/** What a session's reader is looking at, for as long as its session is held: it reopens the way it was left. */
+function makeReader(h: SessionHandle) {
+    return createRoot((end) => {
+        const [place, setPlace] = createSignal<ReviewPlace>({ scope: "session" });
+        const [turn, setTurn] = createSignal<number>();
+        const [commit, setCommit] = createSignal<string>();
+        const [jump, setJump] = createSignal<{ key: string; n: number }>();
+        const away = () => place().worktree !== undefined;
+        const scope = (): ReviewScope => (away() ? place().scope : shownFor(place().scope, sessionShown(h.id)));
+        const gitScope = (): GitScope => (scope() === "cavvy" ? "uncommitted" : (scope() as GitScope));
+        // Read only while one of its screens is open.
+        const [open, setOpen] = createSignal(0);
+        const on_ = () => open() > 0;
+        const listing = useFileChanges(() => (on_() ? h : ({ ...h, ready: () => false } as SessionHandle)), gitScope, () => place().base, turn, () => place().worktree, commit);
+        const { git } = listing;
+        // Outside a repository, what Cavvy's own edits changed is all there is.
+        const plain = () => !away() && git()?.repo === false && !git()?.worktree;
+        const [own, record] = useChanges(() => h, () => on_() && plain());
+        const files = createMemo((): File[] => ((plain() ? own()?.files : git()?.files) ?? []) as File[]);
+        const pull = watchPullRequest(() => h, () => git()?.head?.branchToken ?? git()?.head?.branch, () => {
+            if (!on_() || scope() !== "branch" || !git()?.repo || !ownOnScreen(place().worktree, scope(), git())) return false;
+            changedOutside();
+            return true;
+        });
+        return { h, end, listing, pull, place, setPlace, turn, setTurn, commit, setCommit, jump, setJump, away, scope, git, plain, own, files, setOpen, loading: () => git.loading || record.loading() };
+    });
+}
+/** Whether there's a file to open (ReviewPane.tsx `onOpen`). */
+const opens = (f: Parameters<typeof kindOf>[0]) => (f.change ?? f.status) !== "deleted" && f.kind !== "repo" && f.kind !== "submodule";
+export function readerFor(id: string) {
+    const h = handleFor(id);
+    if (!h) return undefined;
+    let r = readers.get(id);
+    if (!r || r.h !== h) {
+        // Those of sessions the app let go of go too: each holds its whole conversation.
+        for (const [k, old] of readers) if (untrack(() => handleFor(k)) !== old.h) old.end(), readers.delete(k);
+        readers.set(id, (r = untrack(() => makeReader(h))));
+    }
+    return r;
+}
+
+/** Opened from somewhere that says which: the changes card's file, a turn's, another worktree's. */
+createRoot(() =>
+    createEffect(
+        on(review, (r) => {
+            if (!r) return;
+            const id = (r as { id?: string }).id;
+            const reader = id ? readerFor(id) : undefined;
+            if (!reader) return;
+            reader.setPlace((c) => (r.worktree !== undefined ? { ...requestWorktree(c, r.worktree), ...(r.turnId !== undefined ? { scope: "turn" as const } : {}) } : r.scope || r.turnId !== undefined ? pickScope(pickWorktree(c, undefined), r.scope ?? "turn") : c));
+            reader.setTurn(r.turnId);
+            if (r.path !== undefined) reader.setJump({ key: r.token ?? r.path, n: (reader.jump()?.n ?? 0) + 1 });
+        }),
+    ),
+);
+
+/** The previous scope's files stay visible during a refresh. Until the new
+ * read settles they must not become the selection in Commit. A tap can also
+ * arrive after the scope changed, so check again when handling it. */
+function actionsFor(x: NonNullable<ReturnType<typeof readerFor>>) {
+    const g = x.git(), scope = x.scope();
+    if (!g?.repo || !ownOnScreen(x.place().worktree, scope, g)) return;
+    const free = !gitUnavailable(x.h.view);
+    const commit = scope === "uncommitted" ? free && !x.loading() && !g.error && x.files().some(canCommit)
+        : scope === "session" ? free : undefined;
+    return { commit, push: free };
+}
+
+view<{ id: string }>("changes", ({ id }) => {
+    const r = createMemo(() => readerFor(id));
+    createEffect(() => {
+        const x = r();
+        x?.setOpen((n) => n + 1);
+        onCleanup(() => x?.setOpen((n) => n - 1));
+    });
+    return () => {
+        const x = r();
+        if (!x) return null;
+        const g = x.git();
+        const files = x.files();
+        const scope = x.plain() ? "cavvy" : x.scope();
+        const foot = actionsFor(x);
+        const comments = reviewComments.list(id);
+        // A file as it is now, where the session works: another worktree's isn't there to open.
+        const here = ownOnScreen(x.place().worktree, scope, g);
+        const pr = x.pull.pr();
+        return {
+            title: viewLabel(scope, x.turn(), g?.turns), sub: x.away() ? (g?.head?.branch ?? short(x.place().worktree!)) : g?.head?.branch, away: x.away() || undefined,
+            loading: (!g || (x.plain() && !x.own())) || undefined, busy: x.loading() || undefined, error: x.plain() ? x.own()?.error : g?.error, reason: g?.repo === false ? g.reason : unrecorded(g, scope) ? "Changes not recorded" : undefined, aside: g?.setAside,
+            // What was left out, one by one, under the line that sums it up.
+            left: g?.incomplete && !unrecorded(g, scope) ? g.notes : undefined, notes: g && !unrecorded(g, scope) && (g.incomplete || g.notes?.length) ? [g.incomplete ? incompleteLine(g.notes).text : g.notes![0]!] : undefined,
+            add: files.reduce((n, f) => n + f.added, 0), del: files.reduce((n, f) => n + f.removed, 0), more: g?.more || undefined, vs: scope === "branch" ? g?.base?.ref : undefined,
+            commit: g?.commit && { sha: g.commit.sha.slice(0, 7), subject: g.commit.subject, author: g.commit.author },
+            files: files.map((f) => {
+                const cut = f.path.lastIndexOf("/");
+                return { key: keyOf(f), dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), since: f.since && SINCE[f.since], comments: comments.filter((c) => (c.fileKey ?? c.path) === keyOf(f)).length || undefined, opens: (here && opens(f)) || undefined };
+            }),
+            jump: x.jump(), foot, pr: scope !== "branch" || !here || !g?.repo ? undefined : pr ? { ...prLine(pr), on: inView(id)?.at.there?.on, cwd: inView(id)?.cwd } : x.pull.error() ? { text: "Couldn't check the pull request" } : undefined, comments: comments.length || undefined, spaces: !prefs.reviewIgnoreWhitespace, git: g?.repo,
+        };
+    };
+});
+
+/** One file's lines, asked for when the list left them out, with the runs opened between its hunks. */
+view<{ id: string; key: string }>("file-diff", ({ id, key }, viewId) => {
+    const r = createMemo(() => readerFor(id));
+    const file = createMemo(() => r()?.files().find((f) => keyOf(f) === key));
+    const detail = createFileDiff(() => r()?.listing, file, () => true);
+    const { drawn } = detail;
+    // Each card owns its buttons. Line indices are valid for one layout only.
+    const gap = `gap:${viewId}`, comment = `comment:${viewId}`, retry = `retry:${viewId}`;
+    const of = createMemo((n: number) => { drawn(); detail.content(); return n + 1; }, 0);
+    const revision = createMemo((n: number) => { detail.content(); return n + 1; }, 0);
+    const own = () => {
+        const x = r();
+        return x && ownOnScreen(x.place().worktree, x.scope(), x.git());
+    };
+    act({
+        [retry]: detail.retry,
+        [gap]: (p) => { if (p.of === of() && !r()?.plain()) return detail.openGap(p.at); },
+        [comment](p) {
+            if (p.of !== of() || !detail.ready() || !own()) {
+                toast("The diff changed. Pick the line again.", "warn");
+                return false;
+            }
+            const s = drawn();
+            const f = file();
+            if (!s || !f || !Number.isInteger(p.from) || !Number.isInteger(p.to)) return false;
+            const flat = s.hunks.flatMap((h, i) => h.lines.map((line) => ({ line, h: i })));
+            const at = Math.min(p.from, p.to);
+            const end = Math.max(p.from, p.to);
+            if (!flat[at] || flat[at].h !== flat[end]?.h) return false;
+            return leaveComment(id, f, {
+                lines: flat.slice(at, end + 1).map((l) => l.line), text: p.text,
+                before: nearIn(flat, at, -1), after: nearIn(flat, end, 1),
+            });
+        },
+    });
+    return () => {
+        const f = file();
+        const s = drawn();
+        if (!f) return { gone: true };
+        if (!s || s.deferred) return detail.error() ? { error: detail.error(), retry } : { loading: true };
+        const hidden = s.pieces?.length || r()?.plain() ? [] : detail.expanded().before;
+        const pieces = pieceDiffs(s);
+        const comments = own() ? reviewComments.list(id).filter((c) => (c.fileKey ?? c.path) === key) : [];
+        const lines = comments.length && !pieces ? s.hunks.flatMap((h) => h.lines) : [];
+        return {
+            of: of(), revision: revision(), gap, comment: own() ? comment : undefined,
+            note: s.note, cut: s.truncated || undefined, add: s.added, del: s.removed,
+            pieces: pieces ? pieces.map((p) => ({ label: p.label, add: p.diff.added, del: p.diff.removed, ...diffRows(p.diff) })) : undefined,
+            // Hunks apart, with how many lines are hidden before each (and after the last).
+            hunks: pieces ? undefined : s.hunks.map((h, i) => ({ gap: hidden[i] && { at: hidden[i]!.at, n: hidden[i]!.count }, lines: diffRows({ ...s, hunks: [h] }).lines })),
+            last: pieces ? undefined : hidden[s.hunks.length] && { at: hidden[s.hunks.length]!.at, n: hidden[s.hunks.length]!.count },
+            comments: comments.map((c) => ({ id: c.id, row: locate(c, lines), text: c.text })),
+        };
+    };
+});
+
+// ---- before a session: the folder it would work in (gui/src/components/ProjectChanges.tsx)
+
+// The list owns its file keys. Swift opens a separate view for each expanded file.
+const [screens, setScreens] = createSignal(0);
+const folder = createRoot(() => projectChanges(() => screens() > 0));
+view("folder-changes", () => {
+    setScreens((n) => n + 1);
+    onCleanup(() => setScreens((n) => n - 1));
+    return () => {
+        const g = folder.changes();
+        return {
+            title: "Changes", sub: g?.branch, loading: !g || undefined, error: g?.error, reason: g?.repo === false ? "Not a Git repository" : undefined,
+            project: g && projectKey(g.at.cwd), add: g?.added ?? 0, del: g?.removed ?? 0, more: g?.more || undefined,
+            files: !g ? [] : Array.from(g.files, ([key, f]) => {
+                const cut = f.path.lastIndexOf("/");
+                return { key, dir: cut >= 0 ? f.path.slice(0, cut + 1) : undefined, name: f.path.slice(cut + 1), add: f.added, del: f.removed, kind: kindOf(f), tag: fileTag(f), opens: (!f.pathToken && opens(f)) || undefined };
+            }),
+        };
+    };
+});
+view<{ key: string }>("folder-diff", ({ key }) => {
+    const diff = projectDiff(folder.changes, key, () => true);
+    return () => {
+        const v = diff();
+        if (!v) return { loading: true };
+        const s = v.file;
+        if (!s) return v;
+        return { note: s.note ?? (s.hunks.length ? undefined : "No lines to show"), cut: s.truncated || undefined, add: s.added, del: s.removed, hunks: s.hunks.map((h) => ({ lines: diffRows({ ...s, hunks: [h] }).lines })) };
+    };
+});
+
+/** Which changes: the views, the recorded turns, the commits and the repository's worktrees. */
+page<{ id: string }>("changes-view", ({ id }) => {
+    const r = readerFor(id);
+    const [log, setLog] = createSignal(false);
+    const trees = asked(() => rpc.call("session.worktrees", { id }));
+    const commits = asked(() => (log() ? rpc.call("session.gitLog", { id, worktree: r?.place().worktree }) : undefined));
+    createEffect(on(log, (o) => o && void commits.again(), { defer: true }));
+    act({ "changes.log": () => void setLog((v) => !v) });
+    return () => {
+        if (!r) return undefined;
+        const g = r.git();
+        const m = viewMenu({ place: r.place(), turnId: r.turn(), repo: g?.repo !== false, reason: g?.reason, turns: g?.turns, busy: r.h.view.state.busy, branch: g?.head?.branch, base: g?.base?.ref, session: sessionShown(id) });
+        const all = trees.get() ?? [];
+        return {
+            title: "Which changes",
+            sections: [
+                { rows: m.views.map((v): PageRow => ({ k: "row", id: v.scope, label: v.label, detail: v.disabled ?? v.desc ?? BLURB[v.scope], on: v.on, off: Boolean(v.disabled), do: ["changes.scope", { id, scope: v.scope }], closes: true })) },
+                r.scope() === "branch" && Boolean(g?.bases.length) && { title: "Compared with", rows: g!.bases.slice(0, 30).map((b, i): PageRow => ({ k: "row", id: `base:${b}`, label: b, mono: true, on: b === g!.base?.ref, do: ["changes.base", { id, base: g!.baseTokens?.[i] ?? b }], closes: true })) },
+                Boolean(m.turns.length) && { title: "Recorded turns", rows: m.turns.map((t): PageRow => ({ k: "row", id: `t${t.id}`, label: `${t.label} · ${t.prompt}`, value: t.disabled ?? ago(t.startedAt), on: t.on, off: Boolean(t.disabled), do: ["changes.turn", { id, turn: t.id }], closes: true })) },
+                g?.repo !== false && { title: "Commits", rows: [!log() && { k: "row", id: "log", label: "Show commits", do: ["changes.log"] }, log() && !commits.get() && { k: "wait", id: "w", label: "Loading" }, ...(commits.get()?.commits ?? []).map((c): PageRow => ({ k: "row", id: c.sha, label: c.subject, detail: `${c.sha.slice(0, 7)} · ${c.author}`, on: r.scope() === "commit" && r.commit() === c.sha, do: ["changes.commit", { id, sha: c.sha }], closes: true }))] },
+                all.length > 1 && { title: "Worktree", rows: all.map((w): PageRow => ({ k: "row", id: w.path, label: w.current ? "Session's folder" : (w.branch ?? w.path.split("/").pop()!), detail: w.current ? w.branch : short(w.path), mono: !w.current && Boolean(w.branch), on: r.place().worktree === undefined ? w.current : w.path === r.place().worktree, off: !w.exists, do: ["changes.worktree", { id, path: w.current ? undefined : w.path }], closes: true })) },
+                { rows: [{ k: "toggle", id: "ws", label: "Show whitespace changes", on: !prefs.reviewIgnoreWhitespace, do: ["changes.spaces"] }] },
+            ],
+        };
+    };
+});
+
+const at = (id: string, f: (r: NonNullable<ReturnType<typeof readerFor>>) => void) => {
+    const r = readerFor(id);
+    if (r) f(r);
+};
+act({
+    /** To a session's changes: its own view, or the one a card names. */
+    "changes.open": (p) => void setReview({ ...p, scope: p.scope, turnId: p.turn } as never),
+    "changes.scope": (p) => at(p.id, (r) => void r.setPlace((c) => pickScope(c, p.scope))),
+    "changes.base": (p) => at(p.id, (r) => void r.setPlace((c) => ({ ...c, base: p.base }))),
+    "changes.turn": (p) => at(p.id, (r) => (r.setTurn(p.turn), void r.setPlace((c) => pickScope(c, "turn")))),
+    "changes.commit": (p) => at(p.id, (r) => (r.setCommit(p.sha), void r.setPlace((c) => pickScope(c, "commit")))),
+    "changes.worktree": (p) => at(p.id, (r) => void r.setPlace((c) => pickWorktree(c, p.path))),
+    "changes.spaces": () => setPrefs("reviewIgnoreWhitespace", (v) => !v),
+    "changes.refresh": () => void refreshGitChanges(),
+    "changes.ask": (p) => {
+        const r = readerFor(p.id);
+        if (r && actionsFor(r)?.commit) return askToCommit(p.id, r.scope() === "session" ? undefined : r.files());
+    },
+    "comment.remove": (p) => reviewComments.remove(p.id, p.comment),
+});
+export { plural };

@@ -102,7 +102,7 @@ function claudeAgent(def: AgentDef, model: string, o: ClaudeAgentsOptions): Clau
     // the session is or becomes acceptEdits) doesn't get them.
     const disallowed = [...(def.disallowedTools ?? []), ...(def.permissionMode ? [`mcp__${MCP_SERVER_NAME}`] : [])];
     if (disallowed.length) a.disallowedTools = disallowed;
-    if (def.effort) a.effort = def.effort;
+    if (def.effort && def.effort !== "persistent") a.effort = def.effort;
     // Its own mode only where that's stricter than the session's: a definition never makes an agent looser.
     if (def.permissionMode && STRICTNESS[def.permissionMode] > STRICTNESS[o.mode]) a.permissionMode = CLAUDE_MODES[def.permissionMode];
     if (def.maxTurns) a.maxTurns = def.maxTurns;

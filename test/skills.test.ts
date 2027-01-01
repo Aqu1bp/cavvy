@@ -11,7 +11,7 @@ const { loadSkills, parseSkillFrontmatter, formatSkill, skillMentions, withSkill
 const { skillTool, skillListing } = await import("../src/tools/skill-tool");
 const { App } = await import("../src/ui/app");
 const { Session } = await import("../src/agent/session");
-const { runCommand, commandList } = await import("../src/commands/index");
+const { runCommand, commandList, commandRefusesImages } = await import("../src/commands/index");
 const { stripAnsi } = await import("../src/ui/ansi");
 import type { Skill } from "../src/agent/skills";
 
@@ -215,7 +215,7 @@ describe("$name mentions", () => {
 
     test("a $name in a review comment's quoted diff isn't a mention; one the user wrote is", async () => {
         const s = skills();
-        const { buildComment, withComments } = await import("../gui/src/lib/review-comments");
+        const { buildComment, withComments } = await import("../src/transcript/review-comments");
         const quoted = (text: string, code: string) => buildComment({ id: "c", path: "deploy.sh", lines: [{ t: "add", text: code, b: 2 }], text, now: 1 });
         expect(skillMentions(withComments("Look at this", [quoted("Why here?", "run $pdf now")]), s)).toEqual([]);
         expect(mentionNames(withComments("Look at this", [quoted("Why here?", "run $pdf now")]))).toEqual([]); // what the CLIs are handed too
@@ -302,13 +302,28 @@ describe("in the TUI", () => {
         expect(stripAnsi(listed.description)).toBe("Explain code (skill)");
     });
 
+    test("a terminal command accepts attachments exactly when the shared definition does", async () => {
+        const { sessionCommands } = await import("../src/agent/commands");
+        const { app } = testApp();
+        for (const [name, cmd] of Object.entries(sessionCommands)) {
+            expect(name).toBe(cmd.name);
+            if (name === "btw") continue; // Only the graphical clients have side chats.
+            expect(commandList(app).find((c) => c.name === name)).toBeDefined();
+            expect(commandRefusesImages(app, `/${name} note`)).toBe("noAttachments" in cmd ? name : undefined);
+        }
+        for (const words of ["/", "//compact", "/tmp/compact", "/compact.md"]) {
+            expect(await runCommand(app, words)).toBe(false);
+            expect(commandRefusesImages(app, words)).toBeUndefined();
+        }
+    });
+
     test("built-ins and custom commands keep their names; model-only skills aren't commands", async () => {
         skill(userSkills, "help", "description: A skill called help");
         skill(userSkills, "greet", "description: Skill greet");
         skill(userSkills, "background", "description: Model only\nuser-invocable: false");
         write(join(iso.home, "commands", "greet.md"), "Custom greet");
         const { app, turns, notices } = testApp();
-        app.customCommands = (await import("../src/commands/custom")).loadCustomCommands(app.cwd, true);
+        app.customCommands = (await import("../src/agent/custom-commands")).loadCustomCommands(app.cwd, true);
         const names = commandList(app).map((c) => c.name);
         expect(names.filter((n) => n === "help" || n === "greet")).toEqual(["help", "greet"]);
         expect(names).not.toContain("background");
@@ -445,6 +460,54 @@ describe("in the TUI", () => {
         printed.length = 0;
         await runCommand(app, "/skills zzz");
         expect(stripAnsi(printed.join("\n"))).toContain('No skill matches "zzz".');
+    });
+
+    test("file matches reserve half the terminal menu for resources, or let a named server lead", () => {
+        const { app } = testApp();
+        const ui = app as any;
+        ui.files = { search: () => Array.from({ length: 8 }, (_, i) => `docs${i}.md`) };
+        ui.mcp.resourceList = () => Array.from({ length: 8 }, (_, i) => ({ name: "Docs", server: "docs", uri: `guide${i}`, mention: `docs:guide${i}` }));
+        app.editor.set("@docs");
+        const menu = ui.completions();
+        expect(menu.items).toHaveLength(8);
+        expect(menu.items[3].label).toBe("@docs3.md");
+        expect(menu.items[4].label).toBe("@docs:guide0");
+        app.editor.set("@docs:g");
+        ui.applyCompletion(ui.completions(), true);
+        expect(app.editor.text).toBe("@docs:guide0 ");
+    });
+
+    test("completing a quoted folder keeps the caret inside and can continue with a file", () => {
+        const { app } = testApp();
+        const ui = app as any;
+        ui.files = { search: (q: string) => q === "tea" ? ["team docs/"] : q === "team docs/no" ? ["team docs/note.md"] : [] };
+        const suffix = " please";
+        app.editor.set("see @tea" + suffix);
+        app.editor.cursor = "see @tea".length;
+        ui.applyCompletion(ui.completions(), false);
+        expect(app.editor.text).toBe('see @"team docs/" please');
+        expect(app.editor.cursor).toBe('see @"team docs/'.length);
+        app.editor.insert("no");
+        ui.applyCompletion(ui.completions(), true);
+        expect(app.editor.text).toBe('see @"team docs/note.md" please');
+        expect(app.editor.cursor).toBe('see @"team docs/note.md" '.length);
+        expect(ui.completions()?.items ?? []).toEqual([]);
+        app.editor.undo();
+        expect(app.editor.text).toBe('see @"team docs/no" please');
+    });
+
+    test("skill and file completions step over the space already in the editor", () => {
+        skill(userSkills, "pdf", "description: Read PDFs");
+        const { app } = testApp();
+        const ui = app as any;
+        ui.files = { search: () => ["a.ts"] };
+        for (const [before, after] of [["$p", "$pdf"], ["@a", "@a.ts"]] as const) {
+            app.editor.set(`📎 ${before} here`);
+            app.editor.cursor = `📎 ${before}`.length;
+            ui.applyCompletion(ui.completions(), false);
+            expect(app.editor.text).toBe(`📎 ${after} here`);
+            expect(app.editor.cursor).toBe(`📎 ${after} `.length);
+        }
     });
 
     test("$ completes skill names where the cursor is", () => {

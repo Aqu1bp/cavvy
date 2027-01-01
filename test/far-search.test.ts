@@ -29,6 +29,7 @@ test("a server that's stuck, fails, answers stale or in another shape finds noth
     expect(waited).toEqual([50]);
     expect(there.map((t) => [t.hits.map((h) => h.id), t.partial])).toEqual([[[], false], [[], false], [[], false], [[], false], [["ok"], false], [["b"], true]]);
     expect(withServers({ hits: [hit("m1", 2)], partial: false }, there.slice(0, 5), 5).partial).toBe(false);
+    expect(withServers({ hits: [], partial: false }, there.slice(0, 5), 5).unavailable).toBe(true);
     expect(withServers({ hits: [hit("m1", 2)], partial: false }, there, 5).partial).toBe(true);
     const alone = { hits: [hit("m1", 2)], partial: false };
     expect(withServers(alone, [], 5)).toBe(alone);
@@ -116,15 +117,23 @@ test("what was deleted on each server is listed as its, and only rows a window c
 
 test("a window on the user's computer lists and restores what was deleted on its servers; plugins don't take another machine's folder for a project here", async () => {
     const read = (f: string) => Bun.file(new URL(`../gui/src/components/${f}`, import.meta.url)).text();
-    const deleted = await read("RecentlyDeleted.tsx");
-    expect(deleted).toContain('on ? rpc.call("servers.relay", { name: on, method: "session.restore", params: { id } }) : rpc.call("session.restore", { id })');
-    expect(deleted).toContain("s.machine && restoredFrom(s.id, s.machine)");
+    expect(await read("RecentlyDeleted.tsx")).toContain("deletedSessions()");
+    const deleted = await read("../state/deleted-sessions.ts");
+    expect(deleted).toContain('const params = { id: s.id }');
+    expect(deleted).toContain('if (s.machine) await rpc.call("servers.relay", { name: s.machine, method: "session.restore", params })');
+    expect(deleted).toContain('else await rpc.call("session.restore", params, "here")');
+    expect(deleted).toContain("const target = s.machine ?? machine");
+    expect(deleted).toContain('restoredFrom(s.id, target ?? "")');
     // Plugins are the window's own machine's, or a server's picked in the panel: listed from and done to that one,
     // with the folder in view only when it's on it.
     const plugins = await read("Plugins.tsx");
-    expect(plugins).toContain("const from = { link: on ? await linkFor(on) : rpc, cwd: folderOn(on) };");
-    expect(plugins).toContain('const r = await from.link.call("plugins.action", { ...params, cwd: from.cwd } as PluginActionParams);');
-    expect(plugins).toContain("return its === (on || own) ? app.homeCwd : undefined;");
+    const catalog = await read("../state/plugin-catalog.ts");
+    expect(plugins).toContain("load(on, pluginFolder(on))");
+    expect(catalog).toContain("const link = on ? await linkFor(on) : rpc;");
+    expect(catalog).toContain('const listing = await link.call("plugins.list", { cwd });');
+    expect(catalog).toContain('const r = await from.link.call("plugins.action", { ...params, cwd: from.cwd } as PluginActionParams);');
+    expect(catalog).toContain("(machineOf(id) ?? \"\") === target");
+    expect(catalog).toContain("(homeOn() ?? machine ?? \"\") === target");
     // No call about plugins goes anywhere but where the rows came from (a maker's logo is lib/avatars.ts's).
     expect(plugins.split("rpc.call(").length).toBe(2);
 });

@@ -45,11 +45,11 @@ export function checkUrl(raw: string, root: string, o: { allowFile?: boolean } =
             } catch {
                 return { ok: false, error: `Invalid file URL: ${u.href}` };
             }
-            if (!isInside(canonical(path), canonical(root))) return { ok: false, error: `file: URLs are limited to the project (${root}); ${path} is outside it.` };
+            if (!isInside(canonical(path), canonical(root))) return { ok: false, error: `Files here are limited to the project (${root}): ${path} is outside it.` };
             return { ok: true, url: u.href };
         }
         default:
-            return { ok: false, error: `${u.protocol} URLs aren't allowed in the browser: use http(s) pages, about:blank, or a file in the project.` };
+            return { ok: false, error: `${u.protocol}… addresses aren't allowed in the browser: use http(s) pages, about:blank, or a file in the project.` };
     }
 }
 

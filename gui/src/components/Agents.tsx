@@ -7,32 +7,28 @@
 import { createEffect, createMemo, createSignal, Index, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { ArrowLeft, Bot, ChevronRight, CornerDownLeft, Square } from "lucide-solid";
 import { LiveLine } from "./LiveLine";
-import { liveLine, workSegments } from "../lib/live-line";
+import { createAgentLine, liveThoughtId, workSegments } from "../lib/live-line";
 import { prefs } from "../state/prefs";
 import type { AgentRun, Block, NoticeBlock, TextBlock, ThinkingBlock } from "@shared/protocol";
 import { app, homeFolderOf, loadAgent, machineFor, type SessionHandle } from "../state/app";
-import { modelName, refLabel } from "./ModelPicker";
+import { modelName, refLabel } from "../lib/model-catalog";
 import { newSession, stopAgent } from "../state/actions";
 import { paneDock, setAgentFocus } from "../state/ui";
-import { clock, duration, plural } from "../lib/format";
+import { clock, plural } from "../lib/format";
 import { now } from "../lib/clock";
-import { ActivityGroup, CardFoldsProvider, groupBlocks, Thinking, WorkRun, type Item } from "./blocks/Activity";
-import { shortModelRef } from "../lib/tool-words";
+import { agentElapsed, agentResult, agentWriting, groupBlocks, type Item } from "../lib/activity";
+import { unfinishedAgent } from "@shared/timeline";
+import { ActivityGroup, CardFoldsProvider, Thinking, WorkRun } from "./blocks/Activity";
+import { shortModelRef } from "../../../src/transcript/tool-words";
 import { Markdown } from "./blocks/Markdown";
-import { ClosePane, Crumb, CrumbSep, sessionTitle, TitleBar } from "./Header";
+import { ClosePane, Crumb, CrumbSep, TitleBar } from "./Header";
+import { sessionTitle } from "../state/session-row";
 import { Monogram } from "./Sidebar";
 import { Notice } from "./blocks/Notices";
 import { InteractionTab } from "./InteractionDock";
 import { ErrorCards } from "./ErrorCards";
 import { AgentMark } from "./ui/AgentMark";
 import { agentProvider } from "../lib/agent-marks";
-
-const live = (a: AgentRun) => a.status === "running" || a.status === "waiting";
-
-/** How long it ran, or has been running. */
-function elapsed(a: AgentRun): string {
-    return duration(Math.max(0, (a.endedAt ?? (live(a) ? now() : a.startedAt)) - a.startedAt)).replace(/^(\d+)ms$/, "0s");
-}
 
 /** Whether agent `id` is `top`, or one of its own sub-agents (or theirs). */
 function within(agents: AgentRun[], id: string, top: string): boolean {
@@ -47,21 +43,21 @@ function within(agents: AgentRun[], id: string, top: string): boolean {
 function statusLine(a: AgentRun): string {
     switch (a.status) {
         case "running":
-            return `Working · ${elapsed(a)}`;
+            return `Working · ${agentElapsed(a, now)}`;
         case "waiting":
             return "Waiting for you";
         case "done":
-            return `Done in ${elapsed(a)}`;
+            return `Done in ${agentElapsed(a, now)}`;
         case "failed":
-            return `Failed after ${elapsed(a)}`;
+            return `Failed after ${agentElapsed(a, now)}`;
         case "stopped":
-            return `Stopped after ${elapsed(a)}`;
+            return `Stopped after ${agentElapsed(a, now)}`;
     }
 }
 
 /** Its steps as a turn's are: runs of them, one quiet line each that opens into its rows, and what it said between. */
-function Log(p: { agent: AgentRun; agents: AgentRun[]; items: Item[]; lastText?: string }) {
-    const running = () => live(p.agent);
+function Log(p: { agent: AgentRun; agents: AgentRun[]; items: Item[]; writing?: string; thought?: string }) {
+    const running = () => unfinishedAgent(p.agent);
     // Its own sub-agents (a delegated Codex task's) get their row, which opens each one's view.
     const own = () => p.agents.filter((x) => x.parentId === p.agent.id);
     const segs = createMemo(() => workSegments(p.items) ?? []);
@@ -71,8 +67,8 @@ function Log(p: { agent: AgentRun; agents: AgentRun[]; items: Item[]; lastText?:
             <Match when={it().kind === "block" && (it() as { block: Block }).block}>
                 {(b) => (
                     <Switch>
-                        <Match when={b().t === "text" && (b() as TextBlock)}>{(t) => <Markdown text={t().text} streaming={running() && t().id === p.lastText} find={t().id} />}</Match>
-                        <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Thinking block={t()} live={false} />}</Match>
+                        <Match when={b().t === "text" && (b() as TextBlock)}>{(t) => <Markdown text={t().text} streaming={t().id === p.writing} find={t().id} />}</Match>
+                        <Match when={b().t === "thinking" && (b() as ThinkingBlock)}>{(t) => <Show when={t().id !== p.thought}><Thinking block={t()} live={false} /></Show>}</Match>
                         <Match when={b().t === "notice" && (b() as NoticeBlock)}>{(n) => <Notice block={n()} />}</Match>
                     </Switch>
                 )}
@@ -108,21 +104,13 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
     const parentName = () => parent()?.description || "Sub-agent";
     const back = () => setAgentFocus(parent()?.id);
 
-    const lastText = () => {
-        for (let i = a().blocks.length - 1; i >= 0; i--) {
-            const b = a().blocks[i]!;
-            // Its earlier turns' words aren't what its latest turn ended on.
-            if (b.id === a().turnAfter) return undefined;
-            if (b.t === "text") return b;
-            if (b.t === "tool") return undefined;
-        }
-        return undefined;
-    };
-    /** What it handed back: its report, or the words it ended on. */
-    const result = () => (live(a()) ? undefined : a().report?.trim() || lastText()?.text.trim() || undefined);
-    // Finished, the work folds away under its result; the result isn't in the fold too.
-    const items = createMemo(() => groupBlocks(!live(a()) && lastText() && result() === lastText()!.text.trim() ? a().blocks.filter((b) => b.id !== lastText()!.id) : a().blocks));
-    const showWork = () => live(a()) || unfolded();
+    const writing = createMemo(() => agentWriting(a()));
+    const result = createMemo(() => agentResult(a()));
+    const items = createMemo(() => {
+        const omit = result()?.block;
+        return groupBlocks(omit ? a().blocks.filter((b) => b.id !== omit) : a().blocks);
+    });
+    const showWork = () => unfinishedAgent(a()) || unfolded();
     const model = () => (a().model ? shortModelRef(a().model) : st().model ? modelName(st().model!) : "Session model");
     /** The model and whose it is, by name ("Sonnet · Claude Code · OpenRouter"), never its ref. */
     const modelTitle = () => {
@@ -131,11 +119,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
     };
     const provider = () => agentProvider(a(), st().model?.provider, p.handle.view.agents);
     /** What's under way, on the live line at the end of its steps: what it waits on you for, else its call running. */
-    const line = createMemo(() => {
-        if (!live(a())) return undefined;
-        if (a().status === "waiting") return { key: "wait", kind: "wait" as const, label: "Waiting for you" };
-        return liveLine({ blocks: a().blocks, activity: undefined, interactions: [], showThinking: prefs.showThinking, cwd: st().cwd, home: app.hello?.homeDir });
-    });
+    const line = createAgentLine(a, () => ({ showThinking: prefs.showThinking, cwd: st().cwd, home: app.hello?.homeDir }));
     /** What it's waiting on you for (its own sub-agents' requests too): answered here as in the session. */
     const asks = () => st().interactions.filter((i) => i.kind === "permission" && i.agentId !== undefined && within(p.handle.view.agents, i.agentId, a().id));
     // The transcript keeps room at its end for the dock, which grows while it asks. (--dock-h goes on
@@ -207,9 +191,9 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                                 </div>
                             </div>
                             <div class="turn">
-                                <Show when={!live(a()) && items().length}>
+                                <Show when={!unfinishedAgent(a()) && items().length}>
                                     <button class="tools-head worklog-head fold worked" aria-expanded={unfolded()} onClick={() => setUnfolded(!unfolded())}>
-                                        <span class="num">Worked for {elapsed(a())}</span>
+                                        <span class="num">Worked for {agentElapsed(a(), now)}</span>
                                         <ChevronRight size={13} class="chev" data-open={unfolded() || undefined} />
                                     </button>
                                 </Show>
@@ -218,17 +202,17 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                                 </Show>
                                 <Show when={showWork()}>
                                     <CardFoldsProvider sessionId={p.handle.id}>
-                                        <Log agent={a()} agents={p.handle.view.agents} items={items()} lastText={lastText()?.id} />
+                                        <Log agent={a()} agents={p.handle.view.agents} items={items()} writing={writing()} thought={liveThoughtId(line(), a().blocks)} />
                                     </CardFoldsProvider>
                                 </Show>
-                                <Show when={live(a())}>
+                                <Show when={unfinishedAgent(a())}>
                                     <LiveLine state={line()} />
                                 </Show>
                                 <Show when={a().replayed && !a().blocks.length && !a().partial}>
                                     <div class="agentview-note">Its steps aren't kept once the session is reopened.</div>
                                 </Show>
                                 <Show when={result()}>
-                                    <Markdown text={result()!} sessionId={p.handle.id} />
+                                    <Markdown text={result()!.text} sessionId={p.handle.id} />
                                     <button class="agent-returned" onClick={back}>
                                         <CornerDownLeft size={13} /> Report returned to <span class="link">{parent() ? parentName() : sessionTitle(p.handle)}</span>
                                     </button>
@@ -260,7 +244,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
                                     <kbd class="kbd">Esc</kbd>
                                 </span>
                             </button>
-                            <Show when={live(a()) && a().taskId}>
+                            <Show when={unfinishedAgent(a()) && a().taskId}>
                                 <button class="btn btn-sm btn-danger" onClick={() => void stopAgent(p.handle.id, a().id)}>
                                     <Square size={9} fill="currentColor" stroke-width={0} />
                                     Stop this agent

@@ -5,15 +5,11 @@
 // Anthropic binds thinking blocks to the exact conversation prefix, and every
 // provider's prompt cache is a prefix match.
 
-import type { Effort } from "../config/settings";
+import type { Effort, EffortDepth } from "../config/settings";
+import type { TextSource } from "../util/attachment";
+import type { TodoItem } from "../transcript/steps";
 
-// Lives here, not in tools/types, so the GUI can import the transcript types
-// without pulling the agent's tool code into its typecheck.
-export interface TodoItem {
-    content: string;
-    status: "pending" | "in_progress" | "completed";
-    activeForm?: string;
-}
+export type { TodoItem };
 
 export type TextPart = { type: "text"; text: string };
 export type ImagePart = { type: "image"; mediaType: string; data: string /* base64 */ };
@@ -25,10 +21,9 @@ export type ImagePart = { type: "image"; mediaType: string; data: string /* base
  * model is told where, to open it with its own tools.
  */
 export type FilePart =
-    /** `from`: text brought back from a side chat (src/agent/side-chat.ts), not a file. */
-    | { type: "file"; kind: "text"; name: string; size: number; lines: number; text: string; pasted?: boolean; from?: "side-chat" }
+    | ({ type: "file"; kind: "text"; name: string; size: number; lines: number; text: string } & TextSource)
     | { type: "file"; kind: "pdf"; name: string; size: number; mediaType: "application/pdf"; data: string /* base64 */ }
-    | { type: "file"; kind: "saved"; name: string; size: number; path: string };
+    | { type: "file"; kind: "saved"; name: string; size: number; path: string; textOnly?: boolean };
 
 export type ThinkingPart = {
     type: "thinking";
@@ -69,6 +64,8 @@ export interface UserMessage {
     meta?: {
         kind?: "prompt" | "tool_results" | "interrupt" | "summary" | "command" | "reminder" | "continuation" | "wake";
         display?: string;
+        /** A prompt that's a /command its agent CLI runs itself. */
+        cliCommand?: true;
         /** The file checkpoint this prompt started (/rewind). */
         checkpoint?: number;
         /** Brought in from a Claude Code or Codex session started elsewhere: shown, never rewound to. */
@@ -168,7 +165,7 @@ export interface ChatRequest {
     messages: Message[];
     tools: ToolSchema[];
     maxTokens?: number;
-    effort?: Effort;
+    effort?: EffortDepth;
     fastMode?: boolean;
     showThinking?: boolean;
     signal?: AbortSignal;
@@ -235,8 +232,10 @@ export interface ModelInfo {
     longContextThreshold?: number;
     /** Effort levels offered by Cavvy, including mapped manual thinking budgets. */
     effortLevels?: Effort[];
+    /** The one it runs at when none is asked for, where its listing says (Codex). */
+    defaultEffort?: Effort;
     /** Anthropic native output_config.effort support, separate from budget controls. */
-    nativeEffortLevels?: Effort[];
+    nativeEffortLevels?: EffortDepth[];
     /** Anthropic: adaptive thinking supported. */
     adaptiveThinking?: boolean;
     /** Anthropic: budget-style thinking (older models). */
@@ -271,6 +270,8 @@ export class ProviderError extends Error {
 }
 
 export interface ProviderClient {
+    /** This connection can run searches on the provider's servers. */
+    readonly supportsWebSearch?: boolean;
     stream(req: ChatRequest, onEvent: (e: StreamEvent) => void): Promise<AssistantMessage>;
     listModels(signal?: AbortSignal): Promise<ModelInfo[]>;
 }

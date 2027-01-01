@@ -8,16 +8,18 @@ import { join } from "path";
 import { APP_NAME, cavvyHome } from "../config/paths";
 import { loadScope } from "../config/settings";
 import { childEnv } from "../util/env";
+import { openInBrowser } from "../util/open-browser";
 import { thisBuild, UNKNOWN_BUILD } from "./build";
 import { ServerLink, type LinkState } from "./connect";
 import type { HostCheck, HostStatus } from "./host";
 import { ensureBuildThere, ServerBusy, setUpServer, type SetupProgress, type SetupResult } from "./install";
 import { LOGIN, LOGIN_EXIT, NOT_SET_UP, probeServer, REMOTE_CURRENT, REMOTE_DIR, remoteBuildDir } from "./remote";
-import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
+import { applyBuild, BOOT_TAKEN, bootCommand, NotSetUp, PhonesKept, previousBuild, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, UpdateFailed, type ServiceReport } from "./service";
 import { hostOf, offeredHostKey, printable, remoteSh, shQuote, ssh, sshCommandArgv, SshError, trustHostKey } from "./ssh";
 import { draftServer, listServers, removeServer, requireServer, saveServer, ServerError, setServerSync, thisDesktop, type ServerEntry } from "./store";
+import { bootHelp, cliAction, serverNeeds } from "./readiness";
 import { ServerLinks } from "./manager";
-import type { PermissionMode } from "../permissions/modes";
+import { MODE_LABELS } from "../permissions/mode-list";
 
 const out = (line = "") => process.stdout.write(line + "\n");
 const err = (line: string) => process.stderr.write(line + "\n");
@@ -138,14 +140,15 @@ function setupOptions(e: ServerEntry, o: { force?: boolean; update?: boolean } =
 
 /** Said when server `name` can't keep Cavvy as a service: with what fixes that, run on it, or (a Mac) here. */
 function serviceLines(name: string, service: ServiceReport | undefined): string[] {
-    if (!service || service.service) return [];
+    const fix = bootHelp(service);
+    if (!fix) return [];
     const wont = "It won't start Cavvy again after a reboot.";
-    if (service.bootFix) return [`${wont} To fix that, run on it: ${service.bootFix}`];
-    return [service.bootHere ? `${wont} To fix that, run here: ${APP_NAME} servers boot ${name}` : wont];
+    if (fix.there) return [`${wont} To fix that, run on it: ${fix.there}`];
+    return [fix.here ? `${wont} To fix that, run here: ${APP_NAME} servers boot ${name}` : wont];
 }
 
 /** Said of a Mac whose Xcode can't build or run an iOS app yet. */
-function xcodeLines(c: HostCheck): string[] {
+function xcodeLines(c: Pick<HostCheck, "xcode">): string[] {
     if (c.xcode === "missing") return ["Xcode isn't installed there: iOS and Mac apps need it."];
     if (c.xcode === "unopened") return ["Xcode there hasn't been opened yet. Open it once at the Mac's screen."];
     if (c.xcode === "no-simulator") return ["No iOS simulator there. On it: xcodebuild -downloadPlatform iOS"];
@@ -154,34 +157,29 @@ function xcodeLines(c: HostCheck): string[] {
 
 type CheckedCli = HostCheck["clis"][number];
 
-/** Installed on a server and not usable there yet: not signed in, or signed in and not turned on in its Cavvy. */
-const needsSignIn = (cli: CheckedCli) => cli.installed && cli.signedIn === false;
-const needsTurningOn = (cli: CheckedCli) => cli.installed && cli.signedIn === true && cli.on === false;
-
 /** Said of a server with no agent CLI on it, with how to install the two most used. */
-function noCliLines(c: HostCheck): string[] {
-    if (c.clis.some((x) => x.installed)) return [];
-    return ["No agent CLI is installed there (Claude Code, Codex). Models with an API key work without one.", ...c.clis.filter((x) => x.id === "claude-code" || x.id === "codex").map((cli) => `  ${cli.install}`)];
+function noCliLines(needs: ReturnType<typeof serverNeeds>): string[] {
+    if (!needs.noAgent) return [];
+    return ["No agent CLI is installed there (Claude Code, Codex). Models with an API key work without one.", ...needs.install.map((cli) => `  ${cli.install}`)];
 }
 
 /** What server `name` lacks, as lines: only what the user would act on. */
 export function checkLines(name: string, c: HostCheck, service?: ServiceReport): string[] {
     const lines = serviceLines(name, service);
-    const have = c.clis.filter((x) => x.installed);
-    for (const cli of have) {
-        if (needsSignIn(cli)) lines.push(`${cli.product} isn't signed in there: ${APP_NAME} servers login ${name}`);
-        else if (needsTurningOn(cli)) lines.push(`${cli.product} isn't turned on there: ${APP_NAME} servers login ${name}`);
+    const needs = serverNeeds(c);
+    for (const { product, action } of needs.agents) {
+        const missing = action === "login" ? "signed in" : "turned on";
+        lines.push(`${product} isn't ${missing} there: ${APP_NAME} servers login ${name}`);
     }
-    lines.push(...noCliLines(c));
-    if (!c.git) lines.push("git isn't installed there.");
-    if (!c.gh.installed) lines.push("The GitHub CLI isn't installed there: pull requests need it.");
-    else if (c.gh.signedIn === false) lines.push("The GitHub CLI isn't signed in there. On it: gh auth login");
-    if (!c.browser) lines.push("No Chrome there: the Browser tool needs one.");
-    lines.push(...xcodeLines(c));
+    lines.push(...noCliLines(needs));
+    if (needs.git) lines.push("git isn't installed there.");
+    if (needs.github === "install") lines.push("The GitHub CLI isn't installed there: pull requests need it.");
+    else if (needs.github === "login") lines.push("The GitHub CLI isn't signed in there. On it: gh auth login");
+    if (needs.browser) lines.push("No Chrome there: the Browser tool needs one.");
+    lines.push(...xcodeLines(needs));
     return lines;
 }
 
-const MODE_NAMES: Record<PermissionMode, string> = { default: "Manual", acceptEdits: "Accept edits", plan: "Plan", auto: "Auto", bypassPermissions: "Bypass" };
 
 /** How sessions on a server stand with permissions: the mode they start in, and the sandbox Auto mode would use. Nothing for a server that doesn't say. */
 export function permissionLines(c: HostCheck): string[] {
@@ -191,7 +189,7 @@ export function permissionLines(c: HostCheck): string[] {
         : c.sandboxOn
           ? `Auto mode's sandbox is on (${c.sandbox === "bwrap" ? "bubblewrap" : "Seatbelt"}).`
           : `Auto mode's sandbox is off: "sandbox": true in its settings turns it on (bubblewrap, experimental).`;
-    return [`Sessions start in ${MODE_NAMES[c.mode]}. ${sandbox}`];
+    return [`Sessions start in ${MODE_LABELS[c.mode].label}. ${sandbox}`];
 }
 
 async function check(e: ServerEntry): Promise<HostCheck | undefined> {
@@ -243,7 +241,7 @@ function parseAdd(args: string[]): { name?: string; destination?: string; flags:
  */
 async function signInThere(e: ServerEntry, cli: CheckedCli, accountId?: string): Promise<boolean> {
     // The CLI talks of a browser that didn't open: it's on the server, and the browser is here.
-    if (needsSignIn(cli) || accountId) err(`Open the link ${cli.product} shows in a browser on this machine.`);
+    if (cliAction(cli) === "login" || accountId) err(`Open the link ${cli.product} shows in a browser on this machine.`);
     const tty = interactive();
     const proc = Bun.spawn(sshCommandArgv(e, remoteSh(LOGIN, [cli.id, accountId ?? ""]), { tty }), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: childEnv() });
     // With a terminal, Ctrl+C is typed to the other end. Without one it reaches this and ssh both, and ssh ends.
@@ -284,9 +282,10 @@ async function offerSignIns(e: ServerEntry, c: HostCheck): Promise<boolean> {
     if (!interactive()) return false;
     let tried = false;
     for (const cli of c.clis) {
-        const wanted = needsSignIn(cli)
+        const action = cliAction(cli);
+        const wanted = action === "login"
             ? await ask(`Sign in to ${cli.product} on ${e.name}?`, [], "Sign in", "Not now")
-            : needsTurningOn(cli) && (await ask(`Use ${cli.product} on ${e.name}?`, ["It's signed in there."], "Use", "Not now"));
+            : action === "enable" && (await ask(`Use ${cli.product} on ${e.name}?`, ["It's signed in there."], "Use", "Not now"));
         if (!wanted) continue;
         tried = true;
         await signInThere(e, cli);
@@ -328,9 +327,9 @@ async function login(args: string[]): Promise<number> {
         return 1;
     }
     // Named: that one, whatever its state (the server's Cavvy looks again). Otherwise every one that isn't usable yet.
-    const todo = named ? [named] : c.clis.filter((x) => needsSignIn(x) || needsTurningOn(x));
+    const todo = named ? [named] : c.clis.filter(cliAction);
     if (!todo.length) {
-        const none = noCliLines(c);
+        const none = noCliLines(serverNeeds(c));
         for (const line of none.length ? none : [`Nothing to sign in on ${e.name}.`]) out(line);
         return 0;
     }
@@ -590,14 +589,14 @@ async function remove(args: string[]): Promise<number> {
         }
     }
     const e = removeServer(name);
-    let signedOut = true;
+    let but = "";
     try {
         await revokeOverSsh(e, thisDesktop().id);
     } catch (x) {
         if (!(x instanceof ServerError)) throw x;
-        signedOut = false;
+        but = x instanceof PhonesKept ? ` ${x.message}` : " It couldn't be reached to sign this machine out.";
     }
-    out(`Removed ${e.name}.${signedOut ? "" : ` It couldn't be reached to sign this machine out.`}`);
+    out(`Removed ${e.name}.${but}`);
     // Forgetting it doesn't give it back to its provider.
     if (e.cloud) out(`It's a rented machine (${[e.cloud.provider, e.cloud.cost].filter(Boolean).join(", ")}) and still runs.${e.cloud.teardown?.length ? ` To delete it: ${e.cloud.teardown.map((c) => c.join(" ")).join(" && ")}` : ""}`);
     out(`To put it back: ${APP_NAME} servers add ${e.name} ${e.destination}${e.port ? ` --port ${e.port}` : ""}${e.identityFile ? ` --identity ${shQuote(e.identityFile)}` : ""}`);
@@ -858,15 +857,6 @@ export async function runOnServer(spec: string, forwarded: string[]): Promise<nu
 // ---------------------------------------------------------------------------
 // `cavvy gui --server <name>`: the server's GUI in a browser here, through a tunnel.
 
-function openBrowser(url: string) {
-    const argv = process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
-    try {
-        Bun.spawn(argv, { stdout: "ignore", stderr: "ignore", stdin: "ignore", env: childEnv() });
-    } catch {
-        // the link is printed too
-    }
-}
-
 export async function guiOnServer(name: string, o: { open: boolean }): Promise<number> {
     try {
         let e = requireServer(name);
@@ -882,11 +872,11 @@ export async function guiOnServer(name: string, o: { open: boolean }): Promise<n
                         const link = `${url}/#code=${s.pairing.code}`;
                         if (lastRun === undefined) {
                             err(`\n  ${entry.name} is at ${url}\n  Open (one-time link): ${link}\n  Ctrl+C disconnects. Work there keeps running.\n`);
-                            if (o.open) openBrowser(link);
+                            if (o.open) openInBrowser(link);
                         } else if (lastRun !== s.pairing.run) {
                             // A server that restarted has forgotten every sign-in: the page needs a new one.
                             err(`Cavvy on ${entry.name} restarted. Open: ${link}`);
-                            if (o.open) openBrowser(link);
+                            if (o.open) openInBrowser(link);
                         }
                         // The page may have given up, or its sign-in run out, while this was away: a link for that, not opened.
                         else err(`Reconnected to ${entry.name}. If the page asks you to sign in: ${link}`);

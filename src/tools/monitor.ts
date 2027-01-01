@@ -1,8 +1,8 @@
 import { constants } from "node:os";
 import type { BackgroundShell, Tool, ToolContext, ToolState } from "./types";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool, ServerToolResult } from "../mcp/server";
 import type { WakeQueue } from "../agent/wakes";
-import { stripAnsi } from "../ui/ansi";
+import { stripAnsi } from "../util/ansi";
 import type { CommandProxy } from "../permissions/proxy";
 import { appendOutput, BashOutputTool, commandEnv, KILL_GRACE_MS, MAX_PARTIAL_LINE, overflowLine, readShellStream, sandboxOutputHint, shellArgv, spawnPaced, stopGroup, validateHosts, withPwd, KillShellTool, type PacedChild } from "./bash";
 
@@ -386,7 +386,7 @@ function served(text: string): string {
 }
 
 /** Monitor, as served: checked and hooked as Monitor, with the served tools named in what it says. */
-const ServedMonitorTool: Tool<MonitorInput> = {
+export const ServedMonitorTool: Tool<MonitorInput> = {
     ...MonitorTool,
     description: served(MonitorTool.description),
     validate: async (input, ctx) => {
@@ -399,10 +399,10 @@ const ServedMonitorTool: Tool<MonitorInput> = {
 export const MONITOR_SERVER_TOOLS = ["monitor", "monitor_output", "monitor_stop"];
 
 /**
- * The monitor tools for Codex. `run` takes a call through Cavvy's checks (rules, mode, hooks, the user), as
- * the same tool called by a model Cavvy runs.
+ * The monitor tools for Codex. `run` takes a call through what's left to check once the CLI's own mode has let it
+ * through (Agent.runServed).
  */
-export function monitorServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>, state: () => ToolState): ServerTool[] {
+export function monitorServerTools(run: ServedRun, state: () => ToolState): ServerTool[] {
     // Codex sends its call's id: the permission prompt goes with that call.
     const callId = (meta: Record<string, unknown>) => (typeof meta.callId === "string" ? meta.callId : undefined);
     const say = (r: ServerToolResult): ServerToolResult => ({ text: served(r.text), isError: r.isError });
@@ -419,7 +419,7 @@ export function monitorServerTools(run: (tool: Tool<any>, input: Record<string, 
             description: ServedMonitorTool.description,
             inputSchema: MonitorTool.parameters,
             annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-            call: async (args, { signal, meta }) => say(await run(ServedMonitorTool, args, signal, callId(meta))),
+            call: async (args, { signal, meta, cli }) => say(await run(ServedMonitorTool, args, signal, callId(meta), cli)),
         },
         {
             name: "monitor_output",

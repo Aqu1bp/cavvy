@@ -2,13 +2,14 @@
 
 import { batch, createSignal } from "solid-js";
 import type { ArchiveOffer } from "@shared/protocol";
+import type { CommitRequest } from "../lib/commit-form";
 import type { ReviewScope } from "./changes";
 import { coversConversation, INSPECTOR_DEFAULT, type Held, type WindowLayout } from "../lib/layout";
 import type { InspectorPane } from "../lib/inspector";
 import type { Rpc } from "../lib/rpc";
 import type { Attachment } from "../lib/attachments";
 
-export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "shortcuts" | "about";
+export type SettingsTab = "general" | "appearance" | "providers" | "plugins" | "usage" | "phone" | "shortcuts" | "about";
 
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
 /** What covers the conversation: a section of Settings, or the GitHub screen ("github"), which leaves the rail in view. */
@@ -45,11 +46,8 @@ export const [viewedImage, setViewedImage] = createSignal<{ images: ViewerImage[
 /** The branch dialog (GitBranches.tsx) for a folder; `sessionId`: the session it was opened from (its machine's). */
 /** `kind: "pr"`: work on a pull request; `start` checks out the one `query` names at once. */
 export const [gitDialog, setGitDialog] = createSignal<{ kind: "branch" | "pr"; cwd: string; sessionId?: string; query?: string; start?: boolean } | undefined>();
-/** The chunk with the branch chip and dialogs; `open`: one of its dialogs, for the session in front or Home. */
-export const gitModule = () => import("../components/GitBranches");
-export const openGit = (open: "openBranches" | "openPullRequests") => void gitModule().then((m) => m[open]());
 /** The files the review pane listed when Commit was clicked; the Commit dialog picks from them. */
-export const [commitRequest, setCommitRequest] = createSignal<{ id: string; paths?: string[] } | undefined>();
+export const [commitRequest, setCommitRequest] = createSignal<CommitRequest>();
 /** The browser's folder picker; `then` gets undefined when it's cancelled. */
 /** `link`: the machine whose folders it shows, when that isn't the window's (Home on another machine). */
 export const [folderPickerOpen, setFolderPickerOpen] = createSignal<{ then: (path: string | undefined) => void; title?: string; action?: string; start?: string; link?: Rpc } | undefined>();
@@ -110,16 +108,21 @@ export const [composerAdd, setComposerAdd] = createSignal<{ sessionId?: string; 
  */
 export const [planDialog, setPlanDialog] = createSignal<{ kind: "view" | "save" | "worktree"; sessionId: string; planId?: string } | undefined>();
 /** Archiving a session that works in a managed worktree: whether to remove the worktree too. */
-export const [archiveRequest, setArchiveRequest] = createSignal<{ id: string; title: string; offer: ArchiveOffer } | undefined>();
+export interface ArchiveRequest { id: string; title: string; offer: ArchiveOffer; on?: string; seq: number }
+export const [archiveRequest, setArchiveRequest] = createSignal<ArchiveRequest>();
 
 /** The sidebar holds its rows still under the pointer (components/Sidebar.tsx): not for a change that says so here. */
 export const [railFree, setRailFree] = createSignal(false);
 export const freeRail = () => { setRailFree(true); queueMicrotask(() => setRailFree(false)); };
 
-/** The models Home's next prompt goes to, each in a worktree of its own (Compare in the model picker); undefined while that's off. */
-export const [comparePicks, setComparePicks] = createSignal<string[] | undefined>();
 /** A worktree's setup run: the server's single-use ticket, the tab's name, and the command for its tooltip. */
-export interface SetupRun { ticket: string; label: string; command: string }
+export interface SetupRun {
+    ticket: string;
+    label: string;
+    command: string;
+    /** Recheck before opening a delayed tab or retrying from a toast. */
+    current(): boolean;
+}
 
 /**
  * Set by state/split.ts. `leave`: `id` leaves the screen (archived); in a split only its pane closes. True when it was

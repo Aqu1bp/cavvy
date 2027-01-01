@@ -18,12 +18,12 @@ export interface ProvidersAt {
     changed: () => Promise<void>;
 }
 
-const own: ProvidersAt = {
+export const windowProviders: ProvidersAt = {
     link: rpc,
     list: () => app.providers,
     refresh: refreshProviders,
     changed: async () => void (await Promise.all([refreshProviders(), refreshModels(), refreshSettings()])),
 };
 
-export const ProvidersAtContext = createContext<ProvidersAt>(own);
+export const ProvidersAtContext = createContext<ProvidersAt>(windowProviders);
 export const useProvidersAt = () => useContext(ProvidersAtContext);

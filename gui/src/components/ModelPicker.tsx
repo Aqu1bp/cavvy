@@ -1,72 +1,25 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
-import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Layers, Plus, RefreshCw, Search, Settings2, Star, Zap } from "lucide-solid";
+import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Infinity as InfinityIcon, Layers, Plus, RefreshCw, Search, Settings2, Star, Zap } from "lucide-solid";
 import { planLimitKey, type AccountInfo, type EffortLevel, type ModelSummary, type PlanLimits, type ProviderInfo, type ProviderModels } from "@shared/protocol";
-import { app, awayMachine, handleFor, limitsFor, modelsFor, noModel, providersFor, refreshModels, refreshModelsFor, servedFor, toast } from "../state/app";
+import { app, awayMachine, handleFor, limitsFor, modelsFor, noModel, providersFor, refreshModels, refreshModelsFor, servedFor } from "../state/app";
 import { setEffort, setModel, setFastMode, setAccount } from "../state/actions";
 import { prefs, setPrefs } from "../state/prefs";
-import { comparePicks, setAddAccountFor, setComparePicks, setSettingsTab } from "../state/ui";
+import { favoriteModels, listedModel, modelName, modelSearch, pickerGroups, refLabel, UNAVAILABLE_MODEL } from "../lib/model-catalog";
+import { compareLabel, PICK_MODELS, type CompareOption } from "../lib/comparison";
+import { comparison } from "../state/comparison";
+import { setAddAccountFor, setSettingsTab } from "../state/ui";
 import { isMod, mod } from "../lib/platform";
 import { menuIndex, menuTypeahead } from "../lib/menu";
 import { Menu } from "./ui/Menu";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { withShortcut } from "../state/keybindings";
-import { effortAt, effortBeside, effortKey, effortLevels, effortOf, takesEffort, type Effort } from "../lib/effort";
-import { offeredAccounts, sendsAccountPick } from "../lib/account-pick";
+import { effortAt, effortBeside, effortKey, effortLevels, effortOf, effortOn, effortStep, takesEffort, type Effort } from "../lib/effort";
+import { pickerAccounts, sendsAccountPick } from "../lib/account-pick";
 import { limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, resolvedOn, windowShort, type NearLimit } from "../lib/limits";
 import { covers } from "@shared/plan-meter";
 import { now } from "../lib/clock";
 import { pickerSlot } from "../lib/picker-slot";
 import "../styles/model-picker.css";
-
-function fuzzy(q: string, s: string): boolean {
-    q = q.toLowerCase();
-    s = s.toLowerCase();
-    if (s.includes(q)) return true;
-    let i = 0;
-    for (const ch of s) if (ch === q[i]) i++;
-    return i === q.length;
-}
-
-export function shortModel(m?: ModelSummary | { name?: string; id: string }): string {
-    if (!m) return "No model";
-    return (m.name ?? m.id).replace(/^claude-/i, "Claude ");
-}
-
-/** What a parenthesis holds when it's an id ("claude-opus-5-5", "openai/gpt-6"), not words ("recommended"). */
-const ID_LIKE = /^[\w.:/@-]*[\d/-][\w.:/@-]*$/;
-
-/**
- * A model's name as the picker shows it, without ids. Claude Code names an alias with what it resolves
- * to, "Opus 5.5 (claude-opus-5-5)": that's "Opus 5.5". A model with no name goes by its id. Search
- * still matches the full name and the id.
- */
-export function modelName(m: { name?: string; id: string }): string {
-    const full = m.name || m.id;
-    const paren = full.match(/^(.*\S)\s+\(([^()\s]+)\)$/);
-    return paren && ID_LIKE.test(paren[2]!) ? paren[1]! : full;
-}
-
-/** What a saved model that can't be found is called: its provider was removed or turned off. Never its id. */
-const UNAVAILABLE_MODEL = "Unavailable model";
-
-/**
- * A saved model's ref ("provider:model") as the user knows it, from the listed models: its name and its provider's, the
- * model id alone for one its provider doesn't list (typed by hand), or `unavailable` when its provider isn't there.
- */
-export function refLabel(ref: string, models: readonly ProviderModels[]): { name: string; provider?: string; unavailable?: true } {
-    const at = ref.indexOf(":");
-    const provider = at > 0 ? ref.slice(0, at) : "";
-    const g = models.find((x) => x.provider === provider);
-    const m = g?.models.find((x) => x.ref === ref);
-    if (m) return { name: modelName(m), provider: g!.providerName };
-    if (g) return { name: ref.slice(at + 1), provider: g.providerName };
-    return { name: UNAVAILABLE_MODEL, unavailable: true };
-}
-
-/** The model a session (or the next one) uses: what the server says, else the listed model with that ref. */
-function resolve(current: ModelSummary | undefined, ref: string | undefined, models: ProviderModels[]): ModelSummary | undefined {
-    return current ?? models.flatMap((g) => g.models).find((m) => m.ref === ref);
-}
 
 const FAVORITES = "favorites";
 
@@ -92,12 +45,6 @@ export interface ComposerMenu {
     placement?: "top" | "bottom";
 }
 
-/** Home only: picking several models for one prompt, or why that isn't possible here. */
-export interface CompareOption {
-    available: boolean;
-    why?: string;
-}
-
 /**
  * A model picked for something that isn't a session or Home (a suggested task's card): from machine `machine`'s lists
  * (awayMachine's names; undefined: the window's own), which the target gives (`refresh` asks for them, as when the
@@ -115,7 +62,6 @@ export interface PickTarget {
     refresh: (again?: boolean) => Promise<void>;
 }
 
-const MAX_COMPARE = 4;
 const COMPARE_ON = "Each model gets a new worktree. Uncommitted changes aren't carried over.";
 const COMPARE_OFF = "Send one prompt to 2–4 models, each in its own worktree";
 
@@ -160,23 +106,20 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     // The machine's that the session is on (one of another machine's, opened in this window, has its own).
     const models = () => (p.pickTarget ? p.pickTarget.models() : modelsFor(p.sessionId));
     const providers = () => (p.pickTarget ? p.pickTarget.providers() : providersFor(p.sessionId));
-    const currentModel = createMemo(() => resolve(p.current, currentRef(), models()));
+    const currentModel = createMemo(() => p.current ?? listedModel(currentRef(), models()));
     const currentProvider = () => currentModel()?.provider ?? currentRef()?.split(":")[0];
 
     // The accounts of the machine the session is on: another machine's session opened here has that machine's.
     const away = () => machineOn() !== undefined;
-    const accountInfo = (provider = currentProvider()) => providers().find((p) => p.id === provider)?.agentCli;
     /** The session whose model, effort, speed and account it sets: the one it's for, else the one shown (none on Home). */
     // A pick target has no session: nothing here is sent to one, and its accounts are the machine's defaults.
     const target = () => (p.pickTarget ? undefined : (p.sessionId ?? app.activeId));
-    const selectedAccount = (provider = currentProvider()) => target() ? handleFor(target()!)?.view.state.accounts?.[provider ?? ""] ?? "default" : accountInfo(provider)?.defaultAccount ?? "default";
-    /** Every account the machine has for it. */
-    const allAccounts = (provider = currentProvider()) => accountInfo(provider)?.accounts ?? [{ id: "default", name: "Default" }];
-    /** The ones to offer (lib/account-pick.ts): not one that isn't signed in on this machine. */
-    const accountChoices = (provider = currentProvider()) => offeredAccounts<Partial<AccountInfo> & { id: string; name: string }>(allAccounts(provider), selectedAccount(provider));
-    const missingAccount = (provider = currentProvider()) => !allAccounts(provider).some((a) => a.id === selectedAccount(provider));
-    const showAccounts = (provider = currentProvider()) => !p.pickTarget && !!accountInfo(provider) && (accountChoices(provider).length > 1 || missingAccount(provider));
-    const accountName = (provider = currentProvider()) => accountChoices(provider).find((a) => a.id === selectedAccount(provider))?.name ?? "Removed account";
+    const byCli = createMemo(() => {
+        const session = target();
+        return pickerAccounts(providers(), session ? handleFor(session)?.view.state ?? {} : undefined);
+    });
+    const accountInfo = (provider: string) => byCli()(provider);
+    const chipAccount = () => p.pickTarget ? undefined : byCli()(currentProvider());
 
     // ---- Effort and speed, of the model in use ----
     const reasoning = () => takesEffort(currentModel());
@@ -184,11 +127,13 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const fastOn = () => fastOk() && Boolean(p.fast);
     const levels = () => effortLevels(currentModel());
     // Shown at once while the server takes it, so stepping through the levels doesn't lag behind the keys.
-    const [effort, setShownEffort] = createSignal(p.effort);
+    const [pickedEffort, setShownEffort] = createSignal(p.effort);
+    const effort = () => effortOn(currentModel(), pickedEffort());
     createEffect(on(() => p.effort, (e) => setShownEffort(() => e)));
     let effortPicks = 0;
     const pickEffort = (id: EffortLevel) => {
         if (id === effort()) return;
+        if (id === "persistent") setPrefs("effortBefore", kept(), effort());
         setShownEffort(() => id);
         if (p.pickTarget) return p.pickTarget.effort(id);
         const n = ++effortPicks;
@@ -197,6 +142,9 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
             if (!ok && n === effortPicks) setShownEffort(() => p.effort);
         });
     };
+    /** Whose level persistent's ∞ goes back to: the session's, new ones', or the task's being picked for. */
+    const kept = () => (p.pickTarget ? "pick" : target() ?? "new");
+    const back = () => effortStep(currentModel(), effort(), prefs.effortBefore[kept()]);
     /** There's something to set besides the model itself: the popover opens on that. */
     const hasEffortView = () => (reasoning() || fastOk()) && !multi();
     /** To the models, in the popover's place; `seed`: what was typed to get there, into the search. */
@@ -219,11 +167,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const effortWord = () => (reasoning() ? effortOf(effort())?.id : undefined);
 
     // Providers with something to pick, or an error worth seeing.
-    const groups = createMemo(() =>
-        models()
-            .map((g) => ({ ...g, models: g.models.filter((m) => !m.deprecated || m.ref === currentRef()) }))
-            .filter((g) => g.models.length || g.status === "error"),
-    );
+    const groups = createMemo(() => pickerGroups(models(), currentRef()));
     // A provider that's gone (an instance removed) by the name the session has for it, never its id.
     const providerName = (id: string) => models().find((g) => g.provider === id)?.providerName ?? (p.current?.provider === id ? p.current.providerName : undefined) ?? UNAVAILABLE_MODEL;
     /** The model can't run (its provider was removed or turned off): the chip says so rather than naming it. */
@@ -242,20 +186,19 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
         if (m) return modelName(m).replace(/^claude[- ]/i, "");
         return currentRef() ? refLabel(currentRef()!, models()).name : "No model";
     };
-    const favorites = createMemo(() => {
-        const all = new Map(groups().flatMap((g) => g.models.map((m) => [m.ref, m] as const)));
-        return prefs.favoriteModels.map((ref) => all.get(ref)).filter((m): m is ModelSummary => Boolean(m));
-    });
+    const favorites = createMemo(() => favoriteModels(groups(), prefs.favoriteModels));
+    const searching = createMemo(() => Boolean(q()));
+    const search = createMemo(() => searching() ? modelSearch(groups()) : undefined);
     const group = () => groups().find((g) => g.provider === filter());
     /** One provider's models, or the favorites; searching looks through every provider's, under its name. */
     const sections = createMemo((): Section[] => {
         let i = 0;
         const row = (m: ModelSummary, mixed = false): Row => ({ m, i: i++, line: modelLine(m, { provider: mixed ? providerName(m.provider) : undefined }) });
-        if (q()) {
-            return groups()
-                .map((g) => ({ g, models: g.models.filter((m) => fuzzy(q(), `${g.providerName} ${m.name} ${m.id}`)) }))
-                .filter((x) => x.models.length)
-                .map(({ g, models }) => ({ key: g.provider, name: g.providerName, provider: g.provider, rows: models.map((m) => row(m)) }));
+        const match = search();
+        if (match) {
+            return match(q())
+                .filter(({ rows }) => rows.length)
+                .map(({ g, rows }) => ({ key: g.provider, name: g.providerName, provider: g.provider, rows: rows.map((i) => row(g.models[i]!)) }));
         }
         if (filter() === FAVORITES) return [{ key: FAVORITES, name: "Favorites", rows: favorites().map((m) => row(m, true)) }];
         return [{ key: filter(), name: group()?.providerName ?? providerName(filter()), provider: filter(), rows: (group()?.models ?? []).map((m) => row(m)) }];
@@ -265,24 +208,13 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     const isFav = (ref: string) => prefs.favoriteModels.includes(ref);
     const toggleFav = (ref: string) => setPrefs("favoriteModels", (list) => (list.includes(ref) ? list.filter((r) => r !== ref) : [...list, ref]));
     // Several models: rows toggle, and the default model stays as it is.
-    const multi = () => Boolean(p.compare?.available && comparePicks());
-    const picks = () => comparePicks() ?? [];
+    const multi = () => Boolean(p.compare && comparison.picks());
+    const picks = () => comparison.picks() ?? [];
     const picked = (ref: string) => multi() && picks().includes(ref);
-    const togglePick = (ref: string) => {
-        if (picks().includes(ref)) return setComparePicks(picks().filter((r) => r !== ref));
-        if (picks().length >= MAX_COMPARE) return toast(`Up to ${MAX_COMPARE} models at once`, "warn");
-        setComparePicks([...picks(), ref]);
-    };
-    const toggleCompare = () => setComparePicks(multi() ? undefined : currentRef() && !unavailable() ? [currentRef()!] : []);
-    // A provider removed or turned off: its models leave the picks too, rather than staying as names that can't run.
-    createEffect(on(models, (ms) => {
-        const c = comparePicks();
-        const kept = c && ms.length ? c.filter((r) => !refLabel(r, ms).unavailable) : c;
-        if (kept && kept.length !== c!.length) setComparePicks(kept);
-    }, { defer: true }));
+    const toggleCompare = () => comparison.enable(!multi(), currentRef());
 
     // The provider whose heading has its accounts: a CLI provider, in its own list.
-    const acctProvider = () => (!p.pickTarget && !q() && filter() !== FAVORITES && accountInfo(filter()) && accountInfo(filter())!.multiAccount !== false ? filter() : undefined);
+    const acctProvider = () => (!p.pickTarget && !q() && filter() !== FAVORITES && accountInfo(filter())?.several ? filter() : undefined);
     /** A plan nearing or at its limit: its fullest window's percentage, from 80%; 100 once reached. */
     // The limits of the session's machine's accounts: another machine's "Default" isn't this computer's.
     const limitOf = (provider: string, id: string) => (p.pickTarget ? p.pickTarget.limits() : limitsFor(p.sessionId))[planLimitKey(provider, id)];
@@ -293,16 +225,16 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
         const m = meterOf(limitOf(provider, a.id), now());
         const limits = m?.reached ? `Limit reached${m.resets ? `, resets ${m.resets}` : ""}` : m?.windows.map(windowShort).filter(Boolean).join(", ");
         // Named as every surface names a plan (planTitle), then its email and whether it can be used.
-        const title = planTitle(providers().find((x) => x.id === provider), a.id).title;
+        const title = planTitle(accountInfo(provider)?.info, a.id).title;
         return [[title, accountDetail({ ...a, plan: undefined })].filter(Boolean).join(" · "), limits].filter(Boolean).join(". ") || undefined;
     };
     const pickAccount = (provider: string, a: { id: string }) => {
-        const needed = Boolean(target() && handleFor(target()!)?.view.state.accountNeeded === provider);
-        if (sendsAccountPick(a.id, selectedAccount(provider), { missing: missingAccount(provider), needed })) void setAccount(provider, a.id, target());
+        const menu = accountInfo(provider);
+        if (menu && sendsAccountPick(a.id, menu.selected, menu)) void setAccount(target() ? provider : menu.info.id, a.id, target());
     };
     const addAccount = (provider: string) => {
         p.setOpen(false);
-        setAddAccountFor(provider);
+        setAddAccountFor(accountInfo(provider)?.info.id ?? provider);
         setSettingsTab("providers");
     };
 
@@ -364,7 +296,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     createEffect(on(acctProvider, () => setAcctOpen(false), { defer: true }));
 
     const choose = (m: ModelSummary) => {
-        if (multi()) return togglePick(m.ref);
+        if (multi()) return comparison.toggle(m.ref);
         p.setOpen(false);
         if (p.pickTarget) p.pickTarget.model(m.ref);
         else void setModel(m.ref, target(), !p.ownOnly);
@@ -464,9 +396,9 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
      * or the plan's own where the account's badge isn't in view (search, Favorites).
      */
     const modelLimit = (m: ModelSummary) => {
-        if (!accountInfo(m.provider)) return undefined;
-        const meter = meterOf(limitOf(m.provider, selectedAccount(m.provider)), now());
-        const account = selectedAccount(m.provider);
+        const account = accountInfo(m.provider)?.selected;
+        if (!account) return undefined;
+        const meter = meterOf(limitOf(m.provider, account), now());
         const served = (p.sessionId && isCurrent(m.ref) ? handleFor(p.sessionId)?.view.state.servedModel : undefined) ?? resolvedOn(m, account, p.pickTarget ? p.pickTarget.served() : servedFor(p.sessionId));
         const model = { id: m.id, resolved: served };
         const stop = limitFor(meter, model);
@@ -539,7 +471,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
      */
     const accounts = (provider: string) => {
         const label = `${providerName(provider)} account`;
-        const current = () => accountChoices(provider).find((a) => a.id === selectedAccount(provider));
+        const current = () => accountInfo(provider)?.current;
         // Read through the accessor in the JSX, so an open picker follows the account's limit as it changes.
         const level = (n: () => NearLimit, long: boolean) => <span class="tag" data-tone={n().reached ? "red" : "amber"}>{limitBadge(n(), long)}</span>;
         return (
@@ -559,9 +491,9 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                 </button>
                 <Show when={acctOpen()}>
                     <div class="menu mp-acct-menu" role="menu" aria-label={label}>
-                        <For each={accountChoices(provider)}>
+                        <For each={accountInfo(provider)?.offered}>
                             {(a) => {
-                                const on = () => a.id === selectedAccount(provider);
+                                const on = () => a.id === current()?.id;
                                 return (
                                     <button
                                         class="menu-item mp-acct-it"
@@ -604,7 +536,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
     return (
         <>
             {/* Keep the trigger mounted when Compare changes so Menu can restore focus. */}
-            <button ref={anchor} class={`bar-btn model ${multi() ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.setOpen(!p.open)} title={multi() ? picks().map((r) => refLabel(r, models()).name).join(", ") || "Pick 2 to 4 models" : keyed([chipName(), showAccounts() ? accountName() : undefined, reasoning() && effortOf(effort()) ? `${effortOf(effort())!.label} effort` : undefined, fastOn() ? "fast mode" : undefined].filter(Boolean).join(" · "))}>
+            <button ref={anchor} class={`bar-btn model ${multi() ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={p.open} onClick={() => p.setOpen(!p.open)} title={multi() ? picks().map((r) => refLabel(r, models()).name).join(", ") || PICK_MODELS : keyed([chipName(), chipAccount()?.show ? chipAccount()?.current?.name ?? "Removed account" : undefined, reasoning() && effortOf(effort()) ? `${effortOf(effort())!.label} effort` : undefined, fastOn() ? "fast mode" : undefined].filter(Boolean).join(" · "))}>
                 <Show when={multi()} fallback={
                     <>
                         {/* Fast mode: its bolt first, ahead of the provider's mark and the name. */}
@@ -621,11 +553,11 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                         {/* The icon is hidden from assistive tech, so the provider is named for it here. */}
                         <Show when={!unavailable() && currentProvider()}>{(id) => <span class="sr-only">, {providerName(id())}</span>}</Show>
                         {/* The account isn't named here (the tooltip does), except when it's gone: nothing runs until another is picked. */}
-                        <Show when={showAccounts() && missingAccount()}><span class="bar-warn pick-acct">· Removed account</span></Show>
+                        <Show when={chipAccount()?.missing}><span class="bar-warn pick-acct">· Removed account</span></Show>
                     </>
                 }>
                     <Layers size={14} />
-                    <span class="bar-main">{picks().length >= 2 ? `${picks().length} models` : "Pick 2–4 models"}</span>
+                    <span class="bar-main">{compareLabel(picks())}</span>
                 </Show>
                 <ChevronDown size={13} class="bar-chev" />
             </button>
@@ -636,7 +568,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                     if (view() === "effort") return sliderEl?.isConnected ? sliderEl : modelRow;
                     // The session's account was removed (#410): it opens on that CLI's accounts, to pick another.
                     const provider = currentProvider();
-                    if (!provider || acctProvider() !== provider || !missingAccount(provider) || !acctEl) return input;
+                    if (!provider || acctProvider() !== provider || !accountInfo(provider)?.missing || !acctEl) return input;
                     openAccounts(true, false);
                     return acctEl.querySelector<HTMLElement>(".mp-acct-it") ?? input;
                 }}
@@ -675,7 +607,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                             </Show>
                         </div>
                         <Show when={reasoning()}>
-                            <EffortSlider ref={(el) => (sliderEl = el)} levels={levels()} value={effort()} onChange={pickEffort} />
+                            <EffortSlider ref={(el) => (sliderEl = el)} levels={levels()} value={effort()} back={back()} onChange={pickEffort} />
                         </Show>
                     </div>
                 </Show>
@@ -761,7 +693,7 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                             </Show>
                         </div>
                     </Show>
-                    <Show when={acctProvider() && missingAccount(acctProvider())}>
+                    <Show when={acctProvider() && accountInfo(acctProvider()!)?.missing}>
                         <p class="mp-note mp-note-warn">This session's account was removed. Choose another.</p>
                     </Show>
                     <div class="mp-list" ref={list} id={listId} role="listbox" aria-label={label()} aria-multiselectable={multi()}>
@@ -806,11 +738,14 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
                                             <span class="bar-dim">{picks().length} picked</span>
                                         </Show>
                                     </span>
-                                    <button class="switch" role="switch" aria-checked={multi()} aria-label="Compare models" disabled={!c().available} onClick={toggleCompare}>
+                                    <button class="switch" role="switch" aria-checked={multi()} aria-label="Compare models" disabled={!c().available && !multi()} onClick={toggleCompare}>
                                         <span class="switch-knob" />
                                     </button>
                                 </div>
                                 <Show when={multi()}>
+                                    <For each={comparison.missing()}>
+                                        {(m) => <button class="mp-note mp-note-warn" onClick={() => comparison.toggle(m.ref)}>Remove {m.name} (unavailable)</button>}
+                                    </For>
                                     <p class="mp-note">{COMPARE_ON}</p>
                                 </Show>
                                 <Show when={!c().available && c().why}>
@@ -828,17 +763,24 @@ export function ModelPicker(p: ComposerMenu & { /** The session it's for: its ma
 
 /**
  * Effort as a slider, from Quick to Thorough: a knob that stops at a dot per level the model takes, the track filled
- * up to it, each level's name under its dot. Click or drag along it, or use the arrows, Home/End and 1–n; hovering
- * a level's dot marks it, to show where a click would put the knob. It applies as it moves. Settings → General uses
- * it too (`size="sm"`, without the names).
+ * up to it, each level's name under its dot. Click or drag along it, or use the arrows, Home/End and 1–n (the picker's onKey); hovering
+ * a level's dot marks it, to show where a click would put the knob. It applies as it moves.
+ * Persistent, on a model that has it, is a last stop set apart from the levels: an ∞ the track runs on to, which is the
+ * knob while it's on. Pressing it again goes `back`.
  */
-export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChange: (id: EffortLevel) => void; size?: "sm"; label?: string; ref?: (el: HTMLDivElement) => void }) {
+function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; back?: EffortLevel; onChange: (id: EffortLevel) => void; ref?: (el: HTMLDivElement) => void }) {
     let el: HTMLDivElement | undefined;
     const [down, setDown] = createSignal(false);
     const [hover, setHover] = createSignal(-1);
     const at = () => p.levels.findIndex((e) => e.id === p.value);
+    const tip = () => p.levels.at(-1)?.tip;
+    /** The levels, without persistent after them. */
+    const steps = () => (tip() ? p.levels.slice(0, -1) : p.levels);
+    const on = () => p.value === "persistent";
+    /** How much of the track the levels take. */
+    const span = () => (tip() ? 0.86 : 1);
     // Where a stop is along the track, 0 to 100%.
-    const place = (i: number) => `${(p.levels.length > 1 ? Math.max(i, 0) / (p.levels.length - 1) : 0) * 100}%`;
+    const place = (i: number) => `${(i < steps().length ? (Math.max(i, 0) / (steps().length - 1 || 1)) * span() : 1) * 100}%`;
     const go = (i: number) => {
         const l = p.levels[i];
         if (l && l.id !== p.value) p.onChange(l.id);
@@ -846,11 +788,13 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
     // The stops run the track's whole width, the first at its left edge and the last at its right.
     const under = (e: PointerEvent) => {
         const r = el!.getBoundingClientRect();
-        return effortAt(e.clientX, r.left, r.width, p.levels.length, 0);
+        return tip() && e.clientX > r.left + r.width * 0.93 ? steps().length : effortAt(e.clientX, r.left, r.width * span(), steps().length, 0);
     };
+    /** Pressed on the ∞ while it's on, and not dragged off it: letting go turns it off. */
+    let again = false;
     const up = () => setDown(false);
     return (
-        <div class={p.size === "sm" ? "effort effort-sm" : "effort"} data-unset={at() < 0 || undefined}>
+        <div class="effort" data-unset={at() < 0 || undefined} data-inf={tip() ? (on() ? "on" : "off") : undefined}>
             <div
                 ref={(e) => {
                     el = e;
@@ -860,7 +804,7 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
                 data-drag={down() || undefined}
                 role="slider"
                 tabIndex={0}
-                aria-label={p.label ?? "Reasoning effort"}
+                aria-label="Reasoning effort"
                 aria-valuemin={1}
                 aria-valuemax={p.levels.length}
                 aria-valuenow={at() >= 0 ? at() + 1 : undefined}
@@ -877,38 +821,42 @@ export function EffortSlider(p: { levels: Effort[]; value?: EffortLevel; onChang
                         // Synthetic events have no pointer to capture.
                     }
                     setDown(true);
+                    again = on() && under(e) === at();
                     go(under(e));
                 }}
-                onPointerMove={(e) => (down() ? go(under(e)) : setHover(under(e)))}
-                onPointerLeave={() => setHover(-1)}
-                onPointerUp={up}
-                onPointerCancel={up}
-                onKeyDown={(e) => {
-                    const i = effortKey(e, at(), p.levels.length);
-                    if (i === undefined) return;
-                    e.preventDefault();
-                    e.stopPropagation();
+                onPointerMove={(e) => {
+                    const i = under(e);
+                    if (!down()) return setHover(i);
+                    if (i !== at()) again = false;
                     go(i);
                 }}
+                onPointerLeave={() => setHover(-1)}
+                onPointerUp={() => {
+                    up();
+                    if (again) p.onChange(p.back!);
+                    again = false;
+                }}
+                onPointerCancel={up}
             >
                 <span class="effort-fill" style={{ width: place(at()) }} aria-hidden="true" />
-                <For each={p.levels}>
+                <For each={steps()}>
                     {(l, i) => <span class="effort-stop" data-on={i() <= at() || undefined} data-hov={(i() === hover() && i() !== at() && !down()) || undefined} title={l.label} style={{ left: place(i()) }} aria-hidden="true" />}
                 </For>
                 <span class="effort-thumb" style={{ left: place(at()) }} aria-hidden="true" />
+                <Show when={tip()}><span class="effort-inf" title={`Persistent: ${tip()}`} aria-hidden="true"><InfinityIcon size={15} /></span></Show>
             </div>
             {/* Each level's name under its stop: a click there picks it, as a click on the track does. */}
-            <Show when={p.size !== "sm"}>
-                <div class="effort-labels" aria-hidden="true">
-                    <For each={p.levels}>
+            <div class="effort-labels" aria-hidden="true">
+                <Show when={!on()} fallback={tip()}>
+                    <For each={steps()}>
                         {(l, i) => (
                             <button class="effort-label" tabIndex={-1} data-on={i() === at() || undefined} style={{ left: place(i()) }} onClick={() => go(i())}>
                                 {l.label}
                             </button>
                         )}
                     </For>
-                </div>
-            </Show>
+                </Show>
+            </div>
         </div>
     );
 }

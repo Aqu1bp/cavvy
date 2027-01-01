@@ -6,15 +6,15 @@
 // themselves, so an Enter meant for the input can't approve anything; the
 // number keys and Esc work when you're not typing.
 
-import { createEffect, createResource, createUniqueId, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
+import { PLAN_APPROVALS, type PlanMode } from "../../../src/permissions/plan";
+import { planParts } from "../../../src/transcript/plan";
+import { createEffect, createMemo, createResource, createUniqueId, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, type JSX } from "solid-js";
 import { AlertTriangle, Eye, EyeOff } from "lucide-solid";
 import type { ConfirmInteraction, Interaction, PermissionInteraction, PlanInteraction, QuestionInteraction, SecretInteraction, SignInInteraction } from "@shared/protocol";
 import { openAgents, respond } from "../state/actions";
-import { activate, handleFor, reportError, rpc } from "../state/app";
-import { clock } from "../lib/format";
-import { machineLabel } from "../lib/team-names";
+import { handleFor, rpc } from "../state/app";
 import { agentProvider } from "../lib/agent-marks";
-import { approvalChoices, approvalQuestion } from "../lib/approval";
+import { approvalContent } from "../lib/approval";
 import { cardsKey, typingIn } from "../lib/card-keys";
 import { AgentMark } from "./ui/AgentMark";
 import { columnHeight, setPlanDialog, settingsTab } from "../state/ui";
@@ -23,6 +23,7 @@ import { DiffView } from "./blocks/DiffView";
 import { Markdown } from "./blocks/Markdown";
 import { keysHere, usePane } from "../state/split";
 import { useComposerBox } from "../lib/card-answer";
+import { feedbackField, permissionAnswer, planFeedback } from "../lib/card-input";
 
 const typing = () => typingIn(document.activeElement as HTMLElement | null);
 
@@ -168,14 +169,13 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
         const a = p.it.agentId ? h?.view.agents.find((x) => x.id === p.it.agentId) : undefined;
         return a && agentProvider(a, h?.view.state.model?.provider, h?.view.agents);
     };
-    // Its task, without the model's id after it ("(anthropic:claude-…)"): its mark says whose it is.
-    const asker = () => p.it.agentLabel?.replace(/ \([^()\s]+:[^()\s]+\)$/, "");
+    const content = createMemo(() => approvalContent(p.it));
     const [busy, setBusy] = createSignal(false);
     const answer = async (choice: PermissionInteraction["options"][number]["id"], feedback?: string): Promise<boolean> => {
         if (busy()) return false;
         setBusy(true);
         // Answered, the card goes away; if the answer didn't go through, it can be given again.
-        const ok = await respond(p.sessionId, p.it.id, { kind: "permission", choice, feedback: choice === "no" ? feedback : undefined });
+        const ok = await respond(p.sessionId, p.it.id, permissionAnswer(choice, feedback));
         if (!ok) setBusy(false);
         return ok;
     };
@@ -183,12 +183,10 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
     const deny = () => (box && noted() ? box.send() : answer("no"));
     onMount(() => {
         if (!box) return;
-        onCleanup(box.offer({ id: p.it.id, placeholder: "Tell it what to do instead…", send: "Deny, with this", attach: false, answer: (text) => answer("no", text || undefined) }));
+        onCleanup(box.offer({ ...feedbackField(p.it), answer: (text) => answer("no", text) }));
     });
-    const choices = () => approvalChoices(p.it.options);
-    const question = () => approvalQuestion(p.it);
     useKeys((k) => {
-        const opt = choices().keys[Number(k) - 1];
+        const opt = content().choices.keys[Number(k) - 1];
         if (opt) {
             void answer(opt.id);
             return true;
@@ -215,9 +213,9 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
             <Head
                 title={
                     <>
-                        {question().before}
-                        <Show when={question().code}>
-                            <code>{question().code}</code>
+                        {content().before}
+                        <Show when={content().code}>
+                            <code>{content().code}</code>
                         </Show>
                         ?
                     </>
@@ -236,83 +234,47 @@ function PermissionCard(p: { sessionId: string; it: PermissionInteraction }) {
                         )}
                     </Show>
                 }
-                note={p.it.classifierReason ? `Auto mode asked because: ${p.it.classifierReason}` : undefined}
+                note={content().note}
                 sub={
-                    p.it.member ? (
-                        <>
-                            <AgentMark provider={p.it.member.model?.split(":")[0]} size={12} />{" "}
-                            <button class="link-btn" tabIndex={-1} title="See its work so far" onClick={() => void activate(p.it.member!.session).catch(reportError)}>{p.it.member.title}</button>
-                            {" "}on {machineLabel(p.it.member.machine ?? "")}
-                            <Show when={p.it.member.until}>{(t) => <> · No answer by {clock(t())} counts as no</>}</Show>
-                        </>
-                    ) : p.it.where && !p.it.agentLabel ? (
-                        <span class="truncate">{p.it.where}</span>
+                    content().sub ? (
+                        <span class="truncate">{content().sub}</span>
                     ) : p.it.agentLabel ? (
                         <>
                             <AgentMark provider={askerProvider()} size={12} /> Requested by sub-agent ·{" "}
-                            <Show when={p.it.agentId} fallback={asker()}>
+                            <Show when={p.it.agentId} fallback={content().asker}>
                                 <button class="link-btn" tabIndex={-1} title="See its work so far" onClick={() => openAgents(p.it.agentId)}>
-                                    {asker()}
+                                    {content().asker}
                                 </button>
                             </Show>
                         </>
                     ) : undefined
                 }
             />
-            <Show when={p.it.plain}>
+            <Show when={content().plain}>
                 <p class="dock-line selectable">
-                    <span class="dock-line-label">{p.it.plainLabel ?? "AI summary"}:</span> {p.it.plain}
+                    <span class="dock-line-label">{content().plainLabel}:</span> {content().plain}
                 </p>
             </Show>
             <Show when={p.it.dangerous}>
                 <p class="dock-warn selectable">
-                    <AlertTriangle size={13} /> {p.it.reason ?? "This action looks potentially destructive."}
+                    <AlertTriangle size={13} /> {content().danger}
                 </p>
             </Show>
-            <Show when={p.it.command !== undefined}>
-                <Show when={!question().inline}>
-                    <pre class="dock-code">{p.it.command}</pre>
-                </Show>
-                {/* Not a shell command's: those are the agent's own words for it, and the command is right there. */}
-                <Show when={p.it.description && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
-                    <p class="dock-line selectable">{p.it.description}</p>
-                </Show>
-                <Show when={p.it.hosts?.length}>
-                    <p class="dock-line selectable">Sandboxed, with network access to {p.it.hosts!.join(", ")}</p>
-                </Show>
-                <Show when={p.it.secrets?.length}>
-                    <p class="dock-line selectable">
-                        It gets <code>{p.it.secrets!.map((n) => `$${n}`).join(", ")}</code> in its environment.
-                    </p>
-                </Show>
-            </Show>
-            <Show when={p.it.diff}>
-                <div class="tool-card dock-diff">
-                    <DiffView diff={p.it.diff!} maxLines={40} class="inline" />
-                </div>
-            </Show>
-            <Show when={!p.it.diff && p.it.path && !question().inline}>
-                <pre class="dock-code">{p.it.path}</pre>
-            </Show>
-            <Show when={p.it.url}>
-                <pre class="dock-code">{p.it.url}</pre>
-                <Show when={p.it.description}>
-                    <p class="dock-line selectable">{p.it.description}</p>
-                </Show>
-            </Show>
-            <Show when={p.it.json}>
-                <p class="dock-line selectable">{p.it.title}</p>
-                <pre class="dock-code">{p.it.json}</pre>
-            </Show>
-            {/* Nothing more to show: what it does in words, or, for a tool no heading names, its call. */}
-            <Show when={!p.it.command && !p.it.diff && !p.it.path && !p.it.url && !p.it.json && (p.it.description || p.it.heading === "Use a tool")}>
-                <p class="dock-line selectable">{p.it.description ?? p.it.title}</p>
-            </Show>
-            <Show when={!p.it.dangerous && p.it.reason && p.it.toolName !== "Bash" && p.it.toolName !== "Monitor"}>
-                <p class="dock-line selectable">{p.it.reason}</p>
-            </Show>
+            {/* Another request replaces the entire list, including the request being
+                read. Keep its expanded diff and command scroller mounted. */}
+            <For each={content().details.map((d) => d.kind)}>
+                {(kind, i) => {
+                    if (kind === "diff") return <div class="tool-card dock-diff"><DiffView diff={p.it.diff!} maxLines={40} class="inline" /></div>;
+                    const part = () => {
+                        const d = content().details[i()];
+                        return d?.kind !== "diff" ? d : undefined;
+                    };
+                    if (kind === "line") return <p class="dock-line selectable">{part()?.text}<Show when={part()?.code}><code>{part()?.code}</code></Show>{part()?.after}</p>;
+                    return <pre class="dock-code">{part()?.text}</pre>;
+                }}
+            </For>
             <div class="dock-actions">
-                <For each={choices().row}>{Choice}</For>
+                <For each={content().choices.row}>{Choice}</For>
             </div>
         </>
     );
@@ -418,20 +380,16 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
     // What should change is typed in the message box (lib/card-answer.ts): Keep planning then sends it.
     const box = useComposerBox();
     const noted = () => Boolean(box?.text().trim());
-    const approve = (mode: "acceptEdits" | "default" | "auto") => respond(p.sessionId, p.it.id, { kind: "plan", approved: true, mode });
-    const reject = (feedback?: string) => respond(p.sessionId, p.it.id, { kind: "plan", approved: false, feedback: feedback?.trim() || undefined });
+    const approve = (mode: PlanMode) => respond(p.sessionId, p.it.id, { kind: "plan", approved: true, mode });
+    const reject = (feedback?: string) => respond(p.sessionId, p.it.id, planFeedback(feedback));
     /** Keep planning: with what's in the box as what should change (and the box is cleared). */
     const keepPlanning = () => (box && noted() ? box.send() : reject());
     onMount(() => {
         if (!box) return;
-        onCleanup(box.offer({ id: p.it.id, placeholder: "What should change in the plan?", send: "Send feedback", attach: false, answer: (text) => reject(text) }));
+        onCleanup(box.offer({ ...feedbackField(p.it), answer: reject }));
     });
     let body: HTMLDivElement | undefined;
-    // The plan's first heading is its title, over the rest.
-    const planParts = () => {
-        const m = /^\s*#{1,3}\s+(.+)\n+/.exec(p.it.plan);
-        return m ? { title: m[1]!.trim(), body: p.it.plan.slice(m[0].length) } : { title: undefined, body: p.it.plan };
-    };
+    const parts = createMemo(() => planParts(p.it.plan));
     createEffect(on(() => p.it.id, () => body?.scrollTo({ top: 0 })));
     // Whether there's a repository to make a worktree in (and, if not, why).
     const [info] = createResource(() => p.it.id, () => rpc.call("session.planInfo", { id: p.sessionId, toolId: p.it.toolId ?? p.it.id }).catch(() => undefined));
@@ -439,9 +397,8 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
     const worktree = () => info()?.git && setPlanDialog({ kind: "worktree", sessionId: p.sessionId, planId: planId() });
     const save = () => setPlanDialog({ kind: "save", sessionId: p.sessionId, planId: planId() });
     useKeys((k) => {
-        if (k === "1") return void approve("acceptEdits"), true;
-        if (k === "2") return void approve("default"), true;
-        if (k === "3") return void approve("auto"), true;
+        const answer = PLAN_APPROVALS.find((_, i) => k === String(i + 1));
+        if (answer) return void approve(answer.mode), true;
         if (k === "4") return void keepPlanning(), true;
         // Not a way to reject it by mistake: to the box, to say what should change.
         if (k === "Escape") return box?.focus(), true;
@@ -453,22 +410,16 @@ function PlanCard(p: { sessionId: string; it: PlanInteraction }) {
         <>
             <Head title="Go ahead with this plan?" sub="Nothing has been changed yet" />
             <div class="dock-plan" ref={body} tabIndex={0}>
-                <Show when={planParts().title}>{(t) => <h4 class="dock-plan-title">{t()}</h4>}</Show>
-                <Markdown text={planParts().body} />
+                <Show when={parts().title}>{(t) => <h4 class="dock-plan-title">{t()}</h4>}</Show>
+                <Markdown text={parts().body} />
             </div>
             <div class="dock-actions">
-                <button class="btn btn-primary" onClick={() => void approve("acceptEdits")}>
-                    <span class="dock-btn-label">Approve, auto-accept edits</span>
-                    <Key k="1" />
-                </button>
-                <button class="btn" onClick={() => void approve("default")}>
-                    <span class="dock-btn-label">Approve, ask for edits</span>
-                    <Key k="2" />
-                </button>
-                <button class="btn" onClick={() => void approve("auto")}>
-                    <span class="dock-btn-label">Auto mode</span>
-                    <Key k="3" />
-                </button>
+                {PLAN_APPROVALS.map(({ mode, label }, i) => (
+                    <button class={i ? "btn" : "btn btn-primary"} onClick={() => void approve(mode)}>
+                        <span class="dock-btn-label">{mode === "auto" ? "Auto mode" : label}</span>
+                        <Key k={String(i + 1)} />
+                    </button>
+                ))}
                 <button class="btn" onClick={() => void keepPlanning()}>
                     <span class="dock-btn-label">{noted() ? "Send feedback" : "Keep planning"}</span>
                     <Key k="4" />

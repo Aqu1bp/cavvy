@@ -11,7 +11,7 @@
 // for it, and it puts them back on the grid itself, from where they stopped.
 
 import { electron } from "./platform";
-import { STEP_MS } from "./stream-clock";
+import { startsEndless, STEP_MS } from "./stream-clock";
 
 let seen = true;
 let focused = true;
@@ -80,7 +80,7 @@ export function gateLoops() {
         "animationstart",
         (e) => {
             const el = e.target as Element;
-            if (!sight || watched.has(el) || el.closest(KEEPS) || !el.getAnimations(e.pseudoElement ? { subtree: true } : undefined).some((a) => (a as CSSAnimation).animationName === e.animationName && endless(a))) return;
+            if (!sight || watched.has(el) || !startsEndless(e) || el.closest(KEEPS) || !el.getAnimations(e.pseudoElement ? { subtree: true } : undefined).some((a) => (a as CSSAnimation).animationName === e.animationName && endless(a))) return;
             for (const w of watched) {
                 if (w.isConnected) continue;
                 sight.unobserve(w);

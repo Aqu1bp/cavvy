@@ -44,6 +44,44 @@ export function shapeOf(d: Diff): string {
     return `${d.lines ?? ""}|${d.hunks.map((h) => `${h.oldStart},${h.oldLines},${h.newStart},${h.newLines}`).join(" ")}`;
 }
 
+function sameLine(l: DiffLine, r: DiffLine): boolean {
+    return l.a === r.a && l.b === r.b && l.t === r.t && l.text === r.text;
+}
+
+/** Fetching all the context is a second read. Check its visible lines against
+ * the original hunks, even if a newer version has precisely the same size.
+ * A truncated answer can only confirm the part before its cut. */
+export function matchesListing(d: Diff, full: Diff): boolean {
+    if (d.lines !== undefined && full.lines !== undefined && d.lines !== full.lines) return false;
+    let h = 0, i = 0;
+    for (const part of full.hunks) {
+        for (const l of part.lines) {
+            const shown = d.hunks[h]?.lines;
+            if (!shown) {
+                // Only a shortened listing can have further changes.
+                if (d.truncated) return true;
+                if (l.t !== "ctx") return false;
+                continue;
+            }
+            const line = shown[i];
+            if (line && sameLine(l, line)) {
+                if (++i === shown.length) { h++; i = 0; }
+            } else if (i || l.t !== "ctx") return false;
+        }
+    }
+    return h === d.hunks.length || !!full.truncated;
+}
+
+/** A refresh may change lines without moving a single hunk. */
+export function sameDiff(a: Diff, b: Diff): boolean {
+    if (a === b) return true;
+    if (a.truncated !== b.truncated || shapeOf(a) !== shapeOf(b)) return false;
+    return a.hunks.every((h, i) => {
+        const lines = b.hunks[i]!.lines;
+        return lines.length === h.lines.length && h.lines.every((l, j) => sameLine(l, lines[j]!));
+    });
+}
+
 export interface Expanded {
     hunks: DiffHunk[];
     /** For each hunk shown and after the last (hunks.length + 1 entries): the gap still hidden before it, if any. */
@@ -56,9 +94,15 @@ export interface Expanded {
  * stays hidden, and is in `stale`.
  */
 export function expand(d: Diff, full: Diff | undefined, open: ReadonlySet<number>): Expanded & { stale: number[] } {
+    const all = gaps(d);
+    if (!open.size) {
+        const before = Array<Gap | undefined>(d.hunks.length + 1).fill(undefined);
+        for (const g of all) before[g.at] = g;
+        return { hunks: d.hunks, before, stale: [] };
+    }
     const byNew = new Map<number, DiffLine>();
     for (const h of full?.hunks ?? []) for (const l of h.lines) if (l.t === "ctx" && l.b !== undefined) byNew.set(l.b, l);
-    const all = gaps(d);
+    let cursor = 0;
     const stale: number[] = [];
     const hunks: DiffHunk[] = [];
     const before: (Gap | undefined)[] = [];
@@ -81,7 +125,7 @@ export function expand(d: Diff, full: Diff | undefined, open: ReadonlySet<number
         if (!only) cur.only = undefined;
     };
     for (let at = 0; at <= d.hunks.length; at++) {
-        const gap = all.find((g) => g.at === at);
+        const gap = all[cursor]?.at === at ? all[cursor++] : undefined;
         let lines: DiffLine[] | undefined;
         if (gap && open.has(at)) {
             lines = [];

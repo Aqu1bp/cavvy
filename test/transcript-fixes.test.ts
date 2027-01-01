@@ -1183,6 +1183,19 @@ test("a failed Edit replays from disk with no diff, as it has none live; a succe
     expect(cut.diff).toBeUndefined();
 });
 
+test("reopened: a /command its agent CLI was sent is one, answered or not; words that start with a slash aren't", () => {
+    const said = (text: string, meta: object = {}) => ({ role: "user", meta: { kind: "prompt", display: text, ...meta }, content: [{ type: "text", text }] });
+    const msgs: any[] = [
+        said("/autocompact 300k", { cliCommand: true }),
+        { role: "assistant", provider: "claude-code", model: "m", content: [{ type: "text", text: "ok" }], usage: {}, stopReason: "end_turn" },
+        said("/tmp is full"),
+        said("/review 12", { kind: "command" }),
+    ];
+    let n = 0;
+    const turns = replay({ segments: [{ messages: msgs }] as any, current: msgs, ui: new UiLog(join(tempDir(), "x.jsonl"), "x", false), meta: (c) => ({ title: c.name, category: "edit" }), newId: () => `i${++n}` });
+    expect(turns.map((t) => [t.prompt!.text, t.prompt!.command])).toEqual([["/autocompact 300k", true], ["/tmp is full", undefined], ["/review 12", true]]);
+});
+
 describe("provider retry classification", () => {
     type Json = Record<string, any>;
     const model = { provider: "anthropic", id: "claude-haiku-5-5" };

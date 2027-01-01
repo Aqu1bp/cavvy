@@ -401,6 +401,28 @@ describe("importing", () => {
         }
     });
 
+    test("overlapping requests share the import in one folder but choose their own transcript size", async () => {
+        turnOn();
+        const { id } = claudeSession(CLAUDE, { cwd: real, turns: TURNS });
+        const { e, c } = await engine();
+        const source = "claude-code";
+        const other = tempDir("cli-import-other-");
+        const bring = (folder: string, last?: number) =>
+            e.handle(c, "cliSessions.import", { cwd: folder, source, id, last }) as Promise<SessionSnapshot>;
+        try {
+            const [full, latest] = await Promise.all([
+                bring(cwd), bring(cwd, 1),
+                expect(bring(other)).rejects.toMatchObject({ code: "not_found" }),
+            ]);
+            expect(full.turns.length).toBeGreaterThan(1);
+            expect(latest.state.id).toBe(full.state.id);
+            expect(latest.turns.map((t) => t.id)).toEqual([full.turns.at(-1)!.id]);
+            expect(latest.earlier).toBe(full.turns.length - 1);
+        } finally {
+            await e.stop();
+        }
+    });
+
     test("importing again opens the same session, and the list says it's in Cavvy", async () => {
         turnOn();
         const { id } = claudeSession(CLAUDE, { cwd: real, turns: TURNS });

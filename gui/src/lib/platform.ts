@@ -1,6 +1,9 @@
 // Where the GUI runs: the desktop app (Electron, or the Tauri one it replaces) or a browser tab opened by
 // `cavvy gui`. Everything that differs between the two lives here.
 
+import { localCredentials, RPC_PATH, type SocketAddress } from "../../../src/server/socket-wire";
+import { canOpenExternal } from "../../../src/util/web-url";
+import { createWindowKey, MACHINE_KEY, tagId } from "./platform-state";
 import type { Credentials } from "./rpc";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -15,10 +18,14 @@ export interface QuitAsk {
 
 /** The Electron desktop app's bridge (desktop-electron/src/preload.ts). */
 export interface ElectronBridge {
-    sidecarInfo(): Promise<{ port: number; token: string }>;
+    sidecarInfo(): Promise<SocketAddress>;
     windowReady(): void;
     /** Loads the window again with its picture kept on screen until the new page is ready (going to another machine). */
     reloadHeld?(): void;
+    /** Whether the desktop can show through this window (Settings → Window): made so, it can't become so later. */
+    seeThrough?: boolean;
+    /** Quits, asking first as ⌘Q does, and opens again. */
+    restart?(): void;
     /** Shows and focuses the window (a notification clicked). */
     focusWindow(): void;
     openExternal(url: string): Promise<void>;
@@ -29,7 +36,7 @@ export interface ElectronBridge {
      * (lib/page-focus.ts): `focused` when a tab's page holds the window's keyboard after something the agent did to
      * it, `person` when the person presses (`press`), types or scrolls in one. Returns how to stop.
      */
-    onBrowser(fn: (e: { type: "create"; key: string; partition: string } | { type: "ready"; key: string; targetId: string } | { type: "destroy"; key: string } | { type: "sleep"; key: string; asleep: boolean } | { type: "canvas"; key: string; color: string } | { type: "focused"; key: string } | { type: "person"; key: string; press: boolean; seq?: number } | { type: "framed"; key: string; framed: boolean } | { type: "left"; key: string } | { type: "refocus"; key: string } | { type: "find"; key: string } | { type: "reload"; key: string }) => void): () => void;
+    onBrowser(fn: (e: { type: "create"; key: string; partition: string } | { type: "ready"; key: string; targetId: string } | { type: "destroy"; key: string } | { type: "sleep"; key: string; asleep: boolean } | { type: "canvas"; key: string; color: string } | { type: "size"; key: string; size?: { width: number; height: number } } | { type: "focused"; key: string } | { type: "person"; key: string; press: boolean; seq?: number } | { type: "framed"; key: string; framed: boolean } | { type: "left"; key: string } | { type: "refocus"; key: string } | { type: "find"; key: string } | { type: "reload"; key: string }) => void): () => void;
     /** Opens a tab's page's DevTools, in a window of their own placed clear of `pane` (the Browser pane's box) where it can be. */
     browserDevTools?(key: string, pane?: { x: number; y: number; width: number; height: number }): void;
     /** The person is back in the window (a press or focus of theirs there): no page is theirs any more. */
@@ -58,8 +65,16 @@ export interface ElectronBridge {
 
 export const electron: ElectronBridge | undefined = typeof window !== "undefined" ? (window as unknown as { cavvyDesktop?: ElectronBridge }).cavvyDesktop : undefined;
 export const isElectron = electron !== undefined;
+/** The phone's app (mobile/), whose sessions are all another machine's. A constant: the window's build leaves out what's only for it. */
+export const isPhone = false;
 
-export const MACHINE_KEY = "cavvy.machine";
+// The window loads these screens with their state on first use. The phone
+// provides the same actions without loading any desktop views.
+export const serversUi = () => import("../components/Servers");
+export const setupUi = () => import("../components/Setup");
+export const themeEvents = () => import("../components/ThemeBackdrop");
+
+export { MACHINE_KEY, tagId };
 /**
  * The server this window works on (lib/machines.ts); undefined: this computer. Only the desktop app's windows can
  * be on a server. It's fixed for the page's life: switching reloads the window.
@@ -89,31 +104,9 @@ export const mod = os === "macos" ? "⌘" : "Ctrl";
 export const isMod = (e: KeyboardEvent | MouseEvent) => (os === "macos" ? e.metaKey : e.ctrlKey);
 
 const TOKEN_KEY = "cavvy.token";
-const WINDOW_KEY = "cavvy.window";
 
-let memoryWindow: string | undefined;
-/**
- * This window's secret key (128 random bits): its terminals belong to it.
- * Kept in sessionStorage, like the token, so a reload keeps it and a new
- * window gets its own (a duplicated tab gets a copy, which the server handles).
- */
-export function windowKey(): string {
-    if (memoryWindow) return memoryWindow;
-    let key: string | null | undefined;
-    try {
-        key = sessionStorage.getItem(WINDOW_KEY);
-    } catch {
-        key = memoryWindow;
-    }
-    if (key && /^[0-9a-f]{32}$/.test(key)) return memoryWindow = key;
-    key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-    try {
-        sessionStorage.setItem(WINDOW_KEY, key);
-    } catch {
-        memoryWindow = key;
-    }
-    return memoryWindow = key;
-}
+/** Keep terminals across reloads. A duplicated tab gets a copy, which the server handles. */
+export const windowKey = createWindowKey(() => sessionStorage);
 
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -145,14 +138,8 @@ export const isWindowShown = () => windowShown;
 
 /** How to reach the server: ask the desktop app, use the dev server's settings, or trade the link's code. */
 export async function credentials(): Promise<Credentials | undefined> {
-    if (electron) {
-        const info = await electron.sidecarInfo();
-        return { url: `ws://127.0.0.1:${info.port}/ws`, token: info.token };
-    }
-    if (isTauri) {
-        const info = await tauriInvoke<{ port: number; token: string }>("sidecar_info");
-        return { url: `ws://127.0.0.1:${info.port}/ws`, token: info.token };
-    }
+    if (electron) return localCredentials(await electron.sidecarInfo());
+    if (isTauri) return localCredentials(await tauriInvoke<SocketAddress>("sidecar_info"));
     const devUrl = import.meta.env.VITE_CAVVY_URL as string | undefined;
     const devToken = import.meta.env.VITE_CAVVY_TOKEN as string | undefined;
     if (devUrl && devToken) return { url: devUrl, token: devToken };
@@ -171,7 +158,7 @@ export async function credentials(): Promise<Credentials | undefined> {
     const token = readToken();
     if (!token) return undefined;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    return { url: `${proto}//${location.host}/ws`, token };
+    return { url: `${proto}//${location.host}${RPC_PATH}`, token };
 }
 
 function storeToken(t: string) {
@@ -200,7 +187,7 @@ export function forgetToken() {
 }
 
 export async function openExternal(url: string) {
-    if (!/^(https?:|mailto:)/i.test(url)) return;
+    if (!canOpenExternal(url)) return;
     if (electron) return electron.openExternal(url);
     if (isTauri) {
         const { openUrl } = await import("@tauri-apps/plugin-opener");
@@ -241,8 +228,9 @@ let notifyAllowed: boolean | undefined;
  * A desktop notification. `tag` names what it's about: a browser replaces an earlier one with the same tag
  * rather than adding another. The desktop app passes it on as the notification's id and thread, which only
  * Linux uses (tauri-plugin-notification 2.7 ignores both on macOS and Windows): callers gather bursts instead.
+ * `id`: the session it is about, for the phone, whose notifications outlive the app.
  */
-export async function notify(title: string, body: string, onClick?: () => void, opts: { tag?: string } = {}) {
+export async function notify(title: string, body: string, onClick?: () => void, opts: { tag?: string; id?: string } = {}) {
     if (isTauri) {
         try {
             const n = await import("@tauri-apps/plugin-notification");
@@ -264,13 +252,6 @@ export async function notify(title: string, body: string, onClick?: () => void, 
         onClick?.();
         note.close();
     };
-}
-
-/** A tag as a notification id (a 32-bit integer). */
-export function tagId(tag: string): number {
-    let h = 0;
-    for (let i = 0; i < tag.length; i++) h = (Math.imul(h, 31) + tag.charCodeAt(i)) | 0;
-    return h;
 }
 
 /** Match the native window chrome (title bar, traffic lights) to the app's light or dark theme. */

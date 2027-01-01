@@ -4,7 +4,7 @@
 
 import { createEffect, createResource, createSignal, For, on, Show } from "solid-js";
 import { ArrowUp, Folder, FolderPlus, Home as HomeIcon } from "lucide-solid";
-import { app, rpc } from "../state/app";
+import { app, foldersFrom, rpc } from "../state/app";
 import { folderPickerOpen, setFolderPickerOpen } from "../state/ui";
 import { folderWanted, listClick } from "../lib/folder-pick";
 import { Dialog } from "./ui/Dialog";
@@ -59,7 +59,7 @@ export function FolderPicker() {
             setPathError(undefined);
             entered = undefined;
             if (!o) return;
-            const start = o.start ?? (app.homeCwd ? app.homeCwd.replace(/\/[^/]+\/?$/, "") || "~" : "~");
+            const start = o.start ?? foldersFrom(link());
             setTyped(start);
             setPath(start);
         }),

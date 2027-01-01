@@ -3,11 +3,24 @@
 // a session whose messages are most of it (a Claude Code one's: never compacted here), in place of the messages.
 
 import { imageKey } from "./image-key";
-import type { Message } from "../providers/types";
+import { textOf, type Message, type UserMessage } from "../providers/types";
 import type { TodoItem } from "../tools/types";
 
 /** Starts the text of a message the user sent while tools were running, which rides along with their results (agent.ts). */
 export const STEERING = "The user sent this message while you were working:\n";
+
+const REMINDERS = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+/** The prompt shown to the reader. Context added for the model may follow in other blocks. */
+export function promptText(m: UserMessage): string {
+    const first = m.content.find((p) => p.type === "text" && !/^<system-reminder>/.test(p.text));
+    return (m.meta?.display ?? (first?.type === "text" ? first.text : textOf(m))).replace(REMINDERS, "").trim();
+}
+
+/** A steer with only files still has a marker and must keep its place in the history. */
+export function steeredTexts(m: UserMessage): string[] {
+    return m.content.flatMap((p) => p.type === "text" && p.text.startsWith(STEERING) ? [p.text.slice(STEERING.length).trim()] : []);
+}
 
 export interface ToolHistory {
     todos: TodoItem[];

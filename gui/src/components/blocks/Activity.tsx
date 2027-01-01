@@ -1,3 +1,4 @@
+import { stepText } from "../../../../src/transcript/steps";
 import { RenderBoundary } from "../ui/ErrorBoundary";
 // Tool calls, the way the transcript shows them: a run of calls is one quiet
 // line that says what it did ("Read 3 files and searched twice", "Run the test
@@ -33,16 +34,18 @@ import {
     SquareTerminal,
     Wrench,
     X, Ban, Brain, GitCommitHorizontal, ArrowUpFromLine, GitPullRequestArrow, Laptop } from "lucide-solid";
-import type { AgentRun, Block, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
-import { duration, firstChangedLine, plural, sleepSeconds, stripAnsi } from "../../lib/format";
-import { commandDescription, isLive, resultEchoes, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, askedOf } from "../../lib/tool-words";
-import { commandCut, commandLabel, commandMeta, exitCode, firstLine, highlightShell, outputLines, passTally, taskOf, type ShellToken } from "../../lib/command-row";
+import type { AgentRun, ThinkingBlock, TodoEntry, ToolBlock } from "@shared/protocol";
+import { duration, plural, sleepSeconds, stripAnsi, turnDuration } from "../../lib/format";
+import { toolLive } from "@shared/timeline";
+import { callDuration, commandDescription, distinctCalls, editFailure, runningVerb, sameInARow, shortModelRef, toolKind, toolLabel, toolResultLabel, askedOf } from "../../../../src/transcript/tool-words";
+import { commandCut, commandLabel, commandMeta, exitCode, outputLines, passTally, taskOf } from "../../../../src/transcript/command-row";
+import { firstLine, highlightShell, type ShellToken } from "../../lib/shell-highlight";
 import { enterRow, lineTone, STAGGER_MS } from "../../lib/live-line";
-import { short, summarize } from "../../lib/run-summary";
+import { summarize } from "../../lib/run-summary";
 import { backgroundOf } from "../../lib/background";
 import { agentProvider, agentStep } from "../../lib/agent-marks";
 import { now } from "../../lib/clock";
-import { app, handleFor, loadBlock, reportError, rpc } from "../../state/app";
+import { app, handleFor, loadBlock, openFileLabel, reportError, rpc } from "../../state/app";
 import { prefs } from "../../state/prefs";
 import { openAgents, openInEditor, openReview, stopBackground } from "../../state/actions";
 import { findReveal, setViewedImage } from "../../state/ui";
@@ -54,61 +57,15 @@ import { Counts, DiffView } from "./DiffView";
 import { Markdown } from "./Markdown";
 import { PlanCard } from "./PlanCard";
 import { motionMs } from "../LiveLine";
-import { answersOf, cardOf, EDIT_TOOLS, type Card } from "../../lib/cards";
+import { agentElapsed, agentGroup, agentIds, agentLine, agentsIn, agentsOnly, diagnosticCounts, groupDiagnostics, imageName, itemHasPart, lastLine, oneCall, thoughtFor, runImages, runStats, targetKind, toolFile, toolsInRun, type DiagnosticReport, type Item } from "../../lib/activity";
+import { answersOf, type Card } from "../../../../src/transcript/cards";
 import { Answers } from "./Answers";
 
 /** A task the agent suggested, as a card: loaded with the first one (its styles too). */
 const SuggestCard = lazy(() => import("./SuggestCard"));
 
-export type Item =
-    | { kind: "block"; block: Block }
-    | { kind: "activity"; id: string; tools: ToolBlock[]; steps: (ToolBlock | ThinkingBlock)[]; card?: Card };
-
-/** A call shown as its own card rather than a line in a group: an edit (its diff), a command (its output), or a plan (PlanCard). */
-
-/**
- * Fold runs of tool calls (and the thinking between them) into activity groups.
- * Edits, commands and plans stand on their own, as cards, between the groups.
- */
-export function groupBlocks(blocks: Block[]): Item[] {
-    const out: Item[] = [];
-    let group: Extract<Item, { kind: "activity" }> | undefined;
-    // One reverse pass avoids slicing/scanning the remaining turn for every thought.
-    const nextKind: (Block["t"] | undefined)[] = new Array(blocks.length);
-    let next: Block["t"] | undefined;
-    for (let i = blocks.length - 1; i >= 0; i--) {
-        nextKind[i] = next;
-        if (blocks[i]!.t !== "thinking") next = blocks[i]!.t;
-    }
-    blocks.forEach((b, i) => {
-        if (b.t === "tool") {
-            const card = cardOf(b);
-            if (card) {
-                out.push({ kind: "activity", id: `g-${b.id}`, tools: [b], steps: [b], card });
-                group = undefined;
-                return;
-            }
-            if (!group) out.push((group = { kind: "activity", id: `g-${b.id}`, tools: [], steps: [] }));
-            group.tools.push(b);
-            group.steps.push(b);
-            return;
-        }
-        if (b.t === "thinking") {
-            // Thinking between two tool calls belongs to the work, not the reply.
-            if (group && nextKind[i] === "tool") {
-                group.steps.push(b);
-                return;
-            }
-        }
-        group = undefined;
-        out.push({ kind: "block", block: b });
-    });
-    return out;
-}
-
-
 // ---------------------------------------------------------------------------
-// Icons and summaries (the words are lib/tool-words.ts's)
+// Icons and summaries (the words are src/transcript/tool-words.ts's)
 
 export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
     const s = () => p.size ?? 15;
@@ -126,6 +83,7 @@ export function ToolIcon(p: { name: string; size?: number; agent?: boolean }) {
             <Match when={p.name === "Edit" || p.name === "MultiEdit" || p.name === "NotebookEdit"}><FilePen size={s()} /></Match>
             <Match when={p.name === "Write"}><FilePlus2 size={s()} /></Match>
             <Match when={p.name === "Bash" || p.name === "BashOutput" || p.name === "KillShell"}><SquareTerminal size={s()} /></Match>
+            <Match when={p.name === "Sleep"}><Clock size={s()} /></Match>
             <Match when={p.name === "Monitor"}><Radar size={s()} /></Match>
             <Match when={p.name === "WebFetch" || p.name === "WebSearch"}><Globe size={s()} /></Match>
             <Match when={p.name === "Task"}><Bot size={s()} /></Match>
@@ -150,17 +108,6 @@ function Inline(p: { text: string }) {
 // ---------------------------------------------------------------------------
 // A run of work in a turn: everything between two things the model said.
 
-/** One finished call, said as itself: what a command is for, the file an edit changed, else its verb and what it acted on. */
-function oneCall(t: ToolBlock): string {
-    if (t.status === "denied" || t.status === "error" || t.agent) return summarize([t]);
-    if (t.name === "Bash") return commandDescription(t) ?? summarize([t]);
-    const path = String(t.input?.file_path ?? t.input?.notebook_path ?? "");
-    if (path && EDIT_TOOLS.has(t.name)) return `${t.name === "Write" && t.diff?.status === "added" ? "Created" : "Edited"} ${short(path)}`;
-    const { verb, arg } = toolLabel(t);
-    // A search for tools is that and no more here: which ones is a list of other steps' names.
-    return arg && t.name !== "ToolSearch" ? `${verb} ${arg}` : verb;
-}
-
 /**
  * A run of a turn's work (`items`: its steps and the thoughts between them), as one line: what its finished steps
  * came to, what they added and removed, and a chevron. It opens into `children`, the steps' own rows, in a card;
@@ -169,30 +116,28 @@ function oneCall(t: ToolBlock): string {
  */
 export function WorkRun(p: { items: Item[]; /** The turn's live line says what's under way: calls still running aren't rows. */ hideLive?: boolean; children: JSX.Element }) {
     const folds = useContext(CardFoldsContext);
-    const tools = createMemo(() => p.items.flatMap((it) => (it.kind === "activity" && it.card !== "plan" ? it.tools : [])));
-    const done = createMemo(() => tools().filter((t) => !isLive(t)));
+    const tools = createMemo(() => toolsInRun(p.items));
+    const done = createMemo(() => tools().filter((t) => !toolLive(t)));
     const key = () => `run:${tools()[0]?.id ?? ""}`;
     // A call under way with no live line to say so (a turn a steered message ended keeps the calls that began in
     // it): its row is the only thing that does, so the run opens while there is one, and its line has a spinner
     // while the reader keeps it closed.
-    const unshown = createMemo(() => (p.hideLive ? 0 : tools().filter(isLive).length));
+    const unshown = createMemo(() => (p.hideLive ? 0 : tools().filter(toolLive).length));
     // Once shown that way it stays open until the reader closes it: its row isn't taken away as the call ends.
     createEffect(() => unshown() && folds.get(key()) === undefined && folds.set(key(), true));
     const open = () => folds.get(key()) ?? (unshown() > 0 || prefs.expandActivity);
     // Find's match in one of its steps, or in a thought among them, opens it.
-    createEffect(on(findReveal, (r) => r && p.items.some((it) => (it.kind === "activity" ? it.steps.some((b) => b.id === r.part) : it.block.id === r.part)) && folds.set(key(), true)));
+    createEffect(on(findReveal, (r) => r && p.items.some((it) => itemHasPart(it, r.part)) && folds.set(key(), true)));
     const title = createMemo(() => (done().length === 1 ? oneCall(done()[0]!) : summarize(done())));
-    const stats = createMemo(() => done().reduce((a, t) => (t.diff && t.status === "ok" ? { added: a.added + t.diff.added, removed: a.removed + t.diff.removed } : a), { added: 0, removed: 0 }));
-    const failed = createMemo(() => done().filter((t) => t.status === "error").length);
-    const denied = createMemo(() => done().filter((t) => t.status === "denied").length);
+    const stats = createMemo(() => runStats(done()));
     // The line, once a step is done. The rows, while it's open; and before any step is done, whatever there is to
     // show (a thought, a call with no live line), with no card around it. One place for the rows either way, so a
     // row drawn before its run had a line is the same row after.
     // Sub-agents alone have their own line ("2 sub-agents · 1 working · 1 done"): no second one over it.
-    const onlyAgents = createMemo(() => tools().length > 0 && tools().every((t) => t.agent) && p.items.every((it) => it.kind === "activity"));
+    const onlyAgents = createMemo(() => agentsOnly(p.items, tools()));
     const lined = createMemo(() => done().length > 0 && !onlyAgents());
     // What its calls looked at (an image read, a screenshot): at the line's far right, the viewer a click away.
-    const looked = createMemo(() => done().flatMap((t) => (t.imageKeys ?? []).map((_, index) => ({ tool: t, index }))).slice(0, 3));
+    const looked = createMemo(() => runImages(done()));
     /** Its one step is an image read, and the image is all there is to see: the line opens the viewer, not a card. */
     const pictured = createMemo(() => {
         const only = done().length === 1 && tools().length === 1 && !p.items.some((it) => it.kind !== "activity") ? done()[0]! : undefined;
@@ -207,19 +152,7 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
                             <Inline text={title()} />
                         </span>
                         <Stat added={stats().added} removed={stats().removed} />
-                        <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                        <Show when={failed()}>
-                            <span class="tools-flag" data-tone="amber" title={`${plural(failed(), "call")} failed`}>
-                                <AlertTriangle size={12} />
-                                {failed()}
-                            </span>
-                        </Show>
-                        <Show when={denied()}>
-                            <span class="tools-flag" title={`${plural(denied(), "call")} declined`}>
-                                <Ban size={12} />
-                                {denied()}
-                            </span>
-                        </Show>
+                        <RunFlags done={done()} stats={stats()} />
                         <Show when={unshown() && !open()}>
                             <span class="tools-flag run-live" title={`${plural(unshown(), "call")} running`}>
                                 <Spinner size={12} class="tone-accent" />
@@ -237,6 +170,27 @@ export function WorkRun(p: { items: Item[]; /** The turn's live line says what's
                 <div class={lined() ? "tools-list run-rows" : "run-bare"}>{p.children}</div>
             </Show>
         </div>
+    );
+}
+
+function RunFlags(p: { done: ToolBlock[]; stats: ReturnType<typeof runStats>; group?: boolean }) {
+    const Declined = p.group ? X : Ban;
+    return (
+        <>
+            <Show when={groupDiagnostics(p.done)}>{(r) => <DiagnosticsChip report={r()} />}</Show>
+            <Show when={p.stats.failed}>
+                <span class={p.group ? "wflag err" : "tools-flag"} data-tone={p.group ? undefined : "amber"} title={`${plural(p.stats.failed, "call")} failed`}>
+                    <AlertTriangle size={12} />
+                    {p.stats.failed}
+                </span>
+            </Show>
+            <Show when={p.stats.denied}>
+                <span class={p.group ? "wflag warn" : "tools-flag"} title={`${plural(p.stats.denied, "call")} declined`}>
+                    <Declined size={12} />
+                    {p.stats.denied}
+                </span>
+            </Show>
+        </>
     );
 }
 
@@ -260,14 +214,12 @@ export function Stat(p: { added?: number; removed?: number }) {
 // The rows of a run: a plain line per call; sub-agents get their own row; the
 // call running now shimmers.
 
-const elapsed = (ms: number) => duration(Math.max(0, ms)).replace(/^(\d+)ms$/, "0s");
-
 /** How long a running call has run; a wait, against how long it waits. */
-function liveTime(t: ToolBlock): string | undefined {
+export function liveTime(t: ToolBlock): string | undefined {
     if (!t.startedAt) return undefined;
-    const ran = elapsed(now() - t.startedAt);
+    const ran = turnDuration(now() - t.startedAt);
     const wait = t.name === "Bash" && t.status === "running" ? sleepSeconds(t.input?.command) : undefined;
-    return wait ? `${ran} of ${elapsed(wait * 1000)}` : ran;
+    return wait ? `${ran} of ${turnDuration(wait * 1000)}` : ran;
 }
 
 type GroupProps = {
@@ -313,7 +265,7 @@ export function ActivityGroup(p: GroupProps) {
                         // A plan's card shows from when it's presented, waiting on you included; while it's still written, the live line says so.
                         fallback={<Show when={t().status !== "streaming" && t().status !== "queued"}><PlanCard tool={t()} sessionId={folds.sessionId} /></Show>}
                     >
-                        <Show when={!(p.hideLive && isLive(t()))}>
+                        <Show when={!(p.hideLive && toolLive(t()))}>
                             {p.card === "edit" ? <EditCard tool={t()} /> : p.card === "answer" ? <Answers answers={answersOf(t()) ?? []} part={t().id}><Thumbs tool={t()} /></Answers> : <CommandCard tool={t()} />}
                         </Show>
                     </Show>
@@ -338,7 +290,7 @@ export function Thinking(p: { block: ThinkingBlock; live: boolean }) {
     const fetch = () => {
         if (p.block.omitted && folds.sessionId) void loadBlock(folds.sessionId, p.block.id);
     };
-    const label = () => (p.live ? "Thinking" : p.block.durationMs && p.block.durationMs >= 1500 ? `Thought for ${duration(p.block.durationMs)}` : "Thought briefly");
+    const label = () => p.live ? "Thinking" : thoughtFor(p.block);
     const preview = () => p.block.text.trim().split("\n").filter(Boolean).slice(-2).join(" ");
     return (
         <Show when={prefs.showThinking || p.live}>
@@ -365,13 +317,18 @@ export function Thinking(p: { block: ThinkingBlock; live: boolean }) {
     );
 }
 
+function groupAgents(p: GroupProps) {
+    const ids = createMemo(() => agentIds(p.tools));
+    const runs = createMemo(() => agentsIn(ids(), p.agents));
+    const runIds = createMemo(() => new Set(runs().map((a) => a.id)));
+    return { runs, runIds };
+}
+
 /** A run of calls in a turn's work: a row per step (icon, verb, what, and what it came to), and its sub-agents. */
 function StepRows(p: GroupProps) {
-    const agentIds = createMemo(() => new Set(p.tools.filter((t) => t.agent).map((t) => t.id)));
-    const runs = createMemo(() => (p.agents ?? []).filter((a) => agentIds().has(a.id)));
-    const runIds = createMemo(() => new Set(runs().map((a) => a.id)));
+    const { runs, runIds } = groupAgents(p);
     // A sub-agent with a run is a row in the sub-agents' card; a call still under way is the live line's.
-    const shown = createMemo(() => p.steps.filter((b) => b.t === "thinking" || (!runIds().has(b.id) && !(p.hideLive && isLive(b)))));
+    const shown = createMemo(() => p.steps.filter((b) => b.t === "thinking" || (!runIds().has(b.id) && !(p.hideLive && toolLive(b)))));
     const repeats = createMemo(() => sameInARow(shown()));
     // The rows are the blocks themselves, so a call that joins the row above it only adds to that row's count.
     const rows = createMemo(() => shown().filter((b) => !repeats().joined.has(b.id)));
@@ -388,9 +345,7 @@ function StepRows(p: GroupProps) {
 function ActivityGroupContent(p: GroupProps) {
     const [open, setOpen] = createSignal(prefs.expandActivity);
     createEffect(on(findReveal, (r) => r && p.tools.some((t) => t.id === r.part) && setOpen(true)));
-    const agentIds = createMemo(() => new Set(p.tools.filter((t) => t.agent).map((t) => t.id)));
-    const runs = createMemo(() => (p.agents ?? []).filter((a) => agentIds().has(a.id)));
-    const runIds = createMemo(() => new Set(runs().map((a) => a.id)));
+    const { runs, runIds } = groupAgents(p);
     const plain = createMemo(() => p.tools.filter((t) => !runIds().has(t.id)));
     const plainIds = createMemo(() => new Set(plain().map((t) => t.id)));
     // Membership depends on structure, never on progress or elapsed time.
@@ -400,23 +355,11 @@ function ActivityGroupContent(p: GroupProps) {
         const last = p.tools.at(-1);
         return p.turnRunning && p.keepTail !== false && last && plainIds().has(last.id) ? last : undefined;
     });
-    const done = createMemo(() => plain().filter((t) => !isLive(t) && t !== tail()));
-    const stats = createMemo(() => {
-        let added = 0;
-        let removed = 0;
-        for (const t of done()) {
-            if (t.diff && t.status === "ok") {
-                added += t.diff.added;
-                removed += t.diff.removed;
-            }
-        }
-        return { added, removed };
-    });
-    const failed = createMemo(() => done().filter((t) => t.status === "error").length);
-    const denied = createMemo(() => done().filter((t) => t.status === "denied").length);
+    const done = createMemo(() => plain().filter((t) => !toolLive(t) && t !== tail()));
+    const stats = createMemo(() => runStats(done()));
     const single = createMemo(() => done().length === 1 && !steps().some((b) => b.t === "thinking"));
     const agentRow = { t: "agents" as const };
-    const current = (b: ToolBlock | ThinkingBlock) => b.t === "tool" && (isLive(b) || b === tail());
+    const current = (b: ToolBlock | ThinkingBlock) => b.t === "tool" && (toolLive(b) || b === tail());
     // Preserve the original finished-work / agents / live-call order. For moves
     // existing nodes within this list when necessary, retaining their owners.
     const rows = createMemo(() => {
@@ -427,7 +370,7 @@ function ActivityGroupContent(p: GroupProps) {
     });
 
     // While a call runs the rows say what's happening; the header only sums up what's done.
-    const live = createMemo(() => plain().some(isLive));
+    const live = createMemo(() => plain().some(toolLive));
     const working = () => live() && (open() || !done().length);
 
     return (
@@ -446,17 +389,7 @@ function ActivityGroupContent(p: GroupProps) {
                                 <Counts added={stats().added} removed={stats().removed} />
                             </span>
                         </Show>
-                        <Show when={groupDiagnostics(done())}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                        <Show when={failed()}>
-                            <span class="wflag err" title={`${plural(failed(), "call")} failed`}>
-                                <AlertTriangle size={12} /> {failed()}
-                            </span>
-                        </Show>
-                        <Show when={denied()}>
-                            <span class="wflag warn" title={`${plural(denied(), "call")} declined`}>
-                                <X size={12} /> {denied()}
-                            </span>
-                        </Show>
+                        <RunFlags done={done()} stats={stats()} group />
                     </Show>
                 </button>
             </Show>
@@ -469,7 +402,7 @@ function ActivityGroupContent(p: GroupProps) {
                     const visible = () => open() || isCurrent();
                     const [mounted, setMounted] = createSignal(visible());
                     createEffect(() => { if (visible()) setMounted(true); });
-                    return <div class={isCurrent() ? `activity-step current${b.t === "tool" && isLive(b) ? " live" : ""}` : "activity-step"} hidden={!visible()}>
+                    return <div class={isCurrent() ? `activity-step current${b.t === "tool" && toolLive(b) ? " live" : ""}` : "activity-step"} hidden={!visible()}>
                         <Show when={mounted()}>
                             {b.t === "tool" ? <ToolRow tool={b} activity={isCurrent()} detailsOnly={open() && single() && !isCurrent() && findReveal()?.part !== b.id} /> : <div class="wthought">{b.text.trim().split("\n")[0]}</div>}
                         </Show>
@@ -480,58 +413,21 @@ function ActivityGroupContent(p: GroupProps) {
     );
 }
 
-const AGENT_STATUS: Record<AgentRun["status"], string> = {
-    running: "Working",
-    waiting: "Needs your approval",
-    done: "Done",
-    failed: "Failed",
-    stopped: "Stopped",
-};
-
-const agentLive = (a: AgentRun) => a.status === "running" || a.status === "waiting";
-
-export function agentElapsed(a: AgentRun): string {
-    return duration(Math.max(0, (a.endedAt ?? (agentLive(a) ? now() : a.startedAt)) - a.startedAt)).replace(/^(\d+)ms$/, "0s");
-}
-
-/** One line of what a sub-agent is up to (its step in a few words: agentStep), or what it found. */
-export function agentLine(a: AgentRun): string {
-    if (a.status === "waiting") return AGENT_STATUS.waiting;
-    if (agentLive(a)) return agentStep(a)?.text ?? "Working";
-    const report = a.report
-        ?.replace(/```[\s\S]*?```/g, " ")
-        .replace(/[*_`>#]/g, "")
-        .split("\n")
-        .map((l) => l.trim())
-        .find(Boolean);
-    return report ?? AGENT_STATUS[a.status];
-}
-
 /** A row like a call's ("Ran 2 sub-agents", then what's worth knowing and how long), opening into a row per agent that
  * opens its own view. */
 export function SubAgentsRow(p: { runs: AgentRun[] }) {
-    const [open, setOpen] = createSignal(p.runs.some(agentLive));
+    const group = createMemo(() => agentGroup(p.runs));
+    const [open, setOpen] = createSignal(group().live);
     // Who runs each: its model's provider, else its parent's, else the session's.
     const folds = useCardFolds();
     const view = () => handleFor(folds.sessionId)?.view;
     const providerOf = (a: AgentRun) => agentProvider(a, view()?.state.model?.provider, view()?.agents);
     createEffect(on(findReveal, (r) => r && p.runs.some((a) => a.id === r.part) && setOpen(true)));
-    const live = () => p.runs.some(agentLive);
     const span = () => {
         const start = Math.min(...p.runs.map((a) => a.startedAt));
-        const end = live() ? now() : Math.max(...p.runs.map((a) => a.endedAt ?? a.startedAt));
-        return duration(Math.max(0, end - start)).replace(/^(\d+)ms$/, "0s");
+        const end = group().live ? now() : Math.max(...p.runs.map((a) => a.endedAt ?? a.startedAt));
+        return turnDuration(end - start);
     };
-    // At its end, only what the verb doesn't say (no "done" once all are, no "working" while they run), and how long.
-    const meta = () =>
-        (["waiting", "done", "failed", "stopped"] as const)
-            .map((s) => {
-                const k = p.runs.filter((a) => a.status === s).length;
-                return k && (s !== "done" || live()) ? `${k} ${s === "waiting" ? "needs you" : s}` : "";
-            })
-            .concat(span())
-            .filter(Boolean)
-            .join(" · ");
     return (
         // One agent: its row alone, which opens it. Several: how many and how they're doing, opening into a row each.
         <Show when={p.runs.length > 1} fallback={<div class="agents subagents single"><div class="agents-list"><Show when={p.runs[0]} keyed>{(a) => <AgentRow a={a} providerOf={providerOf} />}</Show></div></div>}>
@@ -540,8 +436,8 @@ export function SubAgentsRow(p: { runs: AgentRun[] }) {
                 <div class="tool-head">
                     <button class="tool-row tool-line ag-head" aria-expanded={open()} onClick={() => setOpen(!open())}>
                         <span class="tool-icon"><ToolIcon name="Task" size={14} /></span>
-                        <span class="tool-verb">{`${live() ? "Running" : "Ran"} ${plural(p.runs.length, "sub-agent")}`}</span>{" "}
-                        <span class="tool-meta num">{meta()}</span>
+                        <span class="tool-verb">{group().verb}</span>{" "}
+                        <span class="tool-meta num">{[group().meta, span()].filter(Boolean).join(" · ")}</span>
                         <ChevronRight size={13} class="chev" data-open={open() || undefined} />
                     </button>
                 </div>
@@ -576,7 +472,7 @@ function AgentRow(p: { a: AgentRun; providerOf: (a: AgentRun) => string | undefi
                     {agentLine(a)}
                 </span>
             </span>
-            <span class="agent-when num">{agentElapsed(a)}</span>
+            <span class="agent-when num">{agentElapsed(a, now)}</span>
         </button>
     );
 }
@@ -599,31 +495,14 @@ function StatusIcon(p: { tool: ToolBlock }) {
     );
 }
 
-/** A result without the verb its row already says: "8 lines", not "Read 8 lines". */
-export function resultOf(summary: string | undefined): string | undefined {
-    return summary?.replace(/^(?:Read|Found|Listed|Fetched|Wrote|Matched) (?=\d)/, "");
-}
-
-const FILE_TOOLS = new Set(["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"]);
-
-/** The file a call read or changed, and the line to open it at, while there's a file to open. */
-export function toolFile(t: ToolBlock): { path: string; line?: number } | undefined {
-    if (!FILE_TOOLS.has(t.name) || t.agent || t.status === "error" || t.status === "denied") return undefined;
-    const i = t.input ?? {};
-    const path = i.file_path ?? i.notebook_path;
-    if (typeof path !== "string" || !path) return undefined;
-    const offset = t.name === "Read" && typeof i.offset === "number" && i.offset >= 1 ? Math.floor(i.offset) : undefined;
-    return { path, line: offset ?? firstChangedLine(t.diff) };
-}
-
 /** A small "Open in editor" button for a row. */
 export function OpenFileButton(p: { path: string; line?: number }) {
     return (
         <button
             class="icon-btn row-open"
             data-find-skip
-            title="Open in editor"
-            aria-label={`Open ${p.path} in editor`}
+            title={openFileLabel(app.activeId)}
+            aria-label={`Open ${p.path}`}
             onClick={(e) => {
                 e.stopPropagation();
                 void openInEditor(p.path, p.line);
@@ -643,15 +522,7 @@ export function ToolRow(p: ToolRowProps) {
 }
 
 /** A call's state as the design's rows name it (data-state). */
-const STATE_OF: Partial<Record<ToolBlock["status"], string>> = { ok: "done", error: "failed", denied: "declined" };
-
-const CODE_TOOLS = new Set(["Bash", "Grep", "Glob", "Skill", "ToolSearch"]);
-/** What follows a row's verb: a file's path (its folder quiet, its name plain), code (a command, a pattern), or words. */
-function targetKind(t: ToolBlock): "path" | "code" | "plain" {
-    const k = toolKind(t.name);
-    if (FILE_TOOLS.has(k)) return "path";
-    return CODE_TOOLS.has(k) || /^mcp__(?!cavvy__)/.test(t.name) ? "code" : "plain";
-}
+export const STATE_OF: Partial<Record<ToolBlock["status"], string>> = { ok: "done", error: "failed", denied: "declined" };
 
 /** A file's path as the design writes it: the folder quiet, the name plain. */
 export function Path(p: { path: string }) {
@@ -683,31 +554,11 @@ function ToolRowContent(p: ToolRowProps) {
     const found = () => findReveal()?.part === p.tool.id;
     const label = createMemo(() => toolLabel(p.tool));
     /** Running in the turn's activity: its verb has the light crossing it. */
-    const shines = () => p.activity && isLive(p.tool) && p.tool.status !== "awaiting" && p.tool.status !== "queued";
-    const all = () => [p.tool, ...(p.also ?? [])];
-    // Opened, a counted row shows each different call once: the same file read three times is one output.
-    const distinct = createMemo(() => {
-        const seen = new Set<string>();
-        return all().filter((t) => {
-            const k = JSON.stringify([t.input ?? null, t.output ?? t.summary ?? null]);
-            return !seen.has(k) && Boolean(seen.add(k));
-        });
-    });
-    const ms = () => (p.also?.length ? all().reduce((n, t) => n + (t.durationMs ?? 0), 0) : p.tool.durationMs);
+    const shines = () => p.activity && toolLive(p.tool) && p.tool.status !== "awaiting" && p.tool.status !== "queued";
+    const times = () => 1 + (p.also?.length ?? 0);
     const target = () => `tool-target tool-arg ${p.activity ? "warg" : ""}`;
     const skip = () => p.tool.status === "streaming" || undefined;
-    const meta = () => {
-        const t = p.tool;
-        // Counted calls each have their own result: they're in its details.
-        if (p.also?.length) return undefined;
-        if (t.status === "denied") return "Declined";
-        if (t.diff && t.status === "ok") return undefined;
-        if (t.status === "error") return t.summary?.trim() || "Failed";
-        if (resultEchoes(t)) return undefined;
-        // A commit's result is its hash and its subject: the row has the subject already.
-        if (t.name === "GitCommit" && label().arg && t.summary?.endsWith(` ${label().arg}`)) return t.summary.slice(0, -label().arg!.length - 1);
-        return resultOf(t.summary);
-    };
+    const meta = () => p.also?.length ? undefined : toolResultLabel(p.tool, label().arg);
     const toggle = (e: Event) => (pictured() ? viewToolImages(folds.sessionId, p.tool, 0, e.currentTarget as Element) : setOpen(!open()));
     return (
         <div ref={(el) => enterRow(el, motionMs(STAGGER_MS))} class={`tool st-${p.tool.status} ${found() ? "found" : ""}`} data-open={open() || undefined} data-state={STATE_OF[p.tool.status] ?? "running"} data-find={p.tool.id}>
@@ -715,7 +566,7 @@ function ToolRowContent(p: ToolRowProps) {
                 {/* Like an edit's or a command's header: the whole row is the toggle, and its Open button comes in on hover
                     after the file, so the row's result and chevron stay where every other row's are. */}
                 <div
-                    class={p.activity ? `tool-row tool-line wrow ${isLive(p.tool) ? "live" : ""} ${p.tool.status === "awaiting" || p.tool.status === "queued" ? p.tool.status : ""}` : "tool-row tool-line"}
+                    class={p.activity ? `tool-row tool-line wrow ${toolLive(p.tool) ? "live" : ""} ${p.tool.status === "awaiting" || p.tool.status === "queued" ? p.tool.status : ""}` : "tool-row tool-line"}
                     role="button"
                     tabindex={0}
                     onClick={toggle}
@@ -729,7 +580,7 @@ function ToolRowContent(p: ToolRowProps) {
                         </Switch>
                     </span>
                     {/* Spaces between the parts, as find counts them ("Read src/a.ts"); a flex row doesn't draw them. */}
-                    <span class={shines() ? "tool-verb wverb shimmer" : p.activity && isLive(p.tool) ? "tool-verb wverb" : "tool-verb"} data-find-skip={isLive(p.tool) || undefined}>{p.activity && isLive(p.tool) ? runningVerb(p.tool) : label().verb}<Show when={shines()}><Shine text={runningVerb(p.tool)} /></Show></span>{!isLive(p.tool) && " "}
+                    <span class={shines() ? "tool-verb wverb shimmer" : p.activity && toolLive(p.tool) ? "tool-verb wverb" : "tool-verb"} data-find-skip={toolLive(p.tool) || undefined}>{p.activity && toolLive(p.tool) ? runningVerb(p.tool) : label().verb}<Show when={shines()}><Shine text={runningVerb(p.tool)} /></Show></span>{!toolLive(p.tool) && " "}
                     <Show when={label().arg}>
                         {(arg) => (
                             <Switch fallback={<span class={`${target()} tool-target-plain`} data-find-skip={skip()}>{arg()}</span>}>
@@ -742,9 +593,9 @@ function ToolRowContent(p: ToolRowProps) {
                             </Switch>
                         )}
                     </Show>
-                    {!isLive(p.tool) && label().arg && " "}
+                    {!toolLive(p.tool) && label().arg && " "}
                     <Show when={p.also?.length}>
-                        <span class="tool-times num" title={`${all().length} times in a row`} data-find-skip>×{all().length}</span>
+                        <span class="tool-times num" title={`${times()} times in a row`} data-find-skip>×{times()}</span>
                     </Show>
                     <Show when={!pictured() && toolFile(p.tool)}>
                         {(f) => (
@@ -753,11 +604,11 @@ function ToolRowContent(p: ToolRowProps) {
                             </span>
                         )}
                     </Show>
-                    <span class="tool-meta" data-find-skip={isLive(p.tool) || undefined}>
-                        <Show when={p.activity && isLive(p.tool) && p.tool.job}>
-                            {(job) => <span class="wjob num" data-find-skip>started {elapsed(now() - job().startedAt)} ago</span>}
+                    <span class="tool-meta" data-find-skip={toolLive(p.tool) || undefined}>
+                        <Show when={p.activity && toolLive(p.tool) && p.tool.job}>
+                            {(job) => <span class="wjob num" data-find-skip>started {turnDuration(now() - job().startedAt)} ago</span>}
                         </Show>
-                        <Show when={p.activity && isLive(p.tool) && liveTime(p.tool)}>
+                        <Show when={p.activity && toolLive(p.tool) && liveTime(p.tool)}>
                             {(time) => <span class="wtime num" data-find-skip>{time()}</span>}
                         </Show>
                         <Show when={p.tool.status === "denied" && !p.also?.length}>
@@ -770,12 +621,10 @@ function ToolRowContent(p: ToolRowProps) {
                             <Stat added={p.tool.diff!.added} removed={p.tool.diff!.removed} />
                         </Show>
                         <Show when={p.tool.diagnostics}>{(r) => <DiagnosticsChip report={r()} />}</Show>
-                        <Show when={ms() !== undefined && ms()! >= 1000}>
-                            <span class="tool-dur num" data-find-skip>
-                                {duration(ms()!)}
-                            </span>
+                        <Show when={callDuration(p.tool, p.also)}>
+                            {(time) => <span class="tool-dur num" data-find-skip>{time()}</span>}
                         </Show>
-                        <Show when={!p.activity || !isLive(p.tool)}><StatusIcon tool={p.tool} /></Show>
+                        <Show when={!p.activity || !toolLive(p.tool)}><StatusIcon tool={p.tool} /></Show>
                     </span>
                     <Show when={!pictured()}>
                         <ChevronRight size={13} class="chev" data-open={open() || undefined} />
@@ -793,15 +642,12 @@ function ToolRowContent(p: ToolRowProps) {
             </Show>
             <Show when={open()}>
                 <div class="tool-detail" data-find-skip>
-                    <For each={distinct()}>{(t) => <ToolDetails tool={t} openLink={p.detailsOnly} />}</For>
+                    <For each={distinctCalls(p.tool, p.also)}>{(t) => <ToolDetails tool={t} openLink={p.detailsOnly} />}</For>
                 </div>
             </Show>
         </div>
     );
 }
-
-/** The name an image a call brought goes by: its file's, else "Image". */
-const imageName = (t: ToolBlock) => toolLabel(t).arg?.split("/").pop() || "Image";
 
 /** The viewer on the images a call's result brought, at `index`: each as it comes in. */
 function viewToolImages(sessionId: string | undefined, t: ToolBlock, index: number, from: Element) {
@@ -919,14 +765,13 @@ function EditCardContent(p: { tool: ToolBlock }) {
     const folds = useCardFolds();
     createEffect(on(findReveal, (r) => r?.part === p.tool.id && folds.set(p.tool.id, true)));
     const label = createMemo(() => toolLabel(t()));
-    const live = () => isLive(t());
+    const live = () => toolLive(t());
     const ok = () => t().status === "ok";
-    const meta = () => (t().status === "denied" || (t().diff && ok()) ? undefined : t().summary);
+    const meta = () => t().status === "denied" ? undefined : toolResultLabel(t(), undefined, "edit");
     // Refused before it changed anything (not read first, old text not found): the row says Failed, and why under it,
     // as a failed command's does; what it would have written isn't worth opening.
     const refused = () => t().status === "error" && !t().diff;
-    // Its first sentence, in a reader's words: the rest is advice to the model ("It must match the file exactly…").
-    const why = createMemo(() => (refused() ? (t().output ?? "").trim().split(/(?<=\.)\s/)[0]?.replace(/^old_string( and new_string are)?/, (_, both) => (both ? "The old and new text are" : "The text to replace")) || undefined : undefined));
+    const why = createMemo(() => refused() ? editFailure(t().output) : undefined);
     const input = () => (t().diff || refused() ? undefined : Object.keys(t().input ?? {}).length ? JSON.stringify(t().input, null, 2) : undefined);
     const showOutput = () => !refused() && (!t().diff || t().status === "error") && Boolean(t().output?.trim());
     const hasBody = () => Boolean(t().diff || t().diagnostics || input() || showOutput());
@@ -1067,21 +912,6 @@ export function useCardFolds(): CardFolds {
  * The last line a command printed: the latest of its live output, or of its output once it failed,
  * passing over the exit code the tool adds at the end ("Exit code: 1"), which the row already says.
  */
-/** Words a line that says why a command failed has; a failure's last line without them (a file's closing "}") says nothing. */
-const SAYS_WHY = /\berror\b|\bfailed\b|\bfatal\b|not found|no such|denied|\bcannot\b|can't|\bunable\b|exception|traceback|refused|\binvalid\b|^usage:/i;
-
-/** Its last line; with `why`, the last that says why it failed, if one does. */
-function lastLine(text: string | undefined, why = false): string | undefined {
-    if (!text) return undefined;
-    // Only the end is wanted: don't clean a long output to read one line of it.
-    const lines = stripAnsi(text.slice(-4096)).split(/\r\n|\r|\n/);
-    for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i]!.trim();
-        if (line && !/^Exit code:? -?\d+\b/.test(line) && (!why || SAYS_WHY.test(line))) return line;
-    }
-    return undefined;
-}
-
 /**
  * A command, as a quiet row: what it's for (Claude Code's description), or the command itself, shortened, when it
  * has none (Codex). On the right, in columns shared with the rows around it, what it came to: a test run's tally,
@@ -1098,7 +928,7 @@ function CommandCardContent(p: { tool: ToolBlock }) {
     const folds = useContext(CardFoldsContext);
     const t = () => p.tool;
     const label = createMemo(() => toolLabel(t()));
-    const live = () => isLive(t());
+    const live = () => toolLive(t());
     const command = () => String(t().input?.command ?? "").trim();
     const description = () => commandDescription(t());
     const rowLabel = createMemo(() => commandLabel(t()));
@@ -1124,8 +954,8 @@ function CommandCardContent(p: { tool: ToolBlock }) {
     // Its time: a background task's own (so far, or how long it ran), else the call's.
     const time = () => {
         const tk = task();
-        if (tk) return tk.status === "running" ? elapsed(now() - tk.startedAt) : tk.endedAt !== undefined ? duration(tk.endedAt - tk.startedAt) : undefined;
-        return live() ? liveTime(t()) : t().durationMs !== undefined && t().durationMs! >= 1000 ? duration(t().durationMs!) : undefined;
+        if (tk) return tk.status === "running" ? turnDuration(now() - tk.startedAt) : tk.endedAt !== undefined ? duration(tk.endedAt - tk.startedAt) : undefined;
+        return live() ? liveTime(t()) : callDuration(t());
     };
     // What became of its background task, as its tag and footer say it.
     const taskWord = () => {
@@ -1372,24 +1202,6 @@ function Output(p: { tool: ToolBlock; bare?: boolean }) {
     );
 }
 
-type DiagnosticReport = NonNullable<ToolBlock["diagnostics"]>;
-
-function diagnosticCounts(r: DiagnosticReport) {
-    return {
-        errors: r.files.reduce((a, f) => a + f.newErrors, 0),
-        warnings: r.files.reduce((a, f) => a + f.newWarnings, 0),
-        fixed: r.files.reduce((a, f) => a + f.fixed, 0),
-    };
-}
-
-/** A group's word from the language server: each file as its latest report in the group left it. */
-function groupDiagnostics(tools: ToolBlock[]): DiagnosticReport | undefined {
-    const last = new Map<string, DiagnosticReport["files"][number]>();
-    for (const t of tools) for (const f of t.diagnostics?.files ?? []) last.set(f.path, f);
-    const files = [...last.values()];
-    return files.length ? { files, omitted: files.reduce((a, f) => a + f.total - f.items.length, 0) } : undefined;
-}
-
 /** On the row: what the language server found after the edit, at a glance. */
 function DiagnosticsChip(p: { report: DiagnosticReport }) {
     const c = () => diagnosticCounts(p.report);
@@ -1456,7 +1268,7 @@ function Todos(p: { todos: TodoEntry[] }) {
                 {(t) => (
                     <li class={t.status}>
                         <span class="todo-box" />
-                        <span>{t.status === "in_progress" ? (t.activeForm ?? t.content) : t.content}</span>
+                        <span>{stepText(t)}</span>
                     </li>
                 )}
             </For>
@@ -1482,7 +1294,7 @@ function ToolDetailsContent(p: { tool: ToolBlock; openLink?: boolean }) {
             <Show when={p.openLink && !t().diff && toolFile(t())}>
                 {(f) => (
                     <button class="link-btn tool-open" data-find-skip onClick={() => void openInEditor(f().path, f().line)}>
-                        <SquareArrowOutUpRight size={13} /> Open in editor
+                        <SquareArrowOutUpRight size={13} /> {openFileLabel(app.activeId)}
                     </button>
                 )}
             </Show>

@@ -1,3 +1,4 @@
+import { baseCli } from "../src/backends/cli-id";
 // Home (gui/src/components/Home.tsx, CliSessions.tsx, ComposerMeter.tsx, ServerConnect.tsx), rendered by Cavvy (no browser):
 // the card of where it runs, the composer's prefixes under it, the cards before the first message, the sessions
 // from this project's terminal to carry on here, and the limit Home shows in place of the context.
@@ -5,8 +6,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { CliSessionInfo, CliSourceInfo, PlanLimits } from "../src/server/protocol";
 import { componentCode, elements, type Element } from "./gui-component-harness";
-import { ago } from "../gui/src/lib/format";
-import { branchName, projectFolder } from "../gui/src/lib/home-project";
+import { compareOption } from "../gui/src/lib/comparison";
+import { cliListedBefore, listCli } from "../gui/src/state/home-ahead";
+import { cliKey, terminalList } from "../gui/src/lib/cli-sessions";
+import { ago, agoText } from "../gui/src/lib/format";
+import { branchName, projectFolder, usualStart } from "../gui/src/lib/home-project";
 import { limitAlternatives, limitBadge, limitFor, limitName, meterOf, nearLimit, planTitle, refModel, resolvedOn, servedKey, windowLine } from "../gui/src/lib/limits";
 
 const node = (tag: any, props: Record<string, any> | null, ...children: any[]): any => (typeof tag === "function" ? tag({ ...(props ?? {}), children: children.length === 1 ? children[0] : children }) : { tag, props: props ?? {}, children });
@@ -33,6 +37,7 @@ function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], 
     const tabs: string[] = [];
     let refetched = 0;
     const CliSessions = componentCode("CliSessions", {
+        cliKey, terminalList, createMemo: (f: () => unknown) => f, onCleanup() {},
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createEffect: (f: () => void) => f(),
         createResource: () => [() => ({ sessions, sources }), { refetch: () => void refetched++ }],
@@ -43,7 +48,7 @@ function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], 
         rpc: {},
         continueCliSession: async (_cwd: string, s: CliSessionInfo) => (continued.push(s.id), true),
         setSettingsTab: (t: string) => void tabs.push(t),
-        ago,
+        agoText,
         basename: (p: string) => p.split("/").pop(),
         now: () => Date.now(),
     });
@@ -55,6 +60,31 @@ function cli(sessions: CliSessionInfo[], sources: CliSourceInfo[] = [source()], 
     const act = (item: Element) => (byClass(item, "button", "cli-btn")[0] ?? byClass(item, "button", "link-btn")[0])!;
     return { tree, continued, tabs, refetched: () => refetched, row, opener, dialog, items, act, text: text(tree) };
 }
+
+test("a delayed Home preload cannot put an imported session back into the picker", async () => {
+    const old = { sessions: [session("stale")], sources: [source()] };
+    const early = Promise.withResolvers<typeof old>();
+    const path = "/work/preload";
+    const before = listCli({ call: () => early.promise } as never, path);
+    const fresh = await listCli({ call: async () => ({ sessions: [], sources: [source()] }) } as never, path);
+    early.resolve(old);
+    await before;
+    expect(cliListedBefore(path)).toBe(fresh);
+});
+
+test("two terminal providers can use the same id and have different settings", () => {
+    const a = session("same");
+    const b = session("same", { source: "codex", updatedAt: a.updatedAt });
+    const list = terminalList({
+        sources: [source({ more: 1 }), source({ source: "codex", name: "Codex", enabled: false, more: 3 })],
+        sessions: [a, session("imported", { cavvyId: "here" }), b],
+    });
+    expect(list.sessions.map(cliKey)).toEqual(["claude-code:same", "codex:same"]);
+    expect(list.foot).toBe("4 older sessions not shown");
+    expect(list.enabled("codex", [])).toBeFalse();
+    expect(list.enabled("codex", [{ id: "codex", configured: true }])).toBeTrue();
+    expect(list.enabled("claude-code", [{ id: "claude-code", configured: false }])).toBeFalse();
+});
 
 test("Home's card has a row saying how many sessions there are to import, with their CLIs' marks; it opens the list", () => {
     const r = cli([
@@ -111,6 +141,12 @@ test("the list has every one to import, newest first, each with its mark, when a
     r.act(a!).props.onClick();
     await Bun.sleep(0);
     expect(r.continued).toEqual(["a"]);
+});
+
+test("the tooltip gives a calendar date for an older CLI session", () => {
+    const updatedAt = Date.now() - 400 * 86_400_000;
+    const list = cli([session("old", { updatedAt })], [source()]);
+    expect(list.items()[0]!.props.title).toBe(`Claude Code · ${ago(updatedAt)} · 4 messages`);
 });
 
 test("one whose CLI is off goes to Settings → Providers; one turned on there while Home is up imports at once", async () => {
@@ -180,7 +216,7 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], projectsLoaded: o.projectsLoaded ?? true, sessionsLoaded: o.sessionsLoaded ?? true, models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
         Dynamic: tagged("Dynamic"), setupOpen: () => o.setupOpen ?? false,
         setupUi: () => ({ then: (f: (m: { default: string }) => void) => f({ default: "Setup" }) }),
-        refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeInspected: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
+        compareOption, refreshProjects: stub, reportError: stub, rpc: {}, rpcFor: () => ({}), homeOn: () => o.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, rememberHomeInspection: stub, homeSettings: () => ({}), trustRequest: () => undefined, chooseProject: stub, homeProjects: () => [],
         noModel: () => (o.models ?? [{ models: [{}] }]).every((g: any) => !g.models.length),
         // No servers here: where a session runs isn't said (the servers code says it, when there are any).
         createEffect: (fn: () => void) => (effects.push(fn), fn()), isElectron: false, motionMs: () => 0, machine: o.machine,
@@ -338,7 +374,8 @@ test("the row lists each coding agent there that isn't turned on, by its plan, a
     const row = (providers: unknown[]) => {
         const ServerConnect = componentCode("ServerConnect", {
             node, For, createSignal, React: { Fragment: "Fragment" }, KeyRound: "KeyRound", ProviderIcon: tagged("ProviderIcon"), app: { providers },
-            connectCli: async (pr: { id: string }) => (connected.push(pr.id), true), setSettingsTab: (t: string) => void tabs.push(t),
+            reportError: () => {}, windowProviders: {}, providerBusy: () => false,
+            connectCli: async (_at: unknown, pr: { id: string }) => (connected.push(pr.id), true), setSettingsTab: (t: string) => void tabs.push(t),
         }) as () => unknown;
         return elements(ServerConnect(), "button");
     };
@@ -401,7 +438,7 @@ function picker(cwd: string, listed: { path: string; on?: string; worktrees: unk
         createResource: () => [Object.assign(() => listed, { loading }), { refetch: stub }],
         ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", GitBranch: "GitBranch",
         app: { conn: "open", sessions: [], archived: [] }, homeOn: () => on, rpcFor: () => ({}), openGit: stub, machine: undefined,
-        homeKey, homeInspected: () => (own.unknown ? undefined : { key: homeKey(cwd, on) }), startPicked: () => own.start, pickStart: (...s: unknown[]) => void starts.push(s), branchName, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
+        homeKey, homeInspected: () => (own.unknown ? undefined : { key: homeKey(cwd, on) }), startPicked: () => own.start, pickStart: (...s: unknown[]) => void starts.push(s), branchName, usualStart, homeMaking: () => Boolean(own.making), homeOwnOffered: () => Boolean(own.offered), homeOwnWorktree: () => Boolean(own.offered && own.chosen), setHomeDirect: stub,
         openProject: async (path: string) => void opened.push(path),
         requestComposerFocus: stub, basename: (p: string) => p.split("/").pop(),
         // The dialogs and the menu are fetched when first wanted (lazy): each stands in as the name its loader picks.
@@ -457,6 +494,18 @@ test("the branch a worktree of its own starts from is picked in the card, by its
     expect(picker("/work/a", undefined, false, undefined, { ...own, base: "origin/main" }).startMenu.usual).toEqual({ name: "origin/main", note: "Default", is: "refs/remotes/origin/main" });
 });
 
+test("a detached checkout names the current worktree or shows its short commit", () => {
+    const own = { offered: true, chosen: true, branch: undefined };
+    const path = "/work/example";
+    const checkout = { path, current: true, exists: true, head: "123abc456def" };
+    for (const [main, name] of [[false, "example"], [true, "123abc4"]] as const) {
+        const p = picker(path, { path, worktrees: [{ ...checkout, main }] }, false, undefined, own);
+        expect(p.startMenu.usual).toEqual({ name, note: "Current commit" });
+    }
+    expect(usualStart()).toEqual({ name: "Current commit", note: "" });
+    expect(usualStart("upstream/main", "local")).toEqual({ name: "upstream/main", note: "Default", is: "refs/remotes/upstream/main" });
+});
+
 // ---- The limit pill ---------------------------------------------------------------------------------
 
 const limits = (windows: PlanLimits["windows"], o: Partial<PlanLimits> = {}): PlanLimits => ({ at: Date.now(), windows, ...o }) as PlanLimits;
@@ -510,7 +559,7 @@ function meter(home: boolean, used?: number, sessionId?: string, o: { windows?: 
     const ComposerMeter = componentCode("ComposerMeter", {
         node, Show, For, createSignal, React: { Fragment: "Fragment" },
         createEffect: stub, createMemo: (f: () => unknown) => f, createUniqueId: () => "u", on: stub, onCleanup: stub,
-        planLimitKey,
+        baseCli, planLimitKey,
         app: { providers: [{ id: provider, name: "Claude Code", agentCli: { plan: "Claude subscription" } }], limits: {}, settings: {} },
         handleFor: () => (sessionId ? { view: { state: { model: { provider }, cost: 0, tokensIn: 0, tokensOut: 0 } } } : undefined),
         awayMachine: () => undefined, reportError: stub, rpc: {}, rpcFor: () => ({}), toast: stub,

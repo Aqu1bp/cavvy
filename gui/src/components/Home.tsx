@@ -8,9 +8,10 @@
 import { createEffect, createResource, createSignal, For, lazy, onCleanup, Show, Suspense, type Component } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ChevronDown, FolderOpen, ShieldQuestion } from "lucide-solid";
-import { app, homeKey, homeOn, homeProject, homeProjects, homeSettings, noModel, refreshProjects, reportError, rpcFor, serversUi, setHomeInspected, setupUi, trustRequest } from "../state/app";
+import { app, homeKey, homeOn, homeProject, homeProjects, homeSettings, noModel, refreshProjects, rememberHomeInspection, reportError, rpcFor, serversUi, setupUi, trustRequest } from "../state/app";
 import { chooseProject, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { gitDialog, homeHeld, paneDock, requestComposerFocus, setHomeHeld, setupOpen } from "../state/ui";
+import { compareOption } from "../lib/comparison";
 import { basename } from "../lib/format";
 import { isElectron, isWindowShown, machine } from "../lib/platform";
 import { CliSessions } from "./CliSessions";
@@ -111,7 +112,7 @@ export function Home() {
     createEffect(() => {
         const i = info();
         if (inspected.loading || !app.homeCwd || !i) return;
-        setHomeInspected({ key: homeKey(app.homeCwd, homeOn()), own: Boolean(i.ownWorktree), from: i.worktreeFrom, mode: i.startMode, project: i.project });
+        rememberHomeInspection(homeKey(app.homeCwd, homeOn()), i);
     });
     // The default mode, or whether Bypass can be chosen, changed in Settings, the trust dialog was answered (a
     // message sent before the folder was trusted asks there), or the branch dialog closed: what the folder needs, its
@@ -303,7 +304,7 @@ export function Home() {
                             lead={askHere() ? trustRow : undefined}
                             under={hints}
                             onText={(t) => setTyped(Boolean(t))}
-                            compare={homeOn() !== undefined ? { available: false, why: "Not on another machine yet." } : info()?.git ? { available: true } : { available: false, why: app.homeCwd ? "Needs a Git repository." : "Choose a project folder first." }}
+                            compare={compareOption(app.homeCwd, inspected.loading ? undefined : Boolean(info()?.git), homeOn() !== undefined ? "Not on another machine yet." : undefined)}
                             placeholder={!app.homeCwd ? "Choose a project folder to start" : teamOn() ? "Describe what it should do when it's finished" : "Describe a task or ask a question"}
                         />
                     </div>

@@ -17,10 +17,10 @@ The permissions go to that small app and not to Cavvy, because whatever Cavvy ma
 
 ## What an agent sees and does
 
-- **Text first.** A window comes back as an outline of its buttons, fields, text and rows, each with a ref like `[e12]`. An action by ref returns only what changed. A screenshot is taken when the agent asks for one.
+- **Text first.** A window comes back as an outline of its buttons, fields, text and rows, each with a ref like `[e12]`. An action returns what changed, once the window is done with it: when it has been still for a moment, and after a page it loads has come. What's scrolled out of view is left out, and the outline says where there's more: an agent can read one part whole, and act in it, without scrolling. A password field says only whether it's filled in. A screenshot is taken when the agent asks for one.
 - **Your pointer, your front app and your typing stay yours.** Clicks and keys go to the app itself, not through the pointer or the keyboard. Its window stays behind yours. An open menu is the exception: macOS brings its window up, and sends your keyboard to it. So menus open only once you've paused in typing, are closed again in a fraction of a second, and your windows go back in front.
 - **Any app you name**, open or not: "use Device Hub to look at my iPhone". Apps are found by name in your Applications folders, inside other apps too (Xcode's).
-- **You see where it works.** The window an agent is using has a blue glow and a tab, "Cavvy is working here", on its top edge (inside it where the screen has no room above). The agent has its own blue cursor there, which says what it's doing (Clicking, Typing, Choosing, Scrolling, Dragging) and gets to each place before anything happens at it, in half a second at most. It all stays at that window's level, behind whatever covers it, and goes when the turn ends. A window with a shape of its own, as iPhone Mirroring's, has the glow round what's visible of it. Clicks go through it, and the agent's screenshots don't have it.
+- **You see where it works.** The window an agent is using has a blue glow and a tab, "Cavvy is working here", on its top edge (inside it where the screen has no room above). The agent has its own blue cursor there, which says what it's doing (Clicking, Typing, Choosing, Scrolling, Dragging) and gets to each place before anything happens at it, in a seventh of a second at most. It all stays at that window's level, behind whatever covers it, and goes when the turn ends. A window with a shape of its own, as iPhone Mirroring's, has the glow round what's visible of it. Clicks go through it, and the agent's screenshots don't have it.
 - **Take the window over whenever you like.** Click, scroll or type in the window an agent is using, and it stops there: it does nothing more in it until it has read what you changed. To know this, the helper counts where your clicks and keys go, never which keys.
 - **An app you're using yourself.** The agent works in another of its windows, and waits for a pause in your typing before it does what would move the keyboard. If there's none within a few seconds, it does nothing and is told you're busy.
 - **Other desktops too.** An agent can use windows that are on another desktop, as when you're in a full-screen app.
@@ -33,6 +33,8 @@ The permissions go to that small app and not to Cavvy, because whatever Cavvy ma
 ## Permissions
 
 You allow apps one at a time, for reading and using both, in Manual, Accept edits and Auto: **Allow once**, or **Always allow** the app in this project. Plan mode allows reading what you've allowed, and no acting. Bypass doesn't ask.
+
+On Claude Code, Codex and Antigravity their own mode decides instead ([Cavvy's tools](subscriptions.md#cavvys-tools)): in Auto their reviewer judges each use of an app (Antigravity's asks you), and in Manual and Accept edits you're asked, unless you've allowed the app. What's refused below is refused there too; what asks below is for their mode to decide.
 
 As rules: `Computer(Notes)` or `Computer(com.apple.Notes)` names an app, `Computer` alone every app but the ones below.
 
@@ -48,6 +50,7 @@ What an app shows is something an agent can be misled by, as a web page is. Thin
 ## Limits
 
 - Dragging inside web pages and Electron apps doesn't work in many of them.
+- Whether a page is still loading is known in Chrome and browsers built on it. In others (Safari, Firefox), a page that takes longer than about half a second to start showing has to be waited for by text.
 - What an app draws itself (some games and design tools, an iPhone's screen in Device Hub or iPhone Mirroring) has no outline: agents use screenshots and places in them. On an iPhone's screen, characters no key types (é, 好) are left out, and the agent is told.
 - Pictures need macOS 14; the rest works from macOS 13.
 - It's for the Mac Cavvy runs on: sessions on a server don't have it.

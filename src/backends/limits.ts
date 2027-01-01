@@ -14,9 +14,10 @@
 
 import { usingCredits, type LimitWindow, type NoticeLimit, type PlanLimits } from "../server/protocol";
 import { creditLabel } from "../server/plan-credits";
-import { CLAUDE_SCOPES, planNow, planTitle } from "../server/plan-meter";
+import { CLAUDE_SCOPES, planNow, planTitle, windowReading } from "../server/plan-meter";
 import { cliAccounts } from "../providers/accounts";
 import { agentCli } from "./defs";
+import { clockTime, sameDay, untilText } from "./limit-time";
 import { redact } from "../util/redact";
 
 /** A CLI's string shown to the user: bounded and redacted. */
@@ -445,25 +446,6 @@ export function mergeLimits(prev: PlanLimits | undefined, next: PlanLimits, part
     return { provider: next.provider, accountId: next.accountId, windows, reached, resetsAt, ...(credits === undefined ? {} : { credits }), ...(creditBalance ? { creditBalance } : {}), at: next.at };
 }
 
-/** "4:40 PM" today, else "Mon 20 Oct, 9:00 AM" (local time). */
-export function clockTime(ms: number, now = Date.now()): string {
-    const d = new Date(ms);
-    const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-    if (d.toDateString() === new Date(now).toDateString()) return time;
-    return `${d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${time}`;
-}
-
-/** "2h 5m", "3d 4h", "12m". */
-export function untilText(ms: number, now = Date.now()): string {
-    const mins = Math.max(1, Math.round((ms - now) / 60_000));
-    if (mins < 60) return `${mins}m`;
-    const h = Math.floor(mins / 60);
-    if (h < 24) return mins % 60 ? `${h}h ${mins % 60}m` : `${h}h`;
-    const d = Math.floor(h / 24);
-    return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
-}
-
-/** "at 4:40 PM (in 2h 5m)": when a limit resets, for a sentence. */
 /**
  * What a CLI's own warning about a limit window is said as. It warns well before the end (seen at 53% of a week),
  * so the share used is said where it's known, and "close to" only at four fifths or with no figure.
@@ -472,9 +454,10 @@ export function nearLimitWords(usedPercent: number | undefined, which: string): 
     return usedPercent !== undefined && Number.isFinite(usedPercent) && usedPercent < 80 ? `${Math.round(usedPercent)}% of the ${which}usage limit used.` : `close to the ${which}usage limit.`;
 }
 
+/** "at 4:40 PM (in 2h 5m)": when a limit resets, for a sentence. */
 export function resetPhrase(ms: number, now = Date.now()): string {
     const when = clockTime(ms, now);
-    const today = new Date(ms).toDateString() === new Date(now).toDateString();
+    const today = sameDay(ms, now);
     if (ms <= now) return `${today ? "at" : "on"} ${when} (it may have reset already)`;
     return `${today ? "at" : "on"} ${when} (in ${untilText(ms, now)})`;
 }
@@ -491,7 +474,7 @@ export function resetSentence(resetsAt: number | undefined, cli: string, now = D
 export function limitLines(l: PlanLimits, now = Date.now()): string[] {
     const p = planNow(l, now);
     if (!p) return [];
-    const lines = p.windows.map((w) => (w.reset ? `${w.label} · reset ${new Date(w.resetsAt!).toDateString() === new Date(now).toDateString() ? "at" : "on"} ${clockTime(w.resetsAt!, now)}` : [w.label, w.pct !== undefined ? `${w.pct}%` : undefined, w.reached ? "reached" : undefined].filter(Boolean).join(" ") + (w.reached && w.scope && w.credits === true ? " · using credits" : "") + (w.resetsAt ? ` · resets ${resetPhrase(w.resetsAt, now)}` : "")));
+    const lines = p.windows.map((w) => (w.reset ? `${w.label} · reset ${sameDay(w.resetsAt!, now) ? "at" : "on"} ${clockTime(w.resetsAt!, now)}` : windowReading(w) + (w.reached && w.scope && w.credits === true ? " · using credits" : "") + (w.resetsAt ? ` · resets ${resetPhrase(w.resetsAt, now)}` : "")));
     // A reached window of the whole plan says when it resets (a model's, Fable's, says only its own): else the plan's
     // stop has a line of its own. On credits, that turns go on is said first.
     const shown = p.windows.some((w) => w.reached && !w.scope);
@@ -565,3 +548,5 @@ export function limitNotice(provider: string, accountId = "default", l: PlanLimi
     const resetsAt = o.resetsAt ?? l?.resetsAt;
     return { provider, accountId, name: accountName(provider, accountId), ...(window ? { window } : {}), ...(resetsAt !== undefined ? { resetsAt } : {}), ...(o.credits ? { credits: true as const } : {}) };
 }
+
+export { clockTime, untilText };

@@ -15,6 +15,12 @@ export interface OutlineNode {
     selected?: boolean;
     expanded?: boolean;
     secure?: boolean;
+    /** A password field with something in it. What, or how long it is, isn't said. */
+    filled?: boolean;
+    /** One that looks empty in a browser that keeps a password it filled in to itself, until the page is clicked. */
+    unsure?: boolean;
+    /** A page's button that opens a menu the page draws itself, and not a dropdown to select in. */
+    opens?: boolean;
 }
 
 const ROLES: Record<string, string> = {
@@ -35,7 +41,8 @@ const ROLES: Record<string, string> = {
 };
 
 /** AXSplitGroup → split group. */
-const roleName = (n: Pick<OutlineNode, "role" | "sub">): string => {
+const roleName = (n: Pick<OutlineNode, "role" | "sub" | "opens">): string => {
+    if (n.opens) return "menu button";
     if (n.sub === "AXSearchField") return "search field";
     if (n.sub === "AXSecureTextField") return "password field";
     if (n.sub === "AXSwitch" || n.sub === "AXToggle") return "switch";
@@ -44,7 +51,7 @@ const roleName = (n: Pick<OutlineNode, "role" | "sub">): string => {
 };
 
 /** What it's called where the user or the model is told of it: button "Save". */
-export function nodeName(n: Pick<OutlineNode, "role" | "sub" | "label">): string {
+export function nodeName(n: Pick<OutlineNode, "role" | "sub" | "label" | "opens">): string {
     const label = n.label?.replace(/\s+/g, " ").trim();
     return `${roleName(n)}${label ? ` ${JSON.stringify(label.length > 80 ? `${label.slice(0, 80)}…` : label)}` : ""}`;
 }
@@ -61,6 +68,8 @@ function line(n: OutlineNode): string {
     let value = "";
     if (ON_OFF.has(n.role)) state.push(n.value === "1" ? "on" : n.value === "2" ? "mixed" : "off");
     else if (n.value !== undefined && n.value !== n.label) value = ` = ${quoted(n.value)}${n.length ? `… (${n.length} characters)` : ""}`;
+    if (n.filled) state.push("filled in");
+    if (n.unsure) state.push("looks empty: a password the browser saved shows once it's clicked");
     if (n.focused) state.push("focused");
     if (n.selected) state.push("selected");
     // Chromium says "not expanded" of everything: closed is said of what opens.

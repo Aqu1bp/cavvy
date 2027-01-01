@@ -6,10 +6,13 @@
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { now } from "../lib/clock";
+import { readPlanLimits } from "../lib/limits";
 import { providerCredits } from "@shared/plan-credits";
 import { planLimitKey, type AccountInfo, type PlanLimits, type ProviderInfo } from "@shared/protocol";
 import { app, linkFor, refreshProviders, reportError, rpc } from "../state/app";
 import { connectCli } from "../state/connect";
+import { providerBusy } from "../state/provider-keys";
+import { windowProviders } from "../state/providers-at";
 import { addAccountFor, terminalActions } from "../state/ui";
 import { machine, openExternal } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";
@@ -68,7 +71,7 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
         if (!f?.link || !f.list) return;
         await Promise.all(f.list.filter((pr) => pr.agentCli?.installed && pr.configured).map((pr) => f.link!.call("accounts.list", { provider: pr.id, refresh: true }).catch(() => undefined)));
         if (f.list.some((pr) => pr.id === "codex" && pr.configured)) {
-            const limits = await f.link.call("limits.get", {}).catch(() => []);
+            const limits = await readPlanLimits(f.link).catch(() => []);
             setFar(key, "limits", limits);
         }
         await read(key);
@@ -166,22 +169,25 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
     const where = (c: Column) => (c.server || machine ? c.label : undefined);
     const signIn = (c: Column, pr: ProviderInfo, a: AccountInfo) =>
         inTerminal(c, { provider: pr.id, accountId: a.id, name: [pr.name, a.id === "default" ? undefined : a.name, where(c)].filter(Boolean).join(" · ") });
+    let closed = false;
+    onCleanup(() => { closed = true; });
+    const connecting = (c: Column, id: string) => providerBusy({ server: own(c) ? undefined : c.key }, id);
     const turnOn = async (c: Column, pr: ProviderInfo) => {
-        // Signed in first when it isn't (the sign-in turns it on), installed first when it isn't there.
-        const refused = (e: unknown) => {
-            const code = (e as { code?: string }).code;
-            if (code === "not_signed_in") signIn(c, pr, { id: "default", name: "Default", folder: "", managed: false });
-            else if (code === "not_installed" && pr.agentCli?.installable) install(c, pr);
-            else reportError(e);
-        };
-        if (own(c)) return void (await connectCli(pr, refused));
-        const link = far[c.key]?.link;
+        const here = own(c);
+        const link = here ? rpc : far[c.key]?.link;
         if (!link) return;
+        const at = here ? windowProviders : { server: c.key, link, changed: () => read(c.key) };
         try {
-            await link.call("providers.connectCli", { provider: pr.id });
-            await read(c.key);
+            await connectCli(at, pr, { quiet: !here });
         } catch (e) {
-            refused(e);
+            // Only the machine still offering this action may open a terminal.
+            if (closed || !columns().some((x) => x.key === c.key) || (!here && link !== far[c.key]?.link)) return reportError(e);
+            const current = listOn(c)?.find((p) => p.id === pr.id);
+            if (!current?.agentCli || current.configured) return reportError(e);
+            const code = (e as { code?: string }).code;
+            if (code === "not_signed_in") signIn(c, current, { id: "default", name: "Default", folder: "", managed: false });
+            else if (code === "not_installed" && current.agentCli.installable) install(c, current);
+            else reportError(e);
         }
     };
     /** Its installer, run on that machine in a terminal here. */
@@ -245,7 +251,7 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
                     </Match>
                     <Match when={!pr()?.configured}>
                         <Show when={q.head} fallback={<span />}>
-                            <button class="btn btn-sm" onClick={() => void turnOn(q.c, pr()!)}>Turn on</button>
+                            <button class="btn btn-sm" disabled={connecting(q.c, q.id)} onClick={() => void turnOn(q.c, pr()!)}>Turn on</button>
                         </Show>
                     </Match>
                     <Match when={account()}>
@@ -338,7 +344,7 @@ export default function SubscriptionGrid(p: { here: string; servers: readonly st
                     <Menu open={more()} anchor={() => moreBtn} onClose={() => setMore(false)} label="Add a subscription" width={220} align="start">
                         <For each={unused()}>
                             {(pr) => (
-                                <button class="menu-item" role="menuitem" onClick={() => { setMore(false); void turnOn(columns()[0]!, pr); }}>
+                                <button class="menu-item" role="menuitem" disabled={connecting(columns()[0]!, pr.id)} onClick={() => { setMore(false); void turnOn(columns()[0]!, pr); }}>
                                     <ProviderIcon id={pr.id} name={pr.name} size={14} /> {pr.name}
                                 </button>
                             )}

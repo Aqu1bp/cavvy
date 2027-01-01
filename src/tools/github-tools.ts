@@ -2,7 +2,7 @@
 // it, merge it. On GitHub as the user's gh account, through the same code as the app's Pull requests screen
 // (src/server/github). Opening and watching one are git-tools.ts.
 import type { Tool, ToolContext, ToolDisplay } from "./types";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool } from "../mcp/server";
 import { github, type Github } from "../server/github/api";
 import { actOnGithub } from "../server/github/act";
 import { readHead, readPull } from "../server/github/read";
@@ -318,15 +318,15 @@ export const GITHUB_TOOL_HEADINGS: Record<string, string> = { CommentOnPullReque
 const SERVED: Record<string, Tool<any>> = { read_pull_request: ReadPullRequestTool, comment_on_pull_request: CommentOnPullRequestTool, update_pull_request: UpdatePullRequestTool, merge_pull_request: MergePullRequestTool };
 const servedText = (text: string) => Object.entries(SERVED).reduce((s, [name, tool]) => s.replaceAll(tool.name, name), text);
 
-/** `run` takes a call through Cavvy's checks (rules, mode, hooks, the user), as the same tool called by a model Cavvy runs. */
-export function githubServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>): ServerTool[] {
+/** `run` takes a call through what's left to check once the CLI's own mode has let it through, or all of it (Agent.runServed). */
+export function githubServerTools(run: ServedRun): ServerTool[] {
     return Object.entries(SERVED).map(([name, tool]) => ({
         name,
         title: GITHUB_TOOL_HEADINGS[tool.name] ?? "Read a pull request",
         description: servedText(tool.description),
         inputSchema: tool.parameters,
         annotations: { readOnlyHint: tool.readOnly === true, destructiveHint: name === "merge_pull_request", openWorldHint: true },
-        call: (args, { signal, meta }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined),
+        call: (args, { signal, meta, cli }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli),
     }));
 }
 /** The served name of one of these tools (merge_pull_request), by its own (MergePullRequest). */

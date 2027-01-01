@@ -1,3 +1,5 @@
+import { baseCli } from "../../src/backends/cli-id";
+import { currentLimitAccount } from "../../gui/src/lib/account-pick";
 // A plan limit's card (gui/src/components/blocks/Notices.tsx LimitActions), drawn by the real component under a clock
 // that ticks: how often it asks which accounts are signed in, and that what it offers stays as it was.
 import { expect, test } from "bun:test";
@@ -27,14 +29,15 @@ function mount(card: { resetsAt?: number; provider?: string } = { resetsAt: NOW 
     // The app's own list of the CLI's accounts (state/app.ts app.providers), as Settings changes it.
     const [listed, setListed] = solid.createSignal<unknown[] | null>(listedAtFirst);
     const LimitActions = component(source, "LimitActions", {
-        now, limitAlternatives, app: { get providers() { const accounts = listed(); return accounts ? [{ id: "codex", agentCli: { accounts } }] : []; } }, reportError(e: unknown) { throw e; }, toast() {},
+        scheduleBusy: () => false,
+        now, baseCli, currentLimitAccount, limitAlternatives, app: { get providers() { const accounts = listed(); return accounts ? [{ id: "codex", agentCli: { accounts } }] : []; } }, reportError(e: unknown) { throw e; }, toast() {},
         rpc: { call: async (method: string, params: unknown) => (method === "accounts.list" ? (asks.push(params), replies[Math.min(asks.length, replies.length) - 1]) : null) },
     });
     const root = node("root");
     const props = {
         provider, accountId: "default", ...card,
         get latest() { return latest(); },
-        get state() { return { id: "s", busy: false, accounts: { [provider]: on() }, model: { provider } }; },
+        get state() { return { id: "s", busy: false, accounts: { codex: on() }, model: { provider } }; },
     };
     const dispose = renderer.render(() => LimitActions(props), root);
     const offers = () => all(root).filter((n) => n.tag === "button").map((n) => text(n).trim());
@@ -152,6 +155,9 @@ test("a named instance's card asks again when its CLI's accounts change", async 
         await m.tick(2);
         expect(m.asks).toHaveLength(2);
         expect(m.offers()).toEqual(["Use Work account", "Use Home account", "Continue after the limit resets"]);
+        m.setOn("work");
+        await m.tick(1);
+        expect(m.offers()).toEqual([]);
     } finally { m.dispose(); }
 });
 

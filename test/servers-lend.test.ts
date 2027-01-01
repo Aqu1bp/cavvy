@@ -473,6 +473,8 @@ test("a server removed here, its connection still finishing up: what it asks of 
     const { MachineWatch } = await import("../src/servers/watch");
     const results: { callId: string; isError?: boolean; text?: string }[] = [];
     let send: ((callId: string) => void) | undefined;
+    const peers: { callId: string; result?: unknown; error?: string }[] = [];
+    let askPeers!: (callId: string) => void;
     const srv = Bun.serve({
         port: 0,
         fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no")),
@@ -480,20 +482,34 @@ test("a server removed here, its connection still finishing up: what it asks of 
             message(ws, raw) {
                 const m = JSON.parse(String(raw));
                 if (m.method === "offers.result") return void results.push(m.params);
+                if (m.method === "peers.result") return void peers.push(m.params);
                 if (m.method !== "sessions.list" && m.method !== "sessions.lists") return;
                 ws.send(JSON.stringify({ id: m.id, result: m.method === "sessions.lists" ? { sessions: [], archived: [], seq: 0 } : [] }));
+                askPeers = (callId) => ws.send(JSON.stringify({ event: { type: "peers.call", callId, op: "list", params: {} } }));
                 send = (callId) => ws.send(JSON.stringify({ event: { type: "offers.call", callId, tool: "SimulatorControl", input: { action: "list" }, mode: "default", session: { id: "s", title: "t" } } }));
             },
         },
     });
     const started: string[] = [];
-    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, lends: () => ["simulator"], lendMode: () => "default", lend: () => (started.push("ran"), Promise.resolve({ text: "ok" })) });
+    let held: Promise<unknown> | undefined, looked = 0;
+    const watch = new MachineWatch("box", { reach: async () => ({ status: "connected", url: `ws://127.0.0.1:${srv.port}/ws`, token: "t" }), changed: () => {}, notice: () => {}, lends: () => ["simulator"], lendMode: () => "default", lend: () => (started.push("ran"), Promise.resolve({ text: "ok" })), peers: () => (looked++, held ?? Promise.resolve(["mine"])) });
     watch.start();
     try {
         await until("connected", () => send !== undefined);
         send!("before");
-        await until("answered", () => results.length === 1);
+        askPeers("p1");
+        await until("answered", () => results.length === 1 && peers.length === 1);
+        expect(peers[0]!.result).toEqual(["mine"]);
+        // One being looked up as it's removed isn't answered either.
+        let found!: (v: unknown) => void;
+        held = new Promise((r) => (found = r));
+        askPeers("p2");
+        await until("being looked up", () => looked === 2);
         watch.forget();
+        found(["mine"]);
+        askPeers("p3");
+        await until("told", () => peers.length === 3);
+        for (const p of peers.slice(1)) expect(p.error).toContain("removed");
         send!("after");
         await until("answered again", () => results.length === 2);
         expect(results[1]).toMatchObject({ callId: "after", isError: true });

@@ -6,7 +6,7 @@
 import { existsSync, statSync } from "fs";
 import { isAbsolute, resolve } from "path";
 import { simulatorEnabled, type Settings } from "../config/settings";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool } from "../mcp/server";
 import { simulatorsLikely } from "../simulator/simctl";
 import { sentence, SimulatorError, SimulatorSession } from "../simulator/session";
 import { redact } from "../util/redact";
@@ -319,17 +319,18 @@ Returns the screen once it's still, as a new outline; it says when the user used
                 return undefined;
         }
     },
-    async preview(input) {
-        // What it does, as one would say it ("Tap e12 on the simulator"): it heads the prompt, and a notification
-        // puts "Wants to" before it.
+    async preview(input, ctx) {
+        // What it does, as one would say it ("Tap button "Save" on the simulator"): it heads the prompt, and a
+        // notification puts "Wants to" before it. A simulator on another machine (a server's session) has only the ref.
+        const ref = input.ref && redact(ctx?.state?.simulator?.named(input.ref) ?? input.ref);
         const on = " on the simulator";
         if (input.action === "type") {
             // Nothing to type: it empties the field.
-            if (!input.text && input.clear) return { summary: `Clear ${input.ref ?? "the field"}${on}` };
-            const into = input.ref ? ` into ${input.ref}` : "";
+            if (!input.text && input.clear) return { summary: `Clear ${ref || "the field"}${on}` };
+            const into = ref ? ` into ${ref}` : "";
             return { summary: `Type ${typedText(input.text ?? "", PROMPT_HEADING_MAX - 5 - into.length - on.length)}${into}${on}` };
         }
-        const where = input.ref ? ` ${input.action === "swipe" ? "from " : ""}${input.ref}` : typeof input.x === "number" ? ` at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
+        const where = ref ? ` ${input.action === "swipe" ? "from " : ""}${ref}` : typeof input.x === "number" ? ` at ${Math.round(input.x)},${Math.round(input.y ?? 0)}` : "";
         const what = input.action === "press" ? ` ${input.key}` : input.action === "button" ? ` the ${input.button} button` : input.direction ? ` ${input.direction}` : "";
         return { summary: `${ACT_VERBS[input.action] ?? input.action}${what}${where}${on}` };
     },
@@ -445,10 +446,10 @@ const SERVED_NAMES: Record<string, Tool<any>> = Object.fromEntries(SIMULATOR_TOO
 const SERVED_TITLES = ["Manage the simulator", "Read the simulator's screen", "Act on the simulator", "Screenshot the simulator"];
 
 /**
- * The simulator tools for Claude Code and Codex. `run` takes a call through Cavvy's checks (rules, mode, hooks, the
- * user), as the same tool called by a model Cavvy runs.
+ * The simulator tools for Claude Code and Codex. `run` takes a call through what's left to check once the CLI's
+ * own mode has let it through (Agent.runServed).
  */
-export function simulatorServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>): ServerTool[] {
+export function simulatorServerTools(run: ServedRun): ServerTool[] {
     return SIMULATOR_SERVER_TOOLS.map((name, i) => {
         const tool = SERVED_NAMES[name]!;
         const reads = tool.readOnly === true;
@@ -459,7 +460,7 @@ export function simulatorServerTools(run: (tool: Tool<any>, input: Record<string
             inputSchema: tool.parameters,
             // Control shuts devices down and ends apps.
             annotations: { readOnlyHint: reads, destructiveHint: name === "simulator_control", openWorldHint: false },
-            call: (args, { signal, meta }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined),
+            call: (args, { signal, meta, cli }) => run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli),
         };
     });
 }

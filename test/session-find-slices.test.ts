@@ -13,11 +13,11 @@ let srv: Awaited<ReturnType<typeof startServer>>;
 let ws: WebSocket;
 let seq = 0;
 const replies = new Map<number, (v: any) => void>();
-const call = async (method: string, params: unknown) => {
+const call = async (method: string, params: unknown, client = ws) => {
     const r = await new Promise<any>((res) => {
         const id = ++seq;
         replies.set(id, res);
-        ws.send(JSON.stringify({ id, method, params }));
+        client.send(JSON.stringify({ id, method, params }));
     });
     if (r.error) throw new Error(`${method}: ${r.error.message}`);
     return r.result;
@@ -26,9 +26,13 @@ const call = async (method: string, params: unknown) => {
 beforeAll(async () => {
     mkdirSync(iso.home, { recursive: true });
     writeFileSync(join(iso.home, "settings.json"), JSON.stringify({ model: "mock:mock-opus" }));
-    const TOKEN = "find-slices-token-0123456789";
     srv = await startServer({ token: TOKEN });
-    ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws`, { protocols: ["cavvy.v1", `auth.${TOKEN}`] } as any);
+    ws = await connect();
+});
+
+const TOKEN = "find-slices-token-0123456789";
+async function connect() {
+    const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws`, { protocols: ["cavvy.v1", `auth.${TOKEN}`] } as any);
     await new Promise((r, j) => {
         ws.onopen = r;
         ws.onerror = j;
@@ -40,7 +44,8 @@ beforeAll(async () => {
             replies.delete(msg.id);
         }
     };
-});
+    return ws;
+}
 afterAll(async () => {
     ws?.close();
     await srv?.stop();
@@ -73,4 +78,23 @@ test("Find working through a long session for the first time doesn't hold the se
     expect(found.matches).toHaveLength(1);
     // Before: the whole search at once (733 ms for this session on an M5).
     expect(longest).toBeLessThan(100);
+}, 120_000);
+
+test("the phone and desktop can search the same long session at the same time", async () => {
+    const cwd = join(tempDir("cavvy-find-clients-"), "project");
+    mkdirSync(cwd, { recursive: true });
+    const t = writeThread({ cwd, items: 15_000, kind: "native", seed: 6 });
+    const phone = await connect();
+    try {
+        const open = await call("session.open", { id: t.id, last: 5 });
+        await call("session.open", { id: t.id, last: 5 }, phone);
+        const from = { id: t.id, before: open.turns[0].id };
+        const [a, b] = await Promise.all([
+            call("session.find", { ...from, query: "Turn 7:" }),
+            call("session.find", { ...from, query: "Turn 8:" }, phone),
+        ]);
+        expect(a.matches).toHaveLength(1);
+        expect(b.matches).toHaveLength(1);
+        expect(a.matches[0].turnId).not.toBe(b.matches[0].turnId);
+    } finally { phone.close(); }
 }, 120_000);

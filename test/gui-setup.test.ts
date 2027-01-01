@@ -1,16 +1,18 @@
+import { isTerminalReply } from "../src/server/terminal-reply";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { EarlyInput, terminalInputChunks, restoreTabs, TerminalClosures } from "../gui/src/lib/terminal";
+import { MAX_TABS, EarlyInput, terminalInputChunks, restoreTabs, tabLabel, tabScript, TerminalClosures } from "../gui/src/lib/terminal";
 import { RpcError } from "../gui/src/lib/rpc";
 import { terminalFontSize } from "../gui/src/lib/text-size";
 import { node } from "./gui-component-harness";
-import { asksForSetup, setupNote, setupTabLabel } from "../gui/src/lib/setup";
+import { setupTabLabel } from "../gui/src/lib/setup";
+import { createWorktreeForm, createWorktreeRemoval } from "../gui/src/lib/worktree-form";
 
 import { setupObscured, setSettingsTab, setPaletteOpen } from "../gui/src/state/ui";
 
 const script = { id: "install", name: "Install", command: "printf ready > ready" };
 type Script = typeof script;
-const setup = { ticket: "a".repeat(32), label: "Setup · feature", command: script.command };
+const setup = { ticket: "a".repeat(32), label: "Setup · feature", command: script.command, current: () => true };
 type Setup = typeof setup;
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
@@ -66,7 +68,7 @@ async function panel() {
         },
         loadTabs: () => ({ tabs: [], next: 1, open: false }), restoreTabs, saveTabs() {}, TerminalClosures,
         reportError: (error: unknown) => { throw error; },
-        RpcError, Terminal, FitAddon: class { fit() {} }, EarlyInput, terminalInputChunks,
+        RpcError, Terminal, FitAddon: class { fit() {} }, tabLabel, tabScript, MAX_TABS, EarlyInput, terminalInputChunks, isTerminalReply,
         getComputedStyle: () => ({ getPropertyValue: () => "" }), MutationObserver: Observer, ResizeObserver: Observer,
         document: { documentElement: {} }, cancelAnimationFrame() {}, requestAnimationFrame() {},
         terminalAsked() {}, terminalTakesKeys: () => true, terminalUsed() {},
@@ -75,7 +77,7 @@ async function panel() {
     };
     // The panel, its screen (a chunk of its own, lazy there: here as it is) and what they share, as one source.
     const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
-    let source = [read("../gui/src/lib/terminal-tabs.ts"), read("../gui/src/components/TerminalScreen.tsx"), read("../gui/src/components/TerminalPanel.tsx")].join("\n");
+    let source = [read("../gui/src/lib/terminal-tabs.ts"), read("../gui/src/lib/terminal-session.ts"), read("../gui/src/components/TerminalScreen.tsx"), read("../gui/src/components/TerminalPanel.tsx")].join("\n");
     source = source.replace(/^import .*;\r?\n/gm, "").replace(/^export default /gm, "").replace(/^export /gm, "").replace(/^const TerminalScreen = lazy\([\s\S]*?^\}\);\r?\n/m, "");
     const compiled = new Bun.Transpiler({ loader: "tsx", tsconfig: { compilerOptions: { jsx: "react", jsxFactory: "node" } } }).transformSync(source);
     const components = new Function(...Object.keys(dependencies), `${compiled}\nreturn { TerminalPanel, TerminalScreen, setupTickets };`)(...Object.values(dependencies));
@@ -243,6 +245,19 @@ test("a full window refuses another setup tab with a recoverable warning", async
     expect(p.notices[1]!.text).toContain("12 terminals");
 });
 
+test("a setup retry after disconnect can't reach a newly selected terminal panel", async () => {
+    const p = await panel();
+    p.app.conn = "closed";
+    p.run();
+    p.app.conn = "open";
+    let other = 0;
+    p.terminalActions.runScript = () => { other++; };
+    p.notices.at(-1)!.action!.run();
+    expect(other).toBe(0);
+    expect(p.tabs()).toHaveLength(0);
+    expect(p.notices.at(-1)!.text).toContain("worktree");
+});
+
 test("disconnect before tab creation or before shell start never runs setup", async () => {
     const p = await panel();
     p.app.conn = "closed";
@@ -270,7 +285,9 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
     const steps: string[] = [];
     const runs: any[][] = [];
     const notices: string[] = [];
-    const app = { homeCwd: "/project" };
+    const app = { homeCwd: "/project", on: undefined as string | undefined };
+    let retry: (() => void) | undefined;
+    const inspecting = Promise.withResolvers<{ exists: boolean }>();
     let trusted = options.trusted ?? true;
     let event: ((event: { type: string }) => void) | undefined;
     const checkout = Promise.withResolvers<void>();
@@ -280,9 +297,10 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
             let value = initial;
             return [() => value, (next: any) => { value = typeof next === "function" ? next(value) : next; }];
         },
-        onCleanup() {}, app, asksForSetup, setupNote, setupTabLabel, setupObscured, trustRequest: () => undefined,
+        onCleanup() {}, app, createWorktreeForm, createWorktreeRemoval, setupTabLabel, setupObscured, trustRequest: () => undefined,
+        composerStorage: { draft: () => "" }, homeDraftKey: () => "home", tildify: (path: string) => path,
         // Home on the window's own machine: its connection is the window's.
-        homeOn: () => undefined, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeDirect() {}, rpcFor: (): unknown => dependencies.rpc, setFolderPickerOpen() {},
+        homeOn: () => app.on, homeKey: (path: string, on?: string) => `${on ?? ""}\n${path}`, setHomeDirect() {}, rpcFor: (): unknown => dependencies.rpc, setFolderPickerOpen() {},
         rpc: {
             onEvent: (callback: typeof event) => { event = callback; return () => {}; },
             call: async (method: string, params: any) => {
@@ -297,6 +315,8 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
                     return { main: "/project", trusted, script };
                 }
                 if (method === "projects.trust") { trusted = true; return {}; }
+                if (method === "projects.inspect") return inspecting.promise;
+                if (method === "projects.removeWorktree") return { removed: true };
                 if (method === "projects.createWorktree") {
                     steps.push("created");
                     if (options.deferCreate) await checkout.promise;
@@ -307,20 +327,60 @@ function worktreeDialog(options: { trusted?: boolean; unreadable?: boolean; open
         },
         openProject: async (path: string) => { steps.push("opened"); if (!options.openFails) app.homeCwd = path; },
         terminalActions: options.terminalMissing ? {} : { runScript: (...args: any[]) => { steps.push("setup"); runs.push(args); } },
-        requestComposerFocus() {}, toast: (text: string, _kind?: string, action?: { label: string }) => notices.push(action ? `${text} [${action.label}]` : text), reportError: (error: Error) => { throw error; },
+        requestComposerFocus() {},
+        toast(text: string, _kind?: string, action?: { label: string; run(): void }) {
+            retry = action?.run;
+            notices.push(action ? `${text} [${action.label}]` : text);
+        },
+        reportError: (error: Error) => { throw error; },
     };
-    let source = readFileSync(new URL("../gui/src/components/WorktreeDialogs.tsx", import.meta.url), "utf8");
-    source = source.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
-    // As in componentCode's handler mode, omit only JSX; exercise the real request handlers.
-    const end = source.indexOf("\n    return (", source.indexOf("function NewWorktreeDialog("));
-    if (end < 0) throw new Error("NewWorktreeDialog return not found");
-    source = `${source.slice(0, end)}\nreturn { create, setBranch, setSkipSetup, trustRepository, note };\n}`;
-    const compiled = new Bun.Transpiler({ loader: "tsx" }).transformSync(source);
-    const component = new Function(...Object.keys(dependencies), `${compiled}\nreturn NewWorktreeDialog;`)(...Object.values(dependencies));
-    const handlers = component({ request: { cwd: "/project", main: "/project", base: "main" }, onClose() {} });
+    const code = (path: string) => readFileSync(new URL("../gui/src/" + path, import.meta.url), "utf8")
+        .replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
+    const source = code("components/WorktreeDialogs.tsx");
+    // Omit JSX only. Exercise the real handlers and both Home checks around a slow inspection.
+    const component = (name: string, exposed: string) => {
+        const start = source.indexOf("function " + name + "(");
+        const end = source.indexOf("\n    return (", start);
+        if (start < 0 || end < 0) throw new Error(name + " return not found");
+        const body = code("state/worktree-home.ts") + "\n" + source.slice(start, end) + "\nreturn { " + exposed + " };\n}";
+        const compiled = new Bun.Transpiler({ loader: "tsx" }).transformSync(body);
+        return new Function(...Object.keys(dependencies), compiled + "\nreturn " + name)(...Object.values(dependencies));
+    };
+    const remove = (path: string) => {
+        let closed = false;
+        return component("RemoveWorktreeDialog", "remove")({
+            get request() {
+                if (closed) throw new Error("The picker has already closed");
+                return { cwd: app.homeCwd, main: "/main", worktree: { path } };
+            },
+            onClose() { closed = true; steps.push("closed"); },
+        }).remove();
+    };
+    const handlers = component("NewWorktreeDialog", "create, setBranch, setSkipSetup, trustRepository, note")({
+        request: { cwd: "/project", main: "/project", base: "main" }, onClose() {},
+    });
     handlers.setBranch("feature");
-    return { ...handlers, calls, steps, runs, notices, previews, checkout, changed: () => event!({ type: "scripts.changed" }) };
+    return { ...handlers, app, retry: () => retry!(), remove, inspecting, calls, steps, runs, notices, previews, checkout, changed: () => event!({ type: "scripts.changed" }) };
 }
+
+test("removal remembers the main worktree after the picker closes and respects later navigation", async () => {
+    const d = worktreeDialog();
+    await d.remove("/project");
+    expect(d.steps).toEqual(["closed", "opened"]);
+    expect(d.app.homeCwd).toBe("/main");
+    for (const outcome of ["gone", "present", "offline", "moved"]) {
+        const w = worktreeDialog();
+        const removing = w.remove("/other-spelling");
+        await flush();
+        expect(w.steps).toEqual(["closed"]);
+        expect(w.calls.at(-1)).toMatchObject({ method: "projects.inspect", params: { path: "/project" } });
+        if (outcome === "moved") w.app.homeCwd = "/elsewhere";
+        if (outcome === "offline") w.inspecting.reject(new Error("Disconnected"));
+        else w.inspecting.resolve({ exists: outcome === "present" });
+        await removing;
+        expect(w.app.homeCwd).toBe(outcome === "gone" ? "/main" : outcome === "moved" ? "/elsewhere" : "/project");
+    }
+});
 
 test("the worktree dialog requests setup and opens the created worktree before starting its tab", async () => {
     const d = worktreeDialog();
@@ -329,8 +389,24 @@ test("the worktree dialog requests setup and opens the created worktree before s
     expect(d.calls.find((call) => call.method === "projects.createWorktree")!.params.setup).toBe(true);
     expect(d.calls.find((call) => call.method === "projects.createWorktree")!.params.setupScript).toEqual({ id: script.id, command: script.command });
     expect(d.steps).toEqual(["created", "opened", "setup"]);
-    expect(d.runs).toEqual([["/project/feature", script, setup]]);
+    expect(d.runs).toEqual([["/project/feature", script, { ...setup, current: expect.any(Function) }]]);
+    expect(d.runs[0]![2].current()).toBeTrue();
+    d.app.homeCwd = "/elsewhere";
+    expect(d.runs[0]![2].current()).toBeFalse();
     expect(d.calls.some((call) => call.method === "projects.trust")).toBe(false);
+});
+
+test("Run in the setup warning is a plain script run, and can't follow Home to a second machine", async () => {
+    for (const away of [false, true]) {
+        const d = worktreeDialog({ openFails: true });
+        await flush();
+        await d.create();
+        expect(d.notices).toContain("Setup script didn't run [Run]");
+        if (away) d.app.on = "other";
+        d.retry();
+        expect(d.runs).toEqual(away ? [] : [["/project/feature", script]]);
+        if (away) expect(d.notices.at(-1)).toContain("worktree");
+    }
 });
 
 test("Settings or another overlay opened during checkout skips setup with recovery", async () => {

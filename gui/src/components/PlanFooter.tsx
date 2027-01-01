@@ -1,3 +1,4 @@
+import { baseCli } from "../../../src/backends/cli-id";
 // The rail's footer of plans: a chip per plan signed in, and the card each opens with every window. Loaded a moment
 // after the window (Sidebar.tsx), with the plans' computations (lib/rail-plans.ts), not with it.
 
@@ -17,7 +18,7 @@ export function PlanFooter(p: { recent: () => string[] }) {
     // The signed-in plans (Claude Code, Codex): the session in view's first, else the one used last.
     const plans = createMemo(() => {
         const st = handleFor(app.activeId)?.view.state;
-        const provider = st?.model?.provider;
+        const provider = baseCli(st?.model?.provider);
         // The session's machine's plans and limits: its account ("Default" there) isn't this computer's of that name.
         return railFoot({ limits: limitsFor(app.activeId), providers: providersFor(app.activeId), provider, account: provider ? st?.accounts?.[provider] : undefined, recent: p.recent(), now: now() });
     });

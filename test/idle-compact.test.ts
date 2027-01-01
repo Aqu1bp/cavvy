@@ -399,16 +399,16 @@ describe("the agent's cache", () => {
 });
 
 describe("the GUI server, against a cached Anthropic API", () => {
-    async function engineWithSession() {
+    async function engineWithSession(git = false) {
         const engine = new Engine();
         const events: ServerEvent[] = [];
         const c = { subs: new Set<string>(), send: (e: ServerEvent) => void events.push(e) };
         engine.clients.add(c as never);
-        const cwd = createDemoProject(tempDir("idle-proj-"), { git: false });
+        const cwd = createDemoProject(tempDir("idle-proj-"), { git });
         const snap = (await engine.handle(c as never, "session.create", { cwd })) as SessionSnapshot;
         const id = snap.state.id;
         const rt = engine.runtimes.get(id)!;
-        return { engine, c: c as never, events, id, rt };
+        return { engine, c: c as never, events, id, rt, cwd };
     }
 
     async function until(pred: () => boolean, ms = 10_000) {
@@ -633,6 +633,58 @@ describe("the GUI server, against a cached Anthropic API", () => {
         }
     });
 
+    for (const method of ["session.gitPublishInfo", "session.gitCommitMessage", "session.gitPrText"] as const) {
+        test(`${method} takes over from an idle compaction and still checks the repository`, async () => {
+            const { engine, c, id, rt, cwd } = await engineWithSession(true);
+            const gate = Promise.withResolvers<void>();
+            mock.hold = (r) => (r.compaction ? gate.promise : undefined);
+            try {
+                await longTurn(engine, c, id, rt);
+                writeFileSync(join(cwd, "notes.txt"), "Local notes");
+                fire(rt);
+                await until(() => rt.snapshot().state.activity?.idle === true);
+                if (method === "session.gitPublishInfo") {
+                    // No remote. It gets far enough to find that out.
+                    await expect(engine.handle(c, method, { id })).rejects.toMatchObject({ code: "no_remote" });
+                } else if (method === "session.gitCommitMessage") {
+                    const draft = await engine.handle(c, method, { id, paths: ["notes.txt"] });
+                    expect(draft).toMatchObject({ message: expect.any(String) });
+                } else {
+                    const draft = await engine.handle(c, method, { id });
+                    expect(draft).toMatchObject({ title: expect.any(String) });
+                }
+                expect(rt.session.summary).toBeUndefined();
+                expect(rt.snapshot().state.activity).toBeUndefined();
+                expect(rt.idle).toBe(true);
+            } finally {
+                gate.resolve();
+                mock.hold = undefined;
+                await engine.stop();
+            }
+        }, 20_000);
+    }
+
+    test("Git actions still wait for the user's own compaction", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        const gate = Promise.withResolvers<void>();
+        mock.hold = (r) => (r.compaction ? gate.promise : undefined);
+        try {
+            await longTurn(engine, c, id, rt);
+            const compact = engine.handle(c, "session.compact", { id });
+            await until(() => rt.busy);
+            await expect(engine.handle(c, "session.gitPublishInfo", { id })).rejects.toMatchObject({ code: "busy" });
+            await expect(engine.handle(c, "session.gitCommitMessage", { id, paths: ["notes.txt"] })).rejects.toMatchObject({ code: "busy" });
+            await expect(engine.handle(c, "session.gitPrText", { id })).rejects.toMatchObject({ code: "busy" });
+            gate.resolve();
+            await compact;
+            expect(rt.session.summary).toBeDefined();
+        } finally {
+            gate.resolve();
+            mock.hold = undefined;
+            await engine.stop();
+        }
+    }, 20_000);
+
     test("switching models (or deleting the session) takes over from an idle compaction rather than being refused", async () => {
         const { engine, c, id, rt } = await engineWithSession();
         let release!: () => void;
@@ -655,6 +707,38 @@ describe("the GUI server, against a cached Anthropic API", () => {
             expect(engine.runtimes.has(id)).toBe(false);
         } finally {
             release();
+            mock.hold = undefined;
+            await engine.stop();
+        }
+    });
+
+    test("switching models while idle compaction stops cancels the limit resume and runs the ordinary job once", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        const gate = Promise.withResolvers<void>();
+        mock.hold = (r) => (r.compaction ? gate.promise : undefined);
+        try {
+            await longTurn(engine, c, id, rt);
+            const history = rt.session.messages.length;
+            rt.schedules.resumeAfter(Date.now() + MIN);
+            const resume = rt.schedules.scheduler.list()[0]!;
+            fire(rt);
+            await until(() => rt.compactingWhileIdle);
+            rt.scheduleAction(resume.id, "run");
+            const loop = rt.schedules.scheduler.add({ kind: "loop", prompt: "check the build", everyMs: 60 * MIN, runNow: true });
+            const change = engine.handle(c, "session.setModel", { id, ref: "mockant:claude-sonnet-5-5", persist: false });
+            rt.schedules.poke();
+            await change;
+            await until(() => rt.idle && rt.session.messages.length >= history + 2);
+            expect(rt.model?.id).toBe("claude-sonnet-5-5");
+            expect(rt.schedules.resuming).toBe(false);
+            expect(rt.schedules.scheduler.list()).toMatchObject([{ id: loop.id, runs: 1 }]);
+            expect(rt.session.messages.length).toBe(history + 2);
+            expect(JSON.stringify(rt.session.messages[history])).toContain("check the build");
+            const request = mock.requests.filter((r) => !r.compaction).at(-1)!;
+            expect(request.body.model).toBe("claude-sonnet-5-5");
+            expect(JSON.stringify(request.body)).not.toContain("Your usage limit has reset");
+        } finally {
+            gate.resolve();
             mock.hold = undefined;
             await engine.stop();
         }
@@ -795,6 +879,27 @@ describe("the TUI", () => {
         return { app, requests, text: () => printed.map(stripAnsi).join("\n") };
     }
 
+    test("/config ignores the idle shortcut while automatic compaction is off", async () => {
+        const { runCommand } = await import("../src/commands");
+        const { app } = testApp();
+        app.settings = { ...app.settings, autoCompact: false, idleCompaction: "always" };
+        let shown = 0;
+        app.showDialog = async (dialog) => {
+            if (++shown === 1) dialog.onKey({ name: "text", text: "3" });
+            dialog.onKey({ name: "escape" });
+            return dialog.done;
+        };
+        const file = join(iso.home, "settings.json");
+        const before = readFileSync(file, "utf8");
+        try {
+            await runCommand(app, "/config");
+            expect(readFileSync(file, "utf8")).toBe(before);
+            expect(shown).toBe(1);
+        } finally {
+            writeFileSync(file, before);
+        }
+    });
+
     const fire = (app: any) => {
         const due = app.idleCompact.due as number;
         app.idleCompact.clock = { ...app.idleCompact.clock, now: () => due };
@@ -841,6 +946,24 @@ describe("the TUI", () => {
         expect(text()).not.toContain("Cancelled");
         expect(app.busy).toBe(false);
         expect(app.session.summary).toBeUndefined();
+    });
+
+    test("deleting a due schedule while idle compaction stops keeps it from sending", async () => {
+        const { app, requests } = testApp({ hold: true });
+        (app as any).modelReady = true;
+        await app.startTurn("review everything");
+        fire(app);
+        const until = Date.now() + 5000;
+        while (!requests.some(isCompaction) && Date.now() < until) await Bun.sleep(5);
+        expect(app.idleCompacting).toBe(true);
+        const job = app.schedules.scheduler.add({ kind: "loop", prompt: "check the build", everyMs: 60 * MIN, runNow: true });
+        app.schedules.poke();
+        const deleted = app.schedules.scheduler.remove(job.id);
+        while ((app.idleCompacting || app.busy) && Date.now() < until) await Bun.sleep(5);
+        expect(app.busy).toBe(false);
+        expect(app.schedules.scheduler.size).toBe(0);
+        expect(app.session.messages.some((m) => JSON.stringify(m).includes("check the build"))).toBe(false);
+        expect(deleted?.runs).toBe(0);
     });
 
     test("a schedule that comes due while it compacts takes over: the compaction stops and the prompt runs", async () => {

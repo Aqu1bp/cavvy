@@ -9,6 +9,7 @@ import { readFileSync, statSync } from "fs";
 import { extname } from "path";
 import { fileURLToPath } from "url";
 import { canonical, displayPath, isInside } from "../util/files";
+import { redact } from "../util/redact";
 import type { Settings } from "../config/settings";
 import { fileUri, LspClient, type LspDiagnostic } from "./client";
 import { lspEnabled, lspServers, resolveCommand, serverFor, type LspServer, type LspServerConfig } from "./config";
@@ -430,7 +431,7 @@ export class LspPool {
         if (this.disposed) return;
         const n = (this.crashes.get(r.server.name) ?? 0) + 1;
         this.crashes.set(r.server.name, n);
-        const last = why.split("\n").filter(Boolean).pop()?.slice(0, 200);
+        const last = redact(why).split("\n").filter(Boolean).pop()?.slice(0, 200);
         const what = `${r.server.command}${code !== null ? ` exited with code ${code}` : " failed to start"}${last ? `: ${last}` : ""}`;
         let msg: string | undefined;
         if (n >= (this.timing.maxCrashes ?? 3)) {

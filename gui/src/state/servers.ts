@@ -6,7 +6,9 @@
 // window imports this, so a window without servers doesn't carry it.
 
 import { createSignal } from "solid-js";
-import type { ServerSummary } from "@shared/protocol";
+import type { ServerSummary, ServerSyncItemResult } from "@shared/protocol";
+import type { Rpc } from "../lib/rpc";
+import { forgetUpdate } from "../lib/server-update";
 import { homeRpc } from "../lib/machines";
 import { os } from "../lib/platform";
 import { reportError, rpc, toast } from "./app";
@@ -28,43 +30,66 @@ export async function refreshServerList(): Promise<void> {
     }
 }
 
-/** How many times the sync switch was set, per server: an answer to an earlier setting isn't reported. */
-const asked = new Map<string, number>();
+// Names are local to the computer managing the server. In particular two
+// computers on one phone can both have a server called "build".
+const choices = new WeakMap<Rpc, Map<string, object>>();
 
-/**
- * Turns a server's sync with this machine on or off (ServerEntry.sync), and says how it went once the server has
- * answered, not when the switch is saved: off takes the keys away there, and a server that can't be reached still
- * has them. It can be put back, so nothing is asked first. `changed` runs whenever what a list shows of it may have changed.
- */
+/** Report a choice once the remote copy (or removal of keys) has answered.
+ * A later switch wins even if the first reply arrives last. */
+export async function syncServerOn(link: Rpc, name: string, next: boolean, changed?: (synced: boolean) => void, undo?: () => Promise<void>): Promise<void> {
+    let pending = choices.get(link);
+    if (!pending) choices.set(link, pending = new Map());
+    const turn = {};
+    pending.set(name, turn);
+    try {
+        await link.call("servers.setSync", { name, on: next });
+        changed?.(false);
+        const r = (await link.call("servers.sync", { name })).results[0];
+        changed?.(true);
+        if (pending.get(name) === turn) saySync(name, next, r, undo);
+    } catch (e) {
+        if (pending.get(name) === turn) reportError(e);
+    } finally {
+        if (pending.get(name) === turn) pending.delete(name);
+    }
+}
+
 export async function setServerSync(name: string, next: boolean, changed: () => void = () => {}): Promise<void> {
-    const servers = homeRpc(rpc);
-    const turn = (asked.get(name) ?? 0) + 1;
-    asked.set(name, turn);
-    const refresh = () => {
+    const refresh = (synced: boolean) => {
         changed();
         void refreshServerList();
+        if (synced) setServerTouched((n) => n + 1);
     };
-    try {
-        await servers.call("servers.setSync", { name, on: next });
-        refresh();
-        const r = (await servers.call("servers.sync", { name })).results[0];
-        refresh();
-        setServerTouched((n) => n + 1);
-        // Switched again meanwhile: that one says how it stands.
-        if (asked.get(name) !== turn) return;
-        if (next) {
-            if (r?.ok) toast(`Syncing ${name}`, "info");
-            else toast(r?.error ?? `Couldn't sync ${name}`, "error");
-        } else if (r?.keysLeft?.length) {
-            toast(r.error ?? `Couldn't remove your API keys from ${name}`, "error");
-        } else if (r && (r.ok || r.warnings?.length)) {
-            // Answered, even with something else to say: the keys were dealt with.
-            toast(`${name} no longer syncs`, "info", { label: "Undo", run: () => setServerSync(name, true, changed) });
-        } else {
-            toast(`Your keys leave ${name} when it reconnects`, "warn");
-        }
-    } catch (e) {
-        if (asked.get(name) === turn) reportError(e);
+    await syncServerOn(homeRpc(rpc), name, next, refresh, () => setServerSync(name, true, changed));
+}
+
+/** Only the entry is removed. A rented machine stays rented. Undo has to
+ * go through the same computer even after the user switches machines. */
+export async function removeServerOn(link: Rpc, name: string, rented?: boolean, changed?: () => void) {
+    await link.call("servers.remove", { name });
+    choices.get(link)?.delete(name);
+    forgetUpdate(link, name);
+    changed?.();
+    toast(rented ? `Removed ${name}. Its server still runs.` : `Removed ${name}`, "info", {
+        label: "Undo",
+        run: async () => {
+            await link.call("servers.restore", { name });
+            changed?.();
+        },
+    });
+}
+
+/** How turning sync on or off went, by what the server answered. */
+export function saySync(name: string, on: boolean, r: ServerSyncItemResult | undefined, undo?: () => Promise<void>) {
+    if (on) {
+        toast(r?.ok ? `Syncing ${name}` : (r?.error ?? `Couldn't sync ${name}`), r?.ok ? "info" : "error");
+    } else if (r?.keysLeft?.length) {
+        toast(r.error ?? `Couldn't remove your API keys from ${name}`, "error");
+    } else if (r && (r.ok || r.warnings?.length)) {
+        // Answered, even with something else to say: the keys were dealt with.
+        toast(`${name} no longer syncs`, "info", undo && { label: "Undo", run: undo });
+    } else {
+        toast(`Your keys leave ${name} when it reconnects`, "warn");
     }
 }
 

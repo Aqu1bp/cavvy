@@ -408,4 +408,13 @@ describe("MarkdownStream", () => {
     });
 });
 
+test("a character reference split between chunks becomes one character, except in code", () => {
+    const text = "Team &copy; &amp; &#x1F431;\n```\n&copy; &amp;\n```";
+    for (const n of [1, 2, 11]) {
+        const lines = stream(text, n).lines.map(stripAnsi);
+        expect(lines[0]).toBe("Team © & 🐱");
+        expect(lines.some((line) => line.includes("&copy; &amp;"))).toBe(true);
+    }
+});
+
 alsoRunInOtherColorMode(import.meta.path);

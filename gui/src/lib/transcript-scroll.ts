@@ -1,3 +1,6 @@
+/** The top of the view the bar covers: the title bar's row (52px) and the find pill under it (58px down, 38px tall), with a little air. */
+export const BAR_ROOM = 104;
+
 export const TURN_PAGE = 40;
 /**
  * A session opening at its end mounts its last turns first, about two screens of them, and the rest of what it shows
@@ -103,8 +106,6 @@ export type TurnKey = {
 };
 
 const samePlace = (a?: Place, b?: Place) => a === b || (!!a && !!b && a.seg === b.seg && a.index === b.index);
-/** `a` is before `b` in the session. */
-export const placeBefore = (a: Place, b: Place) => a.seg < b.seg || (a.seg === b.seg && a.index < b.index);
 const kindOf = (t: KeyTurn) => (t.prompt ? "prompt" : (t.blocks?.[0]?.t ?? ""));
 
 export function turnKey(turns: readonly KeyTurn[], i: number): TurnKey {

@@ -10,6 +10,8 @@ import type { Watcher } from "../tools/types";
 import { SignInFlow, signInReport, signInStatus, type SignInHost, type SignInOutcome, type SignInView, type SignInWant } from "./sign-in";
 import { findRecipe, type SignInRecipe } from "./sign-in-recipes";
 import type { WakeQueue } from "./wakes";
+import type { TurnEndReason } from "./turn-end";
+import type { Agent, RunOptions } from "./agent";
 
 export interface SignInRequest {
     /** What to sign in to. `command`: for one Cavvy has no recipe for, what the user is shown to run themselves. */
@@ -55,7 +57,7 @@ export interface SessionSignInsOptions {
     cards: SignInCards;
     wakes?(): WakeQueue | undefined;
     watchers?(): Map<string, Watcher> | undefined;
-    /** Keeps a sign-in Cavvy didn't know, as the user's own. */
+    warn?(message: string): void;
     /** Keeps a sign-in of the user's own in their settings, as written there (`status` left out: Cavvy can't check it). */
     save?(recipe: Omit<SignInRecipe, "status"> & { status?: SignInRecipe["status"] }): void;
     newId(): string;
@@ -147,8 +149,34 @@ export class SessionSignIns {
     private active = new Map<string, Active>();
     private later = new Map<string, Later>();
     private disposed = false;
+    private turnsDone = 0;
 
     constructor(private o: SessionSignInsOptions) {}
+
+    /** A successful turn means the user has already continued past a
+     * failed sign-in. A watch reporting back doesn't count as their turn. */
+    turnEnded(reason: TurnEndReason | undefined, kind: RunOptions["kind"], agent: Pick<Agent, "signedOutStop" | "signedOutUnasked">) {
+        if (this.disposed) return;
+        if (reason === "done" && kind !== "wake") this.turnsDone++;
+        const stopped = reason === "error" ? agent.signedOutStop : undefined;
+        const unasked = reason === "done" ? agent.signedOutUnasked : undefined;
+        const target = stopped?.target ?? unasked?.target;
+        if (!target) return;
+        const name = findRecipe(target, this.o.recipes())?.name ?? target;
+        const worked = this.turnsDone;
+        const carryOn = (signedIn: boolean) => {
+            if (!signedIn || this.disposed || (!unasked && this.turnsDone !== worked)) return;
+            const why = unasked ? "Something you ran earlier needed it" : "A turn of yours stopped because it wasn't signed in";
+            this.o.wakes?.()?.push({ source: "sign-in", key: `sign-in-carry:${target}`, label: `Signed in to ${name}`, text: `The user has now signed in to ${name}. ${why}: carry on with what they asked.` });
+        };
+        // An unasked sign-in came from a command in a completed turn.
+        // If the user put it off, leave it listed instead of asking again.
+        void this.ask({ targets: [{ target }], account: stopped?.account || undefined }, carryOn, { unlessListed: !!unasked }).then((answer) => {
+            if (this.disposed) return;
+            if (answer === "signed-in") carryOn(true);
+            else if (answer === "cannot" && stopped?.advice) this.o.warn?.(stopped.advice);
+        });
+    }
 
     /** A sign-in a tool asked for: waits for the user, and answers with what the model is told. */
     /** `onCard`: called once the card this request waits on is up (at once, when it joins one that is). */
@@ -223,8 +251,8 @@ export class SessionSignIns {
     }
 
     /** The user's step in a card. Throws what the card should say when it can't be taken. */
-    act(id: string, a: SignInAction) {
-        this.active.get(id)?.flow.act(a);
+    act(id: string, a: SignInAction, far = false) {
+        this.active.get(id)?.flow.act(a, far);
     }
 
     /** What "Open in terminal" types for a card that shows a command, or undefined. */
@@ -241,13 +269,13 @@ export class SessionSignIns {
         return this.active.get(id)?.kept ?? false;
     }
 
-    /** The user came back to one they'd put off: its card again. */
-    reopen(laterId: string): boolean {
+    /** The user came back to one they'd put off: its card again. `far`: from another machine than this one. */
+    reopen(laterId: string, far = false): boolean {
         const l = this.later.get(laterId);
         if (!l || this.disposed) return false;
         // One card for it at a time.
         if (this.cardFor(l)) return true;
-        const a = this.start(l.on, l.wants, l.machine, true);
+        const a = this.start(l.on, l.wants, l.machine, true, far);
         a.later = laterId;
         a.kept = true;
         void a.run.then((o) => {
@@ -315,7 +343,7 @@ export class SessionSignIns {
         return [...this.active.values()].find((a) => a.key === key) ?? this.start(on, wants, machine);
     }
 
-    private start(on: string, wants: SignInWant[], machine: SignInMachine, asked = false): Active {
+    private start(on: string, wants: SignInWant[], machine: SignInMachine, asked = false, far = false): Active {
         const id = this.o.newId();
         const stop = new AbortController();
         const entry: Active = { stop, kept: false, key: this.key(on, wants), on, targets: wants.map((w) => w.target), holders: 0, shown: false, onShown: [], flow: undefined as unknown as SignInFlow, run: undefined as unknown as Promise<SignInOutcome> };
@@ -326,6 +354,7 @@ export class SessionSignIns {
             pollMs: this.o.pollMs,
             windowForwards: this.o.windowForwards?.(),
             asked,
+            far,
             show: (view) => {
                 entry.shown = true;
                 this.o.cards.show(id, machine.name ? { ...view, machine: machine.name } : view, entry.kept);

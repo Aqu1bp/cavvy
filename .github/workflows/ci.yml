@@ -66,6 +66,7 @@ jobs:
       - run: bun run typecheck
       - run: bun run gui:typecheck
       - run: bun run desktop:typecheck
+      - run: bun run mobile:typecheck
       - run: bun run gui:build
       - run: bun run perf:budgets
       # The home screen left alone: its memory and CPU (scripts/perf-idle.ts), in installed Chrome.
@@ -148,7 +149,9 @@ jobs:
         if: always()
         with:
           name: junit-${{ matrix.shard }}
-          path: junit-${{ matrix.shard }}.xml
+          path: |
+            junit-${{ matrix.shard }}.xml
+            junit-${{ matrix.shard }}-size.xml
           retention-days: 14
 
   # The Mac app's computer use helper, compiled as a release does (release.yml's build-mac): its Swift is compiled
@@ -171,7 +174,7 @@ jobs:
           fetch-depth: 2
       - id: diff
         run: |
-          if git diff --quiet HEAD^1 HEAD -- src/computer/helper.swift src/computer/helper.ts .github/workflows/ci.yml; then changed=false; else changed=true; fi
+          if git diff --quiet HEAD^1 HEAD -- src/computer/helper.swift src/computer/helper.ts test/computer-outline.swift .github/workflows/ci.yml; then changed=false; else changed=true; fi
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
   helper:
@@ -190,6 +193,8 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: xcrun swiftc --version
+      - name: Check window outlines
+        run: cat src/computer/helper.swift test/computer-outline.swift | xcrun swift -D CAVVY_HELPER_TEST -
       - name: Compile it
         run: |
           for arch in arm64 x64; do

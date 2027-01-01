@@ -49,6 +49,8 @@ export function fixtureServer() {
             if (path === "/other") return html(OTHER);
             // To the same server by another name: a deny rule for that host is what stops a page from following it.
             if (path === "/bounce") return Response.redirect(`http://localhost:${server.port}/other`, 302);
+            // Never answers: a page that stays on its way.
+            if (path === "/slow") return new Promise<Response>(() => undefined);
             if (path === "/download") return new Response("data", { headers: { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="x.bin"' } });
             return new Response("not found", { status: 404 });
         },

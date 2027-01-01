@@ -1,8 +1,10 @@
 // Multi-line prompt editor model: text, cursor, history, kill ring, undo,
 // and paste placeholders. Rendering produces wrapped lines with a fake cursor.
 
+import { stashIndex, stashKey, takeStashed } from "../agent/prompt-stash";
 import { width, inverse, theme } from "./ansi";
-import type { NamedImage } from "./images";
+import type { AttachedPart, ImagePart } from "../providers/types";
+import type { NamedImage } from "../agent/prompt-images";
 
 const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -47,6 +49,12 @@ const isMark = (s: string) => /^[\u{100000}-\u{10fffd}]$/u.test(s);
 /** Text as the model and history see it: placeholders stay, their markers go. */
 export function plainText(s: string): string {
     return s.replace(MARKS, "");
+}
+
+/** For commands that distinguish an argument from an attachment. Keep text
+ * the user typed, even when it looks like an image label. */
+export function withoutImageLabels(draft: Draft): string {
+    return plainText(draft.text.replace(TOKEN, (token, mark) => draft.attachments.has(uidOf(mark)) ? " " : token));
 }
 
 export interface Attachment {
@@ -205,10 +213,11 @@ export class Editor {
      * the box, if anything, is put away in its place, as the newest (`tag`: its own). Undefined when there's none.
      */
     takeStash(i = 0, tag = ""): string | undefined {
-        const back = this.stashed[i];
-        if (this.secret || !back) return undefined;
-        this.stashed.splice(i, 1);
-        if (this.text) this.stashed.unshift({ text: this.text, undo: this.undoStack, tag });
+        if (this.secret) return;
+        const taken = takeStashed(this.stashed, i, this.text ? { text: this.text, undo: this.undoStack, tag } : undefined);
+        if (!taken) return;
+        const { item: back, rest } = taken;
+        this.stashed = rest;
         this.undoStack = back.undo;
         this.set(back.text);
         this.histIdx = -1;
@@ -217,8 +226,19 @@ export class Editor {
 
     /** Throws a stashed prompt away, with what only it held. */
     dropStash(i: number) {
-        this.stashed.splice(i, 1);
+        const taken = takeStashed(this.stashed, i);
+        if (!taken) return;
+        this.stashed = taken.rest;
         this.prunePastes();
+    }
+
+    /** The image at an earlier position may fail while /stash is open. */
+    stashKey(i: number): number {
+        return stashKey(this.stashed[i]!);
+    }
+
+    stashIndex(key: number): number {
+        return stashIndex(this.stashed, key);
     }
 
     /** The stashed prompts, newest first, each as one line of plain text behind its tag. */
@@ -236,6 +256,24 @@ export class Editor {
         }
         for (const id of this.pastes.keys()) if (!live.has(id)) this.pastes.delete(id);
         for (const id of this.attachments.keys()) if (!liveImages.has(id)) this.attachments.delete(id);
+    }
+
+    /** A saved message into the editor at the cursor: its text, with each image where its label was. */
+    insertSaved(q: { text: string; attachments?: AttachedPart[] }) {
+        const images = (q.attachments ?? []).filter((a): a is ImagePart => a.type === "image");
+        let n = 0;
+        // Each [Image #k] label gets its image again, in order (the editor numbers them afresh).
+        const attach = (image: ImagePart) => this.attachImage({ name: `image ${++n}`, bytes: Math.floor((image.data.length * 3) / 4), part: image });
+        for (const piece of q.text.split(/(\[Image #\d+\])/)) {
+            const image = /^\[Image #\d+\]$/.test(piece) ? images[n] : undefined;
+            if (image) attach(image);
+            else if (piece) this.insert(piece);
+        }
+        // The app keeps a message's images beside its text, with no labels in it: they go after the text.
+        for (const image of images.slice(n)) {
+            if (this.text && !/\s$/.test(this.text)) this.insert(" ");
+            attach(image);
+        }
     }
 
     /** Insert an `[Image #N]` placeholder; the image goes out with the prompt. Returns its attachment id. */

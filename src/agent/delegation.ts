@@ -15,7 +15,8 @@
 // actions, with the agent named in the prompt. They can't delegate further,
 // and only one that can change files runs at a time.
 
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { taskDuration } from "../util/duration";
+import { EFFORT_LEVELS, effortFor, type Effort } from "../config/settings";
 import type { ModelInfo } from "../providers/types";
 import { modelRef, parseModelRef } from "../providers/types";
 import { getProvider, type ProviderDef } from "../providers/registry";
@@ -139,7 +140,7 @@ export async function catalog(cwd: string, o: CatalogOptions = {}): Promise<stri
 
 /** An unsupported inherited effort uses the child's model default. */
 export function inheritedEffort(model: ModelInfo, effort?: Effort): Effort | undefined {
-    return effort && (!model.effortLevels || model.effortLevels.includes(effort)) ? effort : undefined;
+    return effort && effortFor(model, effort) && (!model.effortLevels || model.effortLevels.includes(effort)) ? effort : undefined;
 }
 
 export interface ChildRequest {
@@ -185,8 +186,10 @@ export interface DelegatedTask {
     /** The backend's delegate call that started it; its sub-agent events carry this id. */
     callId?: string;
     result?: ChildResult;
-    /** The main agent has been given the result. */
+    /** The main agent has the result, possibly in a message the CLI can still hand back. */
     delivered: boolean;
+    /** A tool call or prompt gave the result independently of the queued report. */
+    deliveredDirectly?: true;
     /** What it's doing while it runs. */
     doing?: TaskDoing;
     /** The user stopped it, not the agent. */
@@ -195,11 +198,6 @@ export interface DelegatedTask {
     foreground?: number;
     settled: Promise<void>;
     controller: AbortController;
-}
-
-function duration(ms: number): string {
-    const s = Math.round(ms / 1000);
-    return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
 /** Stopped, by the user or by the agent, though it may have finished as it was. */
@@ -212,11 +210,11 @@ export function taskReport(t: DelegatedTask): string {
     const head = `Task ${t.id} "${t.description}" (${t.agent} on ${t.model}${t.effort ? `, ${t.effort} effort` : ""})`;
     if (t.status === "running") {
         const { asking, step } = t.doing ?? {};
-        const now = asking ? ` It's waiting for the user to approve: ${asking}` : step ? ` Its last step began ${duration(Date.now() - step.at)} ago: ${step.title}` : "";
-        return `${head} is still running (${duration(Date.now() - t.startedAt)} so far).${now}`;
+        const now = asking ? ` It's waiting for the user to approve: ${asking}` : step ? ` Its last step began ${taskDuration(Date.now() - step.at)} ago: ${step.title}` : "";
+        return `${head} is still running (${taskDuration(Date.now() - t.startedAt)} so far).${now}`;
     }
     const r = t.result!;
-    const spend = [`${formatTokens(r.tokens)} tokens`, r.cost === undefined ? "" : r.cost === 0 ? "on a plan" : formatUsd(r.cost), duration(r.durationMs)].filter(Boolean).join(", ");
+    const spend = [`${formatTokens(r.tokens)} tokens`, r.cost === undefined ? "" : r.cost === 0 ? "on a plan" : formatUsd(r.cost), taskDuration(r.durationMs)].filter(Boolean).join(", ");
     const what = t.status === "done" ? "finished" : t.status !== "cancelled" ? "failed" : t.stoppedByUser ? "was stopped by the user" : "was cancelled";
     return `${head} ${what} (${spend}).${r.report ? `\n\n${r.report}` : ""}`;
 }
@@ -246,7 +244,8 @@ export class Delegations {
 
     /** The main agent has a finished task's result now. */
     deliver(t: DelegatedTask) {
-        if (t.status === "running" || t.delivered) return;
+        if (t.status === "running" || t.deliveredDirectly) return;
+        t.deliveredDirectly = true;
         t.delivered = true;
         this.onDelivered?.(t);
     }
@@ -598,7 +597,7 @@ export function orchestratorTools(h: OrchestratorHost): ServerTool[] {
                 if (n && nativeModel(h.caller(), ref)) return { text: `${model} is one of your own ${n.models}: use ${n.own} for it. delegate is for other providers' models.`, isError: true };
                 const checked = await h.checkModel(model);
                 if (typeof checked === "string") return { text: checked, isError: true };
-                const levels = checked.effortLevels ?? EFFORT_LEVELS;
+                const levels: Effort[] = checked.effortLevels ?? EFFORT_LEVELS;
                 if (args.effort !== undefined && (typeof args.effort !== "string" || !levels.includes(args.effort as Effort))) return { text: `Unsupported effort "${String(args.effort)}" for ${model}. Valid levels: ${levels.join(", ") || "none"}.`, isError: true };
                 // Asked for, else the agent type's (where the model has it), else the session's.
                 const effort = (args.effort as Effort | undefined) ?? (def.effort && levels.includes(def.effort) ? def.effort : checked.effort);

@@ -6,10 +6,10 @@ import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Check } from "lucide-solid";
 import type { QuestionInteraction } from "@shared/protocol";
 import { respond } from "../state/actions";
-import { handleFor, toast } from "../state/app";
 import { usePane } from "../state/split";
-import { heldPicks, holdPicks, pickOption } from "../lib/question-pick";
-import { blockedBy, toWire, type Attachment } from "../lib/attachments";
+import { answerText } from "../lib/card-input";
+import { heldPicks, holdPicks, pickOption, questionAnswer, questionField, questionHint } from "../lib/question-pick";
+import type { Attachment } from "../lib/attachments";
 import { useComposerBox } from "../lib/card-answer";
 import { Head, Key, mayFocus, useKeys } from "./InteractionDock";
 
@@ -21,33 +21,25 @@ export default function QuestionCard(p: { sessionId: string; it: QuestionInterac
     // Not once sent: the card goes for that.
     onCleanup(() => busy() || holdPicks(p.sessionId, id, picked()));
     const [busy, setBusy] = createSignal(false);
-    const readsImages = () => handleFor(p.sessionId)?.view.state.model?.supportsImages !== false;
     /** Written or attached in the box: it goes with the answer. */
-    const reviewing = () => Boolean(box?.text().trim() || box?.attachments().length);
+    const reviewing = () => Boolean(answerText(box?.text() ?? "", p.it) || box?.attachments().length);
     const hasAnswer = () => Boolean(picked().length || reviewing());
     /** Picks are made and sent with Answer (lib/question-pick.ts): the options show whether they're picked, and Answer shows. */
     const choosing = () => Boolean(p.it.multi || reviewing() || picked().length);
 
     /** Skipped (undefined), or answered with what's attached; if it doesn't go through, the card and the box keep it all. */
-    const submit = async (answers: string[] | undefined, attachments: Attachment[] = []): Promise<boolean> => {
+    const submit = async (answers?: string[], text?: string, attachments?: Attachment[]): Promise<boolean> => {
         if (busy()) return false;
-        // A PDF goes as a file the agent opens, whichever model it is.
-        const blocked = answers && blockedBy(attachments, true, readsImages());
-        if (blocked) return (toast(blocked, "warn"), false);
         setBusy(true);
-        const wire = answers && attachments.length ? toWire(attachments) : {};
-        const ok = await respond(p.sessionId, p.it.id, { kind: "question", answers, ...wire });
+        const ok = await respond(p.sessionId, p.it.id, questionAnswer(answers, text, attachments, p.it));
         if (!ok) setBusy(false);
         return ok;
     };
     onMount(() => {
         if (!box) return;
         const end = box.offer({
-            id: p.it.id,
-            placeholder: p.it.options.length ? "Type your own answer…" : "Type your answer…",
-            send: "Answer",
-            attach: Boolean(p.it.attach),
-            answer: (text, attachments) => submit([...picked(), ...(text ? [text] : [])], attachments),
+            ...questionField(p.it),
+            answer: (text, attachments) => submit(picked(), text, attachments),
         });
         onCleanup(end);
         // Nothing to pick: the answer is typed, so the cursor goes to the box (unless it's in another field).
@@ -75,7 +67,7 @@ export default function QuestionCard(p: { sessionId: string; it: QuestionInterac
     return (
         <div class="dock-q">
             {/* Your own answer is typed in the message box below, which says so only until you type: the card says it too. */}
-            <Head title={p.it.question} sub={!p.it.options.length ? "Type your answer below" : p.it.multi ? "Pick any, or add your own below" : "Pick one, or type your own below"} />
+            <Head title={p.it.question} sub={questionHint(p.it)} />
             <Show when={p.it.options.length}>
                 <div class="dock-options" role={p.it.multi ? "group" : "radiogroup"} aria-label={p.it.question}>
                     <For each={p.it.options}>

@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import type { BrowserState, BrowserTabInfo } from "../src/server/protocol";
 import { addressOf, agentOpened, currentTab, isPasteKey, isReleaseKey, keyInput, modifiersOf, mouseInput, pagePoint, paneSize, paneStatus, placeFrame, resized, tabLabel, wheelInput, wheelPixels } from "../gui/src/lib/browser";
+import { adoptBrowserState, br, browserUnseen } from "../gui/src/state/browser";
 
 const tab = (over: Partial<BrowserTabInfo> = {}): BrowserTabInfo => ({ id: 1, title: "", url: "http://localhost:3000/", loading: false, owner: "agent", canGoBack: false, canGoForward: false, crashed: false, ...over });
 const state = (over: Partial<BrowserState> = {}): BrowserState => ({ status: "ready", tabs: [tab()], active: 1, ...over });
@@ -179,5 +180,11 @@ describe("what the pane says", () => {
         // a page the person opened is not the agent's
         expect(agentOpened({ status: "idle", tabs: [] }, state({ tabs: [tab({ owner: "human" })] }))).toBe(false);
         expect(agentOpened(state(), { status: "idle", tabs: [] })).toBe(false);
+    });
+
+    test("it's told also in a session whose browser was read before it had a page", () => {
+        adoptBrowserState("read", { status: "idle", tabs: [] });
+        br.onServerState("read", state());
+        expect(browserUnseen("read")).toBe(true);
     });
 });

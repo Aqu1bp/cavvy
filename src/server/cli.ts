@@ -9,8 +9,9 @@
 import { dirname, join, resolve } from "path";
 import { existsSync } from "fs";
 import { APP_NAME, APP_VERSION, paths } from "../config/paths";
-import { childEnv } from "../util/env";
+import { openInBrowser } from "../util/open-browser";
 import { redact } from "../util/redact";
+import { readDesktopCommands, sidecarLine } from "./sidecar";
 import { startServer } from "./server";
 import { onConfigWarning } from "../config/settings";
 import { adoptLoginPath } from "./login-env";
@@ -46,15 +47,6 @@ Options:
 export function defaultStatic(): string | undefined {
     const candidates = [process.env.CAVVY_GUI_DIST, join(resolve(import.meta.dir, "..", ".."), "gui", "dist"), join(dirname(process.execPath), "gui")].filter((d): d is string => Boolean(d));
     return candidates.find((d) => existsSync(join(d, "index.html")));
-}
-
-function openBrowser(url: string) {
-    const argv = process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
-    try {
-        Bun.spawn(argv, { stdout: "ignore", stderr: "ignore", stdin: "ignore", env: childEnv() });
-    } catch {
-        process.stderr.write(`Couldn't open a browser. Open this link: ${url}\n`);
-    }
 }
 
 export async function serveCommand(sub: "gui" | "serve", args: string[], env: ServeCliEnv): Promise<void> {
@@ -102,7 +94,7 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
         log(`warning: ${message}`);
         show(redact(message));
     });
-    const srv = await startServer({ host, port, token, origins, allowBypass, staticDir: defaultStatic(), startCwd: process.cwd(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p) });
+    const srv = await startServer({ host, port, token, origins, allowBypass, staticDir: defaultStatic(), startCwd: process.cwd(), fallbackModel: env.fallbackModel, log, problem: (p) => problems.record(p), phones: true });
     for (const n of env.notes) log(`note: ${n}`);
     show = (message) => srv.engine.configWarning(message);
     early.forEach(show);
@@ -123,29 +115,19 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
 
     if (handshake) {
         // `build`: what the app says its own problems happened in (desktop-electron/src/problems.ts).
-        process.stdout.write(JSON.stringify({ type: "ready", port: srv.port, token: srv.token, version: APP_VERSION, build: toldBuild() }) + "\n");
+        process.stdout.write(sidecarLine({ type: "ready", port: srv.port, token: srv.token, version: APP_VERSION, build: toldBuild() }));
         // A downloaded app's update asks the desktop app to quit (one line, {"type":"quit-for-update"}): if the quit
         // is cancelled, it says so with a line "restart-cancelled" (app-update.ts).
-        setQuitForUpdate(() => process.stdout.write(JSON.stringify({ type: "quit-for-update" }) + "\n"));
+        setQuitForUpdate(() => process.stdout.write(sidecarLine({ type: "quit-for-update" })));
         // The desktop app holds our stdin: it writes a line when it quits (and
         // waits for us to close the sessions), and if it's gone, so are we.
         void (async () => {
             const reader = Bun.stdin.stream().getReader();
-            let pending = "";
+            const quit = readDesktopCommands(updateQuitCancelled);
             try {
                 for (;;) {
                     const { done, value } = await reader.read();
-                    if (done) break;
-                    pending += new TextDecoder().decode(value);
-                    let i: number;
-                    let quit = false;
-                    while ((i = pending.indexOf("\n")) >= 0) {
-                        const line = pending.slice(0, i).trim();
-                        pending = pending.slice(i + 1);
-                        if (line === "restart-cancelled") updateQuitCancelled();
-                        else quit = true;
-                    }
-                    if (quit) break;
+                    if (done || quit(value)) break;
                 }
             } catch {
                 // closed
@@ -156,5 +138,5 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
     }
     const link = srv.loginUrl();
     process.stderr.write(`\n  ${APP_NAME} GUI is running at ${srv.url}\n  Open (one-time link): ${link}\n  Press Ctrl+C to stop.\n\n`);
-    if (open) openBrowser(link);
+    if (open && !openInBrowser(link)) process.stderr.write(`Couldn't open a browser. Open this link: ${link}\n`);
 }

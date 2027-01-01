@@ -312,7 +312,7 @@ export class BrowserPool {
             if (this.o.proxy && this.pages.size === 0 && this.opening === 0) void this.closeIdleProxy();
         });
         cdp.on("Browser.downloadWillBegin", (p: { frameId: string; url: string; suggestedFilename?: string }) => {
-            this.pages.get(p.frameId)?.page.console.add("download", `A download was blocked: ${redact(p.suggestedFilename || p.url).slice(0, 200)}. Downloads aren't saved.`);
+            this.pages.get(p.frameId)?.page.downloadRefused(redact(p.suggestedFilename || p.url).slice(0, 200));
         });
     }
 

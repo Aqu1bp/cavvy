@@ -4,7 +4,8 @@ import { render } from "solid-js/web";
 import type { SessionState, ToolBlock, Turn } from "@shared/protocol";
 import { TurnView } from "../src/components/TurnView";
 import { FindBar } from "../src/components/FindBar";
-import { findMatches, textRanges } from "../src/lib/find";
+import { findMatches } from "../src/lib/find";
+import { textRanges } from "../src/lib/find-highlight";
 import { app, rpc, setApp } from "../src/state/app";
 import { findOpen, setFindOpen, setFindQuery, setFindReveal } from "../src/state/ui";
 import "../src/styles/markdown.css";
@@ -38,6 +39,8 @@ export async function checkEditorFind(root: HTMLElement) {
     };
     const state = { id: sessionId, cwd: "/fixture", interactions: [] } as unknown as SessionState;
     const opened: { path: string; line?: number; sessionId: string }[] = [];
+    // What opens a file is loaded when it's first used, so the request comes a moment after the click (state/actions.ts openInEditor).
+    const opens = async (path: string) => { for (let i = 0; i < 100 && opened.at(-1)?.path !== path; i++) await new Promise((r) => setTimeout(r, 20)); };
     let finishLookup: (() => void) | undefined;
     const originalCall = rpc.call;
     const previousId = app.activeId;
@@ -54,7 +57,7 @@ export async function checkEditorFind(root: HTMLElement) {
     let col!: HTMLDivElement;
     const dispose = render(() => <>
         <Show when={findOpen()}>
-            <FindBar earlier={() => 0} gap={() => undefined} elsewhere={async () => []} bring={async () => {}} turns={() => [turn]} scroller={() => scroller} col={() => col} dock={() => 0} show={() => {}} anchor={() => undefined} clearAnchor={() => {}} />
+            <FindBar earlier={() => 0} gap={() => undefined} elsewhere={async () => []} bring={(_m, show) => show()} turns={() => [turn]} scroller={() => scroller} col={() => col} dock={() => 0} show={() => {}} anchor={() => undefined} clearAnchor={() => {}} />
         </Show>
         <div ref={scroller} style={{ height: "460px", overflow: "auto" }}>
             <div ref={col}><TurnView turn={turn} state={state} last /></div>
@@ -112,6 +115,7 @@ export async function checkEditorFind(root: HTMLElement) {
         const readAction = readRow.querySelector<HTMLButtonElement>(".row-open")!;
         check(readAction.hasAttribute("data-find-skip"), "tool-row editor action is excluded from find");
         readAction.click();
+        await opens("src/reader.ts");
         check(opened.at(-1)?.path === "src/reader.ts" && opened.at(-1)?.line === 7, "row editor action keeps its file and line");
         readRow.querySelector<HTMLButtonElement>(".tool-line")!.click();
         await settle();
@@ -124,6 +128,7 @@ export async function checkEditorFind(root: HTMLElement) {
         const changedAction = col.querySelector<HTMLButtonElement>(".chg .open-editor")!;
         check(changedAction.closest("[data-find-skip]"), "changed-files editor action is excluded from find");
         changedAction.click();
+        await opens("src/edited.ts");
         check(opened.at(-1)?.path === "src/edited.ts" && opened.at(-1)?.line === 9 && opened.at(-1)?.sessionId === sessionId, "changed-files action keeps its session, path and line");
 
         const compact = scope("compact");
@@ -191,6 +196,7 @@ export async function checkEditorFind(root: HTMLElement) {
         check(key(input, "Escape").defaultPrevented && !findOpen(), "Escape closes find");
         check(opened.length === beforeKeys, "find Escape does not launch an editor");
         check(key(links[0]!, "Enter").defaultPrevented, "file-link Enter still works after closing find");
+        await opens("/fixture/src/quokka.ts");
         check(opened.length === beforeKeys + 1 && opened.at(-1)?.path === "/fixture/src/quokka.ts" && opened.at(-1)?.line === 12, "file-link keyboard action opens the right location");
     } finally {
         dispose();

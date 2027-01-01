@@ -251,6 +251,18 @@ describe("connecting", () => {
             expect(ready).toMatchObject({ type: "ready" });
             expect(ready.port).toBeGreaterThan(0);
             expect(ready.token).toHaveLength(64);
+            // Cancelling a restart must leave the same server available.
+            p.stdin.write("restart-");
+            await p.stdin.flush();
+            p.stdin.write("cancelled\n");
+            await p.stdin.flush();
+            const c = new Client(ready.token, {}, ready.port);
+            try {
+                await c.opened();
+                await c.call("hello");
+            } finally {
+                c.ws.close();
+            }
             p.stdin.write("quit\n");
             await p.stdin.flush();
             const code = await Promise.race([p.exited, Bun.sleep(10_000).then(() => "still running")]);
@@ -495,6 +507,68 @@ describe("connecting", () => {
         } finally { await engine.stop(); }
     });
 
+    test("Rewind keeps the latest preview when an earlier file capture finishes last", async () => {
+        const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
+        const { engine, c, cwd, id, rt } = await engineWithSession();
+        const release = Promise.withResolvers<void>();
+        try {
+            await snapshotRepo(cwd);
+            await engine.handle(c, "projects.trust", { path: cwd, trust: true });
+            rt.session.setTitle("Preview race");
+            rt.agent!.setModel(rt.model!, { stream: async () => ({
+                role: "assistant", provider: "mock", model: "mock-opus", stopReason: "end_turn", content: [{ type: "text", text: "Done" }],
+            }) } as any);
+            await rt.startTurn("first");
+            await rt.startTurn("second");
+            await rt.rewindSettled();
+            const snapshots = TurnSnapshots.for(rt.session, cwd)!;
+            const capture = snapshots.current.bind(snapshots);
+            const started = Promise.withResolvers<void>();
+            snapshots.current = async () => {
+                snapshots.current = capture;
+                started.resolve();
+                await release.promise;
+                return capture();
+            };
+            const targets = rt.rewindTargets();
+            const first = targets.find((t) => t.text === "first")!.index;
+            const index = targets.find((t) => t.text === "second")!.index;
+            const older = engine.handle(c, "session.rewindPlan", { id, index: first }).catch(() => undefined);
+            await started.promise;
+            const { planId } = await engine.handle(c, "session.rewindPlan", { id, index }) as { planId: string };
+            release.resolve();
+            await older;
+            const reply = await engine.handle(c, "session.rewind", { id, index, planId, code: false, conversation: true });
+            expect(reply).toMatchObject({ text: "second", failed: [] });
+            expect(rt.rewindTargets().map((t) => t.text)).toEqual(["first"]);
+        } finally {
+            release.resolve();
+            await engine.stop();
+        }
+    });
+
+    test("Rewind keeps previews separate across connections and forgets them on close", async () => {
+        const { engine, c, id, rt } = await engineWithSession();
+        const phone = { subs: new Set<string>(), send() {} };
+        engine.clients.add(phone);
+        try {
+            await rt.startTurn("hello");
+            const index = rt.rewindTargets()[0]!.index;
+            const plan = (client: typeof c) => engine.handle(client, "session.rewindPlan", { id, index }) as Promise<{ planId: string }>;
+            const apply = (client: typeof c, planId: string) => engine.handle(client, "session.rewind", { id, index, planId, code: false, conversation: true });
+            const mac = await plan(c);
+            const other = await plan(phone);
+            await expect(apply(c, other.planId)).rejects.toThrow(/changed since/);
+            await engine.handle(phone, "session.draft", { id, dialog: true, present: false });
+            await expect(apply(phone, other.planId)).rejects.toThrow(/changed since/);
+            const next = await plan(phone);
+            engine.dropClient(phone);
+            await expect(apply(phone, next.planId)).rejects.toThrow(/changed since/);
+            expect(await apply(c, mac.planId)).toMatchObject({ text: "hello", failed: [] });
+            await expect(apply(c, mac.planId)).rejects.toThrow();
+        } finally { await engine.stop(); }
+    });
+
     test("Rewind's list, opened as a turn ends, waits for the turn's closing snapshot to count what it changed", async () => {
         const { TurnSnapshots } = await import("../src/agent/turn-snapshots");
         const { engine, c, cwd, id, rt } = await engineWithSession();
@@ -675,6 +749,33 @@ describe("connecting", () => {
             expect(git("rev-parse", "HEAD")).toBe(head);
         } finally {
             rt.busy = false;
+            await engine.stop();
+        }
+    });
+
+    test("Git waits for a CLI workflow, but a monitor can stay up during a commit", async () => {
+        const { engine, c, cwd, id, rt } = await engineWithSession();
+        const git = commitRepo(cwd);
+        const head = git("rev-parse", "HEAD");
+        writeFileSync(join(cwd, "selected.txt"), "new\n");
+        const request = { id, paths: ["selected.txt"], message: "feat: selected file" };
+        try {
+            await rt.ready;
+            const task = { id: "task", provider: "claude-code", label: "Work", startedAt: 1, status: "running" as const, stoppable: true };
+            rt.agent!.backgroundTasks = () => [{ ...task, kind: "workflow" }];
+            expect(rt.idle).toBe(false);
+            expect(await rt.workingForGit()).toBe(true);
+            await expect(engine.handle(c, "session.gitCommit", request)).rejects.toMatchObject({ code: "busy" });
+            await expect(engine.handle(c, "session.gitPublishInfo", { id })).rejects.toMatchObject({ code: "busy" });
+            expect(git("rev-parse", "HEAD")).toBe(head);
+            rt.agent!.backgroundTasks = () => [{ ...task, kind: "monitor" }];
+            expect(rt.idle).toBe(false);
+            expect(await rt.workingForGit()).toBe(false);
+            await engine.handle(c, "session.gitCommit", request);
+            expect(git("show", "HEAD:selected.txt")).toBe("new\n");
+            rt.agent!.backgroundTasks = () => [];
+            expect(rt.idle).toBe(true);
+        } finally {
             await engine.stop();
         }
     });
@@ -3416,6 +3517,34 @@ describe("reopening a Claude Code session", () => {
         }
     }, 30_000);
 
+    test("Claude Code compacting by itself says so while it does, then goes on; the context is measured to where it says it compacts", async () => {
+        const { clearCompactCache } = await import("../src/backends/compact-at");
+        const { saveAgentConfig } = await import("../src/providers/registry");
+        clearCompactCache();
+        try {
+            saveAgentConfig("claude-code", { path: fakeClaude() });
+            Object.assign(process.env, { FAKE_SCENARIO: "compact-midway", FAKE_COMPACT_MS: "400", FAKE_AFTER_COMPACT_MS: "400" });
+            process.env.FAKE_CONTEXT_USAGE = JSON.stringify({ rawMaxTokens: 200_000, autocompactSource: "model-default", autoWindowAhead: 150_000, autoCompactThreshold: 167_000, isAutoCompactEnabled: true });
+            const c = await client();
+            await c.call("models.list", { refresh: true });
+            const [id, other] = [await c.open("session.create", { cwd: project() }), await c.open("session.create", { cwd: project() })];
+            for (const s of [id, other]) await c.call("session.setModel", { id: s, ref: "claude-code:default", persist: false });
+            await c.call("session.send", { id, text: "map the auth module" });
+            await c.until(id, (v) => v.state.activity?.label === "Compacting conversation", 15_000);
+            await c.until(id, (v) => v.state.activity?.label === "Thinking", 15_000);
+            await c.until(id, done, 15_000);
+            // Asked once the turn is over: 150K less what it keeps free of its window.
+            await c.until(id, (v) => v.state.compactAt === 117_000, 10_000);
+            // Another session open on that model, idle, shows it too.
+            await c.until(other, (v) => v.state.compactAt === 117_000, 10_000);
+            c.close();
+        } finally {
+            for (const k of ["FAKE_COMPACT_MS", "FAKE_AFTER_COMPACT_MS", "FAKE_CONTEXT_USAGE"]) delete process.env[k];
+            clearCompactCache();
+            await cleanup();
+        }
+    }, 45_000);
+
     test("after Claude Code compacts its own context, later turns still come back (the transcript itself wasn't compacted)", async () => {
         try {
             // Its later prompts (the compaction's, the next one's) run the agent scenario.
@@ -3534,6 +3663,33 @@ describe("reopening a Claude Code session", () => {
             expect((await reopened(id)).state.mode).toBe("default");
             expect((await reopened(id, { allowBypass: true })).state.mode).toBe("default");
         } finally {
+            await cleanup();
+        }
+    }, 60_000);
+
+    test("a file written over with a secret's placeholder: its card says it changes a secret, where the diff shows nothing", async () => {
+        const { registerSecret, unregisterSecret } = await import("../src/util/redact");
+        const key = "gui-card-secret-0123456789";
+        registerSecret(key, "demo");
+        try {
+            const { c, id, dir } = await claudeCodeSession("text", "default");
+            writeFileSync(join(dir, "out.txt"), `${key}\n`);
+            process.env.FAKE_SCENARIO = "write";
+            process.env.FAKE_CONTENT = "[REDACTED demo]\n";
+            c.call("session.close", { id });
+            const other = await c.open("session.create", { cwd: dir });
+            await c.call("session.setModel", { id: other, ref: "claude-code:default", persist: false });
+            await c.call("session.setMode", { id: other, mode: "default" });
+            await c.call("session.send", { id: other, text: "write it" });
+            await c.until(other, (v) => v.state.interactions.length > 0);
+            const it = c.view(other).state.interactions[0]!;
+            expect(it).toMatchObject({ kind: "permission", path: expect.stringContaining("out.txt"), reason: expect.stringContaining("This changes a secret, hidden here") });
+            expect(JSON.stringify(it)).not.toContain(key);
+            await c.call("session.interrupt", { id: other });
+            c.close();
+        } finally {
+            unregisterSecret(key);
+            delete process.env.FAKE_CONTENT;
             await cleanup();
         }
     }, 60_000);

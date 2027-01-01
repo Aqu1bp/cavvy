@@ -12,7 +12,7 @@
 import { randomBytes } from "crypto";
 import { resolve } from "path";
 import type { Tool, ToolContext, ToolState } from "./types";
-import type { ServerTool, ServerToolResult } from "../mcp/server";
+import type { ServedRun, ServerTool } from "../mcp/server";
 import { checkFolder, createWorktreeWithHooks } from "../server/worktrees";
 import { sessionWorktree, workingWorktree } from "../server/session-worktrees";
 import { redact } from "../util/redact";
@@ -125,7 +125,7 @@ const SERVED: Record<string, Tool<any>> = { enter_worktree: EnterWorktreeTool, e
  * checks (rules, mode, hooks, the user), as the same tool called by a model Cavvy runs. Its shell can't follow before
  * its next turn: a move says so, and how to work in the new folder until then.
  */
-export function worktreeServerTools(run: (tool: Tool<any>, input: Record<string, unknown>, signal: AbortSignal, callId?: string) => Promise<ServerToolResult>, state: () => ToolState): ServerTool[] {
+export function worktreeServerTools(run: ServedRun, state: () => ToolState): ServerTool[] {
     return WORKTREE_SERVER_TOOLS.map((name) => {
         const tool = SERVED[name]!;
         return {
@@ -134,9 +134,9 @@ export function worktreeServerTools(run: (tool: Tool<any>, input: Record<string,
             description: tool.description,
             inputSchema: tool.parameters,
             annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-            call: async (args, { signal, meta }) => {
+            call: async (args, { signal, meta, cli }) => {
                 const from = state().cwd;
-                const r = await run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined);
+                const r = await run(tool, args, signal, typeof meta.callId === "string" ? meta.callId : undefined, cli);
                 const to = state().cwd;
                 if (r.isError || to === from) return r;
                 return { ...r, text: `${r.text}\n\nYour shell still starts in ${from} until this turn ends: for the rest of it, run each command in ${to} (\`cd ${to} && ...\`) and give files by their full path there. From your next turn on, you start in ${to}.` };

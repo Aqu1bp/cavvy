@@ -21,18 +21,17 @@
 import type { TurnEndReason } from "../agent/agent";
 import { fireHooks } from "../agent/hooks";
 import { APP_TITLE } from "../config/paths";
-import { NOTIFICATION_MODES, type NotificationMode, type Settings } from "../config/settings";
+import { notificationMode, notifyAfterMs, type NotificationMode, type Settings } from "../config/settings";
+import { notificationDue, turnNotice, type NotifyKind } from "../agent/turn-end";
 import { childEnv } from "../util/env";
 import { formatDuration } from "./components";
 
-export type NotifyKind = "done" | "permission" | "question" | "plan" | "error";
+export { notificationMode, notifyAfterMs, type NotifyKind };
 
 /** How a notification is delivered, once "auto" and "terminal" are resolved. */
 export type Channel = "osc9" | "osc99" | "bell" | "system" | "off";
 
 type Env = Record<string, string | undefined>;
-
-const DEFAULT_AFTER_SECONDS = 30;
 
 const TEXT: Record<NotifyKind, string> = {
     done: "done",
@@ -42,15 +41,6 @@ const TEXT: Record<NotifyKind, string> = {
     error: "stopped with an error",
 };
 
-export function notificationMode(s: Settings): NotificationMode {
-    return s.notifications && NOTIFICATION_MODES.includes(s.notifications) ? s.notifications : "auto";
-}
-
-export function notifyAfterMs(s: Settings): number {
-    const n = s.notifyAfterSeconds;
-    return (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : DEFAULT_AFTER_SECONDS) * 1000;
-}
-
 /**
  * Whether to notify. A finished turn needs to have taken at least `afterMs`;
  * everything else only needs the window not to be focused. Focus that was
@@ -58,8 +48,7 @@ export function notifyAfterMs(s: Settings): number {
  */
 export function shouldNotify(o: { kind: NotifyKind; focused: boolean | undefined; elapsedMs?: number; afterMs: number; interactive: boolean }): boolean {
     if (!o.interactive || o.focused === true) return false;
-    if (o.kind === "done") return (o.elapsedMs ?? 0) >= o.afterMs;
-    return true;
+    return notificationDue(o.kind, o.elapsedMs, o.afterMs);
 }
 
 /** "done (2m 10s)". Never includes tool input. */
@@ -154,8 +143,8 @@ export class Notifier {
 
     /** An interrupted turn doesn't notify: whoever pressed esc is right there. */
     turnEnded(reason: TurnEndReason, elapsedMs: number): Promise<boolean> {
-        if (reason === "aborted") return Promise.resolve(false);
-        return this.notify(reason === "error" ? "error" : "done", elapsedMs);
+        const kind = turnNotice(reason);
+        return kind ? this.notify(kind, elapsedMs) : Promise.resolve(false);
     }
 
     /**

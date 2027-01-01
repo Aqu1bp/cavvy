@@ -1,7 +1,7 @@
 import type { ToolBlock } from "@shared/protocol";
-import { exitCode } from "./command-row";
+import { exitCode } from "../../../src/transcript/command-row";
 import { plural } from "./format";
-import { toolKind, toolLabel } from "./tool-words";
+import { toolKind, toolLabel } from "../../../src/transcript/tool-words";
 
 /**
  * What a run's finished steps came to, for its one line. Several steps are counted, never named: no path, no
@@ -74,6 +74,9 @@ export function summarize(tools: ToolBlock[]): string {
                 break;
             case "Monitor":
                 monitors.push(String(i.description ?? "").trim());
+                break;
+            case "Sleep":
+                misc.push(one ? said(t) : "waited");
                 break;
             case "WebSearch":
                 web++;

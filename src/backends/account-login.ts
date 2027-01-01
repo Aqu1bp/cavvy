@@ -1,5 +1,6 @@
 // Only selectors cross the RPC boundary; the server chooses the executable and argv.
 import { accountEnv, accountProvider, listAccounts } from "../providers/accounts";
+import { withoutBrowser } from "../util/no-browser";
 import { childEnv } from "../util/env";
 import { extraArgs, requireCli } from "./cli";
 import { agentCli } from "./defs";
@@ -14,7 +15,7 @@ export function loginCommand(provider: string, id = "default", o: { away?: boole
     return {
         // Its sign-in command's arguments ("claude auth login": auth login).
         argv: [requireCli(provider, cli), ...extraArgs(provider), ...((o.away && cli.signInAway) || cli.signIn).split(" ").slice(1)],
-        env: { ...childEnv(), ...env },
+        env: { ...(o.away ? withoutBrowser(childEnv()) : childEnv()), ...env },
     };
 }
 

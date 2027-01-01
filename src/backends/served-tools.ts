@@ -1,6 +1,7 @@
 // Cavvy's own MCP server tools (the browser, the simulator, delegation, secrets, worktrees…), as an agent CLI names
 // its calls of them. Cavvy checks each of these calls itself as it runs (Agent.runServed and the tools' own checks), so
-// a backend answers the CLI's own ask about one with a yes, and shows it as Cavvy's.
+// a backend answers the CLI's own ask about one with a yes, and shows it as Cavvy's. Not Claude Code's and Codex's asks
+// about those left to their mode (OrchestratorServer.cliDecides): Cavvy puts them to the user.
 
 import { APP_NAME } from "../config/paths";
 import type { OrchestratorServer } from "./types";

@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { takeStashed } from "../../../src/agent/prompt-stash";
 import { composerStorage, STASH_LIMIT } from "./drafts";
 import type { Attachment } from "./attachments";
 
@@ -89,6 +90,24 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         if (to !== k) putDraft(k, empty());
         putDraft(to, { text: text.slice(sent.text.length), attachments });
     };
+    /** Transfer the first question to its new side chat. Keep a refused question
+     * intact, or just the follow-up typed while the first send was pending. */
+    const openedChat = (submitted: ReturnType<typeof capture>, to: string, sent: boolean) => {
+        const { key: from, draft: question } = submitted;
+        if (wasDeleted(from) || wasDeleted(to)) return;
+        const now = shows(from) ? draft() : composerDrafts.get(from);
+        if (!now || (now !== question && now !== draft())) return;
+        const next = !sent ? now : {
+            text: whole === question.text && now.text.startsWith(whole) ? now.text.slice(whole.length) : now.text,
+            attachments: now.attachments.filter((a) => !question.attachments.includes(a)),
+        };
+        putDraft(from, empty());
+        if (filled(next)) {
+            if (composerDrafts.has(to) || composerStorage.draft(to)) putStashes(to, [next, ...stashesOf(to)]);
+            else putDraft(to, next);
+        }
+        composerStorage.flush();
+    };
     const clearSent = (submitted: ReturnType<typeof capture>, keepAttachments = false) => {
         // Local commands never send the files, so leave them ready for the next message.
         const cleared = keepAttachments ? { text: "", attachments: submitted.draft.attachments } : empty();
@@ -144,19 +163,21 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         const k = key();
         if (disposed || wasDeleted(k)) return false;
         const list = stashesOf(k);
-        const back = which ?? list[0];
-        if (!back || !list.includes(back)) return false;
-        const rest = list.filter((d) => d !== back);
-        putStashes(k, filled(draft()) ? [draft(), ...rest] : rest);
-        putDraft(k, back);
+        const back = takeStashed(list, which ? list.indexOf(which) : 0, filled(draft()) ? draft() : undefined);
+        if (!back) return false;
+        putStashes(k, back.rest);
+        putDraft(k, back.item);
         return true;
     };
     /** Throws a stashed prompt away. Returns the way back (Undo): to where it was in the list. */
     const dropStash = (which: Draft) => {
         const k = key();
-        const at = stashesOf(k).indexOf(which);
-        if (disposed || at < 0) return undefined;
-        putStashes(k, stashesOf(k).filter((d) => d !== which));
+        if (disposed || wasDeleted(k)) return;
+        const list = stashesOf(k);
+        const at = list.indexOf(which);
+        const taken = takeStashed(list, at);
+        if (!taken) return;
+        putStashes(k, taken.rest);
         return () => {
             if (wasDeleted(k)) return;
             const list = stashesOf(k);
@@ -168,5 +189,16 @@ export function createComposerDraft(key: () => string, wasDeleted: (key: string)
         if (disposed || wasDeleted(k)) return;
         putDraft(k, change(shows(k) ? draft() : { text: composerStorage.draft(k), attachments: composerDrafts.get(k)?.attachments ?? [] }));
     };
-    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, moveTyped, clearSent, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
+    /** Home may have switched machines and restored a copy while a run was
+     * starting. Remove only the files actually sent, even if the text changed. */
+    const clearHome = (submitted: ReturnType<typeof capture>, keepAttachments = false) => {
+        if (disposed || holds(submitted) || composerDrafts.get(submitted.key) === submitted.draft) return clearSent(submitted, keepAttachments);
+        const { text, attachments } = submitted.draft;
+        edit(submitted.key, (d) => ({
+            text: d.text === text ? "" : d.text,
+            attachments: keepAttachments ? d.attachments : d.attachments.filter((a) => !attachments.includes(a)),
+        }));
+        composerStorage.flush();
+    };
+    return { text: () => draft().text, setText, attachments: () => draft().attachments, setAttachments, capture, moveTyped, openedChat, clearSent, clearHome, putBack, holds, edit, stashes, pushStash, takeStash, dropStash };
 }

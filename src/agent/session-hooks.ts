@@ -18,9 +18,9 @@ export function sessionStartHooks(settings: Settings, session: Session, source: 
     return started;
 }
 
-async function run(settings: Settings, session: Session, source: string, cwd: string, warn: HookNotice, services: HookServices | undefined, extra: Record<string, unknown>): Promise<void> {
+async function run(settings: Settings, session: Session, source: string, cwd: string, warn: HookNotice, services: HookServices | undefined, { model = session.model, ...extra }: Record<string, unknown>): Promise<void> {
     const common = { session_id: session.meta.id, ...extra };
-    const h = await fireHooks(settings, "SessionStart", { ...common, source, ...(session.model ? { model: session.model } : {}) }, cwd, warn, services);
+    const h = await fireHooks(settings, "SessionStart", { ...common, source, ...(model ? { model } : {}) }, cwd, warn, services);
     if (h?.additionalContext) session.hookContext.push(`Context from a SessionStart hook:\n${h.additionalContext}`);
     if (h?.watchPaths) session.hookWatchPaths = h.watchPaths;
     await instructionsLoadedHooks(settings, session, source, cwd, warn, services, extra);
