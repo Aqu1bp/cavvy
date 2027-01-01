@@ -39,17 +39,19 @@ const NO_ANSWER = "no answer in time";
  * Not `fetch`: with HTTP_PROXY set that would hand the request, sign-in code
  * and all, to the proxy.
  */
-function loopback(port: number, method: "GET" | "POST", path: string, body: string | undefined, timeoutMs: number): Promise<{ status: number; body: string }> {
+function loopback(port: number, method: "GET" | "POST", path: string, body: string | undefined, timeoutMs: number, ready?: Socket): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
-        const socket = connect(port, "127.0.0.1");
+        const socket = ready ?? connect(port, "127.0.0.1");
         const chunks: Buffer[] = [];
         let size = 0;
         const timer = setTimeout(() => socket.destroy(new Error(NO_ANSWER)), timeoutMs);
-        socket.on("connect", () => {
+        const send = () => {
             const payload = body ?? "";
             const about = body === undefined ? "" : `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n`;
             socket.write(`${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n${about}\r\n${payload}`);
-        });
+        };
+        if (ready) send();
+        else socket.once("connect", send);
         socket.on("data", (d: Buffer) => {
             chunks.push(d);
             size += d.length;
@@ -125,6 +127,9 @@ export class Tunnel {
     private readonly drained: Promise<void>;
     private stopped = false;
     private ended?: Promise<SshError | undefined>;
+    private ahead = new Map<Socket, () => void>();
+    private preparing = false;
+    private first?: Socket;
     /**
      * Settles when ssh is gone: why, unless it was stopped here. Worked out only once it's asked for: a tunnel made
      * ahead (ServerLink.open) that's never used goes without asking ssh what went wrong.
@@ -162,12 +167,15 @@ export class Tunnel {
     }
 
     /** `run`: the server run it should lead to (the one just signed in to); what answers as anything else doesn't count. */
-    static async open(entry: ServerEntry, remotePort: number, o: { localPort?: number; signal?: AbortSignal; run?: string; started?: Tunnel } = {}): Promise<Tunnel> {
+    static async open(entry: ServerEntry, remotePort: number, o: { localPort?: number; signal?: AbortSignal; run?: string; started?: Tunnel; ahead?: number } = {}): Promise<Tunnel> {
         for (let attempt = 0; ; attempt++) {
             const tunnel = attempt === 0 && o.started ? o.started : await Tunnel.start(entry, remotePort, o.localPort);
             const abort = () => void tunnel.stop();
             o.signal?.addEventListener("abort", abort, { once: true });
             try {
+                tunnel.preparing = false;
+                tunnel.first = tunnel.take();
+                if (o.ahead) tunnel.prepare(o.ahead);
                 const up = await Promise.race([tunnel.answers(o.run, o.signal), tunnel.closed.then((e) => e ?? new SshError("other", "Stopped."))]);
                 if (up === true) return tunnel;
                 await tunnel.stop();
@@ -178,6 +186,57 @@ export class Tunnel {
                 o.signal?.removeEventListener("abort", abort);
             }
         }
+    }
+
+    /** An SSH channel takes a round trip to open. Once SSH has told us the
+     * port, open the expected channels alongside the health check. Nothing
+     * from a window can use them until that check matches the signed-in run. */
+    private prepare(count: number) {
+        for (let i = 0; i < count; i++) this.reserve(connect(this.localPort, "127.0.0.1"));
+    }
+
+    /** While the login command is running, prepare one empty channel for
+     * the check. No bytes, even a health request, before it confirms the
+     * port. A wrong guess closes the whole tunnel and its channel. */
+    prepareCheck() {
+        this.preparing = true;
+        let tries = 0;
+        const attempt = () => {
+            if (!this.preparing || this.over || tries++ >= 20) return;
+            const s = connect(this.localPort, "127.0.0.1");
+            const later = () => setTimeout(attempt, 75).unref();
+            s.once("error", later);
+            s.once("connect", () => {
+                s.off("error", later);
+                if (this.preparing && !this.over) this.reserve(s);
+                else s.destroy();
+            });
+        };
+        setTimeout(attempt, 60).unref();
+    }
+
+    private reserve(socket: Socket) {
+        const discard = () => {
+            this.ahead.delete(socket);
+            socket.destroy();
+        };
+        this.ahead.set(socket, discard);
+        socket.once("error", discard).once("end", discard).once("data", discard);
+        socket.setTimeout(2000, discard);
+    }
+
+    private take() {
+        for (const [s, discard] of this.ahead) {
+            this.ahead.delete(s);
+            if (s.destroyed || s.readableEnded || s.writableEnded) continue;
+            s.setTimeout(0);
+            s.off("timeout", discard).off("error", discard).off("end", discard).off("data", discard);
+            return s;
+        }
+    }
+
+    channel(): Socket {
+        return this.take() ?? connect(this.localPort, "127.0.0.1");
     }
 
     /** True once the server's Cavvy answers through it (as `run`, when one is expected); false when it hasn't in time. */
@@ -204,7 +263,9 @@ export class Tunnel {
      */
     async probe(timeoutMs: number): Promise<{ run: string } | "refused" | "slow"> {
         try {
-            const r = await loopback(this.localPort, "GET", "/healthz", undefined, timeoutMs);
+            const ready = this.first;
+            this.first = undefined;
+            const r = await loopback(this.localPort, "GET", "/healthz", undefined, timeoutMs, ready);
             if (r.status !== 200) return "refused";
             return r.body === "ok" ? { run: "" } : r.body.startsWith("ok ") ? { run: r.body.slice(3) } : "refused";
         } catch (e) {
@@ -220,6 +281,7 @@ export class Tunnel {
     async stop(): Promise<void> {
         if (this.stopped) return;
         this.stopped = true;
+        for (const discard of this.ahead.values()) discard();
         this.proc.kill();
         await Promise.race([this.proc.exited, Bun.sleep(2000)]);
         if (this.proc.exitCode === null) this.proc.kill("SIGKILL");
@@ -288,6 +350,7 @@ export class ServerLink {
     private listener?: Server;
     /** For each channel, the amount sent as of the last answer. */
     private readonly channels = new Map<Socket, number>();
+    private simultaneous = 1;
     private checking?: WakeCheck;
     private replacement?: Verified;
     /** This link's sign-ins on the server, by the name each was made under: taken away when it's stopped for good. */
@@ -348,8 +411,9 @@ export class ServerLink {
         const server = createServer((client) => {
             const target = this.tunnel;
             if (this.current.state !== "connected" || !target || target.over) return client.destroy();
-            const upstream = connect(target.localPort, "127.0.0.1");
+            const upstream = target.channel();
             this.channels.set(upstream, 0);
+            this.simultaneous = Math.min(2, Math.max(this.simultaneous, this.channels.size));
             const end = () => {
                 this.channels.delete(upstream);
                 client.destroy();
@@ -380,6 +444,7 @@ export class ServerLink {
         signal.throwIfAborted();
         const guess = knownPort(this.entry.name);
         const early = guess === undefined ? undefined : await Tunnel.start(this.entry, guess);
+        if (this.o.desktop) early?.prepareCheck();
         let pairing: Pairing;
         try {
             pairing = await pairOverSsh(this.entry, { ...thisDesktop(), client: this.client }, { signal, resume, desktop: this.o.desktop });
@@ -391,7 +456,7 @@ export class ServerLink {
         rememberPort(this.entry.name, pairing.port);
         const started = early && !early.over && early.remotePort === pairing.port ? early : undefined;
         if (early && !started) await early.stop();
-        const tunnel = await Tunnel.open(this.entry, pairing.port, { signal, run: pairing.run, started });
+        const tunnel = await Tunnel.open(this.entry, pairing.port, { signal, run: pairing.run, started, ahead: this.o.desktop ? this.simultaneous : 0 });
         if (signal.aborted) {
             await tunnel.stop();
             signal.throwIfAborted();
