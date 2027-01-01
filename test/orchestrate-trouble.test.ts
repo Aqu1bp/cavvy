@@ -72,7 +72,7 @@ describe("a team in trouble", () => {
         kit.script = (a) =>
             plain(a, {
                 worker: (x) => {
-                    if (x.text.includes("# Task: one.txt") && !blocked) return (blocked = true), call("FinishTask", { report: "Tried.", blocked: "No compiler here." });
+                    if (x.text.includes("# Task: one.txt") && !blocked) return used(x, "Bash") ? ((blocked = true), call("FinishTask", { report: "Tried.", blocked: "No compiler here." })) : commit("half.txt");
                     if (x.text.includes("# Task: two.txt") && silent < 4) return silent++, { text: "I think that's it." };
                     return undefined;
                 },
@@ -83,6 +83,8 @@ describe("a team in trouble", () => {
             await t.ends(t.id);
             expect(t.view(t.id).state).toBe("done");
             expect(silent).toBe(4);
+            // The tries that came to nothing too: only the work's own folder is left.
+            await until("their folders to go", () => kit.git(t.main, "worktree", "list").split("\n").length === 2);
         } finally {
             await t.engine.stop();
         }

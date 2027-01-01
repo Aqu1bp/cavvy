@@ -3,7 +3,9 @@
 
 import { createSignal } from "solid-js";
 import type { PermissionModeId, SessionState, WorkPlace, WorkView } from "@shared/protocol";
-import { app, homeKey, homeOn, homeShownMode, homeSettings, handleFor, reportError, rpc, rpcFor, startPicked, activate } from "./app";
+import { app, homeKey, homeOn, homeShownMode, homeSettings, handleFor, machineOf, reportError, rpc, rpcFor, senderSession, startPicked, activate, toast } from "./app";
+import { farId, peerServer, remotePeer } from "../../../src/agent/peer-address";
+import { machine, os } from "../lib/platform";
 import { toWire, type Attachment } from "../lib/attachments";
 import { setInspectorPane, shellLayout } from "./ui";
 import { setPrefs } from "./prefs";
@@ -27,7 +29,19 @@ export function teamOf(st: SessionState | undefined): { id: string; view: WorkVi
     const w = st?.orchestrate;
     if (!w) return undefined;
     if (w.role === "lead") return { id: st!.id, view: w };
-    return w.team && { id: w.lead.id, view: w.team };
+    if (w.team) return { id: w.lead.id, view: w.team };
+    // An agent on another machine: its lead's chat has the team, where this window has that open.
+    const lead = remotePeer(w.lead.id)?.id;
+    const view = lead && handleFor(lead)?.view.state.orchestrate;
+    return view && view.role === "lead" ? { id: lead, view } : undefined;
+}
+
+/** Opens the chat of one of the work's agents, or its lead's: on whichever machine it is, named as `from`'s names it. */
+export function openAgent(id: string, from = app.activeId) {
+    const here = (from ? machineOf(from) : machine) ?? "";
+    const at = farId(id) ? senderSession(id, here, (name) => peerServer(name, !!here, os === "macos")) : id;
+    if (at) void activate(at).catch(reportError);
+    else toast("Couldn't locate this chat", "warn");
 }
 
 const runsAlone = (m: PermissionModeId | undefined) => m === "auto" || m === "bypassPermissions";
@@ -46,7 +60,7 @@ export async function startTeam(text: string, attachments: Attachment[], from?: 
         mode = "auto";
     }
     try {
-        const { id } = await rpcFor(asked).call("orchestrate.start", { cwd, text, mode: mode as PermissionModeId, ...toWire(attachments), from: from ?? (asked ? undefined : startPicked(cwd, homeOn())), machines: listed.length ? listed.filter(placeOn).map((p) => p.name) : undefined, asked });
+        const { id } = await rpcFor(asked).call("orchestrate.start", { cwd, text, mode: mode as PermissionModeId, ...toWire(attachments), from: from ?? (asked ? undefined : startPicked(cwd, homeOn())), machines: leftOut()[here()]?.length ? listed.map((p) => p.name).filter((n) => !leftOut()[here()]!.includes(n)) : undefined, asked });
         await activate(id);
         setTeamOn(false);
         return true;

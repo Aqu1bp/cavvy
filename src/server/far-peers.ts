@@ -33,7 +33,7 @@ export interface PeerOps {
 
 /** A connection to a server's Cavvy, asked as this computer (watch.ts ask). */
 export interface ServerAsk {
-    ask(method: string, params: Record<string, unknown>): Promise<unknown>;
+    ask(method: string, params: Record<string, unknown>, ms?: number): Promise<unknown>;
 }
 
 const PEERS_MS = 30_000;

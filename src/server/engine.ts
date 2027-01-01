@@ -105,7 +105,6 @@ import type { LentCall, LentResult } from "../servers/watch";
 import { askedModel, peerOps, type PeerHost } from "./session-peers";
 import type { Role } from "../agent/orchestrate";
 import { Orchestrator } from "./orchestrator";
-import { herePlace } from "./orchestrate-places";
 import type { TurnEndReason } from "../agent/agent";
 import { START_LIMITS } from "../agent/suggest-limits";
 import { knownOf, quotedTitle, shownSuggestions, SUGGEST_LIMITS, taskSlug, type KnownSuggestion, type SuggestionRecord } from "../agent/suggestions";
@@ -822,20 +821,19 @@ export class Engine {
                 this.unloadLater(id);
             },
             removeWorktree: async (from, worktree) => {
-                const there = within(realPath(worktree));
-                const sessions = [...[...this.runtimes.values()].filter((rt) => rt.folders.some(there)).map((rt) => rt.id), ...[...this.closingIn].filter(([, dirs]) => dirs.some(there)).map(([id]) => id)];
-                // One that's being read stays as it is.
-                if (sessions.some((id) => [...this.clients].some((c) => c.subs.has(id)))) return;
-                for (const id of sessions) {
-                    const rt = this.runtimes.get(id);
-                    await rt?.stopShells();
-                    if (rt && !rt.idle) return;
-                    if (rt) await this.unload(rt);
-                    else if (this.closing.has(id)) await this.afterClosing(id);
-                }
+                if (!(await this.closeIn(worktree))) return;
                 const r = await this.removeWorktree(from, worktree);
                 // What was installed and built there by its agents.
                 if (!r.removed && "confirm" in r) await this.removeWorktree(from, worktree, r.confirm);
+            },
+            servers: () => {
+                if (this.away) return { all: [], connected: new Map() };
+                // Its module comes with the connections to them: without one, there are none to run on.
+                return { all: this.serverLinks?.entries() ?? [], connected: this.serverLinks?.connectedServers() ?? new Map() };
+            },
+            outpost: {
+                createIn: (cwd, opts) => this.createSession(cwd, { ...opts, unlisted: true, onBranch: true }),
+                closeIn: (folder) => this.closeIn(folder),
             },
             archive: (ids) => {
                 for (const id of ids) this.setFlag(id, "archived", true);
@@ -850,6 +848,21 @@ export class Engine {
                 for (const rt of this.runtimes.values()) if (rt.guest) this.lentChanged(rt);
             });
         }
+    }
+
+    /** Closes the sessions in a folder whose agents are done. False while one is busy, or is being read: it stays as it is. */
+    private async closeIn(folder: string): Promise<boolean> {
+        const there = within(realPath(folder));
+        const sessions = [...[...this.runtimes.values()].filter((rt) => rt.folders.some(there)).map((rt) => rt.id), ...[...this.closingIn].filter(([, dirs]) => dirs.some(there)).map(([id]) => id)];
+        if (sessions.some((id) => [...this.clients].some((c) => c.subs.has(id)))) return false;
+        for (const id of sessions) {
+            const rt = this.runtimes.get(id);
+            await rt?.stopShells();
+            if (rt && !rt.idle) return false;
+            if (rt) await this.unload(rt);
+            else if (this.closing.has(id)) await this.afterClosing(id);
+        }
+        return true;
     }
 
     log(msg: string) {
@@ -874,6 +887,8 @@ export class Engine {
         this.reopenScheduled();
         // First: it says which sessions go on with their team's work, and which don't.
         this.orchestrator.resumeAll();
+        // Work that was going on may have agents on servers: they're connected to without waiting for a window.
+        if (!this.away && this.orchestrator.going()) void this.servers().then((l) => l.watchAll(), (e) => this.failed("servers for a team", e));
         void this.resumeWorking();
         // Side chats left by a server that stopped: discarded with it.
         let left: string[] = [];
@@ -4839,7 +4854,8 @@ export class Engine {
         if (this.o.away) throw new RpcError("Servers are managed from your own machine.", "unsupported");
         if (!this.serverLinks) {
             const { ServerLinks } = await import("../servers/manager");
-            this.serverLinks = new ServerLinks({
+            // Another asked meanwhile: one keeps the connections.
+            this.serverLinks ??= new ServerLinks({
                 source: this.o.serverBuilds,
                 onProgress: (e) => this.serverAskers.get(e.name)?.send({ type: "servers.progress", ...e }),
                 onLink: (e) => this.broadcast({ type: "servers.link", ...e }),
@@ -5773,13 +5789,28 @@ export class Engine {
                 return rt.snapshot() satisfies SessionSnapshot;
             }
             case "orchestrate.places":
-                return [herePlace()];
+                return await this.orchestrator.placesHere(typeof p.cwd === "string" ? resolve(expandHome(p.cwd)) : undefined);
+            case "team.place":
+            case "team.repo":
+            case "team.start":
+            case "team.sync": {
+                // Asked by the user's own computer, for a team it leads (outpost.ts).
+                if (!this.o.away) throw new RpcError("Only a server takes another machine's agents.", "unsupported");
+                const team = this.orchestrator.outpost;
+                if (method === "team.place") return team.place();
+                if (method === "team.repo") return await team.repo({ repo: str(p.repo, "repo"), ...(p.user && typeof p.user.name === "string" && typeof p.user.email === "string" ? { user: p.user } : {}) });
+                if (method === "team.sync") return await team.sync({ work: str(p.work, "work"), since: num(p.since, 0), orders: Array.isArray(p.orders) ? p.orders : [], wait: p.wait === true });
+                if (p.role !== "worker" && p.role !== "checker") throw new RpcError("role must be worker or checker", "invalid");
+                if (!PERMISSION_MODES.includes(p.mode) || p.mode === "plan") throw new RpcError("An agent can't work in that mode.", "invalid");
+                return await team.start({ work: str(p.work, "work"), lead: str(p.lead, "lead"), title: str(p.title, "title"), role: p.role, path: str(p.path ?? "", "path"), sub: str(p.sub ?? "", "sub"), commit: str(p.commit, "commit"), ...(optStr(p.beside) ? { beside: optStr(p.beside) } : {}), brief: str(p.brief, "brief"), mode: p.mode, ...(optStr(p.model) ? { model: optStr(p.model) } : {}), ...(optStr(p.effort) ? { effort: optStr(p.effort) } : {}), accounts: p.accounts && typeof p.accounts === "object" ? Object.fromEntries(Object.entries(p.accounts).filter((e): e is [string, string] => typeof e[1] === "string")) : {}, trusted: p.trusted === true });
+            }
             case "orchestrate.start": {
                 const cwd = resolve(expandHome(str(p.cwd, "cwd")));
                 const attached = attachedParts(p, fileSaver(cwd, "orchestrate"));
                 const asked = typeof p.asked === "string" ? this.runtimes.get(p.asked) : undefined;
                 const rt = await this.orchestrator.start({
                     cwd, text: text(p.text, "text", 200_000), attachments: attached.length ? attached : undefined, mode: p.mode, branch: checkStart(p.from),
+                    ...(Array.isArray(p.machines) ? { machines: p.machines.filter((m: unknown): m is string => typeof m === "string").slice(0, 200) } : {}),
                     // From a chat: on its model, effort and accounts.
                     ...(asked ? { model: asked.session.model, effort: asked.settings().effort, accounts: Object.fromEntries(ACCOUNT_PROVIDERS.map((x) => [x, asked.session.accountId(x)])), asked: { id: asked.id, title: asked.title ?? "Untitled session" } } : {}),
                 });

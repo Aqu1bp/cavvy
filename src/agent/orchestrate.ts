@@ -16,12 +16,8 @@ import { redactedJson } from "../util/redact";
 import { classifyError } from "./goal";
 
 export const ORCHESTRATE_LIMITS = {
-    /** Agents at once on one machine, however large. */
-    perMachine: 12,
-    /** Tasks in one plan, those done and cancelled included. */
-    tasks: 100,
-    /** Agents started for one piece of work, workers and checkers together. */
-    starts: 400,
+    /** Tasks in a row that fail, with none done in between, before the work pauses: nothing else bounds how many agents it may take. */
+    fails: 30,
     /** Checks of one task before the lead has to plan it again. */
     rounds: 3,
     /** Checks of the whole in a row that find something to fix, before the work pauses: it goes round in circles. */
@@ -51,6 +47,7 @@ export const orchestrateTiming = {
     failingMs: 12 * 60 * MINUTE,
     /** Agents at once on this machine, for tests: else what it has room for. */
     atOnce: undefined as number | undefined,
+
     /** Cavvy restarted this often within the hour with the work going on: it may be what brings Cavvy down. */
     restarts: 3,
 };
@@ -71,10 +68,16 @@ export interface Task {
     /** provider:model and effort; the lead's when unset. */
     model?: string;
     effort?: string;
+    /** The machine it has to run on, when the lead says so: a server's name, or "here". */
+    on?: string;
     state: TaskState;
     worker?: string;
-    /** The worker's folder. */
+    /** The worker's folder, on the machine it's on. */
     folder?: string;
+    /** What an agent handed in before its server went away: the next one goes on from there. */
+    earlier?: string;
+    /** Since when it could start, but for the machine it has to run on. */
+    waitsSince?: number;
     /** The commit the worker started from. */
     base?: string;
     checker?: string;
@@ -106,6 +109,9 @@ export interface Member {
     held?: true;
     /** It was cut off (a restart, a pause, a stop of ours): it's told to go on. */
     resume?: "restart" | "paused" | "hung";
+    /** On a server: what it handed in and how often its turns ended, as far as that was taken up here. */
+    outs?: number;
+    ends?: number;
 }
 
 /** What the user wrote to one of the work's agents, in order, by its place in that chat ([segment, message]). */
@@ -179,6 +185,17 @@ export interface Work {
     added?: number;
     removed?: number;
     starts: number;
+    /** Tasks that failed since the last one that was done. */
+    fails?: number;
+    /** The machines its agents may run on, by name (this one is ""); none: all there are. */
+    machines?: string[];
+    /** Machines that turned out not to work for it, and why: `<name> <model>`, or the name alone. */
+    bad?: Record<string, string>;
+    /** What servers are still to be told, by name, and how much they've been told. */
+    orders?: Record<string, import("../server/outpost").Order[]>;
+    ordered?: number;
+    /** The servers it had agents on: told when it's over. */
+    used?: string[];
     restarts: number[];
     createdAt: number;
     endedAt?: number;
@@ -207,8 +224,8 @@ export function hear(w: Work, session: string, words: Said["words"], from: [numb
     else if (w.said) delete w.said[session];
 }
 
-/** The next task with nothing to wait for but a free agent. */
-const readyTask = (w: Work) => w.tasks.find((t) => t.state === "waiting" && t.needs.every((id) => w.tasks.find((x) => x.id === id)?.state === "done"));
+/** Tasks with nothing to wait for but a free agent. */
+export const readyTasks = (w: Work) => w.tasks.filter((t) => t.state === "waiting" && t.needs.every((id) => w.tasks.find((x) => x.id === id)?.state === "done"));
 
 /** What `session` is in the work, if it's working for it now. */
 export function roleOf(w: Work, session: string): { role: Role; task?: Task; final?: true } | undefined {
@@ -232,6 +249,7 @@ export interface PlannedTask {
     needs?: unknown;
     model?: unknown;
     effort?: unknown;
+    machine?: unknown;
 }
 
 export interface PlanChange {
@@ -271,7 +289,7 @@ export function changePlan(w: Work, tasks: PlannedTask[], cancel: string[] = [])
         if (!title || !brief || !doneWhen) return { error: `${name} needs a title, a brief and done_when.` };
         if (title.length > ORCHESTRATE_LIMITS.title) return { error: `${name}: the title can be up to ${ORCHESTRATE_LIMITS.title} characters.` };
         if (brief.length + doneWhen.length > ORCHESTRATE_LIMITS.brief) return { error: `${name}: brief and done_when together can be up to ${ORCHESTRATE_LIMITS.brief} characters. Split it, or put the detail in a file you commit.` };
-        const set = { title, brief, doneWhen, ...(str(p.model) ? { model: str(p.model) } : {}), ...(str(p.effort) ? { effort: str(p.effort) } : {}) };
+        const set = { title, brief, doneWhen, ...(str(p.model) ? { model: str(p.model) } : {}), ...(str(p.effort) ? { effort: str(p.effort) } : {}), ...(str(p.machine) ? { on: str(p.machine) === "any" ? undefined : str(p.machine) } : {}) };
         if (!old) {
             const t: Task = { id: String(++n), ...set, needs: [], state: "waiting", rounds: 0 };
             next.push(t);
@@ -285,12 +303,11 @@ export function changePlan(w: Work, tasks: PlannedTask[], cancel: string[] = [])
         if (old.state !== "working" && old.state !== "waiting") {
             old.state = "waiting";
             old.rounds = 0;
-            old.worker = old.checker = old.folder = old.base = old.commit = old.report = old.found = old.startedAt = old.endedAt = undefined;
+            old.worker = old.checker = old.folder = old.base = old.commit = old.report = old.found = old.waitsSince = old.startedAt = old.endedAt = undefined;
         }
         if (old.state === "working") change.told.push(old);
         added.push({ t: old, needs: p.needs === undefined ? old.needs : p.needs });
     }
-    if (next.length > ORCHESTRATE_LIMITS.tasks) return { error: `A plan can have up to ${ORCHESTRATE_LIMITS.tasks} tasks, those done and cancelled included. This would make ${next.length}.` };
     for (const { t, needs } of added) {
         if (needs !== undefined && !Array.isArray(needs)) return { error: `Task ${t.id}: needs is a list of task ids.` };
         t.needs = [...new Set((needs as unknown[] | undefined ?? []).map((x) => String(x).trim()).filter(Boolean))];
@@ -361,7 +378,8 @@ export interface Seen {
 }
 
 export type Action =
-    | { do: "start"; task: Task }
+    /** `on`: the machine; "" this one. */
+    | { do: "start"; task: Task; on: string }
     | { do: "check"; task?: Task }
     | { do: "merge"; task: Task }
     /** `brief`: its first message, again if it never came. */
@@ -371,15 +389,17 @@ export type Action =
     | { do: "lost"; session: string; task?: Task }
     /** It won't report: the task (or, without one, the check of the whole) is given up on. */
     | { do: "giveUp"; session: string; task?: Task; why: string }
-    | { do: "pause"; why: string };
+    /** `session`: whose trouble it is. */
+    | { do: "pause"; why: string; session: string };
 
 export const NO_PROGRESS = "The lead has stopped making progress.";
 
 /**
  * The next thing to do, or undefined while there's nothing but to wait. Called again after each, until there's none.
- * `room`: how many more agents its machines take now.
+ * `place`: the machine a task's agent can start on now, when there's one ("" this one). `later`: its check is being
+ * started, or can't be now; the others go on.
  */
-export function decide(w: Work, seen: (session: string) => Seen | undefined, now: number, room: number): Action | undefined {
+export function decide(w: Work, seen: (session: string) => Seen | undefined, now: number, place: (t: Task) => string | undefined, later: (t: Task) => boolean = () => false): Action | undefined {
     if (w.state !== "working") return undefined;
     /** What an agent that owes a report needs now. */
     const owes = (session: string, task?: Task): Action | undefined => {
@@ -398,7 +418,7 @@ export function decide(w: Work, seen: (session: string) => Seen | undefined, now
     const common = (session: string, m: Member, s: Seen): Action | undefined | "idle" => {
         if (s.busy && !s.asking && now - s.lastActive >= orchestrateTiming.hungMs) return { do: "interrupt", session };
         if (s.busy || s.asking) return undefined;
-        if (s.needsUser) return { do: "pause", why: s.needsUser };
+        if (s.needsUser) return { do: "pause", why: s.needsUser, session };
         if (s.pending || s.limitUntil !== undefined) return undefined;
         if (m.retryAt !== undefined) return now >= m.retryAt ? { do: "tell", session, what: s.started ? "retry" : "brief" } : undefined;
         if (m.resume) return { do: "tell", session, what: s.started ? m.resume : "brief" };
@@ -407,6 +427,7 @@ export function decide(w: Work, seen: (session: string) => Seen | undefined, now
 
     /** Not before its author's turn is over: the check runs in the same folder. */
     const checkable = (t: Task): Action | undefined => {
+        if (later(t)) return undefined;
         const s = t.worker ? seen(t.worker) : undefined;
         if (!s?.busy) return { do: "check", task: t };
         return now - s.lastActive >= orchestrateTiming.hungMs ? { do: "interrupt", session: t.worker! } : undefined;
@@ -423,8 +444,11 @@ export function decide(w: Work, seen: (session: string) => Seen | undefined, now
         const a = w.final.checker ? owes(w.final.checker) : { do: "check" as const };
         if (a) return a;
     }
-    const ready = w.starts < ORCHESTRATE_LIMITS.starts && !w.final && !w.stuck ? readyTask(w) : undefined;
-    if (ready && room > 0) return { do: "start", task: ready };
+    const ready = !w.final && !w.stuck ? readyTasks(w) : [];
+    for (const task of ready) {
+        const on = place(task);
+        if (on !== undefined) return { do: "start", task, on };
+    }
 
     const lead = seen(w.id);
     if (!lead) return undefined;
@@ -433,13 +457,13 @@ export function decide(w: Work, seen: (session: string) => Seen | undefined, now
     if (m.held) return undefined;
     const other = common(w.id, m, lead);
     if (other !== "idle") return other;
-    if (w.stuck) return { do: "pause", why: w.stuck };
+    if (w.stuck) return { do: "pause", why: w.stuck, session: w.id };
     if (!lead.started) return { do: "tell", session: w.id, what: "brief" };
     // The others are at it: the lead hears when there's news. A merge that waits on it is its to clear.
     // So it does when another team has the machine: a task of its own starts once there's room.
-    if (w.final || ready || activeTasks(w).some((t) => !t.blocked)) return undefined;
+    if (w.final || ready.length || activeTasks(w).some((t) => !t.blocked)) return undefined;
     if (lead.background && now - lead.lastActive < orchestrateTiming.backgroundMs) return undefined;
-    if (m.nudges >= ORCHESTRATE_LIMITS.nudges || m.nudgesInAll >= ORCHESTRATE_LIMITS.nudgesInAll) return { do: "pause", why: w.starts >= ORCHESTRATE_LIMITS.starts ? `It has started ${w.starts} agents, as many as it may.` : NO_PROGRESS };
+    if (m.nudges >= ORCHESTRATE_LIMITS.nudges || m.nudgesInAll >= ORCHESTRATE_LIMITS.nudgesInAll) return { do: "pause", why: NO_PROGRESS, session: w.id };
     return { do: "tell", session: w.id, what: "nudge" };
 }
 

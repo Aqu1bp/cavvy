@@ -4,8 +4,9 @@
 // the branch, not remembered. One step at a time for each piece of work.
 
 import { existsSync } from "fs";
+import { relative } from "path";
 import {
-    activeTasks, changePlan, decide, hear, heard, loadWorks, memberOf, newMember, notFinished, openTasks, ORCHESTRATE_LIMITS, orchestrateTiming, progressed, removeWork, roleOf, saveWork, stuckTasks, told, turnEnded,
+    activeTasks, changePlan, decide, hear, heard, loadWorks, memberOf, newMember, notFinished, openTasks, ORCHESTRATE_LIMITS, orchestrateTiming, progressed, readyTasks, removeWork, roleOf, saveWork, stuckTasks, told, turnEnded,
     type Action, type PlannedTask, type Role, type Seen, type Task, type Work,
 } from "../agent/orchestrate";
 import { isEffort, type Effort } from "../config/settings";
@@ -20,11 +21,15 @@ import type { PermissionMode } from "../permissions/modes";
 import { redact } from "../util/redact";
 import { slugify } from "./plans";
 import { gitPublish, gitPublishInfo } from "./git-publish";
-import type { Interaction, InteractionResponse, SessionSummary, WorkMemberView, WorkTask, WorkView } from "./protocol";
-import { herePlace } from "./orchestrate-places";
+import type { Interaction, InteractionResponse, SessionSummary, WorkMachine, WorkMemberView, WorkPlace, WorkTask, WorkView } from "./protocol";
+import { farOf, farTiming, FarAgents, onOf } from "./orchestrate-far";
+import { asChecked, dropRefs, fetch as fetchFrom, git, handedIn, head, isIn, lines, NO_HOOKS, push, some, staysHere, uncommitted, why } from "./orchestrate-git";
+import { hereNow, herePlace, pickPlace } from "./orchestrate-places";
+import { Outpost, type Out, type OutpostEngine } from "./outpost";
+import { HOME_NAME, type ServerAsk } from "./far-peers";
+import type { ServerEntry } from "../servers/store";
 import { RpcError } from "./rpc-error";
 import type { Runtime } from "./runtime";
-import { runGitAsync, type GitRun } from "./worktrees";
 
 /** What it needs of the engine. */
 export interface OrchestrateEngine {
@@ -41,33 +46,18 @@ export interface OrchestrateEngine {
     changed(rt: Runtime): void;
     notify(rt: Runtime, kind: "done" | "error", body: string): void;
     failed(msg: string, e?: unknown): void;
+    /** The user's servers, by name, and those connected now. None on a server. */
+    servers(): { all: ServerEntry[]; connected: Map<string, ServerAsk> };
+    outpost: Pick<OutpostEngine, "createIn" | "closeIn">;
 }
 
-const GIT_MS = 120_000;
 /** Steps done in a row before it lets go until the next look: a loop that isn't one costs nothing then. */
 const MAX_STEPS = 50;
-const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 
 /** What's shown follows what the agents do this often at most. */
 const SHOW_MS = 1_000;
 const ALONE = "This session works by itself, with nobody there to answer.";
-const why = (e: unknown) => redact(e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim().slice(0, 400);
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const git = (cwd: string, args: string[], ms = GIT_MS): Promise<GitRun> => runGitAsync(cwd, args, ms);
-
-async function head(cwd: string): Promise<string | undefined> {
-    const r = await git(cwd, ["rev-parse", "--verify", "HEAD"]);
-    return r.code === 0 ? r.stdout.trim() : undefined;
-}
-
-/** Files with changes that aren't committed; undefined when Git can't say. */
-async function uncommitted(cwd: string, untracked = true): Promise<string[] | undefined> {
-    const r = await git(cwd, ["status", "--porcelain", `--untracked-files=${untracked ? "normal" : "no"}`]);
-    return r.code === 0 ? r.stdout.split("\n").filter(Boolean).map((l) => l.slice(3)) : undefined;
-}
-
-const some = (files: string[]) => `${files.slice(0, 8).join(", ")}${files.length > 8 ? ` and ${files.length - 8} more` : ""}`;
-const isIn = async (cwd: string, commit: string, of = "HEAD") => (await git(cwd, ["merge-base", "--is-ancestor", commit, of])).code === 0;
 
 export class Orchestrator {
     private works = new Map<string, Work>();
@@ -80,8 +70,34 @@ export class Orchestrator {
     private timer?: ReturnType<typeof setInterval>;
     private showing = new Map<string, ReturnType<typeof setTimeout>>();
     private stopping = false;
+    /** Agents of its works on servers, and on this machine those of another's. */
+    private far: FarAgents;
+    readonly outpost: Outpost;
+    /** Tasks whose agent is being started on a server: the code goes there first. */
+    private starting = new Map<Task, string>();
 
     constructor(private engine: OrchestrateEngine) {
+        this.outpost = new Outpost({ get: (id) => engine.get(id), open: (id) => engine.open(id), release: (id) => engine.release(id), failed: (m, e) => engine.failed(m, e), ...engine.outpost }, HOME_NAME);
+        this.far = new FarAgents({
+            servers: () => engine.servers().connected,
+            working: (on) => [...this.works.values()].flatMap((w) => w.tasks).filter((t) => t.state === "working" && onOf(t.worker) === on).length,
+            has: (on) => engine.servers().all.some((s) => s.name === on),
+            work: (id) => this.works.get(id),
+            took: (w, s, out) => this.took(w, s, out),
+            ended: (w, s, end) => this.memberEnded(w, s, end),
+            stray: (w, s) => ![...this.starting].some(([t, on]) => on === onOf(s) && w.tasks.includes(t)) && ![...this.hiring].some(([t, on]) => on === onOf(s) && w.tasks.includes(t)),
+            heard: (w, s, a) => {
+                hear(w, s, a.words, a.from, roleOf(w, s)?.task?.id ?? w.said?.[s]?.task);
+                for (const u of a.unanswered) this.noted(w, "unanswered", u);
+                for (const n of a.needs) this.noted(w, "needs", `${n} (on ${onOf(s)})`);
+            },
+            changed: (w, saved) => {
+                if (saved) this.save(w);
+                else this.publish(w);
+                void this.kick(w.id);
+            },
+            failed: (m, e) => engine.failed(m, e),
+        });
         for (const w of loadWorks()) this.keep(w);
         for (const id of this.works.keys()) this.holding.add(id);
     }
@@ -101,7 +117,7 @@ export class Orchestrator {
     // Starting
 
     /** One prompt, given to a lead in a worktree of its own. Throws RpcError; nothing is left behind then. */
-    async start(o: { cwd: string; text: string; attachments?: AttachedPart[]; mode: PermissionMode; model?: string; effort?: Effort; accounts?: Record<string, string>; branch?: string; asked?: { id: string; title: string } }): Promise<Runtime> {
+    async start(o: { cwd: string; text: string; attachments?: AttachedPart[]; mode: PermissionMode; model?: string; effort?: Effort; accounts?: Record<string, string>; branch?: string; machines?: string[]; asked?: { id: string; title: string } }): Promise<Runtime> {
         const text = o.text.trim();
         if (!text) throw new RpcError("Add what to build after /orchestrate", "invalid");
         // Any other mode stops for the user at every step, and nobody is there.
@@ -119,13 +135,14 @@ export class Orchestrator {
             const branch = await this.makeBranch(folder, redact(text));
             const base = await head(folder);
             if (!base) throw new RpcError("Git couldn't read the new worktree.");
-            const w: Work = { v: 1, id: rt.id, project: o.cwd, ...(o.branch ? { onto: o.branch } : {}), needs: [], title: clip(text.replace(/\s+/g, " "), 120), prompt: text, folder, branch, base, mode: rt.mode, state: "working", tasks: [], members: { [rt.id]: newMember() }, finalRounds: 0, left: [], unanswered: [], starts: 0, restarts: [], createdAt: Date.now() };
+            const w: Work = { v: 1, id: rt.id, project: o.cwd, ...(o.branch ? { onto: o.branch } : {}), needs: [], title: clip(text.replace(/\s+/g, " "), 120), prompt: text, folder, branch, base, mode: rt.mode, state: "working", tasks: [], members: { [rt.id]: newMember() }, finalRounds: 0, left: [], unanswered: [], starts: 0, ...(o.machines?.length ? { machines: o.machines } : {}), restarts: [], createdAt: Date.now() };
             saveWork(w);
             this.keep(w);
             this.holding.add(w.id);
             const note = [
                 o.asked ? `The user asked for this in session ${o.asked.id} (“${clip(o.asked.title, 80)}”). Read it (ReadSession, or read_session among Cavvy's tools) if this leaves open what they mean.` : "",
                 `Your worktree is on the branch ${branch}.`,
+                this.machinesText(w),
             ].filter(Boolean).join("\n");
             rt.beginWork(text, o.attachments, note).catch((e: unknown) => this.engine.failed(`orchestrate ${w.id}: ${why(e)}`, e));
             this.holding.delete(w.id);
@@ -164,6 +181,11 @@ export class Orchestrator {
         this.look();
     }
 
+    /** Something of it goes on, or is still to be said to a server. */
+    going(): boolean {
+        return [...this.works.values()].some((w) => w.state === "working" || w.orders);
+    }
+
     private resumeOne(w: Work) {
         // Its lead was deleted, and the trash has been emptied of it or will be.
         const file = findSessionAnywhere(w.id);
@@ -176,7 +198,7 @@ export class Orchestrator {
             const now = Date.now();
             w.restarts = [...w.restarts.filter((t) => now - t < 3_600_000), now];
             // Agents that owe a report were cut off, or had it lost on the way. The lead: looked at once it's open (restarted).
-            for (const t of activeTasks(w)) for (const s of [t.worker, t.checker]) if (s && roleOf(w, s)) memberOf(w, s).resume = "restart";
+            for (const t of activeTasks(w)) for (const s of [t.worker, t.checker]) if (s && !farOf(s) && roleOf(w, s)) memberOf(w, s).resume = "restart";
             if (w.final?.checker) memberOf(w, w.final.checker).resume = "restart";
             this.restarted.add(w.id);
             if (w.restarts.length > orchestrateTiming.restarts) this.pauseNow(w, `Cavvy restarted ${w.restarts.length} times within an hour while this was going on.`, true);
@@ -186,6 +208,7 @@ export class Orchestrator {
         void this.kick(w.id);
         // Folders that were in use when they were done with.
         void this.tidy(w);
+        for (const on of new Set([...Object.keys(w.orders ?? {}), ...(w.state === "working" ? (w.used ?? []) : []), ...activeTasks(w).flatMap((t) => [onOf(t.worker), onOf(t.checker)])])) if (on) this.far.go(w, on, true);
     }
 
     /** Work another running Cavvy has open. */
@@ -224,8 +247,10 @@ export class Orchestrator {
         this.stopping = true;
         clearInterval(this.timer);
         this.timer = undefined;
-        for (const t of this.showing.values()) clearTimeout(t);
+        for (const t of [...this.showing.values(), ...this.sooner.values()]) clearTimeout(t);
         this.showing.clear();
+        this.far.stop();
+        this.outpost.stop();
     }
 
     // -----------------------------------------------------------------------
@@ -253,22 +278,135 @@ export class Orchestrator {
             const w = this.works.get(id);
             if (!w || w.state !== "working" || this.stopping) return;
             if (!(await this.openAll(w))) return;
-            const a = decide(w, (s) => this.engine.get(s)?.workSeen(), Date.now(), this.room());
+            const place = await this.places(w);
+            if (this.stopping || w.state !== "working") return;
+            const a = decide(w, (s) => this.seen(w, s), Date.now(), place, (t) => this.hiring.has(t) || (Boolean(onOf(t.worker)) && this.far.awaySince(w, onOf(t.worker)) !== undefined));
             if (!a || this.stopping) return;
             await this.act(w, a);
         }
     }
 
-    /** How many more agents this machine takes, whosever work they're for. */
-    private room(): number {
-        let busy = 0;
-        for (const w of this.works.values()) if (w.state === "working") busy += activeTasks(w).length;
-        return (orchestrateTiming.atOnce ?? herePlace().most) - busy;
+    private seen(w: Work, session: string): Seen | undefined {
+        return farOf(session) ? this.far.seen(w, session) : this.engine.get(session)?.workSeen();
+    }
+
+    /** Agents of every work's on a machine, those being started there too. */
+    private busyOn(name: string): number {
+        let n = 0;
+        for (const w of this.works.values()) if (w.state === "working") n += activeTasks(w).filter((t) => onOf(t.worker) === name).length;
+        for (const on of this.starting.values()) if (on === name) n++;
+        return n;
+    }
+
+    private modelOf = (w: Work, t: Task) => t.model ?? this.engine.get(w.id)?.session.model ?? "";
+
+    /** Why a server can't take the work's agents, or this task's. */
+    private badFor(w: Work, on: string, t?: Task): string | undefined {
+        return w.bad?.[on] ?? (t && w.bad?.[`${on} ${this.modelOf(w, t)}`]);
+    }
+
+    /** The servers the work may use, connected or not. */
+    private serversOf = (w: Work) => this.engine.servers().all.map((s) => s.name).filter((n) => !w.machines || w.machines.includes(n));
+
+    /** Where each task's agent could start now (decide). Servers that were asked a while ago are asked again first. */
+    private async places(w: Work): Promise<(t: Task) => string | undefined> {
+        this.move(w);
+        const ready = readyTasks(w).filter((t) => !this.starting.has(t));
+        if (!ready.length) return () => undefined;
+        const servers = this.serversOf(w);
+        if (servers.length && w.bad?.[""] === undefined) {
+            // What the repository is made of is looked at once.
+            const not = this.local.get(w.id) ?? (await staysHere(w.folder)) ?? "";
+            this.local.set(w.id, not);
+            if (!not) await Promise.all(servers.map((on) => this.far.place(on)));
+        }
+        const not = this.local.get(w.id);
+        const here = hereNow();
+        const there = not ? [] : servers.flatMap((name) => {
+            const { now, others = 0 } = this.far.last(name) ?? {};
+            return now && this.far.awaySince(w, name) === undefined ? [{ name, most: now.most, busy: others + this.busyOn(name), load: now.load }] : [];
+        });
+        // What's known of a server is old by then: one that was full may have room.
+        if (servers.length && !not) {
+            clearTimeout(this.sooner.get(w.id));
+            const t = setTimeout(() => (this.sooner.delete(w.id), void this.kick(w.id)), farTiming.placeMs + 50);
+            t.unref?.();
+            this.sooner.set(w.id, t);
+        }
+        const mine = { name: "", most: orchestrateTiming.atOnce ?? here.most, busy: this.busyOn(""), load: orchestrateTiming.atOnce ? 0 : here.load };
+        // Left out by the user, this machine still takes them when no server has been able to for a while: the work goes on.
+        const now = Date.now();
+        const chosen = !w.machines || w.machines.includes("") || not;
+        if (there.length || chosen) this.nowhere.delete(w.id);
+        else if (!this.nowhere.has(w.id)) this.nowhere.set(w.id, now);
+        const mineToo = chosen || now - (this.nowhere.get(w.id) ?? now) >= farTiming.movesMs;
+        return (t) => {
+            if (this.starting.has(t)) return undefined;
+            if (t.on === "here") return pickPlace([mine]);
+            const good = there.filter((c) => !this.badFor(w, c.name, t) && (!t.on || t.on === c.name));
+            if (t.on) return pickPlace(good);
+            return pickPlace(mineToo || (there.length > 0 && !good.length) ? [mine, ...good] : good);
+        };
+    }
+    /** Since when none of the servers the user picked can be used, where this machine wasn't. */
+    private nowhere = new Map<string, number>();
+    private sooner = new Map<string, ReturnType<typeof setTimeout>>();
+    private local = new Map<string, string>();
+
+    /** Tasks whose server has been away too long start over elsewhere; one that has to run there is the lead's to decide. */
+    private move(w: Work) {
+        const now = Date.now();
+        for (const t of activeTasks(w)) {
+            const on = onOf(t.worker), away = on ? this.far.awaySince(w, on) : undefined;
+            if (t.state !== "merging" && away !== undefined && now - away >= farTiming.movesMs) this.elsewhereWith(w, t);
+        }
+        for (const t of readyTasks(w)) {
+            if (!t.on || t.on === "here" || (this.far.last(t.on)?.now && !this.badFor(w, t.on, t))) t.waitsSince = undefined;
+            else if (now - (t.waitsSince ??= now) >= farTiming.movesMs) this.fail(w, t, `It has to run on ${t.on}, which can't be used: ${this.badFor(w, t.on, t) ?? this.local.get(w.id) ?? this.far.last(t.on)?.problem ?? "it isn't connected"}.`);
+        }
+    }
+
+    /** A task starts over with another agent. What its last one handed in is there to go on from. */
+    private elsewhereWith(w: Work, t: Task) {
+        for (const s of [t.worker, t.checker]) if (s) this.letGo(w, s, true);
+        Object.assign(t, { state: "waiting", earlier: t.commit && t.commit !== t.base ? t.commit : t.earlier, worker: undefined, checker: undefined, folder: undefined, commit: undefined, waitsSince: undefined } satisfies Partial<Task>);
+        this.save(w);
+    }
+
+    /** A server turned out not to work for the work's agents: they run elsewhere from here on. */
+    private cantUse(w: Work, on: string, model: string | undefined, reason: string) {
+        (w.bad ??= {})[model === undefined ? on : `${on} ${model}`] = clip(reason, 300);
+        for (const t of activeTasks(w)) if (t.state !== "merging" && onOf(t.worker) === on && (model === undefined || this.modelOf(w, t) === model)) this.elsewhereWith(w, t);
+        this.save(w);
+        void this.kick(w.id);
+    }
+
+    /** The machines there are, as Home offers them. */
+    async placesHere(cwd?: string): Promise<WorkPlace[]> {
+        const all = this.engine.servers().all;
+        const not = all.length && cwd ? await staysHere(cwd).catch(() => undefined) : undefined;
+        const there = await Promise.all(all.map(async ({ name }): Promise<WorkPlace> => {
+            const k = await this.far.place(name);
+            const problem = not ?? k.problem;
+            return { name, cores: k.now?.cores ?? 0, memoryGb: k.now?.memoryGb ?? 0, most: k.now?.most ?? 0, ...(problem ? { problem } : {}) };
+        }));
+        return [herePlace(), ...there];
+    }
+
+    /** What the lead needs to know to say where a task has to run. */
+    private machinesText(w: Work): string {
+        const there = this.serversOf(w).flatMap((name) => {
+            const now = this.far.last(name)?.now;
+            return now && !w.bad?.[name] && !this.local.get(w.id) ? [`${name} (${now.os}, ${now.cores} cores, ${now.memoryGb} GB)`] : [];
+        });
+        if (!there.length) return "";
+        const h = hereNow();
+        return `Agents run on: here (${h.os}, ${h.cores} cores, ${h.memoryGb} GB), ${there.join(", ")}. Cavvy spreads them by the room each has.`;
     }
 
     /** The sessions the next step looks at, open. False when one can't be and the work is paused for it. */
     private async openAll(w: Work): Promise<boolean> {
-        const ids = [w.id, ...activeTasks(w).flatMap((t) => [t.worker, t.checker]), w.final?.checker].filter((s): s is string => Boolean(s) && this.keeps(s!));
+        const ids = [w.id, ...activeTasks(w).flatMap((t) => [t.worker, t.checker]), w.final?.checker].filter((s): s is string => Boolean(s) && !farOf(s!) && this.keeps(s!));
         for (const s of ids) {
             if (this.engine.get(s)) continue;
             if (!findSessionAnywhere(s)) {
@@ -300,8 +438,11 @@ export class Orchestrator {
             case "interrupt":
                 memberOf(w, a.session).resume = "hung";
                 this.save(w);
+                if (farOf(a.session)) return this.letStop(w, a.session);
                 return this.engine.get(a.session)?.interrupt({ queueBack: true });
             case "pause":
+                // A server that can't run it: the others, or this machine, can.
+                if (farOf(a.session)) return this.cantUse(w, onOf(a.session), this.modelOf(w, roleOf(w, a.session)!.task!), a.why);
                 return this.pauseNow(w, a.why, true);
             case "lost":
                 delete w.members[a.session];
@@ -313,7 +454,7 @@ export class Orchestrator {
             case "giveUp":
                 return this.giveUp(w, a.session, a.task, a.why);
             case "start":
-                return this.startWorker(w, a.task);
+                return a.on ? this.startFar(w, a.task, a.on) : this.startWorker(w, a.task);
             case "check":
                 return this.startChecker(w, a.task);
             case "merge":
@@ -343,6 +484,10 @@ export class Orchestrator {
     private say(w: Work, session: string, label: string, text: string, message?: string) {
         // Paused or stopped meanwhile: it isn't woken. What it missed is in the plan, which it's told when the work goes on.
         if (w.state !== "working" && !w.ending) return;
+        if (farOf(session)) {
+            this.far.order(w, session, { do: "tell", label: redact(label), text: redact(text), ...(message === undefined ? {} : { message: redact(message) }) });
+            return this.save(w);
+        }
         const rt = this.engine.get(session);
         const wakes = rt?.toolState.wakes;
         if (!rt || !wakes) return;
@@ -385,6 +530,7 @@ export class Orchestrator {
             `## Done when\n${t.doneWhen}`,
             done.length ? `## Already in your worktree\n${done.map((d) => `- ${d.title}${d.report ? `: ${clip(d.report.replace(/\s+/g, " "), 600)}` : ""}`).join("\n")}` : "",
             t.found ? `## An earlier try\nIt failed: ${t.found}` : "",
+            t.earlier ? `## Another agent's work on this\nAn agent before you handed in commit ${t.earlier.slice(0, 12)}, which is in this repository (\`git log ${t.earlier.slice(0, 12)}\`), but it never got through its check. Merge it into yours and go on from there if it's any good.` : "",
             this.saidOn(w, t),
             `## The whole, for context only\nYour task is one part of what the user asked for:\n\n${quote(clip(w.prompt, 4000))}`,
         ].filter(Boolean).join("\n\n");
@@ -497,6 +643,8 @@ export class Orchestrator {
     private async startChecker(w: Work, t?: Task) {
         const final = w.final;
         this.listen(w);
+        // Beside the other steps: a server that doesn't answer holds up nothing else.
+        if (t && onOf(t.worker)) return void this.checkFar(w, t, onOf(t.worker));
         const still = () => (t ? t.state === "checking" && !t.checker && w.tasks.includes(t) : w.final === final && !final?.checker);
         try {
             // A task's where it was made, its author idle: what it installed and built is there. The whole's in a fresh checkout, as the user would get it.
@@ -515,8 +663,167 @@ export class Orchestrator {
         }
     }
 
+    private startAgent(w: Work, t: Task, role: Role) {
+        const lead = this.engine.get(w.id)!;
+        const effort = t.effort ?? lead.settings().effort;
+        return { work: w.id, lead: clip(redact(lead.title ?? w.title), 120), role, title: redact(role === "checker" ? `Check: ${t.title}` : t.title).slice(0, 120), mode: this.modeNow(w), model: this.modelOf(w, t), ...(effort ? { effort } : {}), accounts: Object.fromEntries(Object.entries(this.accounts(w)).filter(([, id]) => id)), trusted: trustedByUser(w.project) };
+    }
+
+    /** Its session is there, and the work's from now on. */
+    private hired(w: Work, session: string) {
+        w.starts++;
+        w.members[session] = newMember();
+        this.owner.set(session, w.id);
+        this.far.expect(w, session);
+    }
+
+    private entry(on: string): ServerEntry {
+        const e = this.engine.servers().all.find((s) => s.name === on);
+        if (!e) throw new Error(`There's no server ${on} any more.`);
+        return e;
+    }
+
+    /** The work's repository on a server, by the path it's at there. */
+    private async repoOn(w: Work, on: string): Promise<string> {
+        const main = (await git(w.folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).stdout.trim();
+        const [name, email] = await Promise.all(["user.name", "user.email"].map(async (k) => (await git(w.folder, ["config", k])).stdout.trim()));
+        const { path } = await this.far.ask(on, "team.repo", { repo: main, ...(name && email ? { user: { name, email } } : {}) }, 30_000);
+        if (typeof path !== "string" || !path.startsWith("/")) throw new Error(`${on} didn't say where its repository is.`);
+        return path;
+    }
+
+    /** An agent on a server: the code goes there, then it starts. Beside the other steps, as a first push can take minutes. */
+    private startFar(w: Work, t: Task, on: string) {
+        this.starting.set(t, on);
+        this.publish(w);
+        const model = this.modelOf(w, t);
+        const run = async () => {
+            const base = await head(w.folder);
+            if (!base) throw new Error("Git couldn't read the work's folder.");
+            const path = await this.repoOn(w, on);
+            await push(w.folder, this.entry(on), path, { [`refs/cavvy/in/${w.id}`]: base, ...(t.earlier ? { [`refs/cavvy/in/${w.id}-${t.id}`]: t.earlier } : {}) });
+            const mine = () => t.state === "waiting" && w.tasks.includes(t) && (w.state === "working" || w.state === "paused") && !this.stopping;
+            if (!mine()) return;
+            // Known before it's asked: if its answer is lost, what it started there is still looked for and ended.
+            if (!w.used?.includes(on)) (w.used ??= []).push(on), this.save(w);
+            const root = (await git(w.folder, ["rev-parse", "--show-toplevel"])).stdout.trim();
+            const r = await this.far.ask(on, "team.start", { ...this.startAgent(w, t, "worker"), path, sub: root ? relative(root, w.folder) : "", commit: base, brief: this.brief(w, t) }, 120_000);
+            if (typeof r.session !== "string" || !/^[\w.-]{1,120}$/.test(r.session)) throw new Error(`${on} didn't say which agent it started.`);
+            // Cancelled meanwhile, it isn't the work's: what's heard of it next has it dropped.
+            if (!mine()) return;
+            const id = `${on}/${r.session}`;
+            this.hired(w, id);
+            Object.assign(t, { state: "working", worker: id, checker: undefined, folder: undefined, base, commit: undefined, waitsSince: undefined, startedAt: Date.now(), endedAt: undefined } satisfies Partial<Task>);
+            this.trouble.delete(`${w.id} ${on}`);
+            if (w.state === "paused") {
+                memberOf(w, id).resume = "paused";
+                this.letStop(w, id);
+            }
+            this.save(w);
+        };
+        void run()
+            .catch((e) => {
+                const code = (e as { code?: unknown }).code;
+                if (code === "model") return this.cantUse(w, on, model, why(e));
+                // The network's, most likely: tried again, there or elsewhere. Three times in a row, it's the server.
+                const n = (this.trouble.get(`${w.id} ${on}`) ?? 0) + 1;
+                this.trouble.set(`${w.id} ${on}`, n);
+                this.engine.failed(`orchestrate ${w.id}: no agent on ${on}: ${why(e)}`);
+                if (n >= 3 || code === "needs_trust") this.cantUse(w, on, undefined, why(e));
+            })
+            .finally(() => {
+                this.starting.delete(t);
+                if (this.works.get(w.id) !== w) return;
+                this.publish(w);
+                // Heard of there and not here: one that was started as the answer got lost is dropped.
+                this.far.go(w, on, true);
+                void this.kick(w.id);
+            });
+    }
+    private trouble = new Map<string, number>();
+
+    /** A task's check, where it was made. */
+    private async checkFar(w: Work, t: Task, on: string) {
+        this.hiring.set(t, on);
+        const worker = t.worker;
+        try {
+            const r = await this.far.ask(on, "team.start", { ...this.startAgent(w, t, "checker"), path: "", sub: "", commit: t.commit, beside: farOf(t.worker!)!.id, brief: this.checkBrief(w, t) }, 60_000);
+            if (typeof r.session !== "string" || !/^[\w.-]{1,120}$/.test(r.session)) throw new Error(`${on} didn't say which agent it started.`);
+            if (t.state !== "checking" || t.checker || t.worker !== worker || !w.tasks.includes(t)) return this.far.go(w, on, true);
+            this.hired(w, `${on}/${r.session}`);
+            t.checker = `${on}/${r.session}`;
+            if (w.state === "paused") (memberOf(w, t.checker).resume = "paused"), this.letStop(w, t.checker);
+            this.save(w);
+            this.far.go(w, on);
+        } catch (e) {
+            const code = (e as { code?: unknown }).code;
+            this.engine.failed(`orchestrate ${w.id}: no check on ${on}: ${why(e)}`);
+            // What there was to check is gone, or can't be checked there: started over from what was handed in.
+            if (t.worker !== worker || t.state !== "checking") return;
+            if (code === "gone" || code === "model") return this.elsewhereWith(w, t);
+            // Not reached: `move` has it start over if that lasts.
+            t.checker = undefined;
+            this.far.go(w, on, true);
+            await Bun.sleep(farTiming.retryMs);
+        } finally {
+            this.hiring.delete(t);
+            void this.kick(w.id);
+        }
+    }
+    /** Where a check is being started: its agent shows there before its answer is here. */
+    private hiring = new Map<Task, string>();
+
+    /** What an agent on a server handed in, with its commit brought here. False: not yet, it's tried again. */
+    private async took(w: Work, session: string, out: Out): Promise<boolean> {
+        const r = roleOf(w, session);
+        const t = r?.task;
+        if (!t) return true;
+        const on = onOf(session), still = () => w.state === "working" && roleOf(w, session)?.task === t;
+        let commit: string | undefined;
+        if (out.kind === "task" || out.kind === "late") {
+            commit = out.commit;
+            try {
+                if (commit !== t.base) await fetchFrom(w.folder, this.entry(on), await this.repoOn(w, on), `refs/cavvy/out/${farOf(session)!.id}`, `refs/cavvy/team/${w.id}/${t.id}`, commit);
+            } catch (e) {
+                this.engine.failed(`orchestrate ${w.id}: ${why(e)}`);
+                return false;
+            }
+            if (!still()) return true;
+            if (!(await isIn(w.folder, t.base!, commit))) {
+                this.say(w, t.worker!, "It can't be taken", `Your commit ${commit.slice(0, 12)} doesn't contain ${t.base!.slice(0, 12)}, which you started from. Put your commits on top of it, then hand it in again.`);
+                return true;
+            }
+        }
+        if (!still()) return true;
+        memberOf(w, session).resume = undefined;
+        progressed(w, session);
+        if (out.kind === "blocked") {
+            t.report = out.report;
+            this.fail(w, t, `Its agent couldn't do it: ${out.blocked}`);
+        } else if (out.kind === "task") {
+            Object.assign(t, { state: "checking", checker: undefined, commit, report: out.report } satisfies Partial<Task>);
+        } else if (out.kind === "late") {
+            t.commit = commit;
+            this.found(w, t, "Its author committed more while it was being checked.", true);
+        } else if (out.pass) this.passed(w, t);
+        else this.found(w, t, clip(out.findings, ORCHESTRATE_LIMITS.report));
+        return true;
+    }
+
+    /** An agent has nothing more to do. `remove`: nor is its folder wanted. */
+    private letGo(w: Work, session: string, remove = false) {
+        if (farOf(session)) return this.far.order(w, session, { do: "drop", ...(remove ? { remove: true as const } : {}) });
+        this.engine.release(session);
+    }
+
+    /** It stops where it is, until it's told something. */
+    private letStop(w: Work, session: string) {
+        if (farOf(session)) this.far.order(w, session, { do: "stop" });
+        else this.engine.get(session)?.rest();
+    }
+
     private giveUp(w: Work, session: string, t: Task | undefined, reason: string) {
-        this.cutOne(session);
+        this.letStop(w, session);
         // A checker that says nothing says nothing of the work either: as a check that found it couldn't be established.
         if (!t) return this.finalUnfinished(w);
         if (t.checker === session && t.state === "checking") return this.found(w, t, `The check itself wasn't finished: ${reason}`, true);
@@ -526,10 +833,13 @@ export class Orchestrator {
     private fail(w: Work, t: Task, reason: string) {
         t.state = "failed";
         t.endedAt = Date.now();
+        w.fails = (w.fails ?? 0) + 1;
         t.found = clip(reason, ORCHESTRATE_LIMITS.report);
         this.save(w);
         this.say(w, w.id, `Task ${t.id} failed: ${t.title}`, `Task ${t.id} (“${t.title}”) failed.\n\n${t.found}${t.folder ? `\n\nWhat its agent did is still in ${t.folder}.` : ""}\n\nFind out why, then plan it again (PlanTasks with id ${t.id}: a new agent starts over), split it, or cancel it.\n\n${this.standing(w)}`);
-        for (const s of [t.worker, t.checker]) if (s) this.engine.release(s);
+        for (const s of [t.worker, t.checker]) if (s) this.letGo(w, s);
+        // Nothing gets done, whoever does it.
+        if (w.fails >= ORCHESTRATE_LIMITS.fails) this.pauseNow(w, `The last ${w.fails} tasks all failed.`, true);
     }
 
     // -----------------------------------------------------------------------
@@ -537,6 +847,13 @@ export class Orchestrator {
 
     /** The tools' side of a session that's part of a work. Roles are checked again on each call: the work moves on. */
     hostFor(rt: Runtime, role: Role): OrchestrateHost {
+        // Which it is shows when it's first used: an agent for another machine's team is noted as such once its session is there.
+        const mine = this.ownHost(rt, role), away = this.outpost.hostFor(rt, role);
+        const of = () => (this.outpost.has(rt.id) ? away : mine);
+        return { role, plan: (...a) => of().plan(...a), status: (...a) => of().status(...a), finishWork: (...a) => of().finishWork(...a), finishTask: (...a) => of().finishTask(...a), verdict: (...a) => of().verdict(...a) };
+    }
+
+    private ownHost(rt: Runtime, role: Role): OrchestrateHost {
         const gone: Answer = { text: "This isn't yours to do any more: the plan changed or the work was stopped. End your turn.", error: true };
         const mine = () => {
             const w = this.of(rt.id);
@@ -561,13 +878,7 @@ export class Orchestrator {
                 const text = clip(o.findings, ORCHESTRATE_LIMITS.report);
                 if (!m.r.task) await (o.pass ? this.finalPassed(m.w, rt) : this.finalFound(m.w, text));
                 else if (!o.pass) this.found(m.w, m.r.task, text);
-                else {
-                    m.r.task.state = m.r.task.commit === m.r.task.base ? "done" : "merging";
-                    m.r.task.found = undefined;
-                    if (m.r.task.state === "done") m.r.task.endedAt = Date.now();
-                    this.save(m.w);
-                    if (m.r.task.state === "done") this.merged(m.w, m.r.task);
-                }
+                else this.passed(m.w, m.r.task);
                 void this.kick(m.w.id);
                 return { text: "Noted. You're done: end your turn." };
             },
@@ -588,6 +899,12 @@ export class Orchestrator {
             const no = model || effort ? await rt.toolState.peers?.checkStart?.({ ...(model ? { model } : {}), ...(effort ? { effort } : {}) }) : undefined;
             if (no) return { text: no, error: true };
         }
+        // So is a machine.
+        const names = ["here", "any", ...this.serversOf(w)];
+        for (const t of tasks) {
+            const machine = typeof t.machine === "string" ? t.machine.trim() : "";
+            if (machine && !names.includes(machine)) return { text: `There's no machine ${machine.slice(0, 60)}. ${names.length > 2 ? `There are: ${names.filter((n) => n !== "any").join(", ")}.` : "Every agent runs here."} Nothing was changed.`, error: true };
+        }
         const change = changePlan(w, tasks, cancel);
         if ("error" in change) return { text: `${change.error} Nothing was changed.`, error: true };
         if (ended) {
@@ -598,8 +915,12 @@ export class Orchestrator {
         this.dropFinal(w);
         w.stuck = undefined;
         progressed(w, w.id);
+        // What's asked of servers now may work where it didn't.
         this.save(w);
-        for (const s of change.stopped) this.cutOne(s);
+        for (const s of change.stopped) {
+            this.letStop(w, s);
+            if (farOf(s)) this.letGo(w, s);
+        }
         for (const t of change.told) this.say(w, t.worker!, "The task changed", `The lead changed your task. It's now:\n\n${this.brief(w, t)}`);
         void this.kick(w.id);
         return { text: `${this.standing(w)}\n\nAgents start by themselves as tasks become ready. End your turn when there's nothing else for you to do: you're told of news.` };
@@ -610,14 +931,14 @@ export class Orchestrator {
         if (task) {
             const t = w.tasks.find((x) => x.id === task);
             if (!t) return { text: `There's no task ${task}.`, error: true };
-            return { text: redact([`${t.id}. ${t.title}: ${t.state}`, `Brief: ${t.brief}`, `Done when: ${t.doneWhen}`, t.needs.length ? `Needs: ${t.needs.join(", ")}` : "", t.worker ? `Its agent's session: ${t.worker} (${this.doing(t.worker)})` : "", t.folder ? `Folder: ${t.folder}` : "", t.commit ? `Commit: ${t.commit}` : "", t.report ? `Report: ${t.report}` : "", t.found ? `Last finding: ${t.found}` : ""].filter(Boolean).join("\n\n")) };
+            return { text: redact([`${t.id}. ${t.title}: ${t.state}`, `Brief: ${t.brief}`, `Done when: ${t.doneWhen}`, t.needs.length ? `Needs: ${t.needs.join(", ")}` : "", t.worker ? `Its agent's session: ${t.worker} (${this.doing(w, t.worker)})` : "", t.folder ? `Folder: ${t.folder}` : "", t.commit ? `Commit: ${t.commit}` : "", t.report ? `Report: ${t.report}` : "", t.found ? `Last finding: ${t.found}` : ""].filter(Boolean).join("\n\n")) };
         }
-        const agents = activeTasks(w).map((t) => `Task ${t.id}: ${this.doing(t.state === "checking" ? t.checker : t.worker)}`);
-        return { text: [this.standing(w), agents.length ? `Agents:\n${agents.join("\n")}` : "No agent is working.", this.unansweredText(w).trim()].filter(Boolean).join("\n\n") };
+        const agents = activeTasks(w).map((t) => `Task ${t.id}: ${this.doing(w, t.state === "checking" ? t.checker : t.worker)}`);
+        return { text: [this.standing(w), agents.length ? `Agents:\n${agents.join("\n")}` : "No agent is working.", this.machinesText(w), this.unansweredText(w).trim()].filter(Boolean).join("\n\n") };
     }
 
-    private doing(session?: string): string {
-        const s = session ? this.engine.get(session)?.workSeen() : undefined;
+    private doing(w: Work, session?: string): string {
+        const s = session ? this.seen(w, session) : undefined;
         if (!s) return "no agent open";
         return s.asking ? "waiting for the user's answer" : s.limitUntil !== undefined ? "waiting for its usage limit to reset" : s.busy ? `working, last sign of life ${Math.max(0, Math.round((Date.now() - s.lastActive) / 1000))}s ago` : "idle";
     }
@@ -630,11 +951,9 @@ export class Orchestrator {
             void this.kick(w.id);
             return { text: "Handed back to the lead. You're done: end your turn." };
         }
-        const dirty = await uncommitted(t.folder!);
-        if (!dirty) return { text: `Git can't read ${t.folder}. Put it right, then call this again.`, error: true };
-        if (dirty.length) return { text: `Not handed in: these aren't committed: ${some(dirty)}. Commit what belongs to the task, remove or ignore the rest, then call this again.`, error: true };
-        const commit = await head(t.folder!);
-        if (!commit || !(await isIn(t.folder!, t.base!, commit))) return { text: `Not handed in: HEAD in ${t.folder} doesn't contain ${t.base!.slice(0, 12)}, which you started from. Put your commits on top of it, then call this again.`, error: true };
+        const got = await handedIn(t.folder!, t.base!);
+        if ("no" in got) return { text: got.no, error: true };
+        const { commit } = got;
         // Cancelled, or the work stopped, while Git was asked.
         if (w.state !== "working" || t.state !== "working" || t.worker !== rt.id) return { text: "This isn't yours to do any more: the plan changed or the work was stopped. End your turn.", error: true };
         Object.assign(t, { state: "checking", checker: undefined, commit, report } satisfies Partial<Task>);
@@ -646,25 +965,31 @@ export class Orchestrator {
 
     /** What passed has to be the commit that's merged. An answer when the folder no longer is that commit, or the check is no longer this one's. */
     private async changedSince(w: Work, t: Task, checker: Runtime): Promise<Answer | undefined> {
-        const at = await head(t.folder!);
-        const dirty = await uncommitted(t.folder!, false);
+        const is = await asChecked(t.folder!, t.base!, t.commit!);
         if (w.state !== "working" || t.state !== "checking" || t.checker !== checker.id) return { text: "This isn't yours to do any more: the plan changed or the work was stopped. End your turn.", error: true };
-        if (!at || !dirty) return { text: `Git can't read ${t.folder}. Put it right, then call this again.`, error: true };
-        if (dirty.length) return { text: `Not noted: files in the folder were changed since they were handed in (${some(dirty)}). If your check changed them, undo that and look whether your verdict holds without it. Then call this again.`, error: true };
-        if (at === t.commit) return undefined;
+        if (is === "same") return undefined;
+        if ("no" in is) return { text: is.no, error: true };
         // Its author committed more: that's what is handed in now, and it's checked from the start.
-        if (!(await isIn(t.folder!, t.base!, at))) return { text: `Not noted: HEAD is no longer ${t.commit!.slice(0, 12)}, which was handed in. Put it back (git checkout --detach ${t.commit!.slice(0, 12)}), then call this again.`, error: true };
-        t.commit = at;
+        t.commit = is.late;
         this.found(w, t, "Its author committed more while it was being checked.", true);
         void this.kick(w.id);
         return { text: "The author committed more after handing it in, so another agent checks it again. You're done: end your turn." };
+    }
+
+    /** A task passed its check: merged, if there's anything to. */
+    private passed(w: Work, t: Task) {
+        t.state = t.commit === t.base ? "done" : "merging";
+        t.found = undefined;
+        if (t.state === "done") t.endedAt = Date.now();
+        this.save(w);
+        if (t.state === "done") this.merged(w, t);
     }
 
     /** A check said no. `unfinished`: it never said anything, so another looks, and its author has nothing to fix. */
     private found(w: Work, t: Task, findings: string, unfinished = false) {
         t.rounds++;
         t.found = findings;
-        if (t.checker) this.engine.release(t.checker);
+        if (t.checker) this.letGo(w, t.checker);
         if (t.rounds >= ORCHESTRATE_LIMITS.rounds) return this.fail(w, t, `It didn't pass its check ${t.rounds} times. The last one found:\n\n${findings}`);
         t.checker = undefined;
         t.state = unfinished ? "checking" : "working";
@@ -700,6 +1025,15 @@ export class Orchestrator {
                 if (t.state !== "merging") return;
                 if (!conflicts.length) return wait("A merge failed", `Git says: ${why(r.stderr || r.stdout)}`);
                 Object.assign(t, { state: "working", checker: undefined, found: `It conflicts with what was merged meanwhile, in ${some(conflicts)}.` } satisfies Partial<Task>);
+                // The branch is here: an agent on a server merges it from there.
+                const on = onOf(t.worker);
+                if (on)
+                    try {
+                        await push(w.folder, this.entry(on), await this.repoOn(w, on), { [`refs/heads/${w.branch}`]: "HEAD" });
+                    } catch (e) {
+                        this.engine.failed(`orchestrate ${w.id}: ${why(e)}`);
+                        return this.elsewhereWith(w, t);
+                    }
                 this.save(w);
                 return this.say(w, t.worker!, "It conflicts with other work", `Your task passed its check, but it conflicts with what was merged meanwhile, in ${some(conflicts)}. In your folder, run \`git merge ${w.branch}\`, settle each conflict so that both changes hold, run the checks again, commit, and hand it in again with FinishTask.`);
             }
@@ -714,9 +1048,15 @@ export class Orchestrator {
 
     private merged(w: Work, t: Task) {
         const left = openTasks(w);
+        w.fails = undefined;
+        // On a server, its agents and their folder are done with; what it kept here under a ref is in the branch.
+        for (const s of Object.keys(w.members)) if (onOf(s) && onOf(s) === onOf(t.worker) && (s === t.worker || s === t.checker)) this.letGo(w, s, true);
         void this.tidy(w);
         this.say(w, w.id, `Task ${t.id} done: ${t.title}`, `Task ${t.id} (“${t.title}”) passed its check${t.commit === t.base ? "; it changed nothing" : ` and is merged into ${w.branch}`}.\n\nIts report:\n${clip(t.report ?? "", 3000)}\n\n${this.standing(w)}${left.length ? "" : `\n\nEvery task is in. Run the whole yourself as the user would, then plan what's wrong or hand it in with FinishWork.${this.unansweredText(w)}`}`);
     }
+
+    /** The user wrote in its chat: what's in its folder may be theirs. */
+    private wroteTo = (w: Work, session: string) => session !== w.id && Boolean(w.said?.[session]?.words.length);
 
     private tidying = new Map<string, Promise<void>>();
     private tidyAgain = new Set<string>();
@@ -752,9 +1092,13 @@ export class Orchestrator {
                 if (existsSync(m.folder)) {
                     const root = (await git(m.folder, ["rev-parse", "--show-toplevel"])).stdout.trim();
                     const at = await head(m.folder);
-                    if (!root || !at || !(await isIn(w.folder, at))) continue;
-                    if (m.checkout && !inUse()) {
-                        await git(root, [...NO_HOOKS, "reset", "--hard", "--quiet"]);
+                    // The work is done and has passed: a try at a task that came to nothing isn't needed either.
+                    const over = w.state === "done" && !all.some((x) => x.folder === m.folder && this.wroteTo(w, x.session));
+                    if (!root || !at || (!over && !(await isIn(w.folder, at)))) continue;
+                    if ((m.checkout || over) && !inUse()) {
+                        // On the work's own commit: one that's on no branch isn't removed.
+                        const to = over ? await head(w.folder) : undefined;
+                        await git(root, [...NO_HOOKS, "reset", "--hard", "--quiet", ...(to ? [to] : [])]);
                         await git(root, ["clean", "-fdq"]);
                     }
                     const dirty = await uncommitted(root);
@@ -857,14 +1201,14 @@ export class Orchestrator {
         const checker = w.final?.checker;
         w.final = undefined;
         if (!checker) return;
-        this.cutOne(checker);
-        this.engine.release(checker);
+        this.letStop(w, checker);
+        this.letGo(w, checker);
         void this.tidy(w);
     }
 
     /** It isn't done until it passes: the team puts right what was found, however often that takes. */
     private finalFound(w: Work, findings: string) {
-        this.engine.release(w.final!.checker!);
+        this.letGo(w, w.final!.checker!);
         w.final = undefined;
         w.found = findings;
         void this.tidy(w);
@@ -908,7 +1252,12 @@ export class Orchestrator {
         Object.assign(w, { state, note: undefined, stuck: undefined, endedAt: Date.now(), final: undefined, ...changed, ...(state === "stopped" ? {} : { ending: true as const, endTurn: undefined }) } satisfies Partial<Work>);
         this.reopened.delete(w.id);
         this.save(w);
-        for (const s of Object.keys(w.members)) if (s !== w.id) this.engine.release(s);
+        for (const s of Object.keys(w.members)) if (s !== w.id && !farOf(s)) this.engine.release(s);
+        const keep = Object.keys(w.members).flatMap((s) => (this.wroteTo(w, s) ? [farOf(s)?.id ?? s] : []));
+        for (const on of w.used ?? []) this.far.order(w, `${on}/`, state === "done" ? { do: "end", done: true, keep } : { do: "end" });
+        w.used = undefined;
+        if (w.orders) this.save(w);
+        void dropRefs(w.folder, `refs/cavvy/team/${w.id}/`);
         void this.tidy(w);
     }
 
@@ -924,13 +1273,16 @@ export class Orchestrator {
     // -----------------------------------------------------------------------
     // Pausing and stopping
 
-    private cutOne(session: string) {
-        this.engine.get(session)?.rest();
-    }
-
     /** Every agent stops what it's doing; those cut off are told to go on when the work does. */
     private cut(w: Work, resume: "paused" | undefined) {
         for (const s of Object.keys(w.members)) {
+            if (farOf(s)) {
+                if (!roleOf(w, s)) continue;
+                // One that has handed in, or waits for nothing, is looked at again all the same.
+                if (resume) memberOf(w, s).resume = resume;
+                this.letStop(w, s);
+                continue;
+            }
             const rt = this.engine.get(s);
             if (!rt) continue;
             const now = rt.workSeen();
@@ -965,7 +1317,11 @@ export class Orchestrator {
         if (w.state === "paused") return this.resume(w);
         // Going on with an agent the user had stopped.
         if (w.state === "working") {
-            for (const m of Object.values(w.members)) if (m.held) Object.assign(m, { held: undefined, resume: "paused" });
+            for (const [s, m] of Object.entries(w.members)) {
+                if (!m.held) continue;
+                Object.assign(m, { held: undefined, resume: "paused" });
+                if (farOf(s)) this.far.order(w, s, { do: "free" });
+            }
             this.save(w);
             void this.kick(w.id);
         }
@@ -976,28 +1332,34 @@ export class Orchestrator {
         w.note = w.stuck = undefined;
         w.restarts = [];
         w.finalRounds = 0;
+        // What stood in the way may be put right.
+        w.bad = w.fails = undefined;
         for (const [s, m] of Object.entries(w.members)) {
             const held = m.held;
-            Object.assign(m, { ...newMember(), resume: m.resume });
+            Object.assign(m, { ...newMember(), resume: m.resume, outs: m.outs, ends: m.ends });
+            if (held && farOf(s)) this.far.order(w, s, { do: "free" });
             // What was stopped or waiting for a retry is told to go on; the lead hears the user's own message instead.
             if (roleOf(w, s) && (held || this.engine.get(s)?.lastTurnStatus === "aborted" || this.engine.get(s)?.lastTurnStatus === "error")) m.resume = "paused";
             if (byMessage && s === w.id) m.resume = undefined;
         }
         this.save(w);
         for (const s of Object.keys(w.members)) this.engine.get(s)?.goOn();
+        for (const t of activeTasks(w)) if (onOf(t.worker)) this.far.go(w, onOf(t.worker), true);
         void this.kick(w.id);
     }
 
     private stopWork(w: Work) {
         if (w.state !== "working" && w.state !== "paused") return;
+        // While their agents still are the work's.
+        this.cut(w, undefined);
         for (const t of openTasks(w)) t.state = "cancelled";
         w.state = "stopped";
-        this.cut(w, undefined);
         void this.end(w, "stopped");
     }
 
     /** The user pressed Stop or Esc in a session: that one waits for them, the lead's as any other. The rest of the team goes on. */
     userStopped(session: string) {
+        if (this.outpost.has(session)) return this.outpost.userStopped(session);
         const w = this.of(session);
         if (!w || w.state !== "working" || !roleOf(w, session) || !this.engine.get(session)?.workSeen().busy) return;
         memberOf(w, session).held = true;
@@ -1006,6 +1368,7 @@ export class Orchestrator {
 
     /** The user wrote to a session: what they stopped there goes on. */
     userSent(session: string) {
+        if (this.outpost.has(session)) return this.outpost.userSent(session);
         const w = this.of(session);
         if (!w) return;
         // After a stop, what the user starts here themselves runs as in any chat.
@@ -1029,7 +1392,7 @@ export class Orchestrator {
     }
 
     private forget(w: Work) {
-        const members = Object.keys(w.members).filter((s) => s !== w.id && findSessionAnywhere(s));
+        const members = Object.keys(w.members).filter((s) => s !== w.id && !farOf(s) && findSessionAnywhere(s));
         this.works.delete(w.id);
         for (const s of [w.id, ...Object.keys(w.members)]) this.owner.delete(s);
         removeWork(w.id);
@@ -1057,6 +1420,7 @@ export class Orchestrator {
 
     /** A member's turn ended and nothing of the user's follows it. */
     turnEnded(rt: Runtime, reason: string, usedTools: boolean, error?: string, limited = false) {
+        if (this.outpost.has(rt.id)) return this.outpost.turnEnded(rt, { reason, usedTools, ...(error ? { error } : {}), ...(limited ? { limited } : {}) });
         const w = this.of(rt.id);
         if (!w || this.stopping) return;
         if (w.ending && rt.id === w.id) return this.ended(w);
@@ -1070,9 +1434,16 @@ export class Orchestrator {
             void this.tidy(w);
             return;
         }
-        const out = turnEnded(w, rt.id, { reason, usedTools, error, limited }, Date.now());
-        if (out && "pause" in out) return this.pauseNow(w, out.pause, true);
-        if (out) this.giveUp(w, rt.id, r.task, out.giveUp);
+        this.memberEnded(w, rt.id, { reason, usedTools, error, limited });
+    }
+
+    private memberEnded(w: Work, session: string, end: { reason: string; error?: string; usedTools: boolean; limited?: boolean }) {
+        const r = w.state === "working" ? roleOf(w, session) : undefined;
+        if (!r) return;
+        const out = turnEnded(w, session, end, Date.now());
+        // Signed out there, say: that server's trouble, not the work's.
+        if (out && "pause" in out) return farOf(session) ? this.cantUse(w, onOf(session), this.modelOf(w, r.task!), out.pause) : this.pauseNow(w, out.pause, true);
+        if (out) this.giveUp(w, session, r.task, out.giveUp);
         else this.save(w);
         void this.kick(w.id);
     }
@@ -1083,66 +1454,51 @@ export class Orchestrator {
      * user's alone: noted for them, and the agent goes on without. Undefined: the user is asked, as in any session.
      */
     answerFor(rt: Runtime, it: Interaction): InteractionResponse | undefined {
+        const away = this.outpost.alone(rt);
+        if (away) return answerAlone(it, away.mode, away.note);
         const w = this.of(rt.id);
         if (!w || !((w.state === "working" && roleOf(w, rt.id)) || (w.ending && rt.id === w.id))) return undefined;
-        const note = (list: string[], what: string) => {
-            const line = clip(redact(what).replace(/\s+/g, " ").trim(), 300);
-            if (!line || list.includes(line)) return;
-            list.push(line);
-            if (list.length > 50) list.shift();
-            this.save(w);
-        };
-        switch (it.kind) {
-            case "permission": {
-                const what = it.command ?? it.path ?? it.url ?? it.title;
-                note(w.unanswered, `${it.heading}: ${what}`);
-                return { kind: "permission", choice: "no", feedback: `${ALONE} So this needs a yes it can't get${it.reason ? ` (${clip(it.reason, 300)})` : ""}. Go on: find a safer way to what you need, or do without it and say in your report what's missing. Don't get the same result by going around this.` };
-            }
-            case "question":
-                // An MCP server's form or question takes one of its own answers, not words about one: it gets none.
-                if (!it.attach && !it.nonblocking) return { kind: "question", answers: [] };
-                note(w.unanswered, it.question);
-                return { kind: "question", answers: [`${ALONE} Decide this yourself, as the user would most likely want it, and say in your report what you decided.`] };
-            case "plan":
-                // The user asked to see it.
-                if (w.planning && rt.id === w.id) return undefined;
-                return { kind: "plan", approved: true, mode: this.modeNow(w) as "auto" | "bypassPermissions" };
-            case "confirm":
-                note(w.unanswered, it.title);
-                return { kind: "confirm", choice: "no" };
-            case "secret":
-                note(w.needs, `Give ${it.name}: ${it.purpose}`);
-                return { kind: "secret" };
-            case "signin":
-                note(w.needs, signInNeeded(it));
-                return { kind: "signin", action: "later" };
-        }
+        // The user asked to see it.
+        if (it.kind === "plan" && w.planning && rt.id === w.id) return undefined;
+        return answerAlone(it, this.modeNow(w), (list, line) => {
+            if (this.noted(w, list, line)) this.save(w);
+        });
+    }
+
+    private noted(w: Work, list: "unanswered" | "needs", line: string): boolean {
+        if (w[list].includes(line)) return false;
+        w[list] = [...w[list], line].slice(-50);
+        return true;
     }
 
     /** A member that's done, whose folder was removed. */
     taskDone(session: string): boolean {
+        if (this.outpost.has(session)) return this.outpost.done(session);
         return Boolean(this.of(session)?.made?.some((m) => m.session === session && m.gone));
     }
 
     /** A session was closed: a folder that was kept because it was open there can go. */
     closed(session: string) {
+        if (this.outpost.has(session)) return this.outpost.closed(session);
         const w = this.stopping ? undefined : this.of(session);
         if (w?.made?.some((m) => m.session === session && !m.gone)) void this.tidy(w);
     }
 
     /** Not in the sidebar: a member other than the lead. */
     hidden(session: string): boolean {
-        return this.owner.has(session) && this.owner.get(session) !== session;
+        return this.outpost.has(session) || (this.owner.has(session) && this.owner.get(session) !== session);
     }
 
     /** Nothing of it starts by itself: its team is paused, or was stopped. */
     resting(session: string): boolean {
+        if (this.outpost.has(session)) return this.outpost.resting(session);
         const w = this.of(session);
         return Boolean(w && (w.state === "paused" || (w.state === "stopped" && !this.reopened.has(session))));
     }
 
     /** What becomes of it after a restart is the work's to say. */
     resumes(session: string): boolean {
+        if (this.outpost.has(session)) return true;
         const w = this.of(session);
         return Boolean(w && (session !== w.id || w.state === "working" || w.state === "paused" || w.ending));
     }
@@ -1158,6 +1514,7 @@ export class Orchestrator {
 
     /** Not to be closed with no window on it: the work needs it. */
     keeps(session: string): boolean {
+        if (this.outpost.has(session)) return this.outpost.keeps(session);
         const w = this.of(session);
         // A task's author while it's checked and merged too: what's found goes back to it.
         return Boolean(w && ((w.state === "working" && (roleOf(w, session) || activeTasks(w).some((t) => t.worker === session))) || (w.ending && session === w.id)));
@@ -1166,7 +1523,9 @@ export class Orchestrator {
     /** What a member's turn ends with isn't news for the user; the work says when it's over (end, pauseNow). */
     quiet(session: string, kind: string): boolean {
         const w = this.of(session);
-        if (!w || (kind !== "done" && kind !== "error")) return false;
+        if (kind !== "done" && kind !== "error") return false;
+        if (this.outpost.has(session)) return true;
+        if (!w) return false;
         return session !== w.id || w.state === "working" || w.state === "paused" || Boolean(w.ending);
     }
 
@@ -1185,6 +1544,7 @@ export class Orchestrator {
     // What's shown
 
     view(session: string): WorkView | WorkMemberView | undefined {
+        if (this.outpost.has(session)) return this.outpost.view(session);
         const w = this.of(session);
         if (!w) return undefined;
         return session === w.id ? this.leadView(w) : this.memberView(w, session, this.leadView(w));
@@ -1200,14 +1560,23 @@ export class Orchestrator {
         const leadModel = this.engine.get(w.id)?.session.model;
         const tasks = w.tasks.map((t): WorkTask => {
             const session = t.state === "checking" ? (t.checker ?? t.worker) : t.worker;
-            const at = session && roleOf(w, session) ? this.engine.get(session) : undefined;
-            const s = live ? at?.workSeen() : undefined;
+            const mine = session && roleOf(w, session) ? session : undefined;
+            const there = mine && farOf(mine) ? this.far.agent(w, mine) : undefined;
+            const rt = mine ? this.engine.get(mine) : undefined;
+            const at = rt ? { doing: rt.doing, model: rt.session.model } : there;
+            const s = live && mine ? this.seen(w, mine) : undefined;
+            const sent = this.starting.get(t);
+            const on = onOf(session) || sent;
+            const away = live && mine && on ? this.far.awaySince(w, on) : undefined;
             const m = session && roleOf(w, session) ? w.members[session] : undefined;
-            const model = at?.session.model ?? t.model ?? leadModel;
+            const model = at?.model ?? t.model ?? leadModel;
             return {
                 id: t.id,
                 title: redact(t.title),
-                state: t.state,
+                state: sent ? "working" : t.state,
+                ...(on ? { machine: on } : {}),
+                ...(away !== undefined ? { movesAt: away + farTiming.movesMs } : {}),
+                ...(sent ? { activity: "Sending the code" } : {}),
                 ...(t.needs.length ? { needs: t.needs } : {}),
                 ...(session ? { session } : {}),
                 ...(model ? { model } : {}),
@@ -1221,6 +1590,7 @@ export class Orchestrator {
                 ...(t.state === "failed" && t.found ? { note: redact(clip(t.found.replace(/\s+/g, " "), 300)) } : {}),
             };
         });
+        const machines = this.machines(w);
         const lead = live ? this.engine.get(w.id)?.workSeen() : undefined;
         const leadRetry = live ? w.members[w.id]?.retryAt : undefined;
         return {
@@ -1231,6 +1601,7 @@ export class Orchestrator {
             since: w.createdAt,
             ...(w.endedAt ? { endedAt: w.endedAt } : {}),
             tasks,
+            ...(machines.length > 1 ? { machines } : {}),
             ...(w.final ? { checking: w.final.checker ? { session: w.final.checker } : {} } : {}),
             ...(lead?.limitUntil !== undefined ? { until: lead.limitUntil } : leadRetry !== undefined ? { retryAt: leadRetry } : {}),
             ...(live && w.members[w.id]?.held ? { held: true as const } : {}),
@@ -1239,6 +1610,21 @@ export class Orchestrator {
             ...(w.pr ? { pr: w.pr } : {}),
             ...(w.endTurn ? { endTurn: w.endTurn } : {}),
         };
+    }
+
+    /** The machines its agents run on, or could: this one first. */
+    private machines(w: Work): WorkMachine[] {
+        const count = (name: string) => activeTasks(w).filter((t) => onOf(t.worker) === name).length + [...this.starting].filter(([t, on]) => on === name && w.tasks.includes(t)).length;
+        const here = hereNow();
+        const connected = this.engine.servers().connected;
+        const there = this.local.get(w.id) ? [] : this.serversOf(w).flatMap((name): WorkMachine[] => {
+            const now = this.far.last(name)?.now;
+            const agents = count(name);
+            const problem = Object.entries(w.bad ?? {}).find(([k]) => k === name || k.startsWith(`${name} `))?.[1];
+            if (!now && !agents) return [];
+            return [{ name, agents, most: now?.most ?? agents, load: now?.load ?? 0, ...(problem && !agents ? { problem: redact(problem) } : {}), ...(connected.has(name) ? {} : { away: "reconnecting" as const }) }];
+        });
+        return [{ name: "", agents: count(""), most: here.most, load: here.load }, ...there];
     }
 
     /** What its lead's row says of it: nothing once it's done. */
@@ -1258,6 +1644,7 @@ export class Orchestrator {
 
     /** One of its agents is doing something else: shown a moment later, with what others do meanwhile. */
     stirred(session: string) {
+        if (this.outpost.has(session)) return this.outpost.stirred();
         const w = this.of(session);
         if (!w || session === w.id || this.showing.has(w.id) || this.stopping) return;
         const t = setTimeout(() => {
@@ -1269,15 +1656,36 @@ export class Orchestrator {
     }
 }
 
-/** Lines added and removed between two commits. */
-async function lines(cwd: string, from: string, to: string): Promise<{ added?: number; removed?: number }> {
-    const r = await git(cwd, ["diff", "--shortstat", "--no-ext-diff", from, to]).catch(() => undefined);
-    if (r?.code !== 0) return {};
-    const n = (what: string) => Number(r.stdout.match(new RegExp(`(\\d+) ${what}`))?.[1] ?? 0);
-    return { added: n("insertion"), removed: n("deletion") };
-}
-
 class ModelError extends Error {}
 
 const signInNeeded = (it: Extract<Interaction, { kind: "signin" }>) => `Sign in to ${it.rows?.map((r) => r.name).join(" and ") || it.name || "its account"}${it.machine ? ` on ${it.machine}` : ""}`;
 const quote = (s: string) => s.split("\n").map((l) => `> ${l}`).join("\n");
+
+/** What one of a team's agents asks, answered at once in the user's place. `note`: what they should know of it. */
+function answerAlone(it: Interaction, mode: PermissionMode, keep: (list: "unanswered" | "needs", line: string) => void): InteractionResponse {
+    const note = (list: "unanswered" | "needs", what: string) => {
+        const line = clip(redact(what).replace(/\s+/g, " ").trim(), 300);
+        if (line) keep(list, line);
+    };
+    switch (it.kind) {
+        case "permission":
+            note("unanswered", `${it.heading}: ${it.command ?? it.path ?? it.url ?? it.title}`);
+            return { kind: "permission", choice: "no", feedback: `${ALONE} So this needs a yes it can't get${it.reason ? ` (${clip(it.reason, 300)})` : ""}. Go on: find a safer way to what you need, or do without it and say in your report what's missing. Don't get the same result by going around this.` };
+        case "question":
+            // An MCP server's form or question takes one of its own answers, not words about one: it gets none.
+            if (!it.attach && !it.nonblocking) return { kind: "question", answers: [] };
+            note("unanswered", it.question);
+            return { kind: "question", answers: [`${ALONE} Decide this yourself, as the user would most likely want it, and say in your report what you decided.`] };
+        case "plan":
+            return { kind: "plan", approved: true, mode: mode as "auto" | "bypassPermissions" };
+        case "confirm":
+            note("unanswered", it.title);
+            return { kind: "confirm", choice: "no" };
+        case "secret":
+            note("needs", `Give ${it.name}: ${it.purpose}`);
+            return { kind: "secret" };
+        case "signin":
+            note("needs", signInNeeded(it));
+            return { kind: "signin", action: "later" };
+    }
+}

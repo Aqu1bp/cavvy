@@ -1084,6 +1084,8 @@ export interface WorkMachine {
     /** How busy its processor is, 0 to 1. */
     load?: number;
     away?: "reconnecting" | "offline";
+    /** Why the work doesn't use it. */
+    problem?: string;
 }
 
 /** Orchestrated work, as its lead's window shows it. */
@@ -3228,6 +3230,15 @@ export interface Methods {
     "orchestrate.places": { params: { cwd: string }; result: WorkPlace[] };
     /** One prompt, given to a team: its lead's new session. `machines`: WorkPlace names. Fails with `needs_mode` outside Auto and Bypass. */
     "orchestrate.start": { params: { cwd: string; text: string; mode: PermissionModeId; images?: { mediaType: string; data: string }[]; files?: WireFile[]; from?: string; machines?: string[]; asked?: string }; result: { id: string } };
+    /**
+     * Asked of a server by the user's own computer, for a team that one leads (src/server/outpost.ts): what it has room
+     * for; its copy of a repository; an agent there; and what the agents are to do and how they are, answered when
+     * there's news (`wait`). Anywhere else they're refused (`unsupported`).
+     */
+    "team.place": { params: Record<string, never>; result: unknown };
+    "team.repo": { params: { repo: string; user?: { name: string; email: string } }; result: { path: string } };
+    "team.start": { params: Record<string, unknown>; result: { session: string; model?: string } };
+    "team.sync": { params: { work: string; since: number; orders: unknown[]; wait: boolean }; result: unknown };
     "orchestrate.control": { params: { id: string; action: "pause" | "resume" | "stop" }; result: null };
     "session.respond": { params: { id: string; interactionId: string; response: InteractionResponse }; result: null };
     "session.setModel": { params: { id: string; ref: string; persist?: boolean }; result: null };

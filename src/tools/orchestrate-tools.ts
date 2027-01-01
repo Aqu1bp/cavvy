@@ -34,7 +34,7 @@ export const PlanTasksTool: Tool<{ tasks?: PlannedTask[]; cancel?: string[] }> =
     description: `Add tasks to the plan, change them, or cancel them. Cavvy starts an agent for each task as soon as the ones it needs are merged, a few at a time, has its work checked by another agent, and merges it into your branch. You hear when one is merged or fails.
 - One task is one agent's work, ending in commits that can be checked by themselves. Two tasks at once shouldn't change the same files: make one need the other, or split them along other lines.
 - brief is all its agent knows: it hasn't seen this conversation or the other tasks. Say what to build, where (files, functions), the decisions you've made that it has to follow, and what's out of scope.
-- done_when is what the checker tests it by: commands that pass, behaviour that can be seen.
+- done_when is what the checker tests it by: commands that pass, behaviour that can be seen. Only commands you've seen run here: one that isn't installed can't pass.
 - With the id of a task that's there, changes it: a working one's agent is told, one that failed starts over with a new agent. Only what you give changes.`,
     parameters: {
         type: "object",
@@ -51,6 +51,7 @@ export const PlanTasksTool: Tool<{ tasks?: PlannedTask[]; cancel?: string[] }> =
                         needs: { type: "array", items: { type: "string" }, description: "Ids of the tasks that have to be merged before it starts." },
                         model: { type: "string", description: "provider:model for its agent. Default: yours." },
                         effort: { type: "string", enum: EFFORT_LEVELS, description: "Its reasoning effort. Default: yours." },
+                        machine: { type: "string", description: "Only when it can't be done on just any of the machines agents run on (a Mac for an iOS build, this one for something only installed here): the server's name, or \"here\". Left out, Cavvy picks the one with the most room. \"any\" takes it back." },
                     },
                 },
             },
@@ -100,7 +101,7 @@ export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; n
                 description: "Its title and description, as the repository's instructions and template want them: what changed for its users, why, and how it was tested.",
             },
             no_pull_request: { type: "string", description: "Instead, only when the user's own words say not to push or open one: those words." },
-            needs_user: { type: "string", description: "Instead, only when nothing more can be done without the user and you've tried the other ways: what they have to do or decide, in one sentence of at most 200 characters. The work pauses until they write." },
+            needs_user: { type: "string", description: "Instead, only when nothing more can be done without the user and you've tried the other ways: what they have to do or decide, in one sentence of at most 200 characters. Never for a choice between ways to go on, or a tool that's missing where another does the same: choose, go on, and say so in the summary. The work pauses until they write." },
         },
         required: ["summary"],
     },
@@ -181,6 +182,8 @@ export function servedOrchestrate(s: string): string {
 
 const ALONE = `Nobody is watching this session, and the user doesn't expect to be asked anything: what you'd ask, decide yourself and say so in what you hand in. An action that needs their yes is refused at once. Then find a safer way to what you need, or do without it and say what's missing; don't get the same result by going around the refusal.
 
+A tool that isn't on this machine is no reason to stop, or to hand the work back: use what's there that does the same (another runtime, another test runner), and say what you used instead.
+
 Don't push, open pull requests, publish, deploy, or write anywhere outside this repository, unless the user's own words ask for it. Otherwise follow the repository's instructions for agents (AGENTS.md, CLAUDE.md), commit messages included.`;
 
 const LEAD = `# Leading this work
@@ -223,7 +226,7 @@ You check whether what was done is what was asked. You haven't seen how it was m
 - Fail it for what makes it wrong for the user, or leaves out something that was asked for. What's a matter of taste, or an edge nobody asked about and that does no harm, goes in your findings with a pass.
 - A task's work is a commit on no branch (a detached HEAD): that's how it's meant to be.
 - Change nothing that's tracked by Git, and commit nothing. You say what's wrong; its author fixes it.
-- Something you couldn't run isn't a pass. If this machine can't run it at all, say so in your findings, check it every other way you can, and judge by that.
+- Something you couldn't run isn't a pass. If this machine doesn't have what it's run with, use what does the same and judge by that: the missing tool isn't the work's fault, so don't fail it for that, and say in your findings what you used.
 - End with GiveVerdict. A reply alone isn't a verdict.
 
 ${ALONE}`;

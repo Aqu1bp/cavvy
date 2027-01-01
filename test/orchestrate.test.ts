@@ -1,5 +1,6 @@
 // The plan and what's done next (src/agent/orchestrate.ts): no sessions or Git in it.
 
+import { pickPlace, roomFor } from "../src/server/orchestrate-places";
 import { describe, expect, test } from "bun:test";
 import { changePlan, decide, memberOf, newMember, notFinished, NO_PROGRESS, ORCHESTRATE_LIMITS, orchestrateTiming, roleOf, told, turnEnded, type Seen, type Work } from "../src/agent/orchestrate";
 
@@ -12,7 +13,7 @@ const planned = (...tasks: ReturnType<typeof T>[]) => {
     expect(changePlan(w, tasks)).not.toHaveProperty("error");
     return w;
 };
-const next = (w: Work, seen: Record<string, Seen | undefined> = {}, room = 4) => decide(w, (s) => (s in seen ? seen[s] : idle()), NOW, room);
+const next = (w: Work, seen: Record<string, Seen | undefined> = {}, room = 4) => decide(w, (s) => (s in seen ? seen[s] : idle()), NOW, () => (room > 0 ? "" : undefined));
 
 describe("the plan", () => {
     test("numbers its tasks; a bad one changes nothing", () => {
@@ -26,7 +27,6 @@ describe("the plan", () => {
             [[{ id: "1", needs: ["2"] }], [], "wait for each other: 1 → 2 → 1"],
             [[{ ...T("c"), id: "7" }], [], "the next is 3"],
             [[], ["7"], "no task 7"],
-            [Array.from({ length: ORCHESTRATE_LIMITS.tasks }, () => T("x")), [], "up to 100 tasks"],
         ] as const) {
             expect((changePlan(w, [...tasks], [...cancel]) as { error: string }).error).toContain(says);
             expect(w.tasks).toEqual(before);
@@ -144,7 +144,7 @@ describe("what's next", () => {
     test("a session that's gone is replaced; one that needs the user pauses it", () => {
         const w = working();
         expect(next(w, { w1: undefined })).toMatchObject({ do: "lost", session: "w1" });
-        expect(next(w, { w1: idle({ needsUser: "Sign in to Codex" }) })).toEqual({ do: "pause", why: "Sign in to Codex" });
+        expect(next(w, { w1: idle({ needsUser: "Sign in to Codex" }) })).toEqual({ do: "pause", why: "Sign in to Codex", session: "w1" });
     });
 
     test("the whole's check starts, and nothing else meanwhile", () => {
@@ -162,7 +162,29 @@ describe("what's next", () => {
             expect(next(w)).toEqual({ do: "tell", session: "lead", what: "nudge" });
             told(w, "lead", "nudge");
         }
-        expect(next(w)).toEqual({ do: "pause", why: NO_PROGRESS });
+        expect(next(w)).toEqual({ do: "pause", why: NO_PROGRESS, session: "lead" });
+    });
+});
+
+describe("where the next agent goes", () => {
+    const at = (name: string, most: number, busy: number, load = 0) => ({ name, most, busy, load });
+    test("to the machine with the largest share free, this one where they're even", () => {
+        expect(pickPlace([at("", 4, 0), at("box", 8, 0)])).toBe("");
+        expect(pickPlace([at("", 4, 1), at("box", 8, 1)])).toBe("box");
+        expect(pickPlace([at("", 4, 2), at("box", 8, 6)])).toBe("");
+        // Twenty at once, each machine by its size.
+        const all = [at("", 4, 0), at("box", 8, 0), at("big", 12, 0)];
+        for (let i = 0; i < 20; i++) all.find((c) => c.name === pickPlace(all))!.busy++;
+        expect(all.map((c) => c.busy).reduce((a, b) => a + b)).toBe(20);
+        expect(all.every((c) => c.busy / c.most > 0.6)).toBe(true);
+    });
+    test("not where it's full, or the processor is", () => {
+        expect(pickPlace([at("", 2, 2), at("box", 2, 2)])).toBeUndefined();
+        expect(pickPlace([at("", 4, 1, 0.99), at("box", 2, 1)])).toBe("box");
+        expect(pickPlace([at("", 4, 0, 0.99)])).toBe("");
+    });
+    test("room grows with the machine, with no most", () => {
+        expect([roomFor(8, 16, true), roomFor(8, 16, false), roomFor(128, 512, false), roomFor(1, 1, true)]).toEqual([3, 4, 64, 1]);
     });
 });
 

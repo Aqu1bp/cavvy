@@ -5,8 +5,8 @@ import "../styles/team.css";
 import { createMemo, createSignal, For, Show, type JSX } from "solid-js";
 import { Check, ChevronRight, Circle, Ellipsis, Pause, Play, Square, X } from "lucide-solid";
 import type { WorkMachine, WorkTask, WorkView } from "@shared/protocol";
-import { activate, app, reportError, type SessionHandle } from "../state/app";
-import { controlTeam, teamOf } from "../state/team";
+import { app, type SessionHandle } from "../state/app";
+import { controlTeam, openAgent, teamOf } from "../state/team";
 import { counted, doneOf, live, taskLine, teamLine } from "../lib/orchestrate";
 import { now } from "../lib/clock";
 import { plural, turnDuration } from "../lib/format";
@@ -17,7 +17,7 @@ import { Menu } from "./ui/Menu";
 
 const minutes = (ms: number) => (ms < 60_000 ? "<1m" : turnDuration(Math.floor(ms / 60_000) * 60_000).replace(/ 0s$/, ""));
 
-function Row(p: { t: WorkTask; all: readonly WorkTask[]; current?: boolean; where: boolean }) {
+function Row(p: { t: WorkTask; all: readonly WorkTask[]; current?: boolean; where: boolean; lead: string }) {
     const line = () => taskLine(p.t, p.all);
     const state = () => (p.t.asks || p.t.held ? "needs" : p.t.state);
     const time = () => (p.t.since === undefined ? undefined : live(p.t) ? now() - p.t.since : p.t.endedAt !== undefined ? p.t.endedAt - p.t.since : undefined);
@@ -54,7 +54,7 @@ function Row(p: { t: WorkTask; all: readonly WorkTask[]; current?: boolean; wher
         <div class="bg-row team-row" data-state={state()} data-current={p.current || undefined}>
             <Show when={p.t.session} fallback={<span class="bg-main">{inside}</span>}>
                 {(id) => (
-                    <button type="button" class="bg-main" aria-current={p.current ? "true" : undefined} aria-label={`${p.t.title}: ${sub() || "done"}`} onClick={() => void activate(id()).catch(reportError)}>
+                    <button type="button" class="bg-main" aria-current={p.current ? "true" : undefined} aria-label={`${p.t.title}: ${sub() || "done"}`} onClick={() => openAgent(id(), p.lead)}>
                         {inside}
                     </button>
                 )}
@@ -63,7 +63,7 @@ function Row(p: { t: WorkTask; all: readonly WorkTask[]; current?: boolean; wher
     );
 }
 
-function Section(p: { title: string; tasks: WorkTask[]; all: readonly WorkTask[]; fold?: boolean; tone?: "amber"; current?: string; where: boolean }) {
+function Section(p: { title: string; tasks: WorkTask[]; all: readonly WorkTask[]; fold?: boolean; tone?: "amber"; current?: string; where: boolean; lead: string }) {
     const [opened, setOpen] = createSignal(false);
     const open = () => opened() || !p.fold;
     const by = createMemo(() => new Map(p.tasks.map((t) => [t.id, t])));
@@ -81,7 +81,7 @@ function Section(p: { title: string; tasks: WorkTask[]; all: readonly WorkTask[]
                 </header>
                 <div class="bg-rows team-rows" hidden={!open()} inert={!open()}>
                     <For each={p.tasks.map((t) => t.id)}>
-                        {(id) => <Show when={by().get(id)}>{(t) => <Row t={t()} all={p.all} where={p.where} current={Boolean(p.current && t().session === p.current)} />}</Show>}
+                        {(id) => <Show when={by().get(id)}>{(t) => <Row t={t()} all={p.all} where={p.where} lead={p.lead} current={Boolean(p.current && t().session?.split("/").at(-1) === p.current)} />}</Show>}
                     </For>
                 </div>
             </section>
@@ -92,9 +92,9 @@ function Section(p: { title: string; tasks: WorkTask[]; all: readonly WorkTask[]
 /** A machine: how many agents it has, and how busy it is. Pressed, the tasks shown are its own. */
 function Machine(p: { m: WorkMachine; on: boolean; pick: () => void }) {
     const busy = () => Math.round((p.m.load ?? 0) * 100);
-    const said = () => (p.m.away ? (p.m.away === "offline" ? "Offline" : "Reconnecting…") : p.m.agents ? plural(p.m.agents, "agent") : "Free");
+    const said = () => (p.m.problem ? "Not used" : p.m.away ? (p.m.away === "offline" ? "Offline" : "Reconnecting…") : p.m.agents ? plural(p.m.agents, "agent") : "Free");
     return (
-        <button type="button" class="team-machine" aria-pressed={p.on} data-away={p.m.away} title={p.m.away ? undefined : `${p.m.agents} of ${p.m.most} agents · processor ${busy()}%`} onClick={p.pick}>
+        <button type="button" class="team-machine" aria-pressed={p.on} data-away={p.m.away} title={p.m.problem ?? (p.m.away ? undefined : `${p.m.agents} of ${p.m.most} agents · processor ${busy()}%`)} onClick={p.pick}>
             <span class="team-machine-name">{machineLabel(p.m.name)}</span>
             <span class="team-machine-said num">{said()}</span>
             <span class="team-load" aria-hidden="true"><i style={{ transform: `scaleX(${p.m.away ? 0 : (p.m.load ?? 0)})` }} data-full={busy() >= 90 || undefined} /></span>
@@ -174,11 +174,11 @@ export default function TeamPane(p: { handle: SessionHandle }) {
                             <Show when={!v().tasks.length}>
                                 <p class="team-empty">Tasks show here once they're planned.</p>
                             </Show>
-                            <Section title="Needs you" tone="amber" tasks={shown(needs)} all={part.all()} where={part.where()} current={app.activeId} />
-                            <Section title="Failed" tasks={shown((t) => t.state === "failed")} all={part.all()} where={part.where()} current={app.activeId} />
-                            <Section title={v().state === "paused" ? "Paused" : "Working"} tasks={shown((t) => live(t) && !needs(t))} all={part.all()} where={part.where()} current={app.activeId} />
-                            <Section title="Next" tasks={shown((t) => t.state === "waiting")} all={part.all()} where={part.where()} current={app.activeId} />
-                            <Section title="Done" fold={v().state === "working" || v().state === "paused"} tasks={shown((t) => t.state === "done")} all={part.all()} where={part.where()} current={app.activeId} />
+                            <Section title="Needs you" tone="amber" tasks={shown(needs)} all={part.all()} where={part.where()} current={app.activeId} lead={w().id} />
+                            <Section title="Failed" tasks={shown((t) => t.state === "failed")} all={part.all()} where={part.where()} current={app.activeId} lead={w().id} />
+                            <Section title={v().state === "paused" ? "Paused" : "Working"} tasks={shown((t) => live(t) && !needs(t))} all={part.all()} where={part.where()} current={app.activeId} lead={w().id} />
+                            <Section title="Next" tasks={shown((t) => t.state === "waiting")} all={part.all()} where={part.where()} current={app.activeId} lead={w().id} />
+                            <Section title="Done" fold={v().state === "working" || v().state === "paused"} tasks={shown((t) => t.state === "done")} all={part.all()} where={part.where()} current={app.activeId} lead={w().id} />
                         </div>
                     </div>
                 );
