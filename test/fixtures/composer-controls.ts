@@ -92,7 +92,7 @@ let holdCommands = false;
 let holdSend: Promise<void> | undefined;
 const commentStore = createReviewCommentStore(() => undefined);
 const noop = () => undefined;
-const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "Lightbulb", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "StashTray"].map((key) => [key, noop]));
+const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "Lightbulb", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
 /** The box as the request card over it sees it (lib/card-answer.ts): the card stands in for the dock. */
 const ComposerBoxContext = solid.createContext<any>();
 let cardBox: any;

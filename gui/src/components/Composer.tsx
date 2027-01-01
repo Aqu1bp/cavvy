@@ -21,6 +21,7 @@ import { InteractionTab } from "./InteractionDock";
 import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
 import { answerText, composerFileProblem, takesPdf } from "../lib/card-input";
 import { ProviderIcon } from "./ui/ProviderIcon";
+import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
 import { setTeamOn, teamOn } from "../state/orchestrate";
 import { ComposerMeter } from "./ComposerMeter";
@@ -55,7 +56,6 @@ import type { TagPlace } from "../lib/tags";
 import { completionEdit, completionToken, createCompletions, type MenuItem, type MenuStatus } from "../lib/completions";
 
 const TeamTray = lazy(() => import("./TeamTray"));
-const ScheduleTab = lazy(() => import("./ScheduleTab").then((m) => ({ default: m.ScheduleTab })));
 const ComposerMenu = lazy(() => import("./ComposerMenu"));
 
 /** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
@@ -828,7 +828,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 <Show when={p.sessionId && st()?.schedules?.length ? listedSchedules(st()!.schedules, handleFor(p.sessionId)?.view.turns.at(-1)?.blocks) : undefined}>
                     {(items) => (
                         <Show when={items().length}>
-                            <Suspense><ScheduleTab sessionId={p.sessionId!} items={items()} /></Suspense>
+                            <ScheduleTab sessionId={p.sessionId!} items={items()} />
                         </Show>
                     )}
                 </Show>

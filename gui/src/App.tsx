@@ -25,7 +25,6 @@ import { skipCovered } from "./lib/cover";
 import { Sidebar } from "./components/Sidebar";
 import { Header, RailButtons } from "./components/Header";
 import { Panes } from "./components/Panes";
-import { AgentView } from "./components/Agents";
 import { ProjectPanel, ReviewTabs, RightPanel } from "./components/RightPanel";
 import { preloadTerminal, TerminalPanel, terminalOpenedEarly } from "./components/TerminalPanel";
 import { terminalOpen, setTerminalOpen } from "./state/terminal";
@@ -338,6 +337,7 @@ const mcpModule = () => import("./components/McpDialog");
 const McpDialog = lazy(() => mcpModule().then((m) => ({ default: m.McpDialog })));
 const planModule = () => import("./components/PlanDialogs");
 const PlanDialogs = lazy(() => planModule().then((m) => ({ default: m.PlanDialogs })));
+const AgentView = lazy(() => import("./components/Agents").then((m) => ({ default: m.AgentView })));
 const TrustDialog = lazy(() => import("./components/TrustDialog").then((m) => ({ default: m.TrustDialog })));
 const AskAuto = lazy(() => import("./components/TeamHome").then((m) => ({ default: m.AskAuto })));
 const ArchiveDialog = lazy(() => import("./components/ArchiveDialog").then((m) => ({ default: m.ArchiveDialog })));
@@ -407,7 +407,7 @@ export function App() {
     onMount(() => {
         const fetch = () => {
             // Each lazy component's own preload: fetched by it, it's drawn in the same frame when first shown, not one later.
-            for (const c of [SettingsNav, SettingsPage, ReviewPane, McpDialog, PlanDialogs, TrustDialog, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
+            for (const c of [SettingsNav, SettingsPage, ReviewPane, McpDialog, PlanDialogs, TrustDialog, AgentView, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
             void preloadTerminal().catch(() => undefined);
         };
         if (typeof requestIdleCallback === "function") {
