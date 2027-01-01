@@ -210,6 +210,8 @@ export interface UiBridge {
 export interface ToolContext {
     state: ToolState;
     settings: Settings;
+    /** As they are by now, for a tool that can wait before it runs. */
+    settingsNow?: () => Settings;
     signal: AbortSignal;
     mode: () => PermissionMode;
     setMode: (m: PermissionMode) => void;
