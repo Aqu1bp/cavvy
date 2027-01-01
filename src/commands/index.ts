@@ -2099,6 +2099,7 @@ const BUILTIN: Command[] = [
         run: async (app) => (app.lastResponse ? app.notice(`Copied the last response to the ${await copyToClipboard(app.lastResponse)}.`) : app.notice("Nothing to copy yet.")),
     },
     { ...sessionEntry(sessionCommands.goal), whileBusy: true, noEcho: true, run: goalCommand },
+    { ...sessionEntry(sessionCommands.orchestrate), run: (app) => app.notice("Orchestrate runs in the Cavvy app.") },
     { ...sessionEntry(sessionCommands.init), noEcho: true, run: (app, _args, draft) => app.startTurn(INIT_PROMPT, { display: "/init", kind: "command", draft }) },
     { ...sessionEntry(sessionCommands.review), args: "[pr-number|focus]", noEcho: true, run: (app, args, draft) => app.startTurn(reviewPrompt(args), { display: `/review${args ? " " + args : ""}`, kind: "command", draft }) },
     { name: "memory", description: "Edit memory files (CAVVY.md)", run: memoryCommand },

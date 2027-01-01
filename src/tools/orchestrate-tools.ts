@@ -16,7 +16,7 @@ export interface OrchestrateHost {
     readonly role: Role;
     plan(tasks: PlannedTask[], cancel: string[]): Promise<Answer>;
     status(task?: string): Promise<Answer>;
-    finishWork(o: { summary: string; left: string[]; cannot?: string }): Promise<Answer>;
+    finishWork(o: { summary: string; left: string[]; cannot?: string; pull?: { title: string; body: string }; noPull?: string }): Promise<Answer>;
     finishTask(o: { report: string; blocked?: string }): Promise<Answer>;
     verdict(o: { pass: boolean; findings: string }): Promise<Answer>;
 }
@@ -84,15 +84,22 @@ export const WorkStatusTool: Tool<{ task?: string }> = {
     },
 };
 
-export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; cannot?: string }> = {
+export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; cannot?: string; pull_request?: { title?: unknown; body?: unknown }; no_pull_request?: string }> = {
     name: "FinishWork",
     ...meta,
-    description: `Hand the whole work in, once every task is merged or cancelled and you've seen the result work yourself. A checker who hasn't seen any of this compares the branch with the user's own words; you hear what it finds. Nothing is finished before it passes.`,
+    description: `Hand the whole work in, once every task is merged or cancelled and you've seen the result work yourself. A checker who hasn't seen any of this compares the branch with the user's own words; you hear what it finds. Nothing is finished before it passes. Once it passes, Cavvy pushes the branch and opens the pull request.`,
     parameters: {
         type: "object",
         properties: {
             summary: { type: "string", description: "What was built and how you know it works: the commands you ran and what they said. The checker reads it." },
             left_for_user: { type: "array", items: { type: "string" }, description: "What only the user can do or decide, and decisions you made for them that they may want otherwise. One thing each." },
+            pull_request: {
+                type: "object",
+                properties: { title: { type: "string", description: "At most 250 characters." }, body: { type: "string", description: "In Markdown, at most 16,000 characters." } },
+                required: ["title", "body"],
+                description: "Its title and description, as the repository's instructions and template want them: what changed for its users, why, and how it was tested.",
+            },
+            no_pull_request: { type: "string", description: "Instead, only when the user's own words say not to push or open one: those words." },
             cannot: { type: "string", description: "Only when the work can't be finished: why, and how far it got. It ends as unfinished then, with no check." },
         },
         required: ["summary"],
@@ -102,7 +109,16 @@ export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; c
         const host = ctx.state.orchestrate;
         if (host?.role !== "lead") return NOT_HERE;
         if (!text(i.summary)) return { content: "summary is empty: say what was built and how you know it works.", isError: true };
-        return result(await host.finishWork({ summary: text(i.summary), left: list(i.left_for_user), ...(text(i.cannot) ? { cannot: text(i.cannot) } : {}) }));
+        const pull = { title: text(i.pull_request?.title), body: text(i.pull_request?.body) };
+        return result(
+            await host.finishWork({
+                summary: text(i.summary),
+                left: list(i.left_for_user),
+                ...(text(i.cannot) ? { cannot: text(i.cannot) } : {}),
+                ...(pull.title ? { pull } : {}),
+                ...(text(i.no_pull_request) ? { noPull: text(i.no_pull_request) } : {}),
+            }),
+        );
     },
 };
 
@@ -163,9 +179,9 @@ export function servedOrchestrate(s: string): string {
 // ---------------------------------------------------------------------------
 // What each role is told for as long as its session lasts
 
-const ALONE = `Nobody is watching this session, and the user doesn't expect to be asked anything. Decide what you can yourself and say so in what you hand in. If something does need their yes and it isn't given, it isn't allowed: don't reach the same thing another way. Do what you can without it and say what's missing.
+const ALONE = `Nobody is watching this session, and the user doesn't expect to be asked anything: what you'd ask, decide yourself and say so in what you hand in. An action that needs their yes is refused at once. Then find a safer way to what you need, or do without it and say what's missing; don't get the same result by going around the refusal.
 
-Don't push, open pull requests, publish, deploy, or write anywhere outside this repository, unless the user's own words or the repository's instructions for agents ask for it. Follow those instructions (AGENTS.md, CLAUDE.md) in all else too, commit messages included.`;
+Don't push, open pull requests, publish, deploy, or write anywhere outside this repository, unless the user's own words ask for it. Otherwise follow the repository's instructions for agents (AGENTS.md, CLAUDE.md), commit messages included.`;
 
 const LEAD = `# Leading this work
 
@@ -175,7 +191,7 @@ The user gave you one piece of work and has gone. You lead it: you plan, agents 
 2. Plan with PlanTasks. Start with what settles the most (the risky part, the shared interfaces), and plan the later parts once you know more. Small work is one or two tasks.
 3. End your turn. You're told when a task is merged or fails, and go on from there. Don't wait, poll, or start agents or sessions of your own for the work.
 4. When a task is merged, look at the result with the others in mind, and change the plan where it was wrong. When one fails, find out why before you plan it again.
-5. When every task is in, run the whole thing yourself as the user would. Plan tasks for what's wrong. Then FinishWork.
+5. When every task is in, run the whole thing yourself as the user would. Plan tasks for what's wrong. Then FinishWork, with the pull request's title and description: Cavvy pushes the branch and opens it once the last check passes, so you don't.
 
 Leave the building to tasks: merges go into your folder, and your own uncommitted changes would stop them. Commit what you write there at once.
 

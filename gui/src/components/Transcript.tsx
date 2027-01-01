@@ -1589,7 +1589,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                             <TurnView turn={t} state={p.handle.view.state} agents={p.handle.view.agents} last={t === turns()[turns().length - 1]} onRewind={p.aside ? undefined : rewind} onFork={p.aside ? undefined : () => forkFrom(t)}
                                 workOpen={openWork.has(t.id)} keepWorkOpen={keepWorkOpen} onWorkOpen={(open) => open ? openWork.add(t.id) : openWork.delete(t.id)} onToggleWork={toggleWork} held={held().has(t.id)} rowsLive={t === turns()[turns().length - 1] ? heldLive : undefined} onElement={track} onFold={fold} gone={goneFlag(t.id)[0]} />
                             <Show when={p.handle.view.gap?.after === t.id && p.handle.view.gap}>{(g) => <LaterTurns count={g().count} fill={() => fillGap(p.handle, PAGE, (n) => setShown((s) => s + n)).then((r) => (trimAbove(), r))} root={() => scroller} />}</Show>
-                            <Show when={ended()?.endTurn === t.id && ended()}>{(v) => <Suspense><TeamResult handle={p.handle} v={v()} /></Suspense>}</Show>
+                            <Show when={t.pos && ended()?.endTurn === `${t.pos.seg}:${t.pos.index}` && ended()}>{(v) => <Suspense><TeamResult handle={p.handle} v={v()} /></Suspense>}</Show>
                         </>}</KeyedList>
                     </CardFoldsProvider>
                     </BuiltFromEnd.Provider>

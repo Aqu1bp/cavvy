@@ -1,5 +1,6 @@
 // What the host can do determines the tools in a session. Read it on
 // each request, in a stable order for providers that cache the prompt.
+import { ORCHESTRATE_TOOLS, orchestrateTools } from "../tools/orchestrate-tools";
 import type { Settings } from "../config/settings";
 import type { McpManager } from "../mcp/manager";
 import type { ProviderClient } from "../providers/types";
@@ -43,11 +44,12 @@ export function sessionTools({ settings, client, skills, interactive, themes, mc
     const skill = skillTool(skills);
     if (skill) tools.push(skill);
     if (interactive) {
-        const { scheduler, peers, notes, servers } = interactive;
+        const { scheduler, peers, notes, servers, orchestrate } = interactive;
         if (scheduler) tools.push(...CRON_TOOLS);
         if (peers) tools.push(...(canDriveSessions(peers) ? SESSION_TOOLS : SESSION_READ_TOOLS));
         if (canSuggest(interactive, settings)) tools.push(...SUGGEST_TOOLS);
         if (notes?.scope()) tools.push(...NOTE_TOOLS);
+        tools.push(...orchestrateTools(orchestrate?.role));
         if (servers) tools.push(...SERVER_TOOLS);
         if (themes) tools.push(...THEME_TOOLS);
     }
@@ -57,7 +59,7 @@ export function sessionTools({ settings, client, skills, interactive, themes, mc
 /** A past call still has a title and category after its tool is turned off.
  * Looking it up must not load the current MCP list for a built-in call. */
 export function pastTool(name: string, project: Project, themes: boolean): Tool<any> | undefined {
-    for (const group of [BUILTIN_TOOLS, CRON_TOOLS, SESSION_TOOLS, SUGGEST_TOOLS, NOTE_TOOLS, SERVER_TOOLS]) {
+    for (const group of [BUILTIN_TOOLS, CRON_TOOLS, SESSION_TOOLS, SUGGEST_TOOLS, NOTE_TOOLS, SERVER_TOOLS, ORCHESTRATE_TOOLS]) {
         const found = group.find((tool) => tool.name === name);
         if (found) return found;
     }

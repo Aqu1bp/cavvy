@@ -8,7 +8,8 @@ import {
     activeTasks, changePlan, decide, loadWorks, memberOf, newMember, notFinished, openTasks, ORCHESTRATE_LIMITS, orchestrateTiming, progressed, removeWork, roleOf, saveWork, stuckTasks, told, turnEnded,
     type Action, type PlannedTask, type Role, type Seen, type Task, type Work,
 } from "../agent/orchestrate";
-import { EFFORT_LEVELS, type Effort } from "../config/settings";
+import { isEffort, type Effort } from "../config/settings";
+import { trustedByUser, trustUntilExit } from "../config/trust";
 import type { Answer, OrchestrateHost } from "../tools/orchestrate-tools";
 import { narrowerMode } from "../agent/peers";
 import { findSessionAnywhere } from "../agent/session";
@@ -18,7 +19,9 @@ import { ACCOUNT_PROVIDERS } from "../providers/accounts";
 import type { PermissionMode } from "../permissions/modes";
 import { redact } from "../util/redact";
 import { slugify } from "./plans";
-import type { Interaction, WorkTask, WorkView } from "./protocol";
+import { gitPublish, gitPublishInfo } from "./git-publish";
+import type { Interaction, InteractionResponse, SessionSummary, WorkMemberView, WorkTask, WorkView } from "./protocol";
+import { herePlace } from "./orchestrate-places";
 import { RpcError } from "./rpc-error";
 import type { Runtime } from "./runtime";
 import { runGitAsync, type GitRun } from "./worktrees";
@@ -31,22 +34,23 @@ export interface OrchestrateEngine {
     /** `own`: in a worktree of its own at `cwd`'s commit, named from this. */
     create(cwd: string, o: { mode: PermissionMode; accounts: Record<string, string>; work: { id?: string; role: Role }; own?: string; start?: string; listedUnder?: string }): Promise<Runtime>;
     release(id: string): void;
-    removeWorktree(from: string, worktree: string, sessions: string[]): Promise<void>;
+    /** With its idle sessions closed. One that's busy or being read leaves it there. */
+    removeWorktree(from: string, worktree: string): Promise<void>;
     archive(ids: string[]): void;
-    /** Its row in the sidebar, and the strip over its message box. */
+    /** Its row in the sidebar. */
     changed(rt: Runtime): void;
     notify(rt: Runtime, kind: "done" | "error", body: string): void;
     failed(msg: string, e?: unknown): void;
 }
 
-/** How often the work is looked at with nothing having happened: what a missed event costs at most. */
-const LOOK_MS = 30_000;
 const GIT_MS = 120_000;
 /** Steps done in a row before it lets go until the next look: a loop that isn't one costs nothing then. */
 const MAX_STEPS = 50;
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"];
 
-const UNANSWERED = "Nobody is here to answer.";
+/** What's shown follows what the agents do this often at most. */
+const SHOW_MS = 1_000;
+const ALONE = "This session works by itself, with nobody there to answer.";
 const why = (e: unknown) => redact(e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim().slice(0, 400);
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const git = (cwd: string, args: string[], ms = GIT_MS): Promise<GitRun> => runGitAsync(cwd, args, ms);
@@ -74,7 +78,7 @@ export class Orchestrator {
     /** Started, but its first step waits: its lead's session is still being made ready, or Cavvy has only just started. */
     private holding = new Set<string>();
     private timer?: ReturnType<typeof setInterval>;
-    private asks = new Map<string, ReturnType<typeof setTimeout>>();
+    private showing = new Map<string, ReturnType<typeof setTimeout>>();
     private stopping = false;
 
     constructor(private engine: OrchestrateEngine) {
@@ -115,7 +119,7 @@ export class Orchestrator {
             const branch = await this.makeBranch(folder, text);
             const base = await head(folder);
             if (!base) throw new RpcError("Git couldn't read the new worktree.");
-            const w: Work = { v: 1, id: rt.id, title: clip(text.replace(/\s+/g, " "), 120), prompt: text, folder, branch, base, mode: rt.mode, state: "working", tasks: [], members: { [rt.id]: newMember() }, finalRounds: 0, left: [], unanswered: [], starts: 0, restarts: [], createdAt: Date.now() };
+            const w: Work = { v: 1, id: rt.id, project: o.cwd, ...(o.branch ? { onto: o.branch } : {}), needs: [], title: clip(text.replace(/\s+/g, " "), 120), prompt: text, folder, branch, base, mode: rt.mode, state: "working", tasks: [], members: { [rt.id]: newMember() }, finalRounds: 0, left: [], unanswered: [], starts: 0, restarts: [], createdAt: Date.now() };
             saveWork(w);
             this.keep(w);
             this.holding.add(w.id);
@@ -123,7 +127,7 @@ export class Orchestrator {
                 o.asked ? `The user asked for this in session ${o.asked.id} (“${clip(o.asked.title, 80)}”). Read it (ReadSession, or read_session among Cavvy's tools) if this leaves open what they mean.` : "",
                 `Your worktree is on the branch ${branch}.`,
             ].filter(Boolean).join("\n");
-            void rt.beginWork(text, o.attachments, note).catch((e) => this.engine.failed(`orchestrate ${w.id}: ${why(e)}`, e));
+            rt.beginWork(text, o.attachments, note).catch((e: unknown) => this.engine.failed(`orchestrate ${w.id}: ${why(e)}`, e));
             this.holding.delete(w.id);
             // The user's own folder is as it was, and what isn't committed there isn't here.
             if (dirty.length) rt.workNotice(`Your ${dirty.length === 1 ? "uncommitted file isn't" : `${dirty.length} uncommitted files aren't`} included.`);
@@ -156,7 +160,14 @@ export class Orchestrator {
 
     /** Cavvy has started: work that was going on goes on. */
     resumeAll() {
-        for (const w of this.works.values()) {
+        for (const w of [...this.works.values()]) {
+            // Its lead was deleted, and the trash has been emptied of it or will be.
+            if (!findSessionAnywhere(w.id)) {
+                this.forget(w);
+                continue;
+            }
+            // Cut off in its last message: what's known of how it ended shows all the same.
+            if (w.ending) this.ended(w);
             if (w.state === "working") {
                 const now = Date.now();
                 w.restarts = [...w.restarts.filter((t) => now - t < 3_600_000), now];
@@ -169,6 +180,8 @@ export class Orchestrator {
             }
             this.holding.delete(w.id);
             void this.kick(w.id);
+            // Folders that were in use when their work was merged.
+            for (const t of w.tasks) void this.tidy(w, t);
         }
         this.look();
     }
@@ -180,7 +193,7 @@ export class Orchestrator {
         if (going && !this.timer && !this.stopping) {
             this.timer = setInterval(() => {
                 for (const w of this.works.values()) if (w.state === "working") void this.kick(w.id);
-            }, LOOK_MS);
+            }, orchestrateTiming.lookMs);
             this.timer.unref?.();
         } else if (!going && this.timer) {
             clearInterval(this.timer);
@@ -192,8 +205,8 @@ export class Orchestrator {
         this.stopping = true;
         clearInterval(this.timer);
         this.timer = undefined;
-        for (const t of this.asks.values()) clearTimeout(t);
-        this.asks.clear();
+        for (const t of this.showing.values()) clearTimeout(t);
+        this.showing.clear();
     }
 
     // -----------------------------------------------------------------------
@@ -221,15 +234,22 @@ export class Orchestrator {
             const w = this.works.get(id);
             if (!w || w.state !== "working" || this.stopping) return;
             if (!(await this.openAll(w))) return;
-            const a = decide(w, (s) => this.engine.get(s)?.workSeen(), Date.now());
+            const a = decide(w, (s) => this.engine.get(s)?.workSeen(), Date.now(), this.room());
             if (!a || this.stopping) return;
             await this.act(w, a);
         }
     }
 
+    /** How many more agents this machine takes, whosever work they're for. */
+    private room(): number {
+        let busy = 0;
+        for (const w of this.works.values()) if (w.state === "working") busy += activeTasks(w).length;
+        return herePlace().most - busy;
+    }
+
     /** The sessions the next step looks at, open. False when one can't be and the work is paused for it. */
     private async openAll(w: Work): Promise<boolean> {
-        const ids = [w.id, ...activeTasks(w).flatMap((t) => [t.worker, t.checker]), w.final?.checker].filter((s): s is string => Boolean(s) && Boolean(roleOf(w, s!)));
+        const ids = [w.id, ...activeTasks(w).flatMap((t) => [t.worker, t.checker]), w.final?.checker].filter((s): s is string => Boolean(s) && this.keeps(s!));
         for (const s of ids) {
             if (this.engine.get(s)) continue;
             if (!findSessionAnywhere(s)) {
@@ -239,6 +259,9 @@ export class Orchestrator {
                 return false;
             }
             try {
+                // The user's trust in their folder covers the worktrees the work made of it, after a restart too.
+                const folder = s === w.id ? w.folder : activeTasks(w).find((t) => t.worker === s || t.checker === s)?.folder;
+                if (folder && trustedByUser(w.project) && !trustedByUser(folder)) trustUntilExit(folder);
                 const rt = await this.engine.open(s);
                 // Messages held since the restart: the user sent them for the work to go on with.
                 if (this.restarted.has(w.id)) rt.sendHeld();
@@ -397,7 +420,7 @@ export class Orchestrator {
             throw new ModelError(`Its agent couldn't start on ${ref}: ${why(e)}`);
         }
         const effort = o.effort ?? lead.settings().effort;
-        if (effort && EFFORT_LEVELS.includes(effort as Effort) && effort !== rt.settings().effort) rt.setEffort(effort as Effort);
+        if (isEffort(effort) && effort !== rt.settings().effort) rt.setEffort(effort);
         rt.rename(o.title);
         if (this.stopping || w.state !== "working" || !o.still()) {
             this.engine.release(rt.id);
@@ -415,7 +438,7 @@ export class Orchestrator {
             if (!rt) return;
             const base = await head(rt.ws.cwd);
             if (!base) throw new Error("Git couldn't read its worktree.");
-            Object.assign(t, { state: "working", worker: rt.id, checker: undefined, folder: rt.ws.cwd, base, commit: undefined } satisfies Partial<Task>);
+            Object.assign(t, { state: "working", worker: rt.id, checker: undefined, folder: rt.ws.cwd, base, commit: undefined, startedAt: Date.now(), endedAt: undefined } satisfies Partial<Task>);
             // Saved with its session's id before it's told anything: after a crash no second one is started for it.
             this.save(w);
         } catch (e) {
@@ -453,6 +476,7 @@ export class Orchestrator {
 
     private fail(w: Work, t: Task, reason: string) {
         t.state = "failed";
+        t.endedAt = Date.now();
         t.found = clip(reason, ORCHESTRATE_LIMITS.report);
         this.save(w);
         this.say(w, w.id, `Task ${t.id} failed: ${t.title}`, `Task ${t.id} (“${t.title}”) failed.\n\n${t.found}${t.folder ? `\n\nWhat its agent did is still in ${t.folder}.` : ""}\n\nFind out why, then plan it again (PlanTasks with id ${t.id}: a new agent starts over), split it, or cancel it.\n\n${this.standing(w)}`);
@@ -489,6 +513,7 @@ export class Orchestrator {
                 else {
                     m.r.task.state = m.r.task.commit === m.r.task.base ? "done" : "merging";
                     m.r.task.found = undefined;
+                    if (m.r.task.state === "done") m.r.task.endedAt = Date.now();
                     this.save(m.w);
                     if (m.r.task.state === "done") this.merged(m.w, m.r.task);
                 }
@@ -535,7 +560,7 @@ export class Orchestrator {
             return { text: redact([`${t.id}. ${t.title}: ${t.state}`, `Brief: ${t.brief}`, `Done when: ${t.doneWhen}`, t.needs.length ? `Needs: ${t.needs.join(", ")}` : "", t.worker ? `Its agent's session: ${t.worker} (${this.doing(t.worker)})` : "", t.folder ? `Folder: ${t.folder}` : "", t.commit ? `Commit: ${t.commit}` : "", t.report ? `Report: ${t.report}` : "", t.found ? `Last finding: ${t.found}` : ""].filter(Boolean).join("\n\n")) };
         }
         const agents = activeTasks(w).map((t) => `Task ${t.id}: ${this.doing(t.state === "checking" ? t.checker : t.worker)}`);
-        return { text: [this.standing(w), agents.length ? `Agents:\n${agents.join("\n")}` : "No agent is working.", w.unanswered.length ? `Asked of the user, unanswered:\n${w.unanswered.map((u) => `- ${u}`).join("\n")}` : ""].filter(Boolean).join("\n\n") };
+        return { text: [this.standing(w), agents.length ? `Agents:\n${agents.join("\n")}` : "No agent is working.", this.unansweredText(w).trim()].filter(Boolean).join("\n\n") };
     }
 
     private doing(session?: string): string {
@@ -610,13 +635,15 @@ export class Orchestrator {
         }
         t.state = "done";
         t.found = undefined;
+        t.endedAt = Date.now();
+        Object.assign(t, await lines(w.folder, t.base!, commit));
         this.save(w);
         this.merged(w, t);
     }
 
     private merged(w: Work, t: Task) {
         const left = openTasks(w);
-        this.say(w, w.id, `Task ${t.id} done: ${t.title}`, `Task ${t.id} (“${t.title}”) passed its check${t.commit === t.base ? "; it changed nothing" : ` and is merged into ${w.branch}`}.\n\nIts report:\n${clip(t.report ?? "", 3000)}\n\n${this.standing(w)}${left.length ? "" : "\n\nEvery task is in. Run the whole yourself as the user would, then plan what's wrong or hand it in with FinishWork."}`);
+        this.say(w, w.id, `Task ${t.id} done: ${t.title}`, `Task ${t.id} (“${t.title}”) passed its check${t.commit === t.base ? "; it changed nothing" : ` and is merged into ${w.branch}`}.\n\nIts report:\n${clip(t.report ?? "", 3000)}\n\n${this.standing(w)}${left.length ? "" : `\n\nEvery task is in. Run the whole yourself as the user would, then plan what's wrong or hand it in with FinishWork.${this.unansweredText(w)}`}`);
         void this.tidy(w, t);
     }
 
@@ -627,7 +654,7 @@ export class Orchestrator {
             const now = await head(t.folder);
             const dirty = await uncommitted(t.folder);
             if (!now || !dirty || dirty.length || !(await isIn(w.folder, now))) return;
-            await this.engine.removeWorktree(w.folder, t.folder, Object.keys(w.members).filter((s) => s !== w.id));
+            await this.engine.removeWorktree(w.folder, t.folder);
         } catch (e) {
             // It stays: tried again at the end.
             this.engine.failed(`orchestrate ${w.id}: a worktree stays: ${why(e)}`);
@@ -637,24 +664,26 @@ export class Orchestrator {
     // -----------------------------------------------------------------------
     // The end
 
-    private async finishWork(w: Work | undefined, o: { summary: string; left: string[]; cannot?: string }): Promise<Answer> {
+    private async finishWork(w: Work | undefined, o: Parameters<OrchestrateHost["finishWork"]>[0]): Promise<Answer> {
         if (!w || w.state !== "working") return { text: "This work isn't going on, so there's nothing to hand in.", error: true };
         if (w.final) return { text: "It's being checked already. End your turn.", error: true };
         if (o.cannot) {
             w.summary = clip(o.summary, ORCHESTRATE_LIMITS.report);
             w.left = o.left.slice(0, 30);
-            this.end(w, "problems", o.cannot);
+            await this.end(w, "problems", o.cannot);
             return { text: "Ended as unfinished. Tell the user in your reply what works, what doesn't, and why." };
         }
         const open = notFinished(w);
         if (open) return { text: `Not handed in. ${open}`, error: true };
+        if (!o.pull && !o.noPull) return { text: "Not handed in: give pull_request, its title and body, for Cavvy to open once the check has passed (or no_pull_request, with the user's words against one).", error: true };
+        if (o.pull && (o.pull.title.length > 250 || o.pull.body.length > 16_000)) return { text: "Not handed in: pull_request's title can be up to 250 characters, its body up to 16,000.", error: true };
         const dirty = await uncommitted(w.folder);
         if (!dirty || dirty.length) return { text: `Not handed in: your folder has changes that aren't committed: ${some(dirty ?? ["Git can't read them"])}. Commit or remove them first.`, error: true };
         const commit = await head(w.folder);
         if (!commit) return { text: "Git can't read your folder. Put it right, then call this again.", error: true };
         if (commit === w.base) return { text: "Not handed in: the branch has no commits, so there's nothing to check. If the work can't be done, say so with cannot.", error: true };
         if (w.state !== "working" || w.final) return { text: "The work was stopped meanwhile. End your turn.", error: true };
-        Object.assign(w, { final: { commit }, summary: clip(o.summary, ORCHESTRATE_LIMITS.report), left: o.left.slice(0, 30).map((l) => clip(l, 500)) } satisfies Partial<Work>);
+        Object.assign(w, { final: { commit }, pull: o.pull, summary: clip(o.summary, ORCHESTRATE_LIMITS.report), left: o.left.slice(0, 30).map((l) => clip(l, 500)) } satisfies Partial<Work>);
         progressed(w, w.id);
         this.save(w);
         void this.kick(w.id);
@@ -672,17 +701,40 @@ export class Orchestrator {
             this.save(w);
             return this.say(w, w.id, "The branch changed during the check", "The check passed, but your folder has changed since it was handed in. Commit what belongs there, then hand it in again with FinishWork.");
         }
-        this.end(w, "done");
-        this.say(w, w.id, "The check passed", `The whole passed its check, so the work is done. Write the user the last message, for someone who has read none of this: what there is now and how to try it, what was checked, what you decided for them, and what's left for them. It's on the branch ${w.branch}. Short, plain, and nothing that isn't so.${this.unansweredText(w)}`);
+        const pull = w.pull && !w.pr ? await this.openPull(w) : undefined;
+        // Paused or stopped while it was pushed.
+        if (w.state !== "working" || w.final?.checker !== checker.id) return this.save(w);
+        if (pull) w.left.push(pull);
+        await this.end(w, "done");
+        this.say(w, w.id, "The check passed", `The whole passed its check, so the work is done. ${w.pr ? `Cavvy pushed the branch and opened the pull request: ${w.pr}` : pull ? `The pull request couldn't be opened, which the user is told: ${pull}` : `It's on the branch ${w.branch}.`}\n\nWrite the user the last message, for someone who has read none of this: what there is now and how to try it, what was checked, what you decided for them, and what's left for them. Short, plain, and nothing that isn't so. Start nothing new.${this.unansweredText(w)}`);
     }
 
-    private finalFound(w: Work, findings: string) {
+    /** Pushes the branch and opens its pull request. Undefined once it's open; else what the user has to do. */
+    private async openPull(w: Work): Promise<string | undefined> {
+        try {
+            const info = await gitPublishInfo(w.folder);
+            const into = w.onto?.replace(/^refs\/(heads|remotes)\//, "").replace(new RegExp(`^${info.remote}/`), "");
+            const there = into && (await git(w.folder, ["show-ref", "--verify", "--quiet", `refs/remotes/${info.remote}/${into}`])).code === 0 ? into : undefined;
+            const base = there ?? info.base;
+            if (!base) return "Open the pull request: Git doesn't say which branch it goes into.";
+            const { pr } = await gitPublish(w.folder, { fingerprint: info.fingerprint, action: "pr", base, title: w.pull!.title, body: w.pull!.body });
+            if (!pr) return "Look for the pull request on GitHub: it was opened, but couldn't be read back.";
+            w.pr = pr.url;
+            return undefined;
+        } catch (e) {
+            const code = e instanceof RpcError ? e.code : undefined;
+            if (code === "sign_in") return "Sign in to GitHub, then create the pull request.";
+            return `Open the pull request: ${why(e)}`;
+        }
+    }
+
+    private async finalFound(w: Work, findings: string) {
         const checker = w.final?.checker;
         w.final = undefined;
         w.finalRounds++;
         if (checker) this.engine.release(checker);
         if (w.finalRounds >= ORCHESTRATE_LIMITS.rounds) {
-            this.end(w, "problems", findings);
+            await this.end(w, "problems", findings);
             return this.say(w, w.id, "Ended with problems", `The whole didn't pass its check ${w.finalRounds} times, so the work ends here, unfinished. The last check found:\n\n${findings}\n\nWrite the user the last message: what works, what doesn't, and what you'd do next. It's on the branch ${w.branch}. Don't call it done.${this.unansweredText(w)}`);
         }
         this.save(w);
@@ -690,17 +742,26 @@ export class Orchestrator {
     }
 
     private unansweredText(w: Work): string {
-        return w.unanswered.length ? `\n\nAsked of the user while nobody answered (say what came of each):\n${w.unanswered.map((u) => `- ${u}`).join("\n")}` : "";
+        const all = [...w.needs, ...w.unanswered];
+        return all.length ? `\n\nWhat agents asked the user for and went on without (mention what still matters):\n${all.map((u) => `- ${u}`).join("\n")}` : "";
     }
 
-    private end(w: Work, state: "done" | "problems" | "stopped", note?: string) {
-        Object.assign(w, { state, note: note ? clip(note, 2000) : undefined, endedAt: Date.now(), final: undefined } satisfies Partial<Work>);
+    private async end(w: Work, state: "done" | "problems" | "stopped", note?: string) {
+        const changed = await lines(w.folder, w.base, "HEAD");
+        Object.assign(w, { state, note: note ? clip(note, 2000) : undefined, endedAt: Date.now(), final: undefined, ...changed, ...(state === "stopped" ? {} : { ending: true as const, endTurn: undefined }) } satisfies Partial<Work>);
         this.reopened.delete(w.id);
         this.save(w);
         for (const s of Object.keys(w.members)) if (s !== w.id) this.engine.release(s);
         for (const t of w.tasks) void this.tidy(w, t);
+    }
+
+    /** The lead has had its last word (or won't): how it ended shows under it, and the user hears. */
+    private ended(w: Work) {
         const lead = this.engine.get(w.id);
-        if (lead && state !== "stopped") this.engine.notify(lead, state === "done" ? "done" : "error", state === "done" ? "Done and checked" : "Finished with problems");
+        w.ending = undefined;
+        w.endTurn = lead?.lastTurnPlace ?? w.endTurn;
+        this.save(w);
+        if (lead) this.engine.notify(lead, w.state === "done" ? "done" : "error", w.state !== "done" ? "Finished with problems" : w.pr ? "Done: the pull request is open" : "Done and checked");
     }
 
     // -----------------------------------------------------------------------
@@ -776,7 +837,7 @@ export class Orchestrator {
         for (const t of openTasks(w)) t.state = "cancelled";
         w.state = "stopped";
         this.cut(w, undefined);
-        this.end(w, "stopped");
+        void this.end(w, "stopped");
     }
 
     /** The user pressed Stop or Esc in a session: its lead's pauses the work, a worker's holds that one. */
@@ -796,6 +857,8 @@ export class Orchestrator {
         if (session === w.id) {
             if (w.state === "paused") return this.resume(w, true);
             if (w.state !== "working") this.reopened.add(w.id);
+            // The user is here: what they ask for now is between them and the lead.
+            if (w.ending) this.ended(w);
             return;
         }
         const m = w.members[session];
@@ -804,12 +867,11 @@ export class Orchestrator {
         this.save(w);
     }
 
-    /** The lead's chat is archived or deleted: the work stops, and its agents' chats go to the archive. */
+    /** The lead's chat is about to be archived or deleted. Throws while its team works. */
     leave(session: string) {
         const w = this.works.get(session);
-        if (!w) return;
-        this.stopWork(w);
-        this.forget(w);
+        if (w?.state === "working") throw new RpcError("Its team is still working. Stop it first.", "busy");
+        if (w?.state === "paused") this.stopWork(w);
     }
 
     private forget(w: Work) {
@@ -842,9 +904,16 @@ export class Orchestrator {
     /** A member's turn ended and nothing of the user's follows it. */
     turnEnded(rt: Runtime, reason: string, usedTools: boolean, error?: string, limited = false) {
         const w = this.of(rt.id);
-        if (!w || w.state !== "working" || this.stopping) return;
-        const r = roleOf(w, rt.id);
-        if (!r) return this.engine.release(rt.id);
+        if (!w || this.stopping) return;
+        if (w.ending && rt.id === w.id) return this.ended(w);
+        const r = w.state === "working" ? roleOf(w, rt.id) : undefined;
+        if (!r) {
+            if (rt.id === w.id || this.keeps(rt.id)) return;
+            this.engine.release(rt.id);
+            // Its task may have been merged while it said its last words, which kept the folder.
+            for (const t of w.tasks) if (t.worker === rt.id || t.checker === rt.id) void this.tidy(w, t);
+            return;
+        }
         const out = turnEnded(w, rt.id, { reason, usedTools, error, limited }, Date.now());
         if (out && "pause" in out) return this.pauseNow(w, out.pause, true);
         if (out) this.giveUp(w, rt.id, r.task, out.giveUp);
@@ -852,32 +921,44 @@ export class Orchestrator {
         void this.kick(w.id);
     }
 
-    /** An agent asks the user something: nobody may be there. */
-    asked(rt: Runtime, it: Interaction) {
+    /**
+     * What one of its agents asks the user, answered at once: the work goes on by itself. An action nobody approved is
+     * refused, with a word on how to go on; a question or a plan is the agent's to decide. A sign-in or a secret is the
+     * user's alone: noted for them, and the agent goes on without. Undefined: the user is asked, as in any session.
+     */
+    answerFor(rt: Runtime, it: Interaction): InteractionResponse | undefined {
         const w = this.of(rt.id);
-        if (!w || w.state !== "working" || !roleOf(w, rt.id)) return;
-        this.publish(w);
-        const key = `${rt.id}:${it.id}`;
-        const t = setTimeout(() => {
-            this.asks.delete(key);
-            const what = rt.answerForAbsent(it.id, `${UNANSWERED} ${it.kind === "question" ? "Decide this yourself, as you think the user would want it, and say in your report what you decided." : "So it isn't allowed. Don't reach the same thing another way. Do what you can without it, and say in your report what it would have been for."}`);
-            if (!what) return;
-            w.unanswered.push(clip(redact(what), 300));
-            if (w.unanswered.length > 50) w.unanswered.shift();
+        if (!w || !((w.state === "working" && roleOf(w, rt.id)) || (w.ending && rt.id === w.id))) return undefined;
+        const note = (list: string[], what: string) => {
+            const line = clip(redact(what).replace(/\s+/g, " ").trim(), 300);
+            if (!line || list.includes(line)) return;
+            list.push(line);
+            if (list.length > 50) list.shift();
             this.save(w);
-        }, orchestrateTiming.answerMs);
-        (t as { unref?: () => void }).unref?.();
-        this.asks.set(key, t);
-    }
-
-    answered(rt: Runtime, id: string) {
-        const key = `${rt.id}:${id}`;
-        const t = this.asks.get(key);
-        if (!t) return;
-        clearTimeout(t);
-        this.asks.delete(key);
-        const w = this.of(rt.id);
-        if (w) queueMicrotask(() => this.publish(w));
+        };
+        switch (it.kind) {
+            case "permission": {
+                const what = it.command ?? it.path ?? it.url ?? it.title;
+                note(w.unanswered, `${it.heading}: ${what}`);
+                return { kind: "permission", choice: "no", feedback: `${ALONE} So this needs a yes it can't get${it.reason ? ` (${clip(it.reason, 300)})` : ""}. Go on: find a safer way to what you need, or do without it and say in your report what's missing. Don't get the same result by going around this.` };
+            }
+            case "question":
+                // An MCP server's form or question takes one of its own answers, not words about one: it gets none.
+                if (!it.attach && !it.nonblocking) return { kind: "question", answers: [] };
+                note(w.unanswered, it.question);
+                return { kind: "question", answers: [`${ALONE} Decide this yourself, as the user would most likely want it, and say in your report what you decided.`] };
+            case "plan":
+                return { kind: "plan", approved: true, mode: w.mode as "auto" | "bypassPermissions" };
+            case "confirm":
+                note(w.unanswered, it.title);
+                return { kind: "confirm", choice: "no" };
+            case "secret":
+                note(w.needs, `Give ${it.name}: ${it.purpose}`);
+                return { kind: "secret" };
+            case "signin":
+                note(w.needs, signInNeeded(it));
+                return { kind: "signin", action: "later" };
+        }
     }
 
     /** Not in the sidebar: a member other than the lead. */
@@ -888,22 +969,21 @@ export class Orchestrator {
     /** Not to be closed with no window on it: the work needs it. */
     keeps(session: string): boolean {
         const w = this.of(session);
-        return Boolean(w && w.state === "working" && roleOf(w, session));
+        // A task's author while it's checked and merged too: what's found goes back to it.
+        return Boolean(w && ((w.state === "working" && (roleOf(w, session) || activeTasks(w).some((t) => t.worker === session))) || (w.ending && session === w.id)));
     }
 
     /** What a member's turn ends with isn't news for the user; the work says when it's over (end, pauseNow). */
     quiet(session: string, kind: string): boolean {
         const w = this.of(session);
         if (!w || (kind !== "done" && kind !== "error")) return false;
-        return session !== w.id || w.state === "working" || w.state === "paused" || (w.endedAt !== undefined && Date.now() - w.endedAt < 10 * 60_000);
+        return session !== w.id || w.state === "working" || w.state === "paused" || Boolean(w.ending);
     }
 
-    /** The lead's row: at work while its team is. */
-    rowStatus(session: string): "running" | "waiting" | undefined {
+    /** The lead's row: at work while its team is, and until its last message is written. */
+    atWork(session: string): boolean {
         const w = this.works.get(session);
-        if (!w || w.state !== "working") return undefined;
-        const asks = Object.keys(w.members).some((s) => roleOf(w, s) && this.engine.get(s)?.status === "waiting");
-        return asks ? "waiting" : "running";
+        return Boolean(w && (w.state === "working" || w.ending));
     }
 
     startedAt(session: string): number | undefined {
@@ -913,30 +993,45 @@ export class Orchestrator {
     // -----------------------------------------------------------------------
     // What's shown
 
-    view(session: string): WorkView | undefined {
+    view(session: string): WorkView | WorkMemberView | undefined {
         const w = this.of(session);
         if (!w) return undefined;
-        if (session !== w.id) {
-            const t = w.tasks.find((x) => x.worker === session || x.checker === session);
-            return { role: t?.worker === session ? "worker" : "checker", lead: { id: w.id, title: this.engine.get(w.id)?.title ?? w.title }, ...(t ? { task: t.title } : {}), ...(w.members[session]?.held ? { held: true as const } : {}) };
-        }
+        return session === w.id ? this.leadView(w) : this.memberView(w, session, this.leadView(w));
+    }
+
+    private memberView(w: Work, session: string, team: WorkView): WorkMemberView {
+        const t = w.tasks.find((x) => x.worker === session || x.checker === session);
+        return { role: w.tasks.some((x) => x.worker === session) ? "worker" : "checker", lead: { id: w.id, title: this.engine.get(w.id)?.title ?? w.title }, ...(t ? { task: t.title } : {}), ...(w.members[session]?.held ? { held: true as const } : {}), team };
+    }
+
+    private leadView(w: Work): WorkView {
+        const live = w.state === "working";
+        const leadModel = this.engine.get(w.id)?.session.model;
         const tasks = w.tasks.map((t): WorkTask => {
             const session = t.state === "checking" ? (t.checker ?? t.worker) : t.worker;
-            const s = session && roleOf(w, session) ? this.engine.get(session)?.workSeen() : undefined;
-            const m = session ? w.members[session] : undefined;
+            const at = session && roleOf(w, session) ? this.engine.get(session) : undefined;
+            const s = live ? at?.workSeen() : undefined;
+            const m = session && roleOf(w, session) ? w.members[session] : undefined;
+            const model = at?.session.model ?? t.model ?? leadModel;
             return {
                 id: t.id,
                 title: redact(t.title),
                 state: t.state,
+                ...(t.needs.length ? { needs: t.needs } : {}),
                 ...(session ? { session } : {}),
-                ...(s?.asking ? { asks: true as const } : {}),
-                ...(m?.held && roleOf(w, session!) ? { held: true as const } : {}),
-                ...(s?.limitUntil !== undefined ? { until: s.limitUntil } : m?.retryAt !== undefined && roleOf(w, session!) ? { retryAt: m.retryAt } : {}),
+                ...(model ? { model } : {}),
+                ...(live && at?.doing ? { activity: clip(redact(at.doing).replace(/\s+/g, " "), 120) } : {}),
+                ...(t.startedAt !== undefined ? { since: t.startedAt } : {}),
+                ...(t.endedAt !== undefined ? { endedAt: t.endedAt } : {}),
+                ...(t.state === "done" ? { added: t.added ?? 0, removed: t.removed ?? 0 } : {}),
+                ...(t.rounds ? { rounds: t.rounds } : {}),
+                ...(m?.held ? { held: true as const } : {}),
+                ...(s?.limitUntil !== undefined ? { until: s.limitUntil } : live && m?.retryAt !== undefined ? { retryAt: m.retryAt } : {}),
                 ...(t.state === "failed" && t.found ? { note: redact(clip(t.found.replace(/\s+/g, " "), 300)) } : {}),
             };
         });
-        const lead = this.engine.get(w.id)?.workSeen();
-        const leadRetry = w.members[w.id]?.retryAt;
+        const lead = live ? this.engine.get(w.id)?.workSeen() : undefined;
+        const leadRetry = live ? w.members[w.id]?.retryAt : undefined;
         return {
             role: "lead",
             state: w.state,
@@ -945,19 +1040,52 @@ export class Orchestrator {
             since: w.createdAt,
             ...(w.endedAt ? { endedAt: w.endedAt } : {}),
             tasks,
-            ...(w.final ? { checking: w.final.checker ? { session: w.final.checker, ...(this.engine.get(w.final.checker)?.status === "waiting" ? { asks: true as const } : {}) } : {} } : {}),
-            ...(w.state === "working" && lead?.limitUntil !== undefined ? { until: lead.limitUntil } : w.state === "working" && leadRetry !== undefined ? { retryAt: leadRetry } : {}),
-            left: [...w.left, ...w.unanswered.map((u) => `Unanswered: ${u}`)].map(redact),
+            ...(w.final ? { checking: w.final.checker ? { session: w.final.checker } : {} } : {}),
+            ...(lead?.limitUntil !== undefined ? { until: lead.limitUntil } : leadRetry !== undefined ? { retryAt: leadRetry } : {}),
+            left: [...w.needs, ...w.left].map(redact),
+            ...(w.added !== undefined ? { added: w.added, removed: w.removed ?? 0 } : {}),
+            ...(w.pr ? { pr: w.pr } : {}),
+            ...(w.endTurn ? { endTurn: w.endTurn } : {}),
         };
     }
 
+    /** What its lead's row says of it: nothing once it's done. */
+    summary(session: string): SessionSummary["team"] {
+        const w = this.works.get(session);
+        if (!w || w.state === "done" || w.state === "stopped") return undefined;
+        const all = w.tasks.filter((t) => t.state !== "cancelled");
+        return { done: all.filter((t) => t.state === "done").length, of: all.length, ...(w.state === "paused" ? { paused: true as const } : {}), ...(w.state === "problems" ? { problems: true as const } : {}) };
+    }
+
     private publish(w: Work) {
-        for (const s of Object.keys(w.members)) this.engine.get(s)?.setWork(this.view(s));
+        const view = this.leadView(w);
+        for (const s of Object.keys(w.members)) this.engine.get(s)?.setWork(s === w.id ? view : this.memberView(w, s, view));
         const lead = this.engine.get(w.id);
         if (lead) this.engine.changed(lead);
     }
+
+    /** One of its agents is doing something else: shown a moment later, with what others do meanwhile. */
+    stirred(session: string) {
+        const w = this.of(session);
+        if (!w || session === w.id || this.showing.has(w.id) || this.stopping) return;
+        const t = setTimeout(() => {
+            this.showing.delete(w.id);
+            if (this.works.get(w.id) === w) this.publish(w);
+        }, SHOW_MS);
+        (t as { unref?: () => void }).unref?.();
+        this.showing.set(w.id, t);
+    }
+}
+
+/** Lines added and removed between two commits. */
+async function lines(cwd: string, from: string, to: string): Promise<{ added?: number; removed?: number }> {
+    const r = await git(cwd, ["diff", "--shortstat", "--no-ext-diff", from, to]).catch(() => undefined);
+    if (r?.code !== 0) return {};
+    const n = (what: string) => Number(r.stdout.match(new RegExp(`(\\d+) ${what}`))?.[1] ?? 0);
+    return { added: n("insertion"), removed: n("deletion") };
 }
 
 class ModelError extends Error {}
 
+const signInNeeded = (it: Extract<Interaction, { kind: "signin" }>) => `Sign in to ${it.rows?.map((r) => r.name).join(" and ") || it.name || "its account"}${it.machine ? ` on ${it.machine}` : ""}`;
 const quote = (s: string) => s.split("\n").map((l) => `> ${l}`).join("\n");

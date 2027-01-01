@@ -99,7 +99,6 @@ import { SIMULATOR_INSTRUCTIONS, SimulatorControlTool, nativeSimulatorCall, serv
 import { githubServerTools, nativeGithubCall, servedGithubName } from "../tools/github-tools";
 import { nativeWorktreeCall, servedWorktreeFor, WORKTREE_INSTRUCTIONS, worktreeServerTools } from "../tools/worktree-tools";
 import { onServer } from "../servers/role";
-import { roleInstructions } from "../tools/orchestrate-tools";
 import { nativeSessionCall, orchestrateServerTools, servedSessionName, servedSessionTool, SESSION_TOOL_NAMES, sessionInstructions, sessionServerTools } from "../tools/session-tools";
 import { nativeNoteCall, NOTE_TOOL_NAMES, noteServerTools, servedNoteName } from "../tools/suggestion-note-tools";
 import { nativeSuggestCall, SERVED_SUGGEST_NAME, servedSuggestName, servedSuggestTool, SUGGEST_INSTRUCTIONS, SUGGEST_TOOL_NAMES, suggestServerTools, SuggestTaskTool } from "../tools/suggest-tools";
@@ -2078,7 +2077,6 @@ export class Agent {
         }
         if (orchestrate) {
             tools.push(...selfChecked(orchestrateServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, { callId }), orchestrate.role)));
-            instructions.push(roleInstructions(orchestrate.role, true));
         }
         if (noting) tools.push(...selfChecked(noteServerTools((tool, input, signal, callId) => this.runServed(tool, input, signal, { callId }))));
         this.serverTools = tools;
@@ -3551,7 +3549,7 @@ export class Agent {
         if (signal.aborted) return refuse("Interrupted by user");
         if (!answer.allow) {
             if (!answer.unanswered) this.servedDeclined?.(declinedCall(name, tool.title(input), input), answer.feedback);
-            return refuse("The user declined this tool call. Don't retry it; wait for the user to say how to proceed.");
+            return refuse(answer.feedback?.trim() ? toolRefusal(redact(answer.feedback.trim())) : "The user declined this tool call. Don't retry it; wait for the user to say how to proceed.");
         }
         return undefined;
     }

@@ -16,8 +16,8 @@ import { redactedJson } from "../util/redact";
 import { classifyError } from "./goal";
 
 export const ORCHESTRATE_LIMITS = {
-    /** Tasks worked on at once. */
-    parallel: 3,
+    /** Agents at once on one machine, however large. */
+    perMachine: 12,
     /** Tasks in one plan, those done and cancelled included. */
     tasks: 100,
     /** Agents started for one piece of work, workers and checkers together. */
@@ -35,6 +35,8 @@ export const ORCHESTRATE_LIMITS = {
 
 const MINUTE = 60_000;
 export const orchestrateTiming = {
+    /** How often the work is looked at with nothing having happened: when a retry or a hung turn comes due, and what a missed event costs at most. */
+    lookMs: 30_000,
     /** A turn with no sign of life this long is stopped. Longer than any command an agent waits on by itself. */
     hungMs: 60 * MINUTE,
     /** An agent whose turn ended with a command still running in the background is left this long before it's told to go on. */
@@ -43,8 +45,6 @@ export const orchestrateTiming = {
     retryMs: [MINUTE, 5 * MINUTE, 15 * MINUTE, 30 * MINUTE],
     /** Errors for this long, with nothing in between that worked: the work pauses. */
     failingMs: 12 * 60 * MINUTE,
-    /** What an agent asks the user waits this long, then counts as unanswered. */
-    answerMs: 10 * MINUTE,
     /** Cavvy restarted this often within the hour with the work going on: it may be what brings Cavvy down. */
     restarts: 3,
 };
@@ -79,6 +79,11 @@ export interface Task {
     rounds: number;
     /** What the last check found, or why it failed. */
     found?: string;
+    startedAt?: number;
+    endedAt?: number;
+    /** Lines its change added and removed, once it's merged. */
+    added?: number;
+    removed?: number;
     /** Git won't merge now for a reason in the lead's folder (uncommitted changes): tried again after the lead's next turn. */
     blocked?: true;
 }
@@ -104,6 +109,10 @@ export interface Work {
     title: string;
     /** As the user wrote it. */
     prompt: string;
+    /** The user's folder it was started from. */
+    project: string;
+    /** The branch the user picked to start from: the pull request goes into it. */
+    onto?: string;
     /** The lead's folder: a worktree of the work's own, on `branch`. */
     folder: string;
     branch: string;
@@ -122,8 +131,20 @@ export interface Work {
     summary?: string;
     /** What the user has to do or decide, from the lead. */
     left: string[];
-    /** What was asked of the user while nobody answered. */
+    /** What agents wanted a yes or an answer for, and went on without. */
     unanswered: string[];
+    /** What only the user can give, that an agent asked for: a sign-in, a secret. */
+    needs: string[];
+    /** The pull request to open once the whole has passed: unset where the user's words say not to. */
+    pull?: { title: string; body: string };
+    /** Its address, once it's open. */
+    pr?: string;
+    /** It's over, but for the lead's last message. */
+    ending?: true;
+    /** The place of that message in the lead's transcript (Runtime.lastTurnPlace). */
+    endTurn?: string;
+    added?: number;
+    removed?: number;
     starts: number;
     restarts: number[];
     createdAt: number;
@@ -215,7 +236,7 @@ export function changePlan(w: Work, tasks: PlannedTask[], cancel: string[] = [])
         if (old.state !== "working" && old.state !== "waiting") {
             old.state = "waiting";
             old.rounds = 0;
-            old.worker = old.checker = old.folder = old.base = old.commit = old.report = old.found = undefined;
+            old.worker = old.checker = old.folder = old.base = old.commit = old.report = old.found = old.startedAt = old.endedAt = undefined;
         }
         if (old.state === "working") change.told.push(old);
         added.push({ t: old, needs: p.needs === undefined ? old.needs : p.needs });
@@ -244,7 +265,8 @@ export function changePlan(w: Work, tasks: PlannedTask[], cancel: string[] = [])
         const round = walk(t, []);
         if (round) return { error: `These tasks wait for each other: ${round.join(" → ")}.` };
     }
-    w.tasks = next;
+    // The same objects: what's being done with a task meanwhile (a merge) goes on with the one in the plan.
+    w.tasks = next.map((t, i) => (w.tasks[i] ? Object.assign(w.tasks[i], t) : t));
     return change;
 }
 
@@ -304,8 +326,11 @@ export type Action =
 
 export const NO_PROGRESS = "The lead has stopped making progress.";
 
-/** The next thing to do, or undefined while there's nothing but to wait. Called again after each, until there's none. */
-export function decide(w: Work, seen: (session: string) => Seen | undefined, now: number): Action | undefined {
+/**
+ * The next thing to do, or undefined while there's nothing but to wait. Called again after each, until there's none.
+ * `room`: how many more agents its machines take now.
+ */
+export function decide(w: Work, seen: (session: string) => Seen | undefined, now: number, room: number): Action | undefined {
     if (w.state !== "working") return undefined;
     /** What an agent that owes a report needs now. */
     const owes = (session: string, task?: Task): Action | undefined => {
@@ -342,7 +367,7 @@ export function decide(w: Work, seen: (session: string) => Seen | undefined, now
         const a = w.final.checker ? owes(w.final.checker) : { do: "check" as const };
         if (a) return a;
     }
-    if (w.starts < ORCHESTRATE_LIMITS.starts && activeTasks(w).length < ORCHESTRATE_LIMITS.parallel && !w.final) {
+    if (w.starts < ORCHESTRATE_LIMITS.starts && room > 0 && !w.final) {
         const ready = w.tasks.find((t) => t.state === "waiting" && t.needs.every((id) => w.tasks.find((x) => x.id === id)?.state === "done"));
         if (ready) return { do: "start", task: ready };
     }

@@ -1107,7 +1107,7 @@ export interface WorkView {
     removed?: number;
     /** The pull request it made. */
     pr?: string;
-    /** The lead's turn it ended with: how it ended shows under it. */
+    /** The lead's turn it ended with, by its place (Turn.pos, "seg:index"): how it ended shows under it. */
     endTurn?: string;
 }
 

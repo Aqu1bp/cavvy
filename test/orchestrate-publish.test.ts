@@ -1,0 +1,96 @@
+// The pull request a team opens once the whole has passed its check (src/server/orchestrator.ts openPull), with a fake
+// gh and a local remote (test/helpers/git-publish.ts).
+
+import { afterAll, expect, test } from "bun:test";
+import { isolate } from "./helpers/isolate";
+import { publishFixtures } from "./helpers/git-publish";
+import { call, FINISH, plain, teamKit, used } from "./helpers/team";
+
+const iso = isolate();
+const publish = publishFixtures(iso.home);
+const kit = await teamKit(iso.home);
+const { trustUntilExit } = await import("../src/config/trust");
+afterAll(() => {
+    kit.cleanup();
+    publish.cleanup();
+    iso.cleanup();
+});
+const repo = () => {
+    const r = publish.repo(true);
+    publish.git(r.cwd, "checkout", "-q", "main");
+    trustUntilExit(r.cwd);
+    return r;
+};
+const created = (state: string) => publish.calls(state).filter((c) => c[0] === "pr" && c[1] === "create");
+const pushes = (state: string) => publish.calls(state, ".git-calls").filter((c) => c.includes("push"));
+
+test("opened by Cavvy once the whole has passed, not before, and never into main directly", async () => {
+    const r = repo();
+    let early = 0;
+    kit.script = (a) =>
+        plain(a, {
+            checker: (x) => {
+                if (x.text.includes("# Check the whole work") && !used(x, "GiveVerdict")) early += pushes(r.state).length;
+                return undefined;
+            },
+        });
+    const t = await kit.start(r.cwd);
+    try {
+        await t.ends(t.id);
+        const v = t.view(t.id);
+        expect([v.state, v.pr]).toEqual(["done", "https://github.com/example/project/pull/7"]);
+        expect(v.left).toEqual(["Pick a licence"]);
+        expect(early).toBe(0);
+        const [pr] = created(r.state);
+        expect(created(r.state)).toHaveLength(1);
+        expect(pr).toContain(FINISH.pull_request.title);
+        expect(pr![pr!.indexOf("--base") + 1]).toBe("main");
+        expect(pr).not.toContain("--draft");
+        // What's on the remote is the work's branch, as it was checked; main there is as it was.
+        const there = publish.git(r.remote, "rev-parse", v.branch);
+        expect(there).toBe(publish.git(r.cwd, "rev-parse", v.branch));
+        expect(publish.git(r.remote, "rev-parse", "main")).toBe(publish.git(r.cwd, "rev-parse", "main"));
+        expect(t.notified()).toEqual([[t.id, "done", "Done: the pull request is open"]]);
+    } finally {
+        await t.engine.stop();
+    }
+}, 40_000);
+
+test("signed out of GitHub, the work is done all the same and what's left says so", async () => {
+    const r = repo();
+    process.env.FAKE_PUBLISH_MODE = "unauthenticated";
+    kit.script = plain;
+    const t = await kit.start(r.cwd);
+    try {
+        await t.ends(t.id);
+        const v = t.view(t.id);
+        expect([v.state, v.pr]).toEqual(["done", undefined]);
+        expect(v.left).toEqual(["Pick a licence", "Sign in to GitHub, then create the pull request."]);
+        expect(created(r.state)).toHaveLength(0);
+    } finally {
+        delete process.env.FAKE_PUBLISH_MODE;
+        await t.engine.stop();
+    }
+}, 40_000);
+
+test("none when the user's words say not to, and none for work that ends with problems", async () => {
+    const r = repo();
+    kit.script = (a) => plain(a, { lead: (x) => (x.last.includes("Every task is in") ? call("FinishWork", { summary: "s", no_pull_request: "The user said: no PR" }) : undefined) });
+    const t = await kit.start(r.cwd);
+    try {
+        await t.ends(t.id);
+        expect([t.view(t.id).state, t.view(t.id).left]).toEqual(["done", []]);
+    } finally {
+        await t.engine.stop();
+    }
+    const again = repo();
+    kit.script = (a) => plain(a, { checker: (x) => (x.text.includes("# Check the whole work") ? call("GiveVerdict", { pass: false, findings: "Half is missing" }) : undefined), lead: (x) => (x.last.includes("The check of the whole against") ? call("FinishWork", FINISH) : undefined) });
+    const bad = await kit.start(again.cwd);
+    try {
+        await bad.ends(bad.id);
+        expect(bad.view(bad.id).state).toBe("problems");
+        for (const s of [r.state, again.state]) expect([pushes(s), created(s)]).toEqual([[], []]);
+    } finally {
+        await bad.engine.stop();
+    }
+}, 60_000);

@@ -41,6 +41,8 @@ import { Session, type TurnNotice } from "../agent/session";
 import { freezeSessionPrompt } from "../agent/session-prompt";
 import { INIT_PROMPT, reviewPrompt, sessionCommand } from "../agent/commands";
 import { asWords, slashCommand } from "../agent/command-text";
+import type { Seen } from "../agent/orchestrate";
+import { roleInstructions } from "../tools/orchestrate-tools";
 import { expandCommand, pluginCommandFor } from "../agent/custom-commands";
 import { loadScopeChecked, notifyAfterMs, saveSignInRecipe, updateSettings, worktreeSettings, isEffort, type Effort, type Settings } from "../config/settings";
 import { MODE_INFO, modeAllowed, modeMoved, modeOn, PERMISSION_MODES, type PermissionMode } from "../permissions/modes";
@@ -924,6 +926,8 @@ export class Runtime {
         // Tasks its agent comes across, as cards the user starts or dismisses. Not a side chat's: it's a question beside
         // its session, closed with its tab, and has no row to count them on.
         if (!this.side) this.toolState.suggest = { suggest: (s, id) => this.suggestTask(s, id) };
+        // Its part in orchestrated work (orchestrator.ts).
+        if (session.meta.work) this.toolState.orchestrate = engine.orchestrator.hostFor(this, session.meta.work.role);
         this.toolState.notes = engine.notesHost(this);
         this.checker = new PermissionChecker(() => this.settings(), ws.cwd);
         this.classifier = new AutoClassifier(undefined);
@@ -1493,6 +1497,7 @@ export class Runtime {
             ...(this.session.meta.suggestedBy ? { suggestedBy: { ...this.session.meta.suggestedBy } } : {}),
             ...(this.session.meta.forkOf ? { forkOf: { id: this.session.meta.forkOf.id, title: this.session.meta.forkOf.title } } : {}),
             ...(this.side ? { sideOf: this.side.of } : {}),
+            ...(this.session.meta.work ? { orchestrate: this.engine.orchestrator.view(this.id) } : {}),
             secrets: this.toolState.secrets?.names() ?? [],
             schedules: [],
         };
@@ -2304,6 +2309,7 @@ export class Runtime {
         if (cur?.label === label && cur.detail === detail) return;
         // A retry during an idle compaction is still one: the GUI keeps what takes over from it enabled.
         this.setState({ activity: { label, since: cur?.label === label ? cur.since : Date.now(), detail, ...(this.idleCompacting ? { idle: true } : {}) } });
+        if (this.session.meta.work) this.engine.orchestrator.stirred(this.id);
     }
 
     // -----------------------------------------------------------------------
@@ -2623,7 +2629,9 @@ export class Runtime {
             // Includes other worktrees that share this settings file.
             settingsChanged: () => this.engine.localSettingsChanged(this.ws.cwd),
             // Made in a worktree of its own, on no branch (createInOwnWorktree): its agent names the branch.
-            ...(this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
+            ...(this.session.meta.work
+                ? { appendSystemPrompt: roleInstructions(this.session.meta.work.role, isAgentBackend(this.client)) }
+                : this.session.meta.from && !this.session.meta.onBranch ? { appendSystemPrompt: ownWorktreeNote(this.session.meta.startedOn) } : {}),
             ...(this.side ? { context: () => this.side?.context ?? [] } : {}),
             trusted: () => this.ws.trusted,
             skills: () => this.ws.freshSkills(),
@@ -3891,6 +3899,9 @@ export class Runtime {
 
     private interact(interaction: Interaction, attach?: AnswerAttach, attached?: (parts: AttachedPart[]) => void): Promise<InteractionResponse | undefined> {
         interaction.since ??= Date.now();
+        // One of a team's agents: nobody is asked, and it goes on at once (orchestrator.ts).
+        const standIn = this.session.meta.work && this.engine.orchestrator.answerFor(this, interaction);
+        if (standIn) return Promise.resolve(standIn);
         return new Promise((resolve) => {
             this.pending.set(interaction.id, {
                 interaction,
@@ -4165,6 +4176,9 @@ export class Runtime {
                 if (had) {
                     had.interaction = interaction;
                     this.setState({ interactions: this.pendingList() });
+                } else if (this.session.meta.work && this.engine.orchestrator.answerFor(this, interaction)) {
+                    // Put off at once, as Later does: it's listed for the user, and the agent hears once they've signed in.
+                    queueMicrotask(() => this.signIns.act(id, { action: "later" }));
                 } else void this.interact(interaction);
             },
             hide: (id) => this.settle(id, undefined),
@@ -4646,6 +4660,12 @@ export class Runtime {
             if (command.args) await this.engine.openSideChat(this, command.args);
             return { queued: false };
         }
+        // A window starts it with orchestrate.start; this is for one from before that.
+        if (command?.name === "orchestrate") {
+            if (!command.args) throw new RpcError("Add what to build after /orchestrate", "invalid");
+            await this.engine.orchestrator.start({ cwd: this.ws.cwd, text: command.args, attachments, mode: this.mode, asked: { id: this.id, title: this.title ?? "Untitled session" } });
+            return { queued: false };
+        }
         if (this.busy) {
             const q: Queued = { id: ++this.queueSeq, text, attachments, literal: literal || undefined, mode: mode ?? followUpFor(this.settings().followUpBehavior) };
             this.queued.push(q);
@@ -4930,6 +4950,11 @@ export class Runtime {
         this.schedules.poke();
         // Nothing followed it: from here the conversation is idle.
         if (!this.busy && !this.closed) this.idleCompact.arm();
+        if (this.session.meta.work && reason && !this.busy && !this.closed) {
+            const since = this.view.turns.slice(this.view.turns.findIndex((t) => t.id === turn.id));
+            const said = since.flatMap((t) => t.blocks).findLast((b) => b.t === "notice" && b.level === "error");
+            this.engine.orchestrator.turnEnded(this, reason, since.some((t) => t.blocks.some((b) => b.t === "tool")), said?.t === "notice" ? said.text : undefined, Boolean(agent.limitStop));
+        }
         return reason;
     }
 
@@ -6200,6 +6225,60 @@ export class Runtime {
         if (this.needsAccount()) return "user";
         if (this.queued.length && !this.nextQueued()) return "user";
         return this.queued.length || (this.goal.pending() && !this.goal.awaitsReports) ? "turn" : undefined;
+    }
+
+    // -----------------------------------------------------------------------
+    // Orchestrated work (orchestrator.ts)
+
+    /** The work's first message, in the user's words; `note` is for its agent alone. */
+    beginWork(text: string, attachments: AttachedPart[] | undefined, note: string): Promise<unknown> {
+        const words = isAgentBackend(this.client) ? asWords(text) : text;
+        return this.startTurn(`${words}\n\n<note>\n${note}\n</note>`, { display: text, attachments, mentionsIn: text, about: text });
+    }
+
+    /** Said in the chat, and kept. */
+    workNotice(text: string) {
+        this.sayKept(text, "info");
+    }
+
+    setWork(view: SessionState["orchestrate"]) {
+        if (!this.closed && JSON.stringify(view) !== JSON.stringify(this.view.state.orchestrate)) this.setState({ orchestrate: view });
+    }
+
+    /** Messages held since a restart go: the work they were sent for goes on. */
+    sendHeld() {
+        if (!this.queued.some((q) => q.held && !q.account)) return;
+        for (const q of this.queued) if (!q.account) q.held = undefined;
+        this.queueUpdated();
+        if (!this.busy) void this.runQueued(false).catch((e) => this.notice(redact((e as Error).message), "error"));
+    }
+
+    /** Its last turn, by its place in the transcript: the same after the session is opened again, as its id isn't. */
+    get lastTurnPlace(): string | undefined {
+        const pos = this.view.turns.findLast((t) => t.prompt)?.pos;
+        return pos && `${pos.seg}:${pos.index}`;
+    }
+
+    /** How it is, for what its work does next (orchestrate.ts decide). */
+    workSeen(): Seen {
+        const held = this.queued.length > 0 && !this.nextQueued();
+        const resume = this.schedules.scheduler.list().find((j) => j.kind === "resume" && !j.paused);
+        return {
+            busy: this.busy || this.checking || this.committing,
+            asking: [...this.pending.values()].some((p) => p.interaction.kind !== "signin"),
+            pending: Boolean(this.modelSetup) || this.nextQueued() !== undefined || Boolean(this.toolState.wakes?.size && !this.toolState.wakes.isPaused) || this.accounts.waiting || this.goal.pending(),
+            ...(resume ? { limitUntil: resume.nextAt } : {}),
+            background: hasRunningShell(this.toolState.shells.values(), true) || hasRunningTask(this.agent?.backgroundTasks(), true),
+            ...(this.needsAccount() ? { needsUser: "The account its agents use was removed. Pick another in its chat." } : !this.agent && !this.modelSetup ? { needsUser: "Its model isn't available. Pick another in its chat." } : held ? { needsUser: "A message waits in its chat." } : {}),
+            started: this.session.messageCount > 0,
+            lastActive: this.lastActive,
+        };
+    }
+
+    /** What it's doing, in a few words. */
+    get doing(): string | undefined {
+        const a = this.busy ? this.view.state.activity : undefined;
+        return a && (a.detail ? `${a.label} ${a.detail}` : a.label);
     }
 
     /** Messages waiting to go after the turn. */

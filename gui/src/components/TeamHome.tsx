@@ -57,7 +57,7 @@ export function AskAuto() {
         <Show when={askAuto()}>
             {(a) => (
                 <ConfirmDialog open title="Let agents work without asking you?" tone="primary" confirmLabel="Use Auto" onClose={() => a().answer(false)} onConfirm={() => a().answer(true)}>
-                    A reviewer model approves routine steps, and only risky ones come to you.
+                    A reviewer model approves routine steps and turns down risky ones.
                 </ConfirmDialog>
             )}
         </Show>

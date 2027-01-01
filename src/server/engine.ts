@@ -103,6 +103,9 @@ import { SocksForward, type BrowserProxy } from "../servers/socks";
 import { isReadOnly, type ToolResult } from "../tools/types";
 import type { LentCall, LentResult } from "../servers/watch";
 import { askedModel, peerOps, type PeerHost } from "./session-peers";
+import type { Role } from "../agent/orchestrate";
+import { Orchestrator } from "./orchestrator";
+import { herePlace } from "./orchestrate-places";
 import type { TurnEndReason } from "../agent/agent";
 import { START_LIMITS } from "../agent/suggest-limits";
 import { knownOf, quotedTitle, shownSuggestions, SUGGEST_LIMITS, taskSlug, type KnownSuggestion, type SuggestionRecord } from "../agent/suggestions";
@@ -621,6 +624,17 @@ function dialogOf(client: object): object {
     return d;
 }
 
+/** What's attached to a message, as session.send carries it, checked. */
+function attachedParts(p: Record<string, any>, save: ReturnType<typeof fileSaver>): AttachedPart[] {
+    const images = Array.isArray(p.images) ? (p.images as { mediaType: unknown; data: unknown }[]).map((i): ImagePart => {
+        if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
+        return { type: "image", mediaType: String(i.mediaType), data: String(i.data) };
+    }) : [];
+    const attached: AttachedPart[] = [...images, ...checkFiles(p.files, save)];
+    checkMedia(attached);
+    return attached;
+}
+
 export class Engine {
     private terminals: Terminals;
     /** Script lookup is asynchronous: a tab can close before its shell exists. */
@@ -752,6 +766,8 @@ export class Engine {
     private limitTimer?: ReturnType<typeof setInterval>;
     /** The simulators agents started, shut down once nothing uses them. */
     private simulators?: Leftovers;
+    /** Work given to teams of agents (orchestrator.ts). */
+    readonly orchestrator: Orchestrator;
     /** When sessions no longer in memory last worked, by project, for those. */
     private workedIn = new Map<string, number>();
     /** Wakes snoozed sessions: the one timer, set for the next one due (snooze.ts). */
@@ -787,6 +803,40 @@ export class Engine {
         this.fallbackModel = o.fallbackModel;
         this.terminals = new Terminals({ graceMs: o.terminalGraceMs });
         this.unregisterAccountRoots = registerAccountRoots(() => this.accountProjects());
+        this.orchestrator = new Orchestrator({
+            get: (id) => this.runtimes.get(id),
+            open: async (id) => {
+                while (this.closing.has(id)) await this.afterClosing(id);
+                if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
+                const rt = this.openSession(id);
+                await rt.ready.catch(() => undefined);
+                return rt;
+            },
+            create: (cwd, { own, start, ...opts }) => {
+                if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
+                return own ? this.createInOwnWorktree(cwd, own, opts, start) : this.createSession(cwd, { ...opts, from: opts.listedUnder, onBranch: true });
+            },
+            release: (id) => this.unloadLater(id),
+            removeWorktree: async (from, worktree) => {
+                const there = within(realPath(worktree));
+                const sessions = [...[...this.runtimes.values()].filter((rt) => rt.folders.some(there)).map((rt) => rt.id), ...[...this.closingIn].filter(([, dirs]) => dirs.some(there)).map(([id]) => id)];
+                // One that's being read stays as it is.
+                if (sessions.some((id) => [...this.clients].some((c) => c.subs.has(id)))) return;
+                for (const id of sessions) {
+                    const rt = this.runtimes.get(id);
+                    if (rt && !rt.idle) return;
+                    if (rt) await this.unload(rt);
+                    else if (this.closing.has(id)) await this.afterClosing(id);
+                }
+                await this.removeWorktree(from, worktree);
+            },
+            archive: (ids) => {
+                for (const id of ids) this.setFlag(id, "archived", true);
+            },
+            changed: (rt) => this.sessionChanged(rt),
+            notify: (rt, kind, body) => this.notify(rt, kind, body, true),
+            failed: (msg, e) => this.failed(msg, e),
+        });
         if (!o.away) {
             this.stopDesktopHost = onDesktopHostChange(() => {
                 this.serverLinks?.relend();
@@ -816,6 +866,7 @@ export class Engine {
         this.updates.start();
         this.reopenScheduled();
         void this.resumeWorking();
+        this.orchestrator.resumeAll();
         // Side chats left by a server that stopped: discarded with it.
         let left: string[] = [];
         try {
@@ -944,6 +995,11 @@ export class Engine {
         this.working = new WorkingIndex(this.o.working);
         for (const [id, e] of this.working.entries()) {
             if (this.stopping) return;
+            // A team's agents go on as their work says (Orchestrator.resumeAll).
+            if (this.orchestrator.keeps(id)) {
+                this.working.ended(id);
+                continue;
+            }
             try {
                 if (!isDir(e.cwd)) {
                     this.working.ended(id);
@@ -968,6 +1024,7 @@ export class Engine {
 
     async stop() {
         this.stopping = true;
+        this.orchestrator.stop();
         // First: a call a server's session waits for here is told this machine went away, not answered by its end.
         this.serverLinks?.stopWatching();
         for (const c of [...this.mcpCallbacks.values()]) c.stop();
@@ -1292,8 +1349,10 @@ export class Engine {
         return { sessions: this.runtimes.size, working, waiting };
     }
 
-    notify(rt: Runtime, kind: NotifyKind, body: string) {
+    /** `work`: said of the team's work as a whole, by the orchestrator. */
+    notify(rt: Runtime, kind: NotifyKind, body: string, work = false) {
         if (this.decidingTasks.has(rt.id)) return;
+        if (!work && this.orchestrator.quiet(rt.id, kind)) return this.sessionChanged(rt);
         if (rt.guestOf !== undefined) return this.notifyLent(rt, rt.guestOf, kind, body);
         // A side chat is shown in its parent's panel: its tab says it's waiting, not a notification.
         if (rt.side) return this.sessionChanged(rt);
@@ -1312,7 +1371,7 @@ export class Engine {
 
     /** Its work began or stopped, a turn's or what one left running: the computer stays awake for it (src/agent/keep-awake.ts). */
     workChanged(rt: Runtime) {
-        keepAwake.set(rt, rt.working);
+        keepAwake.set(rt, rt.working || this.orchestrator.atWork(rt.id));
         this.sortingChanged(rt);
     }
 
@@ -1328,6 +1387,8 @@ export class Engine {
             const parent = this.runtimes.get(rt.side.of);
             return parent?.sideChat === rt.id ? parent.sideChatChanged(rt.id, rt.status) : undefined;
         }
+        // One of a team's agents shows in its lead's Team tab, not as a row.
+        if (this.orchestrator.hidden(rt.id)) return this.orchestrator.stirred(rt.id);
         // An empty new session isn't listed. A turn can end with nothing in the history (a !command, a prompt a hook blocked): its row has to hear that it ended.
         // So does one emptied by a rewind (its suggested count goes), and a suggested task's, whose card opens it.
         if (!listed && !rt.session.messageCount && !rt.busy && rt.firstPrompt() === undefined && !this.summarySent.has(rt.id) && !rt.session.meta.suggestedBy) return;
@@ -1784,11 +1845,13 @@ export class Engine {
             // Its file's time can be a moment later (a turn's end, saved once the turn is put away).
             updatedAt: Math.max(rt.lastActive, rt.session.workedAt ?? -Infinity),
             messages: rt.session.messageCount,
-            status: rt.status,
+            // The lead's row is at work as long as its team is.
+            status: this.orchestrator.atWork(rt.id) && rt.status !== "waiting" ? "running" : rt.status,
+            ...this.teamOf(rt.id),
             // Stopped, or cut off and closed when it was opened again (the history says so: runtime.ts).
             ...(rt.status === "idle" && rt.session.messageCount > 0 && rt.lastTurnStatus === "aborted" ? { stopped: true as const } : {}),
             waitingKind: rt.waitingKind,
-            turnStartedAt: rt.sidebarTurnStartedAt,
+            turnStartedAt: this.orchestrator.atWork(rt.id) ? this.orchestrator.startedAt(rt.id) : rt.sidebarTurnStartedAt,
             pinned: lists.pinned.has(rt.id),
             archived: lists.archived.has(rt.id),
             settled: lists.settled.has(rt.id),
@@ -1801,14 +1864,19 @@ export class Engine {
         };
     }
 
+    private teamOf(id: string): Pick<SessionSummary, "team"> {
+        const team = this.orchestrator.summary(id);
+        return team ? { team } : {};
+    }
+
     listSessions(limit = 200, archived = false): SessionSummary[] {
         const lists = storeLists(readStore());
         const { pinned, settled, runs } = lists;
         const arch = lists.archived;
         const out = new Map<string, SessionSummary>();
         // Only the list asked for is read: the other side of `archived` grows with history.
-        for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived && !this.decidingTasks.has(s.id) })) {
-            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.from ?? s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...(s.from ? { from: s.from } : {}), run: runs.get(s.id), ...(lists.waiting.get(s.id) ? { suggested: lists.waiting.get(s.id) } : {}), ...snoozeOf(s.id, lists) });
+        for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived && !this.decidingTasks.has(s.id) && !this.orchestrator.hidden(s.id) })) {
+            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.from ?? s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...(s.from ? { from: s.from } : {}), run: runs.get(s.id), ...this.teamOf(s.id), ...(lists.waiting.get(s.id) ? { suggested: lists.waiting.get(s.id) } : {}), ...snoozeOf(s.id, lists) });
         }
         // A suggested task's session with only its refused prompt (in its composer): listed, though nothing's said in it
         // (the list is cut to `limit` below, as the rest are). One deleted since, or listed as any other now (something
@@ -1830,7 +1898,7 @@ export class Engine {
         });
         for (const rt of this.runtimes.values()) {
             // A suggested task's session is listed while it's loaded, empty too (a refused prompt back in its composer): its card opens it.
-            if (rt.guest || rt.side || this.decidingTasks.has(rt.id) || (!rt.session.messageCount && !rt.busy && !rt.session.meta.suggestedBy) || arch.has(rt.id) !== archived) continue;
+            if (rt.guest || rt.side || this.decidingTasks.has(rt.id) || this.orchestrator.hidden(rt.id) || (!rt.session.messageCount && !rt.busy && !rt.session.meta.suggestedBy) || arch.has(rt.id) !== archived) continue;
             // By when it last worked, which its file can't say yet while it works (Session.worked writes a line a minute).
             out.set(rt.id, this.summaryOf(rt, lists));
         }
@@ -1894,7 +1962,7 @@ export class Engine {
     }
 
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
-    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; onBranch?: boolean; suggestedBy?: SuggestedBy; sorts?: boolean } = {}): Promise<Runtime> {
+    async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; onBranch?: boolean; suggestedBy?: SuggestedBy; sorts?: boolean; work?: { id?: string; role: Role } } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const ws = this.workspaceFor(p);
@@ -1906,6 +1974,7 @@ export class Engine {
         if (opts.onBranch) session.meta.onBranch = true;
         if (opts.suggestedBy) session.meta.suggestedBy = opts.suggestedBy;
         if (opts.sorts) session.meta.sorts = true;
+        if (opts.work) session.meta.work = { id: opts.work.id ?? session.meta.id, role: opts.work.role };
         // Apply inherited selections before Runtime starts model setup; native threads stay fresh.
         for (const [provider, id] of Object.entries(opts.accounts ?? {})) session.setAccount(provider, id);
         const mode = opts.mode && PERMISSION_MODES.includes(opts.mode) ? opts.mode : this.defaultMode(ws);
@@ -1925,7 +1994,7 @@ export class Engine {
      * Outside a Git repository, or in one with no commits yet, in the folder itself. The folder's trust is asked first; a
      * session that then can't start leaves no worktree behind.
      */
-    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, start?: string): Promise<Runtime> {
+    private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; work?: { id?: string; role: Role }; listedUnder?: string }, start?: string): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
@@ -1933,7 +2002,7 @@ export class Engine {
         if (!start && withoutCommits(from)) return await this.createSession(from, opts);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
         const set = worktreeSettings(settings);
-        const branchPrefix = set.branchPrefix, baseRef = opts.startedBy ? "head" : set.baseRef;
+        const branchPrefix = set.branchPrefix, baseRef = opts.startedBy || (opts.work && opts.work.role !== "lead") ? "head" : set.baseRef;
         let wt;
         try {
             // Not in the folder of one removed as unused: opened again, that one's made again there (putBackWorktree).
@@ -1955,7 +2024,7 @@ export class Engine {
         if (this.declined.has(from)) this.declined.add(wt.cwd);
         else if (trustedByUser(from) && !isTrusted(wt.cwd) && wt.sameFolder && baseRef === "head" && !start) trustUntilExit(wt.cwd);
         try {
-            const rt = await this.createSession(wt.cwd, { ...opts, from, ...(start ? { startedOn: shortBranch(start) } : {}) });
+            const rt = await this.createSession(wt.cwd, { ...opts, from: opts.listedUnder ?? from, ...(start ? { startedOn: shortBranch(start) } : {}) });
             // Its own, as a worktree one of its calls made is: the header counts its branch.
             const made = (await madeWorktrees(wt.path)).find((w) => w.path === wt.path || realPath(w.path) === realPath(wt.path));
             if (made) rt.addOwnWorktree(made.path, made.at);
@@ -2430,7 +2499,7 @@ export class Engine {
         if (rt.guest && (rt.simulator.watched || rt.browser.watching())) return this.guestLater(rt);
         if (rt.guest && Date.now() - rt.lastLent < (this.o.guestIdleMs ?? GUEST_IDLE_MS)) return;
         // A watch (a pull request) goes on with no window open: it wakes the session when there's news.
-        if (!rt.idle || rt.scheduled || rt.watching) return this.unloadLater(id);
+        if (!rt.idle || rt.scheduled || rt.watching || this.orchestrator.keeps(id)) return this.unloadLater(id);
         void this.unload(rt);
     }
 
@@ -2704,6 +2773,7 @@ export class Engine {
             if (!setup || Date.now() >= until) break;
             await Promise.race([setup.catch(() => undefined), new Promise((r) => setTimeout(r, until - Date.now()).unref?.())]);
         }
+        this.orchestrator.leave(id);
         const rt = this.runtimes.get(id);
         // Only when one runs: otherwise the delete goes on in the same tick, as before.
         if (rt?.compactingWhileIdle) await rt.yieldIdleCompaction();
@@ -5331,6 +5401,7 @@ export class Engine {
             sessionCommands.init,
             sessionCommands.review,
             sessionCommands.goal,
+            sessionCommands.orchestrate,
             sessionCommands.trust,
             { name: "model", description: "Switch the model" },
             { name: "mode", description: "Switch the permission mode" },
@@ -5692,6 +5763,24 @@ export class Engine {
                 this.watch(client, rt.id);
                 return rt.snapshot() satisfies SessionSnapshot;
             }
+            case "orchestrate.places":
+                return [herePlace()];
+            case "orchestrate.start": {
+                const cwd = resolve(expandHome(str(p.cwd, "cwd")));
+                const attached = attachedParts(p, fileSaver(cwd, "orchestrate"));
+                const asked = typeof p.asked === "string" ? this.runtimes.get(p.asked) : undefined;
+                const rt = await this.orchestrator.start({
+                    cwd, text: text(p.text, "text", 200_000), attachments: attached.length ? attached : undefined, mode: p.mode, branch: checkStart(p.from),
+                    // From a chat: on its model, effort and accounts.
+                    ...(asked ? { model: asked.session.model, effort: asked.settings().effort, accounts: Object.fromEntries(ACCOUNT_PROVIDERS.map((x) => [x, asked.session.accountId(x)])), asked: { id: asked.id, title: asked.title ?? "Untitled session" } } : {}),
+                });
+                this.watch(client, rt.id);
+                return { id: rt.id };
+            }
+            case "orchestrate.control":
+                if (p.action !== "pause" && p.action !== "resume" && p.action !== "stop") throw new RpcError("action must be pause, resume or stop", "invalid");
+                await this.orchestrator.control(str(p.id, "id"), p.action);
+                return null;
             case "session.open": {
                 const id = str(p.id, "id");
                 while (this.closing.has(id)) await this.afterClosing(id);
@@ -5730,7 +5819,7 @@ export class Engine {
                 // Shown before it was open (a window says what it shows as it goes to it): seen now, for every window.
                 if (this.seenOn(rt.id)) this.noteSeen(rt);
                 // Search can open a session beyond the sidebar list window. A side chat isn't listed.
-                if (!rt.side) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));
+                if (!rt.side && !this.orchestrator.hidden(rt.id)) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));
                 // Open in this window before its connection dropped: only what it missed, when that's all still here.
                 const since = p.since && typeof p.since === "object" ? (p.since as { epoch?: unknown; seq?: unknown }) : undefined;
                 const resumed = loaded && since && typeof since.epoch === "string" && typeof since.seq === "number" ? rt.resume(since.epoch, since.seq) : undefined;
@@ -5854,12 +5943,7 @@ export class Engine {
                 const had = once === undefined ? undefined : rt.had(once);
                 if (had) return await had;
                 const after = p.after === undefined ? undefined : p.after && typeof p.after === "object" ? { id: String(p.after.id), at: typeof p.after.at === "number" ? p.after.at : undefined } : null;
-                const images = Array.isArray(p.images) ? (p.images as { mediaType: unknown; data: unknown }[]).map((i): ImagePart => {
-                    if (!validImage(i)) throw new RpcError("Images must be PNG, JPEG, GIF or WebP, under 15 MB.");
-                    return { type: "image", mediaType: String(i.mediaType), data: String(i.data) };
-                }) : [];
-                const attached: AttachedPart[] = [...images, ...checkFiles(p.files, fileSaver(rt.ws.cwd, rt.id))];
-                checkMedia(attached);
+                const attached = attachedParts(p, fileSaver(rt.ws.cwd, rt.id));
                 this.remember(rt.session.meta.from ?? rt.ws.cwd);
                 // Set aside, it's back in play once you send to it.
                 // Snoozed, the same: it's being worked with now.
@@ -5873,10 +5957,12 @@ export class Engine {
                     this.sessionChanged(rt);
                 }
                 if (p.mode !== undefined && !isFollowUp(p.mode)) throw new RpcError("mode must be steer or queue", "invalid");
+                this.orchestrator.userSent(rt.id);
                 const send = () => rt.send(str(p.text ?? "", "text"), attached.length ? attached : undefined, p.literal === true, p.mode, after);
                 return await (once === undefined ? send() : rt.once(once, send));
             }
             case "session.interrupt":
+                this.orchestrator.userStopped(str(p.id, "id"));
                 this.runtime(p.id).interrupt();
                 return null;
             case "session.respond":
@@ -6109,6 +6195,7 @@ export class Engine {
                     const { cwd } = this.sessionWhere(id);
                     if ([...this.removing].some((dir) => within(dir)(cwd))) throw new RpcError("This session's worktree is being removed. Wait for removal to finish before restoring it.", "busy");
                 }
+                if (key === "archived" && on) this.orchestrator.leave(id);
                 if (key === "archived" && on && p.removeWorktree === true) return await this.archiveAndRemove(client, id, optText(p.deleteIgnored, "deleteIgnored", 128), p.unused === true);
                 this.setFlag(id, key, on);
                 return null;
