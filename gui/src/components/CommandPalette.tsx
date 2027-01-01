@@ -8,7 +8,7 @@ import { prefs, setPrefs } from "../state/prefs";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
 import { openGithub, paletteOpen, setAgentFocus, setModelPickerOpen, setPaletteOpen, setRewindOpen, setSettingsTab } from "../state/ui";
 import { openGit } from "./git-dialogs";
-import { openNoProject } from "./WorktreePicker";
+import { homeMenus, openNoProject } from "./WorktreePicker";
 import { ago, tildify } from "../lib/format";
 import { newSessionIn, NO_PROJECT, recentProjects } from "../lib/home-project";
 import { permissionModes } from "../lib/permission-modes";
@@ -42,8 +42,8 @@ interface Entry {
     run: () => void;
 }
 
-/** Entries of one section. */
-const under = (section: string, entries: Omit<Entry, "section">[]): Entry[] => entries.map((e) => ({ section, ...e }));
+/** Entries of one section: each its id, its label, what it does, and the rest. (In the startup bundle: kept short.) */
+const under = (section: string, entries: [id: string, label: string, run: () => void, more?: Partial<Entry>][]): Entry[] => entries.map(([id, label, run, more]) => ({ section, id, label, run, ...more }));
 
 const MAX_ENTRIES = 40;
 /** With a query, the results' groups in this order (the mockup's Sessions, Messages, Actions); the rest follow. */
@@ -92,39 +92,40 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
     const entries = createMemo<Entry[]>(() => {
         if (!paletteOpen()) return [];
         const out = under("Actions", [
-            { id: "new", label: "New session", kbd: shortcut("app:newSession"), run: () => newSession(app.homeCwd) },
-            { id: "none", label: newSessionIn(NO_PROJECT), keywords: "no project chat", run: () => void openNoProject() },
-            {
-                id: "open",
-                label: "Open project…",
-                run: async () => {
+            ["new", "New session", () => newSession(app.homeCwd), { kbd: shortcut("app:newSession") }],
+            ["none", newSessionIn(NO_PROJECT), () => void openNoProject(), { keywords: "no project chat" }],
+            [
+                "open",
+                "Open project…",
+                async () => {
                     const p = await chooseProject();
                     if (p) void openProject(p);
                 },
-            },
-            { id: "branch", label: "Switch branch…", keywords: "git checkout pull", kbd: shortcut("app:switchBranch"), run: () => openGit("openBranches") },
-            { id: "pulls", label: "Pull requests", keywords: "github pr review merge", run: () => openGithub({ page: "pulls" }) },
-            { id: "issues", label: "Issues", keywords: "github bugs", run: () => openGithub({ page: "issues" }) },
-            { id: "suggested", label: "Suggested tasks", keywords: "agents bugs todo", run: () => openGithub({ page: "suggested" }) },
-            { id: "pr", label: "Work on a pull request…", keywords: "github pr checkout", run: () => openGit("openPullRequests") },
-            { id: "model", label: "Switch model…", kbd: shortcut("chat:modelPicker"), run: () => setModelPickerOpen(true) },
-            { id: "sidebar", label: "Toggle sidebar", kbd: shortcut("app:toggleSidebar"), run: toggleSidebar },
-            { id: "terminal", label: "Toggle terminal", kbd: shortcut("app:toggleTerminal"), run: () => setTerminalOpen(!terminalOpen()) },
-            { id: "panel", label: "Toggle side panel", kbd: shortcut("app:togglePanel"), run: () => togglePanel() },
-            { id: "settings", label: "Settings", kbd: shortcut("app:settings"), run: () => setSettingsTab("general") },
-            { id: "providers", label: "Add an API key…", keywords: "providers login keys", run: () => setSettingsTab("providers") },
-            { id: "usage", label: "Usage and plan limits", keywords: "cost tokens spend limits plan quota", run: () => setSettingsTab("usage") },
+            ],
+            ["clone", "Clone a repository…", () => void homeMenus().then((m) => m.openClone(), reportError), { keywords: "git url github" }],
+            ["branch", "Switch branch…", () => openGit("openBranches"), { keywords: "git checkout pull", kbd: shortcut("app:switchBranch") }],
+            ["pulls", "Pull requests", () => openGithub({ page: "pulls" }), { keywords: "github pr review merge" }],
+            ["issues", "Issues", () => openGithub({ page: "issues" }), { keywords: "github bugs" }],
+            ["suggested", "Suggested tasks", () => openGithub({ page: "suggested" }), { keywords: "agents bugs todo" }],
+            ["pr", "Work on a pull request…", () => openGit("openPullRequests"), { keywords: "github pr checkout" }],
+            ["model", "Switch model…", () => setModelPickerOpen(true), { kbd: shortcut("chat:modelPicker") }],
+            ["sidebar", "Toggle sidebar", toggleSidebar, { kbd: shortcut("app:toggleSidebar") }],
+            ["terminal", "Toggle terminal", () => setTerminalOpen(!terminalOpen()), { kbd: shortcut("app:toggleTerminal") }],
+            ["panel", "Toggle side panel", () => togglePanel(), { kbd: shortcut("app:togglePanel") }],
+            ["settings", "Settings", () => setSettingsTab("general"), { kbd: shortcut("app:settings") }],
+            ["providers", "Add an API key…", () => setSettingsTab("providers"), { keywords: "providers login keys" }],
+            ["usage", "Usage and plan limits", () => setSettingsTab("usage"), { keywords: "cost tokens spend limits plan quota" }],
         ]);
         if (id()) {
             for (const [m, label, key] of [["files", "Go to file…", "app:goToFile"], ["search", "Search in project…", "app:searchFiles"]] as const) out.push({ id: m, section: "Session", label, kbd: shortcut(key), run: () => p.files(m) });
             out.push(...under("Session", [
-                { id: "changes", label: "Review changes", kbd: shortcut("app:toggleReview"), run: () => openReview() },
-                { id: "rewind", label: "Rewind…", run: () => setRewindOpen(true) },
-                { id: "fork", label: "Fork session", meta: "From the latest response", keywords: "branch copy duplicate", run: () => void fork(id()!) },
-                { id: "compact", label: "Compact conversation", run: () => void rpc.call("session.compact", { id: id()! }).catch(reportError) },
-                { id: "export", label: "Copy conversation as Markdown", run: () => void exportSession(id()!) },
-                { id: "archive", label: "Archive session", run: () => void archive(id()!, true) },
-                { id: "delete", label: "Delete session", run: () => deleteOpen(handleFor(id())) },
+                ["changes", "Review changes", () => openReview(), { kbd: shortcut("app:toggleReview") }],
+                ["rewind", "Rewind…", () => setRewindOpen(true)],
+                ["fork", "Fork session", () => void fork(id()!), { meta: "From the latest response", keywords: "branch copy duplicate" }],
+                ["compact", "Compact conversation", () => void rpc.call("session.compact", { id: id()! }).catch(reportError)],
+                ["export", "Copy conversation as Markdown", () => void exportSession(id()!)],
+                ["archive", "Archive session", () => void archive(id()!, true)],
+                ["delete", "Delete session", () => deleteOpen(handleFor(id()))],
             ]));
             const st = handleFor(id())?.view.state;
             const current = st?.mode ?? app.settings.defaultMode ?? "default";

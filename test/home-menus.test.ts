@@ -89,7 +89,7 @@ function menu(o: { worktrees?: WorktreeInfo[]; error?: string; offered?: boolean
         createSignal: (v: unknown) => [() => v, () => undefined], createMemo: (f: () => unknown) => f, createEffect: () => undefined,
         on: (deps: () => unknown, f: (v: unknown) => unknown) => () => f(deps()),
         Menu: (p: any) => ({ tag: "Menu", props: p, children: [p.children] }),
-        Check: "Check", FolderOpen: "FolderOpen", GitPullRequest: "GitPullRequest", Plus: "Plus", Search: "Search", Trash2: "Trash2",
+        Check: "Check", FolderDown: "FolderDown", FolderOpen: "FolderOpen", GitPullRequest: "GitPullRequest", Plus: "Plus", Search: "Search", Trash2: "Trash2",
         worktreeRows, findWorktrees, recentProjects, startRows, findStart, openNoProject: () => undefined,
     }, undefined, "HomeMenus");
     const tree = WorktreeMenu({
@@ -101,12 +101,12 @@ function menu(o: { worktrees?: WorktreeInfo[]; error?: string; offered?: boolean
     return { tree, did, buttons, items, lines: items.map((b) => `${b.props["aria-checked"] || b.props["aria-selected"] ? "✓ " : ""}${text(b)}`), search: elements(tree, "input").length };
 }
 
-test("the project menu: the recent projects, then No project, ticked when it's the choice, and Open folder", () => {
+test("the project menu: the recent projects, then No project, ticked when it's the choice, Open folder and Clone from a Git URL", () => {
     const did: string[] = [];
     const chats = "/home/me/cavvy-chats";
     const ProjectMenu = componentCode("ProjectMenu", {
         node, React: { Fragment: "Fragment" }, Show: (p: any) => (p.when ? p.children : p.fallback), For: (p: any) => (p.each?.length ? p.each.map((x: unknown) => p.children(x)) : p.fallback),
-        Menu: (p: any) => ({ tag: "Menu", props: p, children: [p.children] }), Check: "Check", FolderOpen: "FolderOpen",
+        Menu: (p: any) => ({ tag: "Menu", props: p, children: [p.children] }), Check: "Check", FolderDown: "FolderDown", FolderOpen: "FolderOpen",
         recentProjects, NO_PROJECT, isNoProject: (p?: string) => p === chats, openNoProject: async () => void did.push("none"),
     }, undefined, "HomeMenus");
     const open = (value: string | undefined, projects: ProjectInfo[]) => {
@@ -116,16 +116,16 @@ test("the project menu: the recent projects, then No project, ticked when it's t
     };
     const projects = [{ ...project(chats), none: true } as ProjectInfo, project("/home/me/web")];
     const m = open(chats, projects);
-    expect(m.lines).toEqual(["web", "✓ No project", "Open folder…"]);
-    expect(m.items.map((b) => b.props.role)).toEqual(["menuitemradio", "menuitemradio", "menuitem"]);
+    expect(m.lines).toEqual(["web", "✓ No project", "Open folder…", "Clone from a Git URL…"]);
+    expect(m.items.map((b) => b.props.role)).toEqual(["menuitemradio", "menuitemradio", "menuitem", "menuitem"]);
     // Its folder is nobody's business here.
     expect(JSON.stringify(m.items.map((b) => b.props))).not.toContain("cavvy-chats");
     m.items[1]!.props.onClick();
     expect(did).toEqual(["closed", "none"]);
-    expect(open("/home/me/web", projects).lines).toEqual(["✓ web", "No project", "Open folder…"]);
+    expect(open("/home/me/web", projects).lines).toEqual(["✓ web", "No project", "Open folder…", "Clone from a Git URL…"]);
     // Nothing but No project so far.
     const bare = open(chats, projects.slice(0, 1));
-    expect(bare.lines).toEqual(["✓ No project", "Open folder…"]);
+    expect(bare.lines).toEqual(["✓ No project", "Open folder…", "Clone from a Git URL…"]);
     expect(text(bare.tree)).toContain("No projects yet.");
 });
 
