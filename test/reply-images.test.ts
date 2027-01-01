@@ -1,7 +1,7 @@
 // A reply's images are the ones it showed: a model writes its next version over the same file, and an earlier reply
 // reopened showed the later picture. In the real Engine, with one of Cavvy's own models and with an agent CLI.
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 import type { SessionSnapshot, TextBlock, Turn } from "../src/server/protocol";
@@ -11,6 +11,7 @@ const { Engine } = await import("../src/server/engine");
 const { backendModel } = await import("../src/backends/types");
 const { imageFiles } = await import("../src/transcript/markdown");
 const { keepImageFile } = await import("../src/server/reply-images");
+const { forkUiLog, promptKey, UiLog } = await import("../src/server/history");
 const { Session } = await import("../src/agent/session");
 const { toolImagesDir } = await import("../src/server/tool-images");
 
@@ -279,6 +280,35 @@ test("a reply given to the turn before while its image is read (a steer taken ba
         await s.engine.stop();
     }
 }, 30_000);
+
+test("the log read again forgets a rewound reply's images as it did the first time", () => {
+    const file = join(tempDir("reply-images-log-"), "s.jsonl");
+    const log = new UiLog(file, "s");
+    const images = { "shot.png": `${"a".repeat(24)}.png` };
+    log.write({ t: "turn", seg: 0, index: 0, at: 1 });
+    log.write({ t: "pictures", seg: 0, index: 1, reply: "r", images });
+    log.write({ t: "turn", seg: 0, index: 0, at: 2 });
+    log.write({ t: "turn", seg: 1, index: 0, at: 3 });
+    log.write({ t: "pictures", seg: 1, index: 1, reply: "r", images });
+    expect([...log.pictures.keys()]).toEqual(["1:1"]);
+    log.lighten();
+    expect([...log.full().pictures.keys()]).toEqual(["1:1"]);
+});
+
+test("a fork doesn't take the images of a reply another prompt took the place of", () => {
+    const dir = tempDir("reply-images-fork-");
+    const from = join(dir, "a.jsonl"), to = join(dir, "b.jsonl");
+    const keys = ["a", "b"].map((c) => `${c.repeat(24)}.png`);
+    mkdirSync(toolImagesDir(from, "a"), { recursive: true });
+    for (const k of keys) writeFileSync(join(toolImagesDir(from, "a"), k), png(1));
+    const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] });
+    const log = new UiLog(from, "a");
+    const step = (index: number, prompt: string, key: string) => log.write({ t: "step", seg: 0, index, prompt, block: { t: "text", id: `b${index}`, text: "![x](x.png)", images: { "x.png": key } }, after: null });
+    step(0, promptKey(user("first")), keys[0]!);
+    step(1, promptKey(user("discarded")), keys[1]!);
+    forkUiLog({ file: from, id: "a" }, { file: to, id: "b" }, { source: log, segments: [{ messages: [user("first"), user("another")] }] });
+    expect(readdirSync(toolImagesDir(to, "b"))).toEqual([keys[0]!]);
+});
 
 test("one read too late, its session let go of, makes no folder", async () => {
     const cwd = tempDir("reply-images-late-");

@@ -250,6 +250,7 @@ export class UiLog {
         this.steps.clear();
         this.agents.clear();
         this.pictures.clear();
+        this.lastPicture = undefined;
         this.evicted.clear();
         // Of its turns' records, the one that started last (lightState, cutOffPrompt).
         const last = this.lastStarted === undefined ? undefined : this.turns.get(this.lastStarted);
@@ -284,6 +285,7 @@ export class UiLog {
         this.steps.clear();
         this.agents.clear();
         this.pictures.clear();
+        this.lastPicture = undefined;
         this.evicted.clear();
         this.state = {};
         this.lastStarted = undefined;
@@ -345,6 +347,7 @@ export class UiLog {
         this.steps.clear();
         this.agents.clear();
         this.pictures.clear();
+        this.lastPicture = undefined;
         this.evicted.clear();
         this.state = {};
         this.lastStarted = undefined;
@@ -664,7 +667,9 @@ function forkPictures(source: UiLog, to: { file: string; id: string }, segments:
     for (const of of source.pictures.values()) for (const p of of) if (has(p.seg, p.index)) add(p.images);
     for (const [at, { blocks }] of source.steps) {
         const [seg, index] = at.split(":").map(Number);
-        if (has(seg!, index!)) for (const b of blocks) if (b.t === "text") add(b.images);
+        const m = segments[seg!]?.messages[index!];
+        // As its log takes them: not another prompt's, rewound since.
+        if (m?.role === "user" && blocks.some((b) => b.t === "text" && b.images) && source.shown(seg!, index!, m)) for (const b of blocks) if (b.t === "text") add(b.images);
     }
     // (The log is in its project's ui/ folder, by the session's id: uiLogFile.)
     if (keys.size) linkKept(toolImagesDir(dirname(source.path), basename(source.path, ".jsonl")), toolImagesDir(to.file, to.id), keys);
