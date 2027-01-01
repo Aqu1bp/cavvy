@@ -1089,8 +1089,8 @@ export interface WorkMachine {
 /** Orchestrated work, as its lead's window shows it. */
 export interface WorkView {
     role: "lead";
-    state: "working" | "paused" | "done" | "problems" | "stopped";
-    /** Why it's paused, or what's left unfinished. */
+    state: "working" | "paused" | "done" | "stopped";
+    /** Why it's paused. */
     note?: string;
     branch: string;
     since: number;
@@ -1099,6 +1099,8 @@ export interface WorkView {
     machines?: WorkMachine[];
     /** The whole is being checked against the user's words. */
     checking?: { session?: string; asks?: true };
+    /** The user stopped the lead: it waits for them, and its team goes on. */
+    held?: true;
     until?: number;
     retryAt?: number;
     /** What's left for the user. */
@@ -1267,8 +1269,8 @@ export interface SessionSummary {
     from?: string;
     /** Started with other models from one prompt (runs.start). */
     run?: RunMember;
-    /** It leads orchestrated work that isn't over, or ended with problems: how much of its plan is done. */
-    team?: { done: number; of: number; paused?: true; problems?: true };
+    /** It leads orchestrated work that isn't over: how much of its plan is done. */
+    team?: { done: number; of: number; paused?: true };
     /** Suggested tasks waiting for the user (pending); set for loaded sessions only. */
     suggested?: number;
     /**

@@ -107,7 +107,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     const ended = () => {
         const st = p.handle.view.state;
         const w = st.orchestrate;
-        return w?.role === "lead" && w.endTurn && (w.state === "done" || w.state === "problems") ? (w as WorkView) : undefined;
+        return w?.role === "lead" && w.endTurn && w.state === "done" ? (w as WorkView) : undefined;
     };
     // In a split (state/split.ts): Find is the focused pane's, a floating inspector is over the rightmost, and each
     // pane is half the conversation column.

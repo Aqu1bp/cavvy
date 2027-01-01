@@ -44,8 +44,8 @@ describe("a team", () => {
             // Told once, at the end; its agents have no rows.
             expect(t.notified()).toEqual([[t.id, "done", "Done and checked"]]);
             expect((await t.ask("sessions.list", {})).map((s: { id: string }) => s.id)).toEqual([t.id]);
-            // What's merged needs no worktree any more: the user's, the lead's, and the last check's are left.
-            await until("the tasks' worktrees to go", () => kit.git(t.main, "worktree", "list").split("\n").length === 3);
+            // What's merged needs no worktree any more: the user's and the lead's are left.
+            await until("the tasks' worktrees to go", () => kit.git(t.main, "worktree", "list").split("\n").length === 2);
             // Their chats are still there to read, with nothing to put right; what's next is said to the lead.
             const done = v.tasks[0]!.session!;
             const read = JSON.stringify(await t.ask("session.open", { id: done }));

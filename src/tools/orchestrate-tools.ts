@@ -16,7 +16,7 @@ export interface OrchestrateHost {
     readonly role: Role;
     plan(tasks: PlannedTask[], cancel: string[]): Promise<Answer>;
     status(task?: string): Promise<Answer>;
-    finishWork(o: { summary: string; left: string[]; cannot?: string; pull?: { title: string; body: string }; noPull?: string }): Promise<Answer>;
+    finishWork(o: { summary: string; left: string[]; stuck?: string; pull?: { title: string; body: string }; noPull?: string }): Promise<Answer>;
     finishTask(o: { report: string; blocked?: string }): Promise<Answer>;
     verdict(o: { pass: boolean; findings: string }): Promise<Answer>;
 }
@@ -84,10 +84,10 @@ export const WorkStatusTool: Tool<{ task?: string }> = {
     },
 };
 
-export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; cannot?: string; pull_request?: { title?: unknown; body?: unknown }; no_pull_request?: string }> = {
+export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; needs_user?: string; pull_request?: { title?: unknown; body?: unknown }; no_pull_request?: string }> = {
     name: "FinishWork",
     ...meta,
-    description: `Hand the whole work in, once every task is merged or cancelled and you've seen the result work yourself. A checker who hasn't seen any of this compares the branch with the user's own words; you hear what it finds. Nothing is finished before it passes. Once it passes, Cavvy pushes the branch and opens the pull request.`,
+    description: `Hand the whole work in, once every task is merged or cancelled and you've seen the result work yourself. A checker who hasn't seen any of this compares the branch with the user's own words; you hear what it finds, and put it right until it passes: nothing is finished before. Once it passes, Cavvy pushes the branch and opens the pull request.`,
     parameters: {
         type: "object",
         properties: {
@@ -100,7 +100,7 @@ export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; c
                 description: "Its title and description, as the repository's instructions and template want them: what changed for its users, why, and how it was tested.",
             },
             no_pull_request: { type: "string", description: "Instead, only when the user's own words say not to push or open one: those words." },
-            cannot: { type: "string", description: "Only when the work can't be finished: why, and how far it got. It ends as unfinished then, with no check." },
+            needs_user: { type: "string", description: "Instead, only when nothing more can be done without the user and you've tried the other ways: what they have to do or decide, in one sentence of at most 200 characters. The work pauses until they write." },
         },
         required: ["summary"],
     },
@@ -114,7 +114,7 @@ export const FinishWorkTool: Tool<{ summary: string; left_for_user?: string[]; c
             await host.finishWork({
                 summary: text(i.summary),
                 left: list(i.left_for_user),
-                ...(text(i.cannot) ? { cannot: text(i.cannot) } : {}),
+                ...(text(i.needs_user) ? { stuck: text(i.needs_user) } : {}),
                 ...(pull.title ? { pull } : {}),
                 ...(text(i.no_pull_request) ? { noPull: text(i.no_pull_request) } : {}),
             }),
@@ -199,7 +199,7 @@ Leave the building to tasks: merges go into your folder, and your own uncommitte
 
 Do all of what was asked. If part of it turns out to be much bigger than it sounded, plan it all the same; leaving something out is the user's decision, not yours. Say plainly what isn't done.
 
-The user may write to you meanwhile. Answer, and change the plan if they ask for something else.
+The user may write to you meanwhile. Answer, and change the plan if they ask for something else, while the whole is being checked too: every check goes by what they wrote last.
 
 ${ALONE}`;
 

@@ -89,7 +89,7 @@ test("signed out of GitHub, the work is done all the same and what's left says s
     }
 }, 40_000);
 
-test("none when the user's words say not to, and none for work that ends with problems", async () => {
+test("none when the user's words say not to, and none while the whole doesn't pass", async () => {
     const r = repo();
     kit.script = (a) => plain(a, { lead: (x) => (x.last.includes("Every task is in") ? call("FinishWork", { summary: "s", no_pull_request: "The user said: no PR" }) : undefined) });
     const t = await kit.start(r.cwd);
@@ -100,11 +100,11 @@ test("none when the user's words say not to, and none for work that ends with pr
         await t.engine.stop();
     }
     const again = repo();
-    kit.script = (a) => plain(a, { checker: (x) => (x.text.includes("# Check the whole work") ? call("GiveVerdict", { pass: false, findings: "Half is missing" }) : undefined), lead: (x) => (x.last.includes("The check of the whole against") ? call("FinishWork", FINISH) : undefined) });
+    kit.script = (a) => plain(a, { checker: (x) => (x.text.includes("# Check the whole work") && !used(x, "GiveVerdict") ? call("GiveVerdict", { pass: false, findings: "Half is missing" }) : undefined), lead: (x) => (x.last.includes("The check of the whole against") ? call("FinishWork", FINISH) : undefined) });
     const bad = await kit.start(again.cwd);
     try {
-        await bad.ends(bad.id);
-        expect(bad.view(bad.id).state).toBe("problems");
+        await until("the pause", () => bad.view(bad.id).state === "paused");
+        expect(bad.view(bad.id).note).toBe("The last 10 checks all found something to fix.");
         for (const s of [r.state, again.state]) expect([pushes(s), created(s)]).toEqual([[], []]);
     } finally {
         await bad.engine.stop();

@@ -277,10 +277,6 @@
     color: var(--green);
 }
 
-.team-result:not([data-state="done"]) .team-result-head {
-    color: var(--amber);
-}
-
 .team-result-head h2 {
     margin: 0;
     color: var(--text);
@@ -299,12 +295,6 @@ button.team-result-meta:hover {
 .team-result-meta {
     color: var(--text-2);
     font-size: calc(12.5 * var(--sp));
-}
-
-.team-result-note {
-    margin: calc(8 * var(--sp)) 0 0;
-    color: var(--text-2);
-    line-height: 1.5;
 }
 
 .team-left {

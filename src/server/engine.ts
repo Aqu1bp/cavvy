@@ -833,7 +833,9 @@ export class Engine {
                     if (rt) await this.unload(rt);
                     else if (this.closing.has(id)) await this.afterClosing(id);
                 }
-                await this.removeWorktree(from, worktree);
+                const r = await this.removeWorktree(from, worktree);
+                // What was installed and built there by its agents.
+                if (!r.removed && "confirm" in r) await this.removeWorktree(from, worktree, r.confirm);
             },
             archive: (ids) => {
                 for (const id of ids) this.setFlag(id, "archived", true);
@@ -2551,6 +2553,7 @@ export class Engine {
                     this.closing.delete(id);
                     this.closingIn.delete(id);
                 }
+                this.orchestrator.closed(id);
                 // Its files' history isn't kept for as long as the server runs, unless it's opened again meanwhile
                 // (the same history then) or its turn is still stopping (still saving to it).
                 if (!rt.closedMidTurn) void FileHistory.release(rt.session, () => !this.stopping && !this.runtimes.has(id) && !this.closing.has(id)).catch(() => undefined);

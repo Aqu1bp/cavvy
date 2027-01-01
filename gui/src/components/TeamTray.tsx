@@ -35,7 +35,7 @@ function Lead(p: { id: string; v: WorkView }) {
             <Show when={p.v.state === "working"}>
                 <button class="icon-btn icon-btn-sm" title="Pause the team" aria-label="Pause the team" onClick={() => void controlTeam(p.id, "pause")}><Pause size={13} /></button>
             </Show>
-            <Show when={p.v.state === "paused"}>
+            <Show when={p.v.state === "paused" || p.v.held}>
                 <button class="btn btn-sm" onClick={() => void controlTeam(p.id, "resume")}><Play size={12} /> Resume</button>
             </Show>
             <button class="icon-btn icon-btn-sm" title="Show the team" aria-label="Show the team" onClick={showTeam}><PanelRight size={13} /></button>

@@ -6262,6 +6262,12 @@ export class Runtime {
         return pos && `${pos.seg}:${pos.index}`;
     }
 
+    /** What the user wrote here, by its place in the transcript, and where what's loaded of that begins. */
+    userWords(): { from?: [number, number]; words: { at: [number, number]; text: string }[] } {
+        const placed = this.view.turns.flatMap((t) => (t.pos ? [{ at: [t.pos.seg, t.pos.index] as [number, number], p: t.prompt }] : []));
+        return { from: placed[0]?.at, words: placed.flatMap(({ at, p }) => (p?.text.trim() && !p.wake && !p.scheduled && !p.from ? [{ at, text: redact(p.text) }] : [])) };
+    }
+
     /** How it is, for what its work does next (orchestrate.ts decide). */
     workSeen(): Seen {
         const held = this.queued.length > 0 && !this.nextQueued();

@@ -10,11 +10,11 @@ export const doneOf = (v: WorkView) => v.tasks.filter((t) => t.state === "done")
 /** One line for the whole. `tone`: amber when it needs the user. */
 export function teamLine(v: WorkView): { text: string; tone?: "amber" | "green" | "red"; busy?: boolean } {
     if (v.state === "done") return { text: "Done and checked", tone: "green" };
-    if (v.state === "problems") return { text: "Finished with problems", tone: "amber" };
     if (v.state === "stopped") return { text: "Stopped" };
     if (v.state === "paused") return v.note ? { text: `Paused: ${v.note}`, tone: "amber" } : { text: "Paused" };
     const asks = v.tasks.filter((t) => t.asks);
     if (asks.length) return { text: asks.length === 1 ? `${asks[0]!.title} needs you` : `${asks.length} tasks need you`, tone: "amber" };
+    if (v.held) return { text: "Lead stopped. Write to it to go on" };
     if (v.until !== undefined) return { text: `Waiting for the usage limit, resets ${clock(v.until)}` };
     if (v.retryAt !== undefined) return { text: `Trying again at ${clock(v.retryAt)}` };
     if (v.checking) return { text: "Checking the whole against your request", busy: true };

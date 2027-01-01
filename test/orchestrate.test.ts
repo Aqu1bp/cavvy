@@ -98,7 +98,7 @@ describe("what's next", () => {
     });
 
     test("nothing while paused, stopped or over", () => {
-        for (const state of ["paused", "stopped", "done", "problems"] as const) expect(next(Object.assign(working(), { state }))).toBeUndefined();
+        for (const state of ["paused", "stopped", "done"] as const) expect(next(Object.assign(working(), { state }))).toBeUndefined();
     });
 
     test("merges one at a time, before anything starts; a blocked one is the lead's to clear", () => {

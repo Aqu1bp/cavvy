@@ -40,7 +40,7 @@ export function rowStatus(s: SessionSummary, unread?: boolean, off = away(s)): R
     if (s.making || s.status === "running") return "working";
     if (s.status === "waiting") return "needs";
     if (s.status === "error") return "failed";
-    if (s.team?.paused || s.team?.problems) return "stopped";
+    if (s.team?.paused) return "stopped";
     if (s.stopped && (unread || s.messages > 0)) return "stopped";
     return s.messages > 0 || unread || s.woke ? "done" : "idle";
 }

@@ -709,7 +709,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** Orchestrated work's tray, until it's over: what its box says. */
     const teamTray = () => {
         const w = p.sessionId && !p.aside ? st()?.orchestrate : undefined;
-        return w && (w.role !== "lead" ? (w.done ? "Write to the lead instead" : "Tell this agent something") : w.state !== "done" && w.state !== "problems" && "Change something, or ask how it's going") || undefined;
+        return w && (w.role !== "lead" ? (w.done ? "Write to the lead instead" : "Tell this agent something") : w.state !== "done" && "Change something, or ask how it's going") || undefined;
     };
     /** A tray sits on the box: its top corners square off to meet it. */
     const attached = () => Boolean((p.sessionId && h() && stepsTrayShown(p.sessionId, h()!.view)) || (p.sessionId && st()?.queued.length) || laterSignIns().length || teamTray());

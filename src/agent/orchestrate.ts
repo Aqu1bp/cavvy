@@ -22,8 +22,12 @@ export const ORCHESTRATE_LIMITS = {
     tasks: 100,
     /** Agents started for one piece of work, workers and checkers together. */
     starts: 400,
-    /** Checks of one task, or of the whole, before it's given up on. */
+    /** Checks of one task before the lead has to plan it again. */
     rounds: 3,
+    /** Checks of the whole in a row that find something to fix, before the work pauses: it goes round in circles. */
+    finalRounds: 10,
+    /** What the lead needs of the user, in one sentence. */
+    need: 200,
     /** Times in a row an agent that stopped early is told to go on without having done anything since. */
     nudges: 3,
     /** And in all, between two reports, whatever it did. */
@@ -52,7 +56,7 @@ export const orchestrateTiming = {
 };
 
 export type TaskState = "waiting" | "working" | "checking" | "merging" | "done" | "failed" | "cancelled";
-export type WorkState = "working" | "paused" | "done" | "problems" | "stopped";
+export type WorkState = "working" | "paused" | "done" | "stopped";
 export type Role = "lead" | "worker" | "checker";
 
 export interface Task {
@@ -104,6 +108,23 @@ export interface Member {
     resume?: "restart" | "paused" | "hung";
 }
 
+/** What the user wrote to one of the work's agents, in order, by its place in that chat ([segment, message]). */
+export interface Said {
+    /** The task its agent was on; none: to the lead. */
+    task?: string;
+    words: { at: [number, number]; text: string }[];
+}
+
+/** An agent's session and the folder it worked in. */
+export interface Made {
+    session: string;
+    folder: string;
+    /** A checkout made only to check the whole in: nothing in it is anyone's work. */
+    checkout?: true;
+    /** The folder was removed. */
+    gone?: true;
+}
+
 export interface Work {
     v: 1;
     /** The lead's session. */
@@ -124,13 +145,21 @@ export interface Work {
     /** The user put the lead in Plan mode: its plan is theirs to approve. */
     planning?: true;
     state: WorkState;
-    /** Why it's paused, or what stands in the way at the end. */
+    /** Why it's paused. */
     note?: string;
     tasks: Task[];
     members: Record<string, Member>;
     /** The check of the whole: under way (`checker` unset until its session is made). */
-    final?: { commit: string; checker?: string };
+    final?: { commit: string; checker?: string; heard?: number };
     finalRounds: number;
+    /** What the last check of the whole found: gone once one passes. */
+    found?: string;
+    /** What the lead can't go on without, which only the user can give: the work pauses once its turn is over. */
+    stuck?: string;
+    /** What the user wrote since the first prompt, by the session they wrote it in. */
+    said?: Record<string, Said>;
+    /** Every agent's folder, until it's removed and after. */
+    made?: Made[];
     /** What the lead handed in as the end. */
     summary?: string;
     /** What the user has to do or decide, from the lead. */
@@ -164,6 +193,19 @@ export function memberOf(w: Work, session: string): Member {
 export const activeTasks = (w: Work) => w.tasks.filter((t) => t.state === "working" || t.state === "checking" || t.state === "merging");
 /** Neither done nor given up on. */
 export const openTasks = (w: Work) => w.tasks.filter((t) => t.state === "waiting" || t.state === "working" || t.state === "checking" || t.state === "merging");
+
+/** How much the user has written since the first prompt. */
+export const heard = (w: Work) => Object.values(w.said ?? {}).reduce((n, s) => n + s.words.length, 0);
+
+/** What the user wrote to `session`, as its chat has it from `words[0]` on: a message taken back is gone from it. */
+export function hear(w: Work, session: string, words: Said["words"], from: [number, number] | undefined, task?: string) {
+    if (!from) return;
+    const before = (a: [number, number], b: [number, number]) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+    const kept = (w.said?.[session]?.words ?? []).filter((x) => before(x.at, from));
+    const all = [...kept, ...words].slice(-100);
+    if (all.length) (w.said ??= {})[session] = { ...(task ? { task } : {}), words: all };
+    else if (w.said) delete w.said[session];
+}
 
 /** The next task with nothing to wait for but a free agent. */
 const readyTask = (w: Work) => w.tasks.find((t) => t.state === "waiting" && t.needs.every((id) => w.tasks.find((x) => x.id === id)?.state === "done"));
@@ -381,14 +423,17 @@ export function decide(w: Work, seen: (session: string) => Seen | undefined, now
         const a = w.final.checker ? owes(w.final.checker) : { do: "check" as const };
         if (a) return a;
     }
-    const ready = w.starts < ORCHESTRATE_LIMITS.starts && !w.final ? readyTask(w) : undefined;
+    const ready = w.starts < ORCHESTRATE_LIMITS.starts && !w.final && !w.stuck ? readyTask(w) : undefined;
     if (ready && room > 0) return { do: "start", task: ready };
 
     const lead = seen(w.id);
     if (!lead) return undefined;
     const m = memberOf(w, w.id);
+    // The user stopped it: its agents go on, and it does once they write to it.
+    if (m.held) return undefined;
     const other = common(w.id, m, lead);
     if (other !== "idle") return other;
+    if (w.stuck) return { do: "pause", why: w.stuck };
     if (!lead.started) return { do: "tell", session: w.id, what: "brief" };
     // The others are at it: the lead hears when there's news. A merge that waits on it is its to clear.
     // So it does when another team has the machine: a task of its own starts once there's room.
@@ -408,6 +453,8 @@ const TOO_LONG = /context (window|length)|prompt is too long|too many tokens|max
 export function turnEnded(w: Work, session: string, end: { reason: string; error?: string; usedTools: boolean; limited?: boolean }, now: number): { pause: string } | { giveUp: string } | undefined {
     const m = memberOf(w, session);
     m.retryAt = undefined;
+    // What the user had sent before they stopped it went on after: it isn't stopped any more.
+    if (end.reason !== "aborted") m.held = undefined;
     if (session === w.id) for (const t of w.tasks) t.blocked = undefined;
     if (end.reason !== "error") {
         m.failures = 0;
@@ -464,6 +511,8 @@ export function loadWorks(): Work[] {
         if (!f.endsWith(".json")) return [];
         try {
             const w = JSON.parse(readFileSync(join(dir(), f), "utf-8")) as Work;
+            // An end there was before the first release.
+            if ((w.state as string) === "problems") w.state = "stopped";
             return w.v === 1 && SESSION_ID.test(w.id) && f === `${w.id}.json` && Array.isArray(w.tasks) && w.members && typeof w.folder === "string" ? [w] : [];
         } catch {
             return [];
