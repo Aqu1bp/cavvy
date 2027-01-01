@@ -5,7 +5,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { GhAction, GhActor, GhCheck, GhComment, GhIssue, GhIssueRow, GhLabel, GhMergeMethod, GhPull, GhPullRow, GhThread } from "@shared/protocol";
 import { plain } from "../../../../gui/src/lib/find-text";
-import { basename, duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
+import { duration, plural, stripAnsi } from "../../../../gui/src/lib/format";
 import { ISSUE_WORDS, PULL_WORDS, REVIEW_WORDS, canTriage, checkGroups, checksTotal, checkWords, EVENT_WORDS, githubWords, guideFile, ISSUE_VIEWS, isPull, looseThreads, mergeAsk, mergeFacts, METHODS, OPEN, otherPull, PULL_VIEWS, pullGroups, refOf, repoAt, reviewed, threadComment, timeline, timelineRows, type Job } from "../../../../gui/src/lib/github";
 import { modelName } from "../../../../gui/src/lib/model-name";
 import { lineRef, linesLabel, locate, type ReviewComment } from "../../../../src/transcript/review-comments";
@@ -19,6 +19,7 @@ import { machineList, machineOfKey } from "../hub";
 import { markdown } from "../md";
 import { asked, page, type PageRow } from "../page";
 import { short } from "../paths";
+import { placeName } from "../places";
 import { diffRows } from "../rows";
 import { view } from "../view";
 import { isAway, nameOn, reachable } from "./sessions";
@@ -127,7 +128,7 @@ view<{ kind: Kind }>("gh-list", ({ kind }) => {
         const error = away() ?? l?.error;
         const stuck = Boolean(error && (!d || STUCK.test(error.code ?? "")));
         return {
-            at: a, project: a && basename(a.cwd), machine: machineList().length > 1 ? nameOn(a?.on) : undefined, query: a ? queryOf(a, kind) : OPEN,
+            at: a, project: a && placeName(a.on, a.cwd), machine: machineList().length > 1 ? nameOn(a?.on) : undefined, query: a ? queryOf(a, kind) : OPEN,
             views: [...builtIn.map((v) => ({ name: v.name, query: v.query, on: q === v.query || undefined })), ...mine.map((v) => ({ id: v.id, name: v.name, query: v.query, on: q === v.query || undefined }))],
             save: (q && ![...builtIn, ...mine].some((v) => v.query === q)) || undefined,
             loading: entering() !== undefined || (Boolean(a) && !d && !error) || undefined, busy: l?.loading || undefined, trouble: stuck ? trouble(error, a) : undefined, old: !stuck && error ? error.text : undefined,
@@ -238,7 +239,7 @@ page<{ kind: Kind }>("gh-projects", () => {
             sections: all.map((m) => {
                 const on = (cwd: string) => m.key === now?.on && cwd === now.cwd;
                 const rows = (m.projects ?? []).filter((x) => x.git && x.exists).map((x) => ({ path: x.path, name: x.name }));
-                if (now?.on === m.key && !rows.some((x) => x.path === now.cwd)) rows.unshift({ path: now.cwd, name: basename(now.cwd) });
+                if (now?.on === m.key && !rows.some((x) => x.path === now.cwd)) rows.unshift({ path: now.cwd, name: placeName(now.on, now.cwd) });
                 return {
                     title: all.length > 1 ? nameOn(m.key) : undefined, foot: m.projects ? undefined : "Offline",
                     rows: [...rows.filter((x) => !w || x.path.toLowerCase().includes(w)).map((x): PageRow => ({ k: "row", id: `${m.key}\n${x.path}`, icon: "folder", label: x.name, detail: short(x.path), on: on(x.path), do: ["gh.place", { on: m.key, cwd: x.path }], closes: true })), m.projects && { k: "row" as const, id: `${m.key}\n+`, icon: "folder.badge.plus", label: "Another folder…", do: ["gh.folder", { on: m.key }] as [string, Record<string, unknown>] }],
@@ -558,7 +559,7 @@ page<At>("gh-new", (o) => {
     });
     const pick = (what: string) => ["gh-pick", { ...o, kind: "issue", number: 0, what, new: true, draft }] as [string, Record<string, unknown>];
     return () => ({
-        title: "New issue", sub: basename(o.cwd), loading: (!place() && !away()) || f.choices()?.loading,
+        title: "New issue", sub: placeName(o.on, o.cwd), loading: (!place() && !away()) || f.choices()?.loading,
         error: away()?.text || f.problem() || f.choices()?.error?.text,
         sections: place() ? [
             { rows: [

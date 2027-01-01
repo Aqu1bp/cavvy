@@ -20,6 +20,7 @@ export interface CloneError {
     folder?: string;
 }
 
+export type CloneForm = ReturnType<typeof createCloneForm>;
 export function createCloneForm(link: Pick<Rpc, "state" | "call" | "onEvent">, o: { /** The server's, as the user knows it. */ machine: string; /** Cloned. */ done: (project: ProjectInfo) => void }) {
     const [url, write] = createSignal("");
     /** The folder the user picked for it to go in. */

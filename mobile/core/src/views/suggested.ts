@@ -9,10 +9,11 @@ import { effortLevels, effortOf, takesEffort } from "../../../../gui/src/lib/eff
 import { createSuggestedList, setSuggestedProject, sortableTasks, sortChoice, taskKinds } from "../../../../gui/src/state/suggested-list";
 import { app, reportError } from "../../../../gui/src/state/app";
 import { prefs, setPrefs } from "../../../../gui/src/state/prefs";
-import { asks, dismiss, failed, FOLDED, isNew, keyOf, loadSuggested, pickedTasks, plainTitle, projectKey, projectName, sawSuggested, sessionTitle, silent, sortTasks, waiting, waitingSignature, type Section } from "../../../../gui/src/state/suggested";
+import { asks, dismiss, failed, FOLDED, isNew, keyOf, loadSuggested, pickedTasks, plainTitle, projectKey, sawSuggested, sessionTitle, silent, sortTasks, waiting, waitingSignature, type Section } from "../../../../gui/src/state/suggested";
 import { awayKey, listsOn, loadMachine, modelsKnownOn } from "../../../../gui/src/state/suggestions";
 import { act } from "../act";
 import { machineList } from "../hub";
+import { placeName } from "../places";
 import { readCard, readTogether, setFresh } from "../suggest";
 import { view } from "../view";
 import { isAway, nameOn, reachable, sessionRow } from "./sessions";
@@ -60,7 +61,7 @@ view("suggested", () => {
                     const kind = r.note && r.note.level !== "done" ? KINDS[r.note.kind] : undefined;
                     return {
                         key: keyOf(r), title: plainTitle(r), n: places().get(keyOf(r)), fresh: isNew(r, seen) || undefined, done: r.note?.level === "done" || undefined, project: projectKey(r),
-                        kind, sub: r.note?.done ?? (at() || !several ? undefined : projectName(r.project)), at: r.at,
+                        kind, sub: r.note?.done ?? (at() || !several ? undefined : placeName(r.machine, r.project)), at: r.at,
                     };
                 }),
             })),

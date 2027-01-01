@@ -10,8 +10,8 @@ import { inspect } from "./home-ahead";
 
 let asked = 0;
 
-/** Home with no project, on the machine it's on, unless the user has gone elsewhere by the time it's ready. */
-export async function openNoProject(): Promise<void> {
+/** Home with no project, on the machine it's on, unless the user has gone elsewhere by the time it's ready. `name`: that machine's, where the user gave it another (the phone). */
+export async function openNoProject(name?: string): Promise<void> {
     const mine = ++asked;
     const on = homeOn();
     const { activeId, homeCwd } = app;
@@ -28,7 +28,7 @@ export async function openNoProject(): Promise<void> {
         });
         if (on === undefined) void refreshProjects();
     } catch (e) {
-        if (e instanceof RpcError && e.code === "unknown_method") toast(`Update Cavvy on ${(on ?? machine) || "this computer"} to start without a project.`, "warn");
+        if (e instanceof RpcError && e.code === "unknown_method") toast(`Update Cavvy on ${(name ?? on ?? machine) || "this computer"} to start without a project.`, "warn");
         else reportError(e);
     }
 }

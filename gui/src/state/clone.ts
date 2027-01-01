@@ -3,7 +3,7 @@
 
 import { createSignal } from "solid-js";
 import type { ProjectInfo } from "@shared/protocol";
-import { createCloneForm } from "../lib/clone-form";
+import { createCloneForm, type CloneForm } from "../lib/clone-form";
 import { machine } from "../lib/platform";
 import type { Rpc } from "../lib/rpc";
 import { app, homeOn, machineProjectsAgain, refreshProjects, rpcFor, toast } from "./app";
@@ -27,6 +27,15 @@ export function askClone(open?: (path: string) => unknown) {
     if (!cloneRequest()) setCloneRequest({ link: rpcFor(undefined), on: homeOn(), from: app.activeId, open });
 }
 
+/** Another folder for it to go in, picked on the machine it's cloned on (`link`). */
+export async function changeFolder(link: Rpc, form: Pick<CloneForm, "target" | "setFolder">) {
+    const at = form.target()?.parent;
+    // ~/Projects may not be there yet.
+    const start = at && (await link.call("fs.dirs", { path: at }).then((l) => l.path, () => "~"));
+    const chosen = await new Promise<string | undefined>((then) => setFolderPickerOpen({ then, link, title: "Clone into", action: "Choose this folder", start }));
+    if (chosen) await form.setFolder(chosen);
+}
+
 export function createClone(r: CloneRequest) {
     const here = () => homeOn() === r.on;
     const go = (path: string) => {
@@ -48,14 +57,7 @@ export function createClone(r: CloneRequest) {
             void (r.on === undefined ? refreshProjects().catch(() => undefined) : machineProjectsAgain(r.on, r.link));
         },
     });
-    /** Another folder for it to go in. */
-    const change = async () => {
-        const at = form.target()?.parent;
-        // ~/Projects may not be there yet.
-        const start = at && (await r.link.call("fs.dirs", { path: at }).then((l) => l.path, () => "~"));
-        const chosen = await new Promise<string | undefined>((then) => setFolderPickerOpen({ then, link: r.link, title: "Clone into", action: "Choose this folder", start }));
-        if (chosen) await form.setFolder(chosen);
-    };
+    const change = () => changeFolder(r.link, form);
     /** Escape, a click outside and Cancel: a clone under way is stopped, and the form is back. */
     const leave = () => (form.step() ? void form.cancel() : setCloneRequest(undefined));
     return { ...form, open, change, leave };
