@@ -6,7 +6,7 @@ import { AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, fi
 import { createSteering } from "../../gui/src/state/steering";
 import { GLIDE_MAX, glideFrom, liveLine, specialActivity } from "../../gui/src/lib/live-line";
 import { finishEntrances, finishEntrancesIn } from "../../gui/src/lib/entrances";
-import { ROOM_KEPT, ROOM_WRITTEN_MS, roomFor, roomLeft } from "../../gui/src/lib/follow";
+import { STEP_MS } from "../../gui/src/lib/stream-clock";
 import { BuiltFromEnd, DrawnAgain } from "../../gui/src/lib/reveal";
 import { KeyedList } from "../../gui/src/lib/keyed-list";
 
@@ -53,10 +53,17 @@ let rowShift = 0;
 let dockGlide = false;
 /** Some streamed text is still coming out (lib/reveal.ts revealing()). */
 let revealingNow = false;
-/** Words came out a moment ago (lib/reveal.ts wordsFlowing(): a signal, as there, so what waits for the words to stop hears it). */
-const [flowingNow, setFlowingNow] = solid.createSignal(true);
+/** Words came out a moment ago (lib/reveal.ts wordsFlowing()). */
+let flowingNow = false;
+const ticks = new Set<() => void>();
+const tick = () => {
+    const batch = [...ticks];
+    ticks.clear();
+    clock += STEP_MS;
+    batch.forEach((fn) => fn());
+};
 const has = (n: Node, cls: string) => n.props.class?.split(" ").includes(cls);
-const height = (n: Node): number => n.props["data-staged"] !== undefined ? 0 : n.props["data-turn"] ? (n.props["data-far"] !== undefined ? skippedAt.get(n.props["data-turn"]) : undefined) ?? turnHeights.get(n.props["data-turn"]) ?? 200 : has(n, "earlier") ? 50 : has(n, "transcript-end") ? (n.props.style?.["--dock-h"] ? parseFloat(n.props.style["--dock-h"]) + 28 : 500) : has(n, "transcript-room") ? parseFloat(n.props.style?.height ?? "0") : n.children.reduce((sum, child) => sum + height(child), 0);
+const height = (n: Node): number => n.props["data-staged"] !== undefined ? 0 : n.props["data-turn"] ? (n.props["data-far"] !== undefined ? skippedAt.get(n.props["data-turn"]) : undefined) ?? turnHeights.get(n.props["data-turn"]) ?? 200 : has(n, "earlier") ? 50 : has(n, "transcript-end") ? (n.props.style?.["--dock-h"] ? parseFloat(n.props.style["--dock-h"]) + 28 : 500) : n.children.reduce((sum, child) => sum + height(child), 0);
 /** Where a running glide draws a row of the column (and what's in it): shiftNow down, if it's one the glide moves. */
 const drawn = (n: Node): number => {
     for (let x: Node | undefined = n; x && !has(x, "transcript-col"); x = x.parent) if (glides.some((g) => g.el === x && g.anim.playState === "running")) return shiftNow;
@@ -176,9 +183,8 @@ const scope = {
     keyed, placedAgain,
     setFollowing() {},
     renderer: { ...solid, ...renderer, createElement: create },
-    AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, lazyHeights, MORE_TURNS, restoredShown, turnHeight, window: { innerHeight: 500 }, transcriptPositions: cache, PAGE: TURN_PAGE, prefs, GLIDE_MAX, glideFrom, createSteering, liveLine, specialActivity, revealing: () => revealingNow, wordsFlowing: flowingNow, finishEntrances, finishEntrancesIn, DrawnAgain, BuiltFromEnd, KeyedList,
-    // The glide for each new line, as before (lib/follow.ts); the room it follows in is tried below, on its own.
-    FOLLOW_ROOM: false, roomFor, roomLeft, ROOM_KEPT, ROOM_WRITTEN_MS,
+    AGAIN, anchoredTop, atBottom, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, lazyHeights, MORE_TURNS, restoredShown, turnHeight, window: { innerHeight: 500 }, transcriptPositions: cache, PAGE: TURN_PAGE, prefs, GLIDE_MAX, glideFrom, createSteering, liveLine, specialActivity, revealing: () => revealingNow, wordsFlowing: () => flowingNow, finishEntrances, finishEntrancesIn, DrawnAgain, BuiltFromEnd, KeyedList,
+    STEP_MS, onStep: (fn: () => void) => ticks.add(fn), offStep: (fn: () => void) => ticks.delete(fn),
     LiveLine: () => node("live-line"), Spinner: () => node("spinner"),
     // A running move draws what it's on shiftNow down; anything else isn't moved.
     getComputedStyle: (el?: any) => ({ transform: `matrix(1, 0, 0, 1, 0, ${glides.some((g) => g.el === el && g.anim.playState === "running") ? shiftNow : 0})`, overflowY: el?.overflowY ?? "visible" }),
@@ -266,8 +272,6 @@ const scope = {
 };
 const transcriptSource = readFileSync(new URL("../../gui/src/components/Transcript.tsx", import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
 const Transcript = component(transcriptSource, "Transcript", scope);
-/** Following a reply in room kept under it (lib/follow.ts). */
-const TranscriptInRoom = component(transcriptSource, "Transcript", { ...scope, FOLLOW_ROOM: true });
 const turns = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `turn-${i}`, prompt: { text: `prompt ${i}` } }));
 const [aTurns, setATurns] = solid.createSignal(turns(45));
 const a = { id: "a", view: { state: {}, get turns() { return aTurns(); } } };
@@ -680,9 +684,9 @@ try {
     assert.equal(top, bottom(), "the end of a turn lands at once");
     assert.equal(glides.length, glidesBefore, "a turn's end (its work folding away) doesn't glide");
     // But the reply's last words, still coming out (lib/reveal.ts), glide in as the rest of it did.
-    revealingNow = true; turnHeights.set("turn-44", 1160); resize(); flush();
+    revealingNow = true; turnHeights.set("turn-44", 1200); resize(); flush();
     assert.equal(top, bottom(), "at the end");
-    assert.deepEqual(glides.slice(glidesBefore).map((g) => g.from), [60, 60], "a reply still coming out glides to its end");
+    assert.deepEqual(glides.slice(glidesBefore).map((g) => g.from), [100, 100], "a reply still coming out glides to its end");
     revealingNow = false; glides.forEach((g) => g.anim.cancel());
     // The work folding into "Worked for" (TurnView's onFold): following the end, the answer stays put and what's above
     // it (the turns before, the turn's prompt) comes down by what folded away, gliding from where it was.
@@ -691,7 +695,7 @@ try {
     const promptWas = folded.children[0].getBoundingClientRect().top;
     const beforeFold = glides.length;
     let ran = false;
-    onFolds.get("turn-44")!(folded, () => { ran = true; turnHeights.set("turn-44", 760); });
+    onFolds.get("turn-44")!(folded, () => { ran = true; turnHeights.set("turn-44", 800); });
     assert.ok(ran);
     assert.equal(top, bottom(), "at the end at once, the answer where it was");
     const foldMoves = glides.slice(beforeFold);
@@ -1337,125 +1341,71 @@ for (const mode of ["prose", "tool"] as const) {
     } finally { dispose(); }
 }
 
-// Following a reply in room kept under it (lib/follow.ts): once words come steadily the reply writes into the room and
-// nothing moves; the room used, one glide up and the room again; the words stopped, the answer stays put.
+// Following words never scrolls past the real end, even if the stream stops immediately after a line wraps.
 {
     viewportHeight = 500;
-    const reply = { id: "room", view: { state: {}, turns: turns(45).map((t, i) => ({ ...t, status: i === 44 ? "running" : "done" })) } };
-    dispose = mount(reply, true, TranscriptInRoom);
+    const reply = { id: "words", view: { state: {}, turns: turns(45).map((t, i) => ({ ...t, status: i === 44 ? "running" : "done" })) } };
+    const last = reply.view.turns[44]!;
+    let h = 200;
+    turnHeights.set(last.id, h);
+    dispose = mount(reply);
     try {
-        const bottom = () => height(scroller()) - viewportHeight;
-        const roomOf = () => parseFloat(button("transcript-room").props.style?.height ?? "0");
-        const full = roomFor(viewportHeight, GLIDE_MAX);
-        let h = 200;
-        const grow = (by: number) => { h += by; turnHeights.set("turn-44", h); resize(); flush(); };
-        // Words coming out (lib/reveal.ts revealing(), wordsFlowing(), the turn ending in its text), or stopped.
-        const ends = (t: string) => { (reply.view.turns[44] as any).blocks = [{ t, id: t }]; };
-        const words = (on: boolean) => { revealingNow = on; setFlowingNow(on); ends(on ? "text" : "tool"); };
-        words(true);
-        glides.forEach((g) => g.anim.cancel());
-        // A reply's first words: no room yet; they glide in as any line.
+        const end = () => height(button("transcript-col")) - viewportHeight;
+        const grow = (by: number) => { h += by; turnHeights.set(last.id, h); resize(); };
+        const drain = () => {
+            for (let n = 0; n < 5 && ticks.size; n++) {
+                const before = top;
+                tick();
+                assert.ok(top >= before && top <= end(), "steps only go forward and stop at the end");
+            }
+            assert.equal(ticks.size, 0, "no more work after catching up");
+            assert.equal(top, end());
+            assert.equal(height(scroller()), height(button("transcript-col")), "no extra space after the column");
+        };
+        flowingNow = true;
+        const at = top, before = glides.length;
         grow(24);
-        assert.equal(roomOf(), 0, "no room for a reply's first words");
-        assert.equal(top, bottom(), "the view goes to the end");
-        assert.ok(glides.length > 0, "gliding there");
-        glides.forEach((g) => g.anim.cancel());
-        // Words coming steadily: room for what they write in a while (here more than a third of the view's worth).
-        grow(full);
-        assert.equal(roomOf(), full, "room under a reply writing steadily");
-        assert.equal(top, bottom(), "and the view goes to the end");
-        glides.forEach((g) => g.anim.cancel());
-        scroller().props.onScroll();
-        const writes = scrollWrites, glided = glides.length, at = top;
-        for (let i = 0; i < 3; i++) grow(i === 2 ? 40 : 20);
-        assert.deepEqual([scrollWrites, glides.length, top], [writes, glided, at], "lines written into the room move nothing");
-        assert.equal(roomOf(), full - 80, "what's left of the room");
-        // All but what's always kept used: the room again, and one glide up to the end.
-        assert.ok(full - 80 >= ROOM_KEPT, "(still more than what's kept)");
-        grow(full);
-        assert.equal(roomOf(), full, "used, the room is made again");
-        assert.equal(top, bottom(), "the view at the end");
-        assert.ok(glides.length > glided, "gliding there");
-        glides.forEach((g) => g.anim.cancel());
-        scroller().props.onScroll();
-        // The words stop for a tool: the room stays while the turn runs, and the tool's row lands in it (taken back, the
-        // room would move the conversation down, and up again as the words go on). Nothing moves.
-        words(false);
-        let g0 = glides.length, t0 = top;
-        const w0 = scrollWrites;
-        grow(30);
-        assert.deepEqual([roomOf(), top, glides.length, scrollWrites], [full - 30, t0, g0, w0], "a tool's row lands in the room, the conversation holding still");
-        assert.equal(top, bottom(), "the end in view");
-        // A sentence before the next tool: into the room as well.
-        words(true);
-        grow(24);
-        assert.deepEqual([roomOf(), top, glides.length], [full - 54, t0, g0], "a sentence lands in the room too");
-        // More than is left of it: what doesn't fit moves the conversation up, in a glide, and the room is made again.
-        revealingNow = false; ends("tool");
-        grow(full);
-        assert.equal(roomOf(), full, "the room made again");
-        assert.equal(top, bottom(), "the view at the end");
-        assert.ok(top > t0 && glides.length > g0, "gliding up");
-        glides.forEach((g) => g.anim.cancel());
-        words(false);
-        g0 = glides.length; t0 = top;
-        grow(30);
-        assert.deepEqual([roomOf(), top, glides.length], [full - 30, t0, g0], "the next tool's row in the room");
-        // The words again, steadily: room again.
-        words(true);
-        grow(20); grow(full);
-        assert.equal(roomOf(), full, "words again, room again");
-        glides.forEach((g) => g.anim.cancel());
-        scroller().props.onScroll();
-        // A long reply taken back, to be written again (its connection dropped): the conversation comes back into view,
-        // not a screen of empty room, whether words were still coming out or not.
-        for (const still of [false, true]) {
-            grow(3000);
-            words(still);
-            grow(-3000);
-            assert.equal(roomOf() <= full, true, "no more room than a reply is ever given");
-            assert.equal(top, bottom(), "the view at the end");
-            words(true);
-            grow(20); grow(full);
-            assert.equal(roomOf(), full, "written again, room again");
-        }
-        glides.forEach((g) => g.anim.cancel());
-        scroller().props.onScroll();
-        // The last words arrive after the turn ends. Even below ROOM_KEPT they don't open new space.
-        reply.view.turns[44]!.status = "done";
+        assert.ok(top > at && top < end(), "the first line comes in a little at a time");
+        tick(); grow(24); grow(24);
+        assert.equal(ticks.size, 1, "growth shares one pending step");
+        drain();
+        assert.equal(glides.length, before, "ordinary lines need no compositor animation");
+        // Last words, the footer and a tool fold. The space for the composer is the same as on reload.
+        last.status = "done";
+        grow(24); grow(32);
+        drain();
+        flowingNow = false;
         const was = top;
-        g0 = glides.length;
-        grow(full - 40);
-        assert.deepEqual([roomOf(), top, glides.length], [40, was, g0]);
-        words(false);
-        grow(-20);
-        settle();
-        assert.deepEqual([roomOf(), top, glides.length], [60, was, g0], "no reverse glide when the words stop");
-        grow(30);
-        assert.deepEqual([roomOf(), top, glides.length], [30, was, g0], "the footer fits without moving the answer");
-        // The work disappears above the answer. The end of the answer stays at the same screen position.
-        onFolds.get("turn-44")!(turn("turn-44"), () => { h -= 100; turnHeights.set("turn-44", h); });
+        onFolds.get(last.id)!(turn(last.id), () => { h -= 100; turnHeights.set(last.id, h); });
         resize(); settle();
-        assert.deepEqual([roomOf(), top], [30, was - 100], "only the folded work comes off the height");
-        assert.equal(top, bottom());
-        glides.forEach((g) => g.anim.cancel());
-        // The next prompt consumes the remaining space.
-        reply.view.turns[44]!.status = "running";
-        grow(30);
-        assert.deepEqual([roomOf(), top], [0, was - 100]);
-        words(true);
-        grow(30); grow(full);
-        assert.equal(roomOf(), full, "the next reply makes room again");
-        reply.view.turns[44]!.status = "done";
-        words(false);
-        settle();
+        assert.equal(top, was - 100, "only the work disappears above the answer");
+        drain();
         viewportHeight -= 50; resize();
-        assert.equal(top, bottom(), "the last line stays visible in a shorter window");
-        const atEnd = top;
-        scroll(atEnd - 20);
-        assert.equal(roomOf(), full, "still visible below the answer");
-        scroll(atEnd - full - 10);
-        assert.equal(roomOf(), 0, "gone as soon as it's out of sight, even without a resize");
-        assert.equal(top, atEnd - full - 10, "what's read doesn't move");
-    } finally { dispose(); }
+        assert.equal(top, end(), "a smaller window still shows the end");
+        const resting = top;
+        scroll(0); scroll(end());
+        assert.equal(top, resting, "scrolling up and back doesn't change the resting position");
+        last.status = "running";
+        flowingNow = true;
+        grow(260);
+        assert.equal(top, end(), "a burst goes straight to the new end");
+        glides.forEach((g) => g.anim.cancel());
+        grow(24);
+        scroller().props.onWheel({ deltaY: -80 });
+        scroll(top - 80);
+        const reading = top;
+        tick(); grow(80);
+        assert.equal(top, reading, "leaving the end interrupts the pending step");
+        assert.equal(ticks.size, 0);
+        scroll(end());
+        reduced = true;
+        grow(24);
+        assert.equal(top, end(), "reduced motion follows immediately");
+        reduced = false;
+        grow(3000); grow(-3000);
+        assert.equal(top, end(), "a retracted reply leaves the conversation in view");
+        grow(24);
+        assert.equal(ticks.size, 1);
+    } finally { dispose(); flowingNow = reduced = false; }
+    assert.equal(ticks.size, 0, "leaving the session cancels the pending step");
 }

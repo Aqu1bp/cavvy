@@ -8,11 +8,10 @@ import { GROW_EASE, GROW_MS } from "../lib/composer-size";
 import { prefs } from "../state/prefs";
 import { AGAIN, anchoredTop, atBottom, BAR_ROOM, FAR, STAGED, onBuildAgain, firstBelow, firstWindow, keyed, lazyHeights, MORE_TURNS, placedAgain, restoredShown, transcriptPositions, TURN_PAGE as PAGE, type ScrollAnchor, type TranscriptPosition } from "../lib/transcript-scroll";
 import { sessionFind } from "../state/find-session";
-import { FOLLOW_ROOM, ROOM_KEPT, ROOM_WRITTEN_MS, roomFor, roomLeft } from "../lib/follow";
 import { GLIDE_MAX, glideFrom, liveLine, specialActivity } from "../lib/live-line";
 import { createSteering } from "../state/steering";
 import { BuiltFromEnd, DrawnAgain, revealing, wordsFlowing } from "../lib/reveal";
-import { onStep } from "../lib/stream-clock";
+import { offStep, onStep, STEP_MS } from "../lib/stream-clock";
 import { observeWorkRendering } from "../lib/work-rendering";
 import { KeyedList } from "../lib/keyed-list";
 import { finishEntrances, finishEntrancesIn } from "../lib/entrances";
@@ -27,6 +26,8 @@ import { keysHere, usePane } from "../state/split";
 
 /** How long new content takes to glide into place at the end, before Settings → Motion scales it. */
 const GLIDE_MS = 240;
+/** Up to about three lines at the default size can follow on the word clock. Glide larger blocks. */
+const FOLLOW_MAX = 80;
 /** A scroll back to where a pin moved from, this soon after, is the engine undoing it (onScroll), not the reader. */
 const ENGINE_MS = 250;
 /** How long the scrollbar stays once the reader is back at the end of the conversation: past its own fade. */
@@ -260,9 +261,11 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     let mutatedAt = -Infinity;
     let repinned: number[] = [];
     const gapOf = (el: HTMLElement) => el.scrollHeight - el.clientHeight - el.scrollTop;
+    /** Text steps still catching up with the end. Keep the overlay scrollbar hidden between them. */
+    let followSteps = 0;
     /** Measured after every scroll and size change: the button goes by what's in view, not only by following. The end of
      * what's mounted isn't the end while turns below it are still held back (trimmed). */
-    const measureEnd = () => scroller && setScrolledDown(trimmed() === 0 && gapOf(scroller) <= 1);
+    const measureEnd = () => scroller && setScrolledDown(trimmed() === 0 && ((followSteps > 0 && stick()) || gapOf(scroller) <= 1));
     const wrote = () => {
         if (!scroller) return;
         lastTop = scroller.scrollTop;
@@ -338,11 +341,10 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         wrote();
     };
 
-    // Pinned to the end while a turn runs, new content glides in rather than jumping: one scrollTop write with each
+    // Larger jumps and new activity rows glide in while a turn runs: one scrollTop write with each
     // growth (to the end, at once, in the frame that grew: a frame of its own costs the page's whole pipeline), then a
     // short compositor-only translate from where it was drawn to where it is, picked up from wherever a glide still
-    // running is. Scrolling runs no script of ours. Only what's in sight (or glides into it) moves, not the whole
-    // column: a long conversation costs no more to glide.
+    // running is. Only what's in sight (or glides into it) moves, so a long conversation costs no more to glide.
     /** The running glide: the same translate, from `from`, on each of the column's rows in sight. */
     let glides: { el: HTMLElement; anim: Animation; from: number }[] = [];
     /** A fold's moves (fold()): what's above an answer, coming down. */
@@ -358,6 +360,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         glides = [];
     };
     const stopGlide = () => {
+        cancelSteps();
         cancelGlide();
         for (const f of folds) f.anim.cancel();
         folds = [];
@@ -411,10 +414,9 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         else seen.top = top;
         return moved;
     };
-    /** `was`: where the view was, before a change already laid out. */
-    const pin = (was?: number) => {
+    const pin = () => {
         if (!scroller || !stick() || smoothScroll) return;
-        const before = was ?? scroller.scrollTop;
+        const before = scroller.scrollTop;
         const end = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
         if (Math.abs(end - before) <= 0.5) return;
         scroller.scrollTop = end;
@@ -440,98 +442,41 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         });
     };
 
-    // Room under a reply as it streams (lib/follow.ts): the reply writes down into it and the conversation holds
-    // still, and once it's used, the conversation glides up by a room's worth and the room is there again.
-    const [room, setRoom] = createSignal(0);
-    /** The column's height, without the room, when the room was last made (undefined: none being written into). */
-    let roomBase: number | undefined;
-    /** The room's size when it was last made (or taken up, left from before). */
-    let roomMade = 0;
-    /** The column's height, without the room, when it was last followed or held. */
-    let roomLast: number | undefined;
-    /**
-     * How far the words have written down the column since they started, as they came (over ROOM_WRITTEN_MS at most):
-     * growth of the turn's text only, not rows landing between words or a card opening over the composer.
-     */
-    let written: { at: number; px: number }[] = [];
-    let wordsPx = 0;
-    let columnWas: number | undefined;
+    // Follow the lines that have actually arrived. Spread small changes over three ticks of the text
+    // clock (scaled by Motion). A larger block could hide the end behind the composer, so glide it in.
+    const cancelSteps = () => {
+        if (followSteps) offStep(advance);
+        followSteps = 0;
+    };
+    const advance = () => {
+        if (!followSteps || !scroller || !stick() || smoothScroll) return cancelSteps();
+        const gap = gapOf(scroller);
+        if (gap <= 0.5) return cancelSteps();
+        const before = scroller.scrollTop;
+        scroller.scrollTop = before + Math.ceil(gap / followSteps);
+        pinned = { at: performance.now(), from: before };
+        wrote();
+        followSteps--;
+        if (followSteps && lastGap > 0.5) onStep(advance);
+        else followSteps = 0;
+    };
     const follow = () => {
-        if (!scroller || !content) return;
-        // Where it was, read before the room changes (a smaller room brings the view back within the column).
-        const before = scroller.scrollTop;
-        const h = content.offsetHeight;
-        const now = performance.now();
-        const column = h - (p.dock ?? 0);
-        // Words are what grew while the turn ends in its text (not a row landing after them).
-        if (columnWas !== undefined && turns().at(-1)?.blocks.at(-1)?.t === "text") wordsPx += Math.max(0, column - columnWas);
-        columnWas = column;
-        written.push({ at: now, px: wordsPx });
-        while (written.length > 1 && written[1]!.at <= now - ROOM_WRITTEN_MS) written.shift();
-        // Room left from a reply that ended: written into from where it is, not made again.
-        if (roomBase === undefined && room() > 0) {
-            roomBase = h;
-            roomMade = room();
+        if (!scroller) return;
+        const gap = gapOf(scroller);
+        if (gap <= 0.5) {
+            cancelSteps();
+            if (gap < -0.5) toBottom();
+            return;
         }
-        const used = roomBase === undefined ? -1 : h - roomBase;
-        if (used >= 0 && roomMade - used >= ROOM_KEPT) setRoom(roomMade - used);
-        else {
-            // What's left of the room stays, and what went from the column is given to it: none taken away while the
-            // words come (the conversation would move down).
-            const left = roomBase === undefined ? 0 : roomLeft(roomMade - used, scroller.clientHeight);
-            roomBase = h;
-            roomMade = Math.max(left, roomFor(scroller.clientHeight, GLIDE_MAX, wordsPx - written[0]!.px));
-            setRoom(roomMade);
+        if (gap > FOLLOW_MAX) {
+            cancelSteps();
+            return pin();
         }
-        roomLast = h;
-        pin(before);
-    };
-    /** What grew above the view isn't written into the room, or written by the words. */
-    const roomAbove = () => {
-        if (!content) return;
-        const h = content.offsetHeight;
-        if (roomBase !== undefined && roomLast !== undefined) roomBase += h - roomLast;
-        roomLast = h;
-        if (columnWas !== undefined) columnWas = h - (p.dock ?? 0);
-    };
-    /**
-     * The words stopped (a tool, a stall, the reply's end): the room stays where it is. Taken back at the end of the
-     * view, it could only move the conversation down, and up again when the words go on. What they write next is
-     * counted from here.
-     */
-    const wordsStopped = () => {
-        written = [];
-        wordsPx = 0;
-        columnWas = undefined;
-    };
-    /**
-     * What lands at the end while no words come (a tool's row, the reply's footer) goes into the room, the conversation
-     * holding still; only what doesn't fit moves it up. What goes from the end is given to the room, so nothing moves
-     * down.
-     */
-    const fill = (live: boolean) => {
-        if (!scroller || !content) return;
-        const before = scroller.scrollTop;
-        const h = content.offsetHeight;
-        if (roomBase === undefined) {
-            roomBase = h;
-            roomMade = room();
-        }
-        const left = roomMade - (h - roomBase);
-        roomBase = roomLast = h;
-        roomMade = roomLeft(left, scroller.clientHeight);
-        setRoom(roomMade);
-        // A window resize can move the end even when the footer fits.
-        if (live && left < 0) pin(before);
-        else toBottom();
-    };
-    /** Once the reader has scrolled past the room, it can go without moving anything on screen. */
-    const dropRoomUnseen = (gap?: number) => {
-        if (!scroller || !room() || (gap ?? gapOf(scroller)) <= room()) return;
-        if (turns().at(-1)?.status === "running" || revealing()) return;
-        setRoom(0);
-        roomBase = roomLast = undefined;
-        wordsStopped();
+        const count = Math.round(motionMs(3 * STEP_MS) / STEP_MS);
+        if (!count) return toBottom();
+        const moving = followSteps > 0;
+        followSteps = count;
+        if (!moving) advance();
     };
 
     /**
@@ -565,11 +510,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
     const fold = (turn: HTMLElement, run: () => void) => {
         if (!turn.isConnected) return run();
         if (revealing()) return onStep(() => fold(turn, run));
-        settle(() => {
-            run();
-            // What folded is above the answer: not the end's to give to the room.
-            roomAbove();
-        });
+        settle(run);
     };
 
     /**
@@ -920,24 +861,13 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                 pin();
             }
             else if (smoothScroll) toBottom(true);
-            // Glides only while a turn is running, or its reply's last words are still coming out: the end of a
-            // turn (its footer, the composer settling) lands at once. Its work folding away glides (fold()).
             else if (stick()) {
-                const live = (running || revealing()) && !above;
-                // Once the turn ends, the last words and footer use what's left. Opening fresh room
-                // for them would scroll the answer up just as the reader gets to the last line.
-                if (FOLLOW_ROOM && running && !above && (revealing() || wordsFlowing())) follow();
-                // Growth above the view as a reply runs (or with room left): the end stays where it is, and the room is still all there.
-                else if (FOLLOW_ROOM && above && (running || revealing() || room() > 0)) {
-                    roomAbove();
-                    toBottom();
-                }
-                // The words stopped, or the reply's done: what lands goes into the room left.
-                else if (FOLLOW_ROOM && room() > 0 && !above) fill(live);
-                else live ? pin() : toBottom();
+                if (above) toBottom();
+                else if (revealing() || wordsFlowing()) follow();
+                else if (running) pin();
+                else toBottom();
             }
             else {
-                if (FOLLOW_ROOM) dropRoomUnseen();
                 restore();
                 // Nothing left to scroll (something folded until it all fits): no scroll event will come to say the
                 // end is in view, so it's followed again here.
@@ -1136,12 +1066,6 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         reading = capture();
     };
 
-    // Count the next burst afresh. Keep the space below the answer for the footer and next message:
-    // taking it back here or during the fold would slide the prose back down.
-    createEffect(on(wordsFlowing, (flowing, was) => {
-        if (FOLLOW_ROOM && was && !flowing) wordsStopped();
-    }, { defer: true }));
-
     // The composer opening or closing its large size (Composer.tsx): following the end, the end stays just above it,
     // gliding with its edge from where it was drawn. Here, as the dock's new height is set: before it's drawn.
 
@@ -1220,7 +1144,6 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         // that moved is the reader going somewhere else. One that didn't is our own write's, a frame later: what's above
         // may have grown since (an image getting its size), so the place read is put back before it's read again.
         if (!stick()) {
-            if (FOLLOW_ROOM) dropRoomUnseen(gap);
             if (!moved) {
                 restore();
                 recapture();
@@ -1268,6 +1191,7 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
         // Following an end it can't scroll up from (the whole conversation fits), there's nothing to stop.
         if (!smoothScroll && (!stick() || !scroller || scroller.scrollTop <= 0)) return;
         finishAtEnd();
+        cancelSteps();
         smoothScroll = false;
         setStick(false);
         reading = capture();
@@ -1599,8 +1523,6 @@ function TranscriptView(p: { handle: SessionHandle; dock?: number; aside?: boole
                     </Show>
                     <div class="transcript-end" style={{ "--dock-h": dock() }} />
                 </div>
-                {/* The room a reply writes into (follow): outside the column, so making it doesn't resize what's observed. */}
-                <div class="transcript-room" style={{ height: room() ? `${room()}px` : undefined }} />
                 </div>
             </div>
             <div class="transcript-fade" aria-hidden="true" style={{ "--dock-h": dock() }} />
