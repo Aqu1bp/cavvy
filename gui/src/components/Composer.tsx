@@ -21,9 +21,8 @@ import { InteractionTab } from "./InteractionDock";
 import { ComposerBoxContext, type CardTarget, type ComposerBox } from "../lib/card-answer";
 import { answerText, composerFileProblem, takesPdf } from "../lib/card-input";
 import { ProviderIcon } from "./ui/ProviderIcon";
-import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
-import { setTeamOn, startTeam, teamOn } from "../state/orchestrate";
+import { setTeamOn, teamOn } from "../state/orchestrate";
 import { ComposerMeter } from "./ComposerMeter";
 import { refModel } from "../lib/limits";
 import { AttachmentChips } from "./AttachmentChips";
@@ -56,6 +55,7 @@ import type { TagPlace } from "../lib/tags";
 import { completionEdit, completionToken, createCompletions, type MenuItem, type MenuStatus } from "../lib/completions";
 
 const TeamTray = lazy(() => import("./TeamTray"));
+const ScheduleTab = lazy(() => import("./ScheduleTab").then((m) => ({ default: m.ScheduleTab })));
 const ComposerMenu = lazy(() => import("./ComposerMenu"));
 
 /** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
@@ -443,7 +443,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // A first comparison can still be loading its view. Don't send the old prompt or selection after leaving Home.
         const currentRun = () => Boolean(ran && draft.holds(submitted) && picks === runPicks() && !runProblem() && canSend()
             && app.homeCwd === home && homeStartsFrom() === ran.from && mode() === ran.mode && connFor(onId()) === "open");
-        const ok = card ? await card.answer(t, [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : team !== undefined ? await startTeam(team, [...atts]) : opening ? await opening(message, atts, (id, sent) => draft.openedChat(submitted, id, sent)) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId } } : {}), sent, accepted: (id) => {
+        const ok = card ? await card.answer(t, [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : team !== undefined ? await import("../state/team").then((m) => m.startTeam(team, [...atts])).catch((e: unknown) => (reportError(e), false)) : opening ? await opening(message, atts, (id, sent) => draft.openedChat(submitted, id, sent)) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId } } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
             // project's Home gone to meanwhile.
@@ -828,7 +828,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 <Show when={p.sessionId && st()?.schedules?.length ? listedSchedules(st()!.schedules, handleFor(p.sessionId)?.view.turns.at(-1)?.blocks) : undefined}>
                     {(items) => (
                         <Show when={items().length}>
-                            <ScheduleTab sessionId={p.sessionId!} items={items()} />
+                            <Suspense><ScheduleTab sessionId={p.sessionId!} items={items()} /></Suspense>
                         </Show>
                     )}
                 </Show>

@@ -3,7 +3,7 @@ import { watchCodeMetrics } from "./lib/code-metrics";
 import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
 import { PanelRight, Unplug } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
-import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rowOf, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
+import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, trustRequest, reportError, restoreActiveSession, rowOf, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
 import { tabMachines } from "./lib/terminal";
 import type { Rpc } from "./lib/rpc";
 import { collapsePanel, cycleSession, far, interrupt, newSession, openReview, togglePanel, toggleSidebar } from "./state/actions";
@@ -33,7 +33,6 @@ import { openFind, terminalLogin, setTerminalLogin, setHomeLogin, terminalAction
 import { gitModule, openGit } from "./components/git-dialogs";
 import { Home } from "./components/Home";
 import { CommandPalette } from "./components/CommandPalette";
-import { TrustDialog } from "./components/TrustDialog";
 import { RunSheetSlot } from "./components/RunSheetSlot";
 import { askAuto } from "./state/orchestrate";
 import { Mark, Spinner } from "./components/ui/bits";
@@ -339,6 +338,7 @@ const mcpModule = () => import("./components/McpDialog");
 const McpDialog = lazy(() => mcpModule().then((m) => ({ default: m.McpDialog })));
 const planModule = () => import("./components/PlanDialogs");
 const PlanDialogs = lazy(() => planModule().then((m) => ({ default: m.PlanDialogs })));
+const TrustDialog = lazy(() => import("./components/TrustDialog").then((m) => ({ default: m.TrustDialog })));
 const AskAuto = lazy(() => import("./components/TeamHome").then((m) => ({ default: m.AskAuto })));
 const ArchiveDialog = lazy(() => import("./components/ArchiveDialog").then((m) => ({ default: m.ArchiveDialog })));
 const RewindDialog = lazy(() => import("./components/RewindDialog").then((m) => ({ default: m.RewindDialog })));
@@ -407,7 +407,7 @@ export function App() {
     onMount(() => {
         const fetch = () => {
             // Each lazy component's own preload: fetched by it, it's drawn in the same frame when first shown, not one later.
-            for (const c of [SettingsNav, SettingsPage, ReviewPane, McpDialog, PlanDialogs, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
+            for (const c of [SettingsNav, SettingsPage, ReviewPane, McpDialog, PlanDialogs, TrustDialog, RewindDialog, ImageViewer, CommitDialog, ArchiveDialog, FolderPicker, RecentlyDeleted, ...(isElectron ? [QuitDialog] : [])]) void c.preload().catch(() => undefined);
             void preloadTerminal().catch(() => undefined);
         };
         if (typeof requestIdleCallback === "function") {
@@ -421,6 +421,7 @@ export function App() {
     // Put in the first time each opens, and kept (to close as it closes).
     const mcpShown = createMemo<boolean>((was) => was || Boolean(mcpOpen()), false);
     const planShown = createMemo<boolean>((was) => was || Boolean(planDialog()), false);
+    const trustShown = createMemo<boolean>((was) => was || Boolean(trustRequest()), false);
     const archiveShown = createMemo<boolean>((was) => was || Boolean(archiveRequest()), false);
     const commitShown = createMemo<boolean>((was) => was || Boolean(commitRequest()), false);
     const rewindShown = createMemo<boolean>((was) => was || rewindOpen(), false);
@@ -826,7 +827,7 @@ export function App() {
             <Show when={rewindShown()}><RewindDialog /></Show>
             <Show when={mcpShown()}><McpDialog /></Show>
             <Show when={folderShown()}><FolderPicker /></Show>
-            <TrustDialog />
+            <Show when={trustShown()}><TrustDialog /></Show>
             <Show when={planShown()}><PlanDialogs /></Show>
             <Show when={askAuto()}><AskAuto /></Show>
             <Show when={archiveShown()}><ArchiveDialog /></Show>

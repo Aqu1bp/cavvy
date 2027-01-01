@@ -6,7 +6,7 @@ import { createMemo, createSignal, For, Show, type JSX } from "solid-js";
 import { Check, ChevronRight, Circle, Ellipsis, Pause, Play, Square, X } from "lucide-solid";
 import type { WorkMachine, WorkTask, WorkView } from "@shared/protocol";
 import { activate, app, reportError, type SessionHandle } from "../state/app";
-import { controlTeam, teamOf } from "../state/orchestrate";
+import { controlTeam, teamOf } from "../state/team";
 import { counted, doneOf, live, taskLine, teamLine } from "../lib/orchestrate";
 import { now } from "../lib/clock";
 import { plural, turnDuration } from "../lib/format";

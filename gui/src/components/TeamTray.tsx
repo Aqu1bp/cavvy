@@ -5,7 +5,7 @@ import { createEffect, on, Show } from "solid-js";
 import { ArrowLeft, Pause, PanelRight, Play } from "lucide-solid";
 import type { SessionState, WorkMemberView, WorkView } from "@shared/protocol";
 import { activate, reportError } from "../state/app";
-import { controlTeam, offerTeam, showTeam } from "../state/orchestrate";
+import { controlTeam, offerTeam, showTeam } from "../state/team";
 import { counted, doneOf, teamLine } from "../lib/orchestrate";
 import { machineLabel } from "../lib/team-names";
 import { Spinner } from "./ui/bits";

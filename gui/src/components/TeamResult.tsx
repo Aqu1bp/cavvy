@@ -7,7 +7,7 @@ import { CircleAlert, CircleCheck, GitPullRequest } from "lucide-solid";
 import type { WorkView } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
 import { openReview } from "../state/actions";
-import { createPullRequest, showTeam } from "../state/orchestrate";
+import { createPullRequest, showTeam } from "../state/team";
 import { counted, doneOf } from "../lib/orchestrate";
 import { plural, turnDuration } from "../lib/format";
 
