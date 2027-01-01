@@ -1,6 +1,7 @@
 // A folder and the project it belongs to: a worktree isn't a project of its own.
 
 import type { ProjectInfo } from "@shared/protocol";
+import { NO_PROJECT } from "../../../src/config/no-project";
 import { basename, tildify } from "./format";
 import type { UsualStart } from "./start-rows";
 
@@ -10,8 +11,7 @@ const OWN = /[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/;
 /** `project`: as the folder's server says it (ProjectInfo); not heard yet, or an older server, by where the folder is. */
 export const projectFolder = (path: string, project?: string) => project ?? path.replace(OWN, "");
 
-/** What stands in a project's place for sessions without one (ProjectInfo.none), as their server names it too. */
-export const NO_PROJECT = "No project";
+export { NO_PROJECT };
 /** What the button that starts a session in `project` (its name) says. */
 export const newSessionIn = (project: string) => `New session ${project === NO_PROJECT ? "without a project" : `in ${project}`}`;
 

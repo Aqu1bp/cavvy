@@ -4,9 +4,10 @@
 
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, statSync } from "fs";
 import { basename, dirname, join, resolve } from "path";
+import { NO_PROJECT } from "./no-project";
 import { chatsRoot } from "./paths";
 
-export const NO_PROJECT = "No project";
+export { NO_PROJECT };
 
 /** The path as the disk has it (links followed, its letters as stored); what isn't there, by its parent's. */
 function onDisk(p: string): string {

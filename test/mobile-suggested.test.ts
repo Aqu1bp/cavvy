@@ -196,6 +196,55 @@ test("the card uses the task's project, model and effort and checks edits before
     }
 }, 20_000);
 
+test("a task from a session without a project has none either, and a folder picked is called what its machine says", async () => {
+    const m = await startMachine(undefined, { models: () => [{ id: "first", provider: "mock", name: "First" }] });
+    const p = startPhone(m);
+    const id = m.session, task = "a", root = "/home/dev/cavvy-chats";
+    const handle = m.engine.handle;
+    let none: true | undefined;
+    m.engine.handle = async (client, method, params) => {
+        if (method === "suggestions.list") return { rows: [{ session: id, id: task, title: "Review", project: m.cwd, at: 1 }], silent: [] } as never;
+        if (method === "session.suggestionCard") return { suggestion: { id: task, title: "Review", prompt: "Review it", why: "Check", state: "pending", at: 1 }, from: { title: "Original", cwd: root, git: false, none: true } } as never;
+        if (method === "projects.inspect" && (params as { path: string }).path === m.cwd) return { path: m.cwd, none } as never;
+        return handle.call(m.engine, client, method, params);
+    };
+    const card = () => p.views.get("card");
+    const pick = async () => {
+        const picking = p.run("suggest.folder", { id, task });
+        await until(() => p.views.get("sheets").up.some((s: any) => s.page === "folder"));
+        p.tell("open", "folder", "page:folder", JSON.stringify(p.views.get("sheets").up.find((s: any) => s.page === "folder").params));
+        await until(() => p.views.get("folder")?.title);
+        await p.run("folder.go", { path: m.cwd });
+        await until(() => p.views.get("folder").at === m.cwd && !p.views.get("folder").loading);
+        const use = p.views.get("folder").buttons[0];
+        await p.run(use.do[0], use.do[1]);
+        await picking;
+        p.tell("close", "folder");
+    };
+    try {
+        p.tell("open", "sheets", "sheets", "{}");
+        await until(() => p.views.get("list")?.rows?.some((r: any) => r.id === id));
+        p.tell("open", "tasks", "suggested", "{}");
+        await until(() => p.views.get("tasks")?.total === 1);
+        p.tell("open", "why", "suggested-task", JSON.stringify({ key: id + "#" + task }));
+        await until(() => p.views.get("why")?.text);
+        p.tell("open", "card", "suggestion", JSON.stringify({ id, task }));
+        await until(() => card()?.groups?.length);
+        expect(card()).toMatchObject({ cwd: root, folder: "No project", none: true, worktree: false });
+        await pick();
+        await until(() => card().cwd === m.cwd);
+        expect(card().folder).toBe(m.cwd.split("/").at(-1));
+        expect(card().none).toBeUndefined();
+        none = true;
+        await pick();
+        await until(() => card().none);
+        expect(card()).toMatchObject({ folder: "No project", worktree: false });
+    } finally {
+        p.end();
+        await m.stop();
+    }
+}, 20_000);
+
 test("a stale claim on the phone permits a single retry even if Start is tapped twice", async () => {
     const m = await startMachine(undefined, { models: () => [{ id: "first", provider: "mock", name: "First" }] });
     const p = startPhone(m);

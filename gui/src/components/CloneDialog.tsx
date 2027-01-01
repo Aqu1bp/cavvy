@@ -70,7 +70,7 @@ export function CloneDialog(p: { request: CloneRequest }) {
                                 {(t) => (
                                     <>
                                         <span class="field-hint clone-path truncate path-end" title={t().path}>
-                                            <bdi dir="ltr">{tildify(t().path, app.hello?.homeDir)}</bdi>
+                                            <bdi dir="ltr">{t().shown ?? tildify(t().path, app.hello?.homeDir)}</bdi>
                                         </span>
                                         <button type="button" class="link-btn" disabled={Boolean(c.step())} onClick={() => void change()}>
                                             Change…

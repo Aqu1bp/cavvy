@@ -409,7 +409,7 @@ test("a clone goes in the folder picked on that machine, and New session is in i
         await change();
         await f.run(f.button());
         await until(() => f.button().label === "Open it");
-        expect(f.row("error").label).toStartWith("Already cloned in ");
+        expect(f.row("error").label).toBe(`Already cloned in ${f.row("to").detail}.`);
         await f.run(f.button());
         await until(() => f.home().cwd === made);
         expect(f.sheet("clone")).toBeUndefined();

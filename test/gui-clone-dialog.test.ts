@@ -217,6 +217,23 @@ test("there already: Open it, with Enter too", async () => {
     expect([d.open(), d.did, d.asked("projects.clone").length]).toEqual([false, [["openProject", "/home/me/code/repo", true]], 1]);
 });
 
+test("where it goes is spelled as that machine spells it, like its error; an older server's is as before", async () => {
+    const d = dialog({ on: "box", answers: {
+        "projects.cloneTarget": ({ url }) => ({ name: "x", parent: "/home/dev/Projects", path: "/home/dev/Projects/x", ...(url === "o/x" ? { shown: "~/Projects/x" } : {}) }),
+        "projects.clone": refused("Already cloned in ~/Projects/x.", "cloned", "/home/dev/Projects/x"),
+    } });
+    d.see().type("o/x");
+    d.see().submit();
+    await tick();
+    expect([d.see().where, d.see().alert]).toEqual(["~/Projects/x", "Already cloned in ~/Projects/x."]);
+    d.see().submit();
+    expect(d.did).toEqual([["openProject", "/home/dev/Projects/x", true]]);
+    const old = dialog({ on: "box", answers: { "projects.cloneTarget": d.answers["projects.cloneTarget"]! } });
+    old.see().type("old/x");
+    await typed();
+    expect(old.see().where).toBe("/home/dev/Projects/x");
+});
+
 test("the connection drops: it may still be cloning; never sent, it isn't", async () => {
     const d = dialog({ answers: { "projects.clone": refused("Disconnected from Cavvy server", "disconnected") } });
     d.see().type("o/repo");

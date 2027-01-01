@@ -800,6 +800,8 @@ export interface SuggestionFrom {
     effort?: EffortLevel;
     /** Its folder is in a Git repository: a new worktree can be made there. */
     git: boolean;
+    /** It has no project: `cwd` is the folder that stands for that (projects.none), where its task gets a new folder of its own. */
+    none?: boolean;
 }
 
 /** Where a suggestion went. */
@@ -3355,7 +3357,7 @@ export interface Methods {
     /** The folder that stands for "No project", made when it isn't there. A session.create in it gets a new folder of its own. */
     "projects.none": { params: Record<string, never>; result: ProjectInfo };
     /** Where a clone goes unless the user picks another folder: beside the project used last, else ~/Projects. Refused with "bad_url". */
-    "projects.cloneTarget": { params: { url: string; parent?: string }; result: { name: string; parent: string; path: string } };
+    "projects.cloneTarget": { params: { url: string; parent?: string }; result: { name: string; parent: string; path: string; /** `path` as the errors of projects.clone write it (~ for that machine's home). An older server doesn't say. */ shown?: string } };
     /**
      * Clones into `parent`/<name>. `id`: the caller's, for progress (projects.cloning) and cancelling. Refused with
      * "bad_url", "cloned" (that repository is there already, in `folder`), "exists" (something else is, `folder`),

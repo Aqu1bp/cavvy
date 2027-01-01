@@ -14,7 +14,8 @@ import { app, connOn, handleFor, loadEarlier, machineOf, type SessionHandle } fr
 import { chooseFolder } from "../../state/actions";
 import { setFolderPickerOpen } from "../../state/ui";
 import { sp } from "../../state/prefs";
-import { tildify } from "../../lib/format";
+import { basename, tildify } from "../../lib/format";
+import { NO_PROJECT } from "../../lib/home-project";
 import { machine as windowMachine } from "../../lib/platform";
 import { awayKey, boxName, defaultsOf, HERE, START_LIMITS, linkOn, listServers, listsOn, loadMachine, modelsKnownOn, modelsOf, openStarted, setSuggestion, startedOn, startSuggestion, visible, whyLine, windowCalls, type MachineChoice, type StartCalls } from "../../state/suggestions";
 import { pickerSlot } from "../../lib/picker-slot";
@@ -28,6 +29,8 @@ interface Draft {
     prompt?: string;
     on?: { machine: string | undefined };
     cwd?: string;
+    /** `cwd` is that machine's folder for sessions without a project. */
+    none?: boolean;
     model?: string;
     effort?: EffortLevel;
     worktree?: boolean;
@@ -201,7 +204,7 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
     const [title, setTitle] = createSignal((p.place?.body && !draft.title?.trim() ? undefined : draft.title) ?? visible(s().title));
     const [prompt, setPrompt] = createSignal(draft.prompt ?? visible(s().prompt ?? "", true));
     const [target, setTarget] = createSignal(draft.on);
-    const [folder, setFolder] = createSignal(draft.cwd);
+    const [folder, setFolder] = createSignal(draft.cwd && { cwd: draft.cwd, none: draft.none });
     const [pickedModel, setPickedModel] = createSignal(draft.model);
     const [pickedEffort, setPickedEffort] = createSignal(draft.effort);
     const [worktree, setWorktree] = createSignal(draft.worktree);
@@ -220,11 +223,13 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
     });
     const picks = createMemo(() => suggestionChoices({
         home: suggesterOn(), on: on(), from: from(), hint: s().hint, models: models(), defaults: defaultsOf(on()),
-        picked: { model: pickedModel(), effort: pickedEffort(), cwd: folder(), worktree: worktree() },
+        picked: { model: pickedModel(), effort: pickedEffort(), ...folder(), worktree: worktree() },
     }));
     const model = () => picks().ref;
     const effort = () => picks().effort;
     const cwd = () => picks().cwd;
+    /** It starts without a project, in a new folder of its own. */
+    const none = () => picks().none;
     const inWorktree = () => picks().worktree;
 
     const starting = () => startingTask(p.key, s());
@@ -283,12 +288,15 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
                       (link) => (on() === at ? new Promise<string | undefined>((then) => setFolderPickerOpen({ then, link, start, title: "Choose a folder" })) : undefined),
                       () => (on() === at && setProblem({ message: `${boxName(at)} isn't connected.` }), undefined),
                   );
+        if (!dir) return;
+        // What the folder is, by its own machine's word.
+        const none = await linkOn(at).then((link) => link.call("projects.inspect", { path: dir })).then((i) => i.none, () => undefined);
         // Another machine picked meanwhile: this path is the other one's.
-        if (!dir || on() !== at) return;
-        setFolder(dir);
+        if (on() !== at) return;
+        setFolder({ cwd: dir, none });
         setChanged(true);
         forgetStart(p.key);
-        keep({ cwd: dir, resume: undefined });
+        keep({ cwd: dir, none, resume: undefined });
         setProblem(undefined);
     };
 
@@ -390,7 +398,7 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
 
     /** This computer, not a server: its glyph says which. */
     const here = (name: string | undefined) => name === undefined;
-    const folderTip = () => (cwd() ? tildify(cwd(), awayKey(on()) === undefined ? app.hello?.homeDir : undefined) : "Folder");
+    const folderTip = () => (none() ? NO_PROJECT : cwd() ? tildify(cwd(), awayKey(on()) === undefined ? app.hello?.homeDir : undefined) : "Folder");
 
     return (
         <section ref={cardEl} data-sg={s().id} class={`card sg ${p.enter ? "sg-enter" : ""}`} role="group" aria-label={`Suggested task: ${s().title}`} aria-busy={starting() || undefined}>
@@ -502,18 +510,20 @@ export function Pending(p: { suggestion: SuggestionState; sessionId: string; key
                     </Show>
                     <button class="bar-btn sg-folder" data-tip={folderTip()} aria-label={cwd() ? `Folder: ${folderTip()}` : "Choose a folder"} onClick={() => void pickFolder()}>
                         <Folder size={14} />
-                        <span class={cwd() ? "bar-main" : "bar-dim"}>{cwd() ? cwd().replace(/\/+$/, "").split("/").pop() || cwd() : "Choose a folder"}</span>
+                        <span class={cwd() ? "bar-main" : "bar-dim"}>{none() ? NO_PROJECT : cwd() ? basename(cwd()) : "Choose a folder"}</span>
                     </button>
-                    <Show when={folds} fallback={
-                        <label class="sg-worktree" data-tip="Start it on a new branch, in a worktree of its own">
-                            New worktree
-                            <Toggle checked={inWorktree()} onChange={pickWorktree} label="New worktree" />
-                        </label>
-                    }>
-                        <button type="button" class="bar-btn sg-check" role="checkbox" aria-checked={inWorktree()} data-tip="Start it on a new branch, in a worktree of its own" onClick={() => pickWorktree(!inWorktree())}>
-                            <span class="sg-box"><Show when={inWorktree()}><Check size={10} stroke-width={3} /></Show></span>
-                            <span class="bar-main">New worktree</span>
-                        </button>
+                    <Show when={!none()}>
+                        <Show when={folds} fallback={
+                            <label class="sg-worktree" data-tip="Start it on a new branch, in a worktree of its own">
+                                New worktree
+                                <Toggle checked={inWorktree()} onChange={pickWorktree} label="New worktree" />
+                            </label>
+                        }>
+                            <button type="button" class="bar-btn sg-check" role="checkbox" aria-checked={inWorktree()} data-tip="Start it on a new branch, in a worktree of its own" onClick={() => pickWorktree(!inWorktree())}>
+                                <span class="sg-box"><Show when={inWorktree()}><Check size={10} stroke-width={3} /></Show></span>
+                                <span class="bar-main">New worktree</span>
+                            </button>
+                        </Show>
                     </Show>
                 </div>
             </fieldset>

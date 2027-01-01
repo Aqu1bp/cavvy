@@ -25,7 +25,7 @@ export function createCloneForm(link: Pick<Rpc, "state" | "call" | "onEvent">, o
     const [url, write] = createSignal("");
     /** The folder the user picked for it to go in. */
     const [parent, setParent] = createSignal<string>();
-    const [target, setTarget] = createSignal<{ parent: string; path: string }>();
+    const [target, setTarget] = createSignal<{ parent: string; path: string; shown?: string }>();
     const [error, setError] = createSignal<CloneError>();
     /** Set while cloning. */
     const [step, setStep] = createSignal<CloneStep>();
