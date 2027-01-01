@@ -1,10 +1,18 @@
-// bun --no-env-file scripts/bench-connections.ts
+// bun --no-env-file scripts/bench-connections.ts [--rtt 100 --kbps 4000 --runs 3]
 // Compare a verified tunnel and the first authenticated list over it. The clock
-// starts after setup, then again at a forced drop. No real host or CLI account needed.
+// starts after setup, at a forced drop, and at a wake with a silent tunnel.
+// Uses eight simulated SSH handshake trips. No host or CLI account needed.
+import { parseArgs } from "node:util";
 import { fakeSsh } from "../test/helpers/fake-ssh";
 import { isolate } from "../test/helpers/isolate";
 import type { BuildSource } from "../src/servers/build";
 import type { ServerEntry } from "../src/servers/store";
+
+const { values } = parseArgs({ options: {
+    rtt: { type: "string", default: "100" }, kbps: { type: "string", default: "4000" }, runs: { type: "string", default: "3" },
+} });
+const rttMs = Number(values.rtt), kbps = Number(values.kbps), runs = Number(values.runs);
+if (!(Number.isFinite(rttMs) && rttMs >= 0 && Number.isFinite(kbps) && kbps > 0 && Number.isInteger(runs) && runs > 0)) throw new Error("Check --rtt, --kbps and --runs.");
 
 const iso = isolate();
 const fake = fakeSsh();
@@ -39,18 +47,28 @@ function firstList(port: number, token: string) {
 
 try {
     await setUpServer(entry, { source });
-    fake.link({ rttMs: 100, kbps: 4000, handshakeRtts: 8 });
-    for (let i = 0; i < 3; i++) {
+    fake.link({ rttMs, kbps, handshakeRtts: 8 });
+    console.log({ rttMs, kbps, runs });
+    for (let i = 0; i < runs; i++) {
         // A fresh link for each run so we time independent drops, not a flapping connection.
-        const back = Promise.withResolvers<void>();
-        let dropped = false;
+        let connectedAgain: (() => void) | undefined;
         const link = new ServerLink(entry, {
             desktop: true,
-            onState(s) {
-                if (s.state === "reconnecting") dropped = true;
-                if (dropped && s.state === "connected") back.resolve();
-            },
+            onState(s) { if (s.state === "connected") connectedAgain?.(); },
         });
+        const recover = async (interrupt: () => void) => {
+            const back = Promise.withResolvers<void>();
+            connectedAgain = back.resolve;
+            const timeout = setTimeout(() => back.reject(new Error("The tunnel did not come back")), 30_000);
+            try {
+                interrupt();
+                await back.promise;
+                return performance.now();
+            } finally {
+                clearTimeout(timeout);
+                connectedAgain = undefined;
+            }
+        };
         try {
             const start = performance.now();
             await link.start();
@@ -60,17 +78,24 @@ try {
             const token = state.pairing.token ?? await exchangeCode(state.localPort, state.pairing.code);
             const list = await firstList(state.localPort, token);
             const drop = performance.now();
-            if (!fake.dropTunnel()) throw new Error("The test tunnel did not drop");
-            const timeout = setTimeout(() => back.reject(new Error("The tunnel did not come back")), 30_000);
-            await back.promise.finally(() => clearTimeout(timeout));
-            const restored = performance.now();
+            const restored = await recover(() => {
+                if (!fake.dropTunnel()) throw new Error("The test tunnel did not drop");
+            });
             const fresh = await firstList(state.localPort, token);
+            const wake = performance.now();
+            const reconnected = await recover(() => {
+                fake.silenceTunnel();
+                link.networkReturned();
+            });
+            const awake = await firstList(state.localPort, token);
             console.log({
                 launch: i + 1, connectMs: Math.round(connected - start), firstListMs: Math.round(drop - start),
-                reconnectMs: Math.round(restored - drop), freshListMs: Math.round(performance.now() - drop),
+                reconnectMs: Math.round(restored - drop), freshListMs: Math.round(wake - drop),
+                wakeMs: Math.round(reconnected - wake), wakeListMs: Math.round(performance.now() - wake),
             });
             list.close();
             fresh.close();
+            awake.close();
         } finally {
             await link.stop({ signOut: false });
         }

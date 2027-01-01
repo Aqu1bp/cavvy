@@ -225,11 +225,11 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
         } catch {
             return;
         }
-        if (ws.data.resume) {
+        if (ws.data.resume && msg?.id === 0) {
             const first = ws.data.resume;
             ws.data.resume = undefined;
             // A window sends its normal first request too, for older servers.
-            if (msg?.id === 0 && msg.method === "session.open" && first === resumeProtocol(msg.params)) return;
+            if (msg.method === "session.open" && first === resumeProtocol(msg.params)) return;
         }
         if (typeof msg?.method !== "string") return;
         if (ws.data.browser && !msg.method.startsWith("browser.") && !msg.method.startsWith("simulator.")) { ws.close(1008, "Browser methods only"); return; }
@@ -395,7 +395,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                     else ws.data.first = undefined;
                 } else if (ws.data.resume) {
                     const r = resumePosition(ws.data.resume);
-                    const result = r && engine.resumeWindow(c, r.id, r.epoch, r.seq);
+                    const result = r && engine.resumeWindow(c, r);
                     if (result) out.send(JSON.stringify({ id: 0, result } satisfies ServerMessage, wireReplacer));
                     else ws.data.resume = undefined;
                 }

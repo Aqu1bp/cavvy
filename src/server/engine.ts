@@ -173,6 +173,7 @@ import { ensureKeybindingsFile, keybindingsPath, readKeybindings, watchKeybindin
 import { listThemes, removeTheme, restoreTheme, watchThemes } from "../themes/store";
 import { ID as THEME_ID, type ThemeEntry } from "../themes/format";
 import type { ThemeReplaced } from "./protocol";
+import type { ResumePosition } from "./resume-wire";
 import { listPlugins } from "../plugins/install";
 import { isPluginScope } from "../plugins/choices";
 import { pluginLogo } from "../plugins/logos";
@@ -2652,16 +2653,18 @@ export class Engine {
     }
 
     /**
-     * The reconnecting window already has this session, up to `seq`. Only reattach if
-     * everything it missed is still in memory. Never open a session, restore a worktree or take
+     * Answer an opening window only from a live session that's already in
+     * memory. Never open a session, restore a worktree or take
      * a draft from a handshake. In all other cases its ordinary session.open follows.
      */
-    resumeWindow(client: EngineClient, id: string, epoch: string, seq: number) {
+    resumeWindow(client: EngineClient, position: ResumePosition) {
+        const { id } = position;
         if (this.stopping || this.closing.has(id) || this.forking.has(id)) return;
         const rt = this.runtimes.get(id);
-        if (!rt || rt.epoch !== epoch || rt.ws.absent || readStore().taskDrafts?.some((d) => d.session === id)) return;
-        // resume flushes pending ops to existing clients before this one subscribes.
-        const r = rt.resume(epoch, seq);
+        if (!rt || rt.ws.absent || ("epoch" in position && rt.epoch !== position.epoch)) return;
+        if (readStore().taskDrafts?.some((d) => d.session === id)) return;
+        // Both flush pending ops to existing clients before this one subscribes.
+        const r = "epoch" in position ? rt.resume(position.epoch, position.seq) : !client.phone && rt.loadedPage(position.fold);
         if (!r) return;
         this.watch(client, id);
         if (!rt.side) client.send(this.numbered({ type: "sessions.upsert", session: this.summaryOf(rt) }));

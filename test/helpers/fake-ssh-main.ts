@@ -39,6 +39,8 @@ const command = argv[i + 2];
 const host = dest.slice(dest.lastIndexOf("@") + 1);
 
 interface Behavior {
+    /** A controlled listener that can delay the tunnel's first health reply. */
+    tunnelTo?: number;
     /** Fail every connection this way. */
     fail?: "timeout" | "refused" | "dns" | "auth" | "closed";
     /** The key the server offers (a public key line's type and base64), when it isn't the first one it had. */
@@ -54,6 +56,7 @@ interface Behavior {
     vanishSessionAfterMs?: number;
     /** A connection that's slow to be made: having got as far as signing in, it waits until this file is there. */
     holdUntil?: string;
+    holdCommandsOnly?: boolean;
     /** A slow network between the two machines (fake-ssh.ts `link`). */
     link?: Link;
 }
@@ -129,7 +132,7 @@ if (!known.some((l) => l.split(" ").slice(1, 3).join(" ") === offered)) {
 if (opts.get("BatchMode") !== "yes") fail("fake ssh: a connection that could stop to ask for a password");
 if (behavior.fail === "auth") fail(`${dest}: Permission denied (publickey).`);
 
-if (behavior.holdUntil) while (!existsSync(behavior.holdUntil)) await Bun.sleep(20);
+if (behavior.holdUntil && (!behavior.holdCommandsOnly || command !== undefined)) while (!existsSync(behavior.holdUntil)) await Bun.sleep(20);
 
 const link = behavior.link;
 // Making the connection: its round trips, and the command line going up.
@@ -216,7 +219,7 @@ if (flags.has("-N")) {
     // -L 127.0.0.1:<local>:127.0.0.1:<remote>
     const parts = (forward ?? "").split(":");
     const local = Number(parts[1]);
-    const remote = Number(parts[3]);
+    const remote = behavior.tunnelTo ?? Number(parts[3]);
     const silent = join(dir, `silent-${process.pid}`);
     const channels = new Set<ReturnType<typeof connect>>();
     const server = createServer((from) => {
