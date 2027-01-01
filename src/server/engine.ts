@@ -1031,10 +1031,10 @@ export class Engine {
      */
     private listSeq = 0;
 
-    // Only the most recent phone list, and only row ids and digests. A missed answer,
-    // another phone or a server restart just means sending both lists in full again.
-    private phoneList?: { phone: string; version: string; rows: Map<string, string> };
-    private phoneChanges(phone: string, since: string, full: SessionLists, front: boolean, refresh: unknown): SessionLists {
+    // A desktop and a phone often follow the same server. Keep one list of
+    // row digests for each so their reconnects don't evict each other.
+    private previousLists: Partial<Record<"phone" | "desktop", { owner: string; version: string; rows: Map<string, string> }>> = {};
+    private listChanges(kind: "phone" | "desktop", owner: string, since: string, full: SessionLists, front: boolean, refresh: unknown): SessionLists {
         // A list can be longer than requested to include every waiting session.
         // Never base a later answer on rows the watch might have had to cut off.
         if (full.sessions.length > 300 || full.archived.length > 300) return full;
@@ -1045,8 +1045,8 @@ export class Engine {
             const sessions = full.sessions.filter((s) => s.status === "waiting" || s.status === "running" || (!s.settled && !s.snoozedUntil && (s.pinned || recent++ < 24)));
             if (sessions.length && sessions.length < full.sessions.length + full.archived.length) full = { sessions, archived: [], seq: full.seq, partial: true };
         }
-        const last = this.phoneList;
-        const base = last?.phone === phone && last.version === since ? last.rows : undefined;
+        const last = this.previousLists[kind];
+        const base = last?.owner === owner && last.version === since ? last.rows : undefined;
         const again = base && Array.isArray(refresh) ? new Set(refresh.slice(0, 32)) : undefined;
         const rows = new Map<string, string>();
         // Compare the actual answer, including a change of live status or a session
@@ -1058,7 +1058,7 @@ export class Engine {
         };
         const sessions = full.sessions.filter(changed), archived = full.archived.filter(changed);
         const version = randomUUID();
-        this.phoneList = { phone, version, rows };
+        this.previousLists[kind] = { owner, version, rows };
         if (!base) return { ...full, version };
         const removed = [...base.keys()].filter((id) => !rows.has(id));
         if (removed.length >= rows.size) return { ...full, version };
@@ -2652,7 +2652,7 @@ export class Engine {
     }
 
     /**
-     * The phone reconnecting a window already has this session, up to `seq`. Only reattach if
+     * The reconnecting window already has this session, up to `seq`. Only reattach if
      * everything it missed is still in memory. Never open a session, restore a worktree or take
      * a draft from a handshake. In all other cases its ordinary session.open follows.
      */
@@ -5665,7 +5665,9 @@ export class Engine {
                 if (this.alarm.due()) this.sweep();
                 const seq = this.listSeq;
                 const full = { sessions: this.listSessions(num(p.limit, 200), false), archived: this.listSessions(num(p.limit, 200), true), seq };
-                return client.phone && typeof p.since === "string" ? this.phoneChanges(client.phone, p.since, full, p.front === true, p.refresh) : full;
+                if (typeof p.since !== "string") return full;
+                if (client.phone) return this.listChanges("phone", client.phone, p.since, full, p.front === true, p.refresh);
+                return client.signedInAs ? this.listChanges("desktop", client.signedInAs, p.since, full, false, p.refresh) : full;
             }
             case "sessions.trash": {
                 // `servers`: what was deleted on the servers this machine is connected to instead (the user's own

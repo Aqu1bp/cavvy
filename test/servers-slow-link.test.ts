@@ -21,7 +21,11 @@ import type { ServerEntry } from "../src/servers/store";
 const source: BuildSource = { id: A, gui: false, build: async () => fake.bundle(A), compare: (theirs: string) => (theirs === A ? "same" : "older") } as BuildSource;
 const entry: ServerEntry = { name: "box", destination: "dev@box.example", addedAt: new Date().toISOString() };
 fake.trust("box.example");
-await setUpServer(entry, { source });
+const setup = await setUpServer(entry, { source });
+
+test("setup gives the first connection a tunnel destination", () => {
+    expect(knownPort(entry.name)).toBe(setup.status.port);
+});
 
 afterAll(async () => {
     fake.link();

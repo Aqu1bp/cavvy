@@ -38,7 +38,7 @@ function readKept(name: string): unknown {
         return undefined;
     }
 }
-function writeKept(name: string, sessions: unknown[], file = keptFile(name)) {
+function writeKept(name: string, sessions: unknown, file = keptFile(name)) {
     try {
         ensureDir(join(cavvyHome(), "servers"));
         const tmp = `${file}.tmp`;
@@ -202,7 +202,8 @@ export class ServerLinks {
                 sync: this.o.sync ? (ask) => this.syncFor(name, ask) : undefined,
                 peers: this.o.peers && ((op, params) => this.o.peers!(name, op, params)),
                 retryMs: this.o.watchRetryMs,
-                kept: { read: () => readKept(name), write: (sessions) => writeKept(name, sessions) },
+                resumeLists: { front: () => false },
+                kept: { read: () => readKept(name), write: (rows, base) => writeKept(name, base ? { ...base, rows } : rows) },
                 pending: { read: () => readPending(name), write: (changes) => writePending(name, changes) },
             });
             this.watches.set(name, w);

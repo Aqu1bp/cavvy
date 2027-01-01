@@ -9,6 +9,7 @@
 import { createReadStream } from "fs";
 import { type BuildSource, type ServerBuild } from "./build";
 import { buildSource } from "./sources";
+import { rememberPort } from "./connect";
 import type { HostStatus } from "./host";
 import { checkRoom, probeServer, REMOTE_DIR, targetFor, type ServerFacts } from "./remote";
 import { applyBuild, pruneBuilds, remoteStatus, NotSetUp, setUpService, type ServiceReport } from "./service";
@@ -121,6 +122,14 @@ export class ServerBusy extends ServerError {
  * that share one don't each put their own back.
  */
 export async function setUpServer(e: ServerEntry, o: SetupOptions = {}): Promise<SetupResult> {
+    const result = await installServer(e, o);
+    // The first connection can start its tunnel alongside sign-in too. ServerLink
+    // still verifies both the port and the run before giving it to a window.
+    rememberPort(e.name, result.status.port);
+    return result;
+}
+
+async function installServer(e: ServerEntry, o: SetupOptions): Promise<SetupResult> {
     const facts = await probeServer(e, o.signal);
     const target = targetFor(facts, e);
     const source = o.source ?? buildSource();

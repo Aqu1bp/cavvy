@@ -116,6 +116,28 @@ test("a server's error keeps its details and is distinct from losing the connect
     expect(await lost).toBeInstanceOf(ConnectionLost);
 });
 
+test("a dropped window retries immediately once, without replaying a lost call", async () => {
+    const { client, advance } = setup();
+    await client.connect();
+    const first = Socket.instances[0]!;
+    first.open();
+    const pending = client.call("settings.get", {}).catch((e) => e);
+    first.close();
+    expect(await pending).toBeInstanceOf(ConnectionLost);
+    advance(0);
+    await Promise.resolve();
+    const next = Socket.instances[1]!;
+    next.open();
+    expect(next.sent).toEqual([]);
+    next.close();
+    advance(0);
+    await Promise.resolve();
+    expect(Socket.instances).toHaveLength(2);
+    advance(1000);
+    await Promise.resolve();
+    expect(Socket.instances).toHaveLength(3);
+});
+
 test("one quick retry per connection, even if a flapping line keeps completing handshakes", () => {
     const { advance } = setup();
     const chat = quickRetry(), list = quickRetry();

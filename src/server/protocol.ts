@@ -1182,7 +1182,7 @@ export interface SessionLists {
     sessions: SessionSummary[];
     archived: SessionSummary[];
     seq: number;
-    /** A phone may keep this exact answer as the starting point for its next list. */
+    /** A remote client may keep this exact answer as the starting point for its next list. */
     version?: string;
     /** Present only for a matching version. Start with that list, drop these ids, then put in the rows above. */
     changes?: { from: string; removed: string[] };
@@ -2805,6 +2805,8 @@ export interface PhonesState {
 
 /** Where a machine is found by a phone, and what it's called: `id` its public key, `platform` its icon. */
 export interface MachineCardInfo {
+    /** The phone can bring its sign-in on the first stream. */
+    brings?: true;
     id: string;
     relay?: string;
     name: string;
@@ -3053,7 +3055,7 @@ export interface Methods {
     "sessions.lists": {
         params: {
             limit?: number;
-            /** Phone: "" to start, then the last list's version. */
+            /** Remote clients use "" to start, then the last list's version. */
             since?: string;
             /** Rows edited since that list, to read back even if unchanged on the server. */
             refresh?: string[];

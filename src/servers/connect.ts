@@ -14,6 +14,7 @@ import { connect, createServer } from "net";
 import { join } from "path";
 import { cavvyHome } from "../config/paths";
 import { childEnv } from "../util/env";
+import { quickRetry } from "../util/quick-retry";
 import { NotSetUp, pairOverSsh, revokeOverSsh, StoppedThere, type Pairing } from "./service";
 import { hostOf, printable, sshFailure, SshError, sshTunnelArgv } from "./ssh";
 import { ServerError, thisDesktop, type ServerEntry } from "./store";
@@ -95,7 +96,7 @@ export function knownPort(name: string): number | undefined {
     }
 }
 
-function rememberPort(name: string, port: number) {
+export function rememberPort(name: string, port: number) {
     if (knownPort(name) === port) return;
     try {
         mkdirSync(join(cavvyHome(), "servers"), { recursive: true });
@@ -365,6 +366,7 @@ export class ServerLink {
     }
 
     private async watch(): Promise<void> {
+        const retryDropped = quickRetry();
         let unknown = 0;
         for (;;) {
             const tunnel = this.tunnel!;
@@ -374,15 +376,19 @@ export class ServerLink {
             // ssh may still be there, carrying a port nothing listens on any more.
             await tunnel.stop();
             let error: SshError | ServerError = lost;
+            let waits = 0;
             for (let attempt = 1; ; attempt++) {
                 const permanent = error instanceof SshError ? error.permanent : error instanceof NotSetUp || error instanceof StoppedThere;
                 // Not ssh's "can't reach it": something with no name, which may never get better.
                 unknown = !(error instanceof SshError) || error.kind === "other" ? unknown + 1 : 0;
                 if (permanent || unknown > UNKNOWN_TRIES) return this.set({ state: "stopped", error });
                 this.set({ state: "reconnecting", error, attempt });
+                // One immediate reconnect per stable link. A failed try or a flapping
+                // server still starts at the first backoff. Explicit schedules win.
+                const immediate = attempt === 1 && !this.o.backoffMs && retryDropped();
                 const backoff = this.o.backoffMs ?? BACKOFF_MS;
                 // Until the next try: sooner when someone asks for it now (tryNow).
-                await Promise.race([pause(backoff[Math.min(attempt - 1, backoff.length - 1)]!, this.stopping.signal), new Promise<void>((now) => (this.sooner = now))]);
+                if (!immediate) await Promise.race([pause(backoff[Math.min(waits++, backoff.length - 1)]!, this.stopping.signal), new Promise<void>((now) => (this.sooner = now))]);
                 this.sooner = undefined;
                 if (this.stopping.signal.aborted) return;
                 try {

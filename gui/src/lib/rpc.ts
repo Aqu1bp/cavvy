@@ -42,10 +42,10 @@ export class Rpc {
     private slowListeners = new Set<(slow: boolean) => void>();
     private noticeTimer?: ReturnType<typeof setTimeout>;
     private retryTimer?: ReturnType<typeof setTimeout>;
-    private retryDropped = isPhone ? quickRetry() : undefined;
+    private readonly retryDropped = quickRetry();
     private connecting = false;
     private generation = 0;
-    /** The phone's first call on reconnect, if the session on screen still has a position. */
+    /** A remote window's first call on reconnect, if the session on screen still has a position. */
     resume?: () => ParamsOf<"session.open"> | undefined;
     private first?: string;
     state: ConnectionState = "connecting";
@@ -208,7 +208,7 @@ export class Rpc {
                 });
                 return;
             }
-            this.retry(opened && this.retryDropped?.());
+            this.retry(opened && this.retryDropped());
         };
     }
 

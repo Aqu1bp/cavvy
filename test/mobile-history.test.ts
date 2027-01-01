@@ -14,6 +14,27 @@ afterEach(() => phone?.end());
 afterAll(() => machine?.stop());
 const list = () => phone.views.get("list");
 
+test("a desktop and phone resume their own lists independently, with a full list on a stale version or different sign-in", async () => {
+    const list = (who: { phone: string } | { signedInAs: string }, since = "", refresh?: string[]) =>
+        machine.engine.handle({ ...who, send() {}, subs: new Set() }, "sessions.lists", { since, refresh });
+    const desktop = { signedInAs: "desktop" }, mobile = { phone: "phone" };
+    await until(async () => (await machine.handle("sessions.list", {})).find((s: { id: string; status: string }) => s.id === machine.session && s.status === "idle"));
+    const a = await list(desktop);
+    const b = await list(mobile);
+    expect(a.sessions.length).toBeGreaterThan(80);
+    expect(a.version).toBeDefined();
+    const id = machine.older[0]!;
+    const again = await list(desktop, a.version, [id]);
+    expect(again.changes?.from).toBe(a.version);
+    expect(again.sessions.map((s) => s.id)).toEqual([id]);
+    expect(again.archived).toEqual([]);
+    expect((await list(mobile, b.version)).changes?.from).toBe(b.version);
+    const other = await list({ signedInAs: "another" }, again.version);
+    expect(other.changes).toBeUndefined();
+    expect(other.sessions).toEqual(a.sessions);
+    expect((await list(desktop, a.version)).changes).toBeUndefined();
+});
+
 test("connecting the phone never tries to mount a desktop sidebar", async () => {
     // The desktop retries this lookup every 250 ms when its window isn't drawn yet.
     const probe = `

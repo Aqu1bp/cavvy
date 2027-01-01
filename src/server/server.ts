@@ -115,7 +115,7 @@ interface Conn {
     answers?: boolean;
     /** What was asked in the socket's address, answered as it opens: the same message sent after it isn't done twice. */
     first?: string;
-    /** An authenticated phone's window, rejoining one live session. Never dispatched as an RPC. */
+    /** An authenticated remote window, rejoining one live session. Never dispatched as an RPC. */
     resume?: string;
     /** The machine it signed in as (with `signIns`), and which of that machine's clients made the sign-in. */
     machine?: string;
@@ -228,7 +228,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
         if (ws.data.resume) {
             const first = ws.data.resume;
             ws.data.resume = undefined;
-            // A phone sends its normal first request too, for older servers.
+            // A window sends its normal first request too, for older servers.
             if (msg?.id === 0 && msg.method === "session.open" && first === resumeProtocol(msg.params)) return;
         }
         if (typeof msg?.method !== "string") return;
@@ -314,7 +314,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                 // "/ws?answers": a phone's second connection, for what's large. It's only answered: what happens is told on the first.
                 const conn: Conn = { browser: url.pathname === STREAM_PATH, ...(url.searchParams.has("answers") ? { answers: true } : {}), ...(url.searchParams.has("first") ? { first: url.searchParams.get("first")! } : {}), machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === HOST_PATH ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
                 if (phone) conn.client.phone = phone.machine;
-                if (phone && window && url.pathname === RPC_PATH && !conn.answers && conn.first === undefined) {
+                if (who && window && url.pathname === RPC_PATH && !conn.answers && conn.first === undefined) {
                     conn.resume = resume;
                 }
                 // Compression is offered to the windows on another machine only: one on this machine would compress what

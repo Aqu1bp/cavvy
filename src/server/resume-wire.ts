@@ -1,4 +1,4 @@
-// A position in a live session, offered by the phone with its WebSocket upgrade.
+// A position in a live session, offered by a remote window with its WebSocket upgrade.
 // Only identifiers and a sequence number can go here. Never an arbitrary request.
 const position = /^resume\.([\w-]{1,80})\.([\w-]{1,64})\.(\d{1,16})$/;
 

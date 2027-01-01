@@ -65,7 +65,7 @@ export async function introduce(phone: Phone, known: string[], up: Map<string, S
                 const r = (await server.ask("phones.allow", { id: phone.id, name: phone.name, pairedAt: phone.addedAt }, ASK_MS)) as Partial<MachineCard> | null;
                 if (typeof r?.id !== "string" || !PHONE_ID.test(r.id)) throw new Error("not a machine");
                 // Called what the user calls it here, whatever it calls itself.
-                return { id: r.id, name, platform: r.platform === "darwin" ? "darwin" : "linux", ...(relayOk(r.relay) ? { relay: r.relay } : {}) };
+                return { id: r.id, name, ...(r.brings === true && { brings: true }), platform: r.platform === "darwin" ? "darwin" : "linux", ...(relayOk(r.relay) ? { relay: r.relay } : {}) };
             } catch (e) {
                 const code = (e as { code?: string }).code;
                 // Removed there by the user: it isn't waited for.

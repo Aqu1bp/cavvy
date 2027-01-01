@@ -151,6 +151,35 @@ describe("servers, from a window", () => {
         remote.ws.close();
     });
 
+    test("a signed-in desktop resumes the visible session with the upgrade, answering the fallback request only once", async () => {
+        const remote = new Window(there.url, there.token);
+        await remote.opened.promise;
+        try {
+            const cwd = join(iso.home, "resume-project");
+            mkdirSync(cwd);
+            const { state: { id }, epoch, seq } = await remote.call("session.create", { cwd });
+            const ws = new WebSocket(there.url, ["cavvy.v1", `auth.${there.token}`, `window.${"a".repeat(32)}`, `resume.${id}.${epoch}.${seq}`]);
+            const replies: any[] = [];
+            ws.onmessage = (e) => {
+                const m = JSON.parse(String(e.data));
+                if (m.id !== undefined) replies.push(m);
+            };
+            try {
+                await until("the resume without another round trip", () => replies.length > 0);
+                expect(replies[0]).toMatchObject({ id: 0, result: { resumed: true, seq, ops: [] } });
+                ws.send(JSON.stringify({ id: 0, method: "session.open", params: { id, since: { epoch, seq } } }));
+                ws.send(JSON.stringify({ id: 1, method: "sessions.lists", params: { since: "" } }));
+                await until("the list", () => replies.some((m) => m.id === 1));
+                expect(replies.map((m) => m.id)).toEqual([0, 1]);
+                expect(replies[1].result.version).toBeString();
+            } finally {
+                ws.close();
+            }
+        } finally {
+            remote.ws.close();
+        }
+    });
+
     test("a tunnel that drops comes back on the same address, and every window is told both", async () => {
         here.events.length = 0;
         expect(fake.dropTunnel()).toBe(true);

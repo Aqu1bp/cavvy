@@ -472,7 +472,7 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
         // This window's own, if it's this computer's connection in a window on a server: heard there by the servers code too.
         if (link === home) link.onEvent((e) => theirs(e, link));
         setLinkStates(on, link.state);
-        if (isPhone) link.resume = () => {
+        if (name) link.resume = () => {
             const h = app.activeId && handles.get(app.activeId);
             return h && h.epoch && away.get(h.id) === link ? reopening(h) : undefined;
         };
@@ -482,7 +482,7 @@ async function linkMade(name: string | undefined): Promise<Rpc> {
             const mine = [...handles.values()].filter((h) => away.get(h.id) === link);
             // Ask for the chat on screen first, before a panel reacting to the connection
             // coming back can get in front of it. It may be last among eight kept open.
-            if (isPhone && s === "open") {
+            if (s === "open") {
                 const active = mine.findIndex((h) => h.id === app.activeId);
                 if (active >= 0) void reopen(mine.splice(active, 1)[0]!);
             }
