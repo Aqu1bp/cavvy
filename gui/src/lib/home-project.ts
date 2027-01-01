@@ -10,9 +10,14 @@ const OWN = /[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/;
 /** `project`: as the folder's server says it (ProjectInfo); not heard yet, or an older server, by where the folder is. */
 export const projectFolder = (path: string, project?: string) => project ?? path.replace(OWN, "");
 
-/** The projects in a recent list, each once, where its last used folder was. `where`: the folder it's in, when another has its name. */
+/** What stands in a project's place for sessions without one (ProjectInfo.none), as their server names it too. */
+export const NO_PROJECT = "No project";
+/** What the button that starts a session in `project` (its name) says. */
+export const newSessionIn = (project: string) => `New session ${project === NO_PROJECT ? "without a project" : `in ${project}`}`;
+
+/** The projects in a recent list ("No project" isn't one), each once, where its last used folder was. `where`: the folder it's in, when another has its name. */
 export function recentProjects(list: readonly ProjectInfo[], home?: string): { path: string; name: string; where?: string }[] {
-    const all = [...new Set(list.map((p) => projectFolder(p.path, p.project)))].map((path) => ({ path, name: basename(path) }));
+    const all = [...new Set(list.filter((p) => !p.none).map((p) => projectFolder(p.path, p.project)))].map((path) => ({ path, name: basename(path) }));
     return all.map((p) => (all.some((o) => o !== p && o.name === p.name) ? { ...p, where: parentOf(p.path, home) } : p));
 }
 

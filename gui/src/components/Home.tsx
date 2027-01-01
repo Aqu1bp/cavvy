@@ -8,7 +8,7 @@
 import { createEffect, createResource, createSignal, For, lazy, onCleanup, Show, Suspense, type Component } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ChevronDown, FolderOpen, ShieldQuestion } from "lucide-solid";
-import { app, homeKey, homeOn, homeProject, homeProjects, homeSettings, noModel, refreshProjects, rememberHomeInspection, reportError, rpcFor, serversUi, setupUi, trustRequest } from "../state/app";
+import { app, homeKey, homeOn, homeProject, homeProjects, homeSettings, isNoProject, noModel, projectLabel, rememberHomeInspection, reportError, rpcFor, serversUi, setupUi, trustRequest } from "../state/app";
 import { chooseProject, homeJumped, openProject, trustAndContinue } from "../state/actions";
 import { gitDialog, homeHeld, paneDock, requestComposerFocus, setHomeHeld, setupOpen } from "../state/ui";
 import { compareOption } from "../lib/comparison";
@@ -125,14 +125,12 @@ export function Home() {
     // Another machine's has its sessions' models (one is open here).
     const modelMissing = () => homeOn() === undefined && noModel();
     const needsTrust = () => info()?.needsTrust ?? [];
-    const askTrust = () => Boolean(info()?.askTrust);
     // Only the edits' checks wait on it, so it's asked in a row at the top of the message box, not a card; and only once
     // there's a model to make edits (the ways to connect one take that place first).
-    const askHere = () => Boolean(app.homeCwd && !needsTrust().length && askTrust() && !modelMissing());
+    const askHere = () => Boolean(info()?.askTrust && !needsTrust().length && !modelMissing());
     const trust = async (yes: boolean) => {
         await trustAndContinue(app.homeCwd!, yes);
         void refetch();
-        if (yes) void refreshProjects();
     };
 
     // The cards are centred in the column above the composer. When what's in them changes after Home is up (the
@@ -195,7 +193,7 @@ export function Home() {
     const hints = (
         <Show when={app.homeCwd}>
             <span class="grow" />
-            <For each={HINTS}>
+            <For each={HINTS.filter((h) => h.starts || !isNoProject())}>
                 {(h) => (
                     // Pressed, it leaves the caret in the composer, where the prefix goes.
                     <button
@@ -253,9 +251,9 @@ export function Home() {
                             </Show>
                             <div class="home-row">
                                 <span class="home-label">Project</span>
-                                <button class="select home-select" title={app.homeCwd} aria-haspopup="menu" aria-expanded={pickerOpen()} onPointerEnter={() => void homeMenus()} onFocus={() => void homeMenus()} onClick={togglePicker}>
+                                <button class="select home-select" title={isNoProject() ? undefined : app.homeCwd} aria-haspopup="menu" aria-expanded={pickerOpen()} onPointerEnter={homeMenus} onFocus={homeMenus} onClick={togglePicker}>
                                     <FolderOpen size={14} />
-                                    <span class="select-value">{homeProject() ? basename(homeProject()!) : "Choose a project"}</span>
+                                    <span class="select-value">{homeProject() ? projectLabel(homeProject()!) : "Choose a project"}</span>
                                     <ChevronDown size={13} class="select-caret" />
                                 </button>
                             </div>
@@ -264,7 +262,7 @@ export function Home() {
                                 <WorktreePicker cwd={app.homeCwd!} branch={info()?.branch} base={info()?.project && (info()!.worktreeFrom ?? "")} onMoved={() => void refetch()} />
                             </Show>
                             {/* This computer's terminal sessions in the folder, to carry on here. */}
-                            <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
+                            <Show when={homeOn() === undefined && !isNoProject() && app.homeCwd} keyed>
                                 {(cwd) => <CliSessions cwd={cwd} />}
                             </Show>
                         </section>
@@ -279,10 +277,10 @@ export function Home() {
                                     ) that can run commands on {(homeOn() ?? machine) || "this computer"}.
                                 </p>
                                 <div class="home-trust-actions">
-                                    <button class="btn btn-primary" onClick={async () => { await trustAndContinue(app.homeCwd!, true); void refetch(); void refreshProjects(); }}>
+                                    <button class="btn btn-primary" onClick={() => trust(true)}>
                                         Trust this folder
                                     </button>
-                                    <button class="btn" onClick={async () => { await trustAndContinue(app.homeCwd!, false); void refetch(); }}>
+                                    <button class="btn" onClick={() => trust(false)}>
                                         Open without them
                                     </button>
                                 </div>

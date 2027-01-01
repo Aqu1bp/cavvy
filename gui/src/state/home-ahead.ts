@@ -17,8 +17,9 @@ export const inspectedBefore = (on: string | undefined, path: string) => inspect
 /** The terminal conversations listed for that folder last (on the window's own machine). */
 export const cliListedBefore = (path: string) => clis.get(path);
 
-export function inspect(link: Rpc, on: string | undefined, path: string): Promise<ProjectInfo> {
-    return link.call("projects.inspect", { path, home: true }).then((r) => (inspects.set(key(on, path), r), r));
+/** `said`: what another call says of it, when one has been made. */
+export function inspect(link: Rpc, on: string | undefined, path: string, said = link.call("projects.inspect", { path, home: true })): Promise<ProjectInfo> {
+    return said.then((r) => (inspects.set(key(on, path), r), r));
 }
 
 export function listCli(link: Rpc, path: string): Promise<CliSessionsList> {

@@ -6,10 +6,10 @@ import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { DiffLine, FileDiff, GhAction, GhActed, GhChoices, GhFile, GhFiles, GhGuide, GhIssue, GhIssueRow, GhLabel, GhList, GhPull, GhPullRow, GhView } from "@shared/protocol";
 import { isPhone } from "../lib/platform";
 import { RpcError } from "../lib/rpc";
-import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, refreshProjects, requestTrust, rowOf as sessionRow, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
+import { app, createSession, dismissToast, handleFor, homeAt, homeOn, homeProjects, linkedMachine, machineProjectsAgain, projectLabel, refreshProjects, requestTrust, rowOf as sessionRow, rpc, rpcFor, setApp, toast, toasts, type HomeAt } from "./app";
 import { chooseProject } from "./actions";
 import { github, openGithub, requestComposerFocus, setSettingsTab } from "./ui";
-import { basename, plural } from "../lib/format";
+import { plural } from "../lib/format";
 import { draftOf, isPull, issuePrompt, jobPrompt, landed, OPEN, readIn, reviewParts, reviewsByPath, reviewWords, sameFileReview, type Job } from "../lib/github";
 import { itemChanges, titleProblem } from "../../../src/server/github/edits";
 import { buildComment, type ReviewComment } from "../../../src/transcript/review-comments";
@@ -23,7 +23,7 @@ export interface Place {
     name: string;
     at: HomeAt;
 }
-export const placeOf = (cwd: string, at: HomeAt): Place => ({ key: `${at.there?.on ?? ""}\n${cwd}`, cwd, name: basename(cwd), at });
+export const placeOf = (cwd: string, at: HomeAt): Place => ({ key: `${at.there?.on ?? ""}\n${cwd}`, cwd, name: projectLabel(cwd), at });
 const linkOf = (p: Place) => p.at.there?.link ?? rpc;
 
 /** The project in view: the session's (not the worktree it works in), else Home's. */

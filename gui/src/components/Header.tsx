@@ -7,7 +7,7 @@ import { createEffect, createMemo, createSignal, For, lazy, on, Show, Suspense, 
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
 import type { SessionSummary } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, homeFolderOf, homeProject, machineFor, editorReaches, reportError, rpc, toast } from "../state/app";
+import { app, homeFolderOf, homeProject, projectLabel, machineFor, editorReaches, reportError, rpc, toast } from "../state/app";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, toggleSidebar } from "../state/actions";
 import { useFolderChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
@@ -15,6 +15,7 @@ import { agentFocus, homeHeld, setRewindOpen, openFind, review, setReview, setSe
 import { gitModule } from "./git-dialogs";
 import { copyText, isDesktop, machine, os } from "../lib/platform";
 import { basename, plural, tildify } from "../lib/format";
+import { newSessionIn } from "../lib/home-project";
 import { asking, inFront, needsLine, needsPlace, needsYou } from "../lib/rail";
 import { Menu } from "./ui/Menu";
 import { RunSwitcher } from "./RunSwitcher";
@@ -262,7 +263,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                             {(path) => (
                                 <>
                                     {/* Held with Home's first paint (Home.tsx), as the folder's name moves the title. */}
-                                    <span class="main-project" style={{ opacity: homeHeld() ? 0 : undefined }}>{basename(path())}</span>
+                                    <span class="main-project" style={{ opacity: homeHeld() ? 0 : undefined }}>{projectLabel(path())}</span>
                                     <CrumbSep held={homeHeld()} />
                                 </>
                             )}
@@ -275,7 +276,7 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                 {(s) => (
                     <>
                         {/* With the rail hidden, the project goes before the title (and starts a session in it). */}
-                        <button class="main-project" title={`New session in ${s().projectName}`} onClick={() => newSession(p.handle ? homeFolderOf(p.handle.id, s().cwd) : s().cwd, machineFor(p.handle?.id))}>
+                        <button class="main-project" title={newSessionIn(s().projectName)} onClick={() => newSession(p.handle ? homeFolderOf(p.handle.id, s().cwd) : s().cwd, machineFor(p.handle?.id))}>
                             {s().projectName}
                         </button>
                         <CrumbSep />

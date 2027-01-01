@@ -111,7 +111,7 @@ export async function openProject(path: string, home?: boolean, current?: () => 
     try {
         const info = await (on === undefined ? rpc : rpcFor(undefined)).call("projects.inspect", { path });
         if (current && !current()) return;
-        if (!info.exists) return toast(`${path} isn't a folder`, "error");
+        if (!info.exists && !info.none) return toast(`${path} isn't a folder`, "error");
         newSession(info.path, { machine: on === undefined ? machine : on || undefined });
         if (on === undefined) void refreshProjects();
     } catch (e) {
