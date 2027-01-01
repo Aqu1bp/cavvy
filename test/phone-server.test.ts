@@ -77,6 +77,10 @@ test("a phone's sign-in opens the server's socket from its own loopback, and a p
     const { token, id } = await connected(s);
     const { ws, closed } = await socket(s, token);
     expect((await call(ws!, "hello", { client: "phone" })).result).toMatchObject({ protocol: 1, far: true });
+    for (const on of [true, false]) {
+        const reply = await call(ws!, "servers.setSshRelay", { name: "box", on });
+        expect(reply.error?.code).toBe("unsupported");
+    }
     // The same name without a sign-in, a wrong one, or a page's: refused as before.
     expect((await socket(s, "0".repeat(64))).ws).toBeUndefined();
     expect((await socket(s, token, { Host: "evil.example:80" })).ws).toBeUndefined();
