@@ -4,7 +4,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { isolate } from "./helpers/isolate";
 import { publishFixtures } from "./helpers/git-publish";
-import { call, FINISH, plain, teamKit, used } from "./helpers/team";
+import { call, FINISH, plain, teamKit, until, used } from "./helpers/team";
 
 const iso = isolate();
 const publish = publishFixtures(iso.home);
@@ -51,6 +51,22 @@ test("opened by Cavvy once the whole has passed, not before, and never into main
         expect(there).toBe(publish.git(r.cwd, "rev-parse", v.branch));
         expect(publish.git(r.remote, "rev-parse", "main")).toBe(publish.git(r.cwd, "rev-parse", "main"));
         expect(t.notified()).toEqual([[t.id, "done", "Done: the pull request is open"]]);
+        // The user asks for more: once that has passed too, it's in the same pull request.
+        kit.script = (a) =>
+            plain(a, {
+                lead: (x) => {
+                    if (x.last.includes("the work is done")) return { text: "All in." };
+                    if (x.last.includes("Every task is in")) return call("FinishWork", FINISH);
+                    return used(x, "PlanTasks") === 1 ? call("PlanTasks", { tasks: [{ title: "three.txt", brief: "Write three.txt", done_when: "three.txt is there" }] }) : { text: "Waiting." };
+                },
+            });
+        await t.ask("session.send", { id: t.id, text: "Add three.txt too" });
+        await until("the work to go on", () => t.view(t.id).state === "working");
+        await until("its end", () => t.view(t.id).state === "done");
+        expect(t.view(t.id).tasks).toHaveLength(3);
+        expect(publish.git(r.remote, "rev-parse", v.branch)).toBe(publish.git(r.cwd, "rev-parse", v.branch));
+        expect(publish.git(r.remote, "ls-tree", "--name-only", v.branch)).toContain("three.txt");
+        expect(created(r.state)).toHaveLength(1);
     } finally {
         await t.engine.stop();
     }

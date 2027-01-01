@@ -12,7 +12,7 @@ import { isEffort, type Effort } from "../config/settings";
 import { trustedByUser, trustUntilExit } from "../config/trust";
 import type { Answer, OrchestrateHost } from "../tools/orchestrate-tools";
 import { narrowerMode } from "../agent/peers";
-import { findSessionAnywhere } from "../agent/session";
+import { findSessionAnywhere, sessionHolder } from "../agent/session";
 import type { AttachedPart } from "../providers/types";
 import { modelRef } from "../providers/types";
 import { ACCOUNT_PROVIDERS } from "../providers/accounts";
@@ -116,7 +116,7 @@ export class Orchestrator {
             if (!rt.model) throw new RpcError("No model is set up. Add one in Settings, then try again.", "no_model");
             if (o.effort) rt.setEffort(o.effort);
             const folder = rt.ws.cwd;
-            const branch = await this.makeBranch(folder, text);
+            const branch = await this.makeBranch(folder, redact(text));
             const base = await head(folder);
             if (!base) throw new RpcError("Git couldn't read the new worktree.");
             const w: Work = { v: 1, id: rt.id, project: o.cwd, ...(o.branch ? { onto: o.branch } : {}), needs: [], title: clip(text.replace(/\s+/g, " "), 120), prompt: text, folder, branch, base, mode: rt.mode, state: "working", tasks: [], members: { [rt.id]: newMember() }, finalRounds: 0, left: [], unanswered: [], starts: 0, restarts: [], createdAt: Date.now() };
@@ -160,30 +160,48 @@ export class Orchestrator {
 
     /** Cavvy has started: work that was going on goes on. */
     resumeAll() {
-        for (const w of [...this.works.values()]) {
-            // Its lead was deleted, and the trash has been emptied of it or will be.
-            if (!findSessionAnywhere(w.id)) {
-                this.forget(w);
-                continue;
-            }
-            // Cut off in its last message: what's known of how it ended shows all the same.
-            if (w.ending) this.ended(w);
-            if (w.state === "working") {
-                const now = Date.now();
-                w.restarts = [...w.restarts.filter((t) => now - t < 3_600_000), now];
-                // Agents that owe a report were cut off, or had it lost on the way. The lead: looked at once it's open (restarted).
-                for (const t of activeTasks(w)) for (const s of [t.worker, t.checker]) if (s && roleOf(w, s)) memberOf(w, s).resume = "restart";
-                if (w.final?.checker) memberOf(w, w.final.checker).resume = "restart";
-                this.restarted.add(w.id);
-                if (w.restarts.length > orchestrateTiming.restarts) this.pauseNow(w, `Cavvy restarted ${w.restarts.length} times within an hour while this was going on.`, true);
-                else this.save(w);
-            }
-            this.holding.delete(w.id);
-            void this.kick(w.id);
-            // Folders that were in use when their work was merged.
-            for (const t of w.tasks) void this.tidy(w, t);
-        }
+        for (const w of [...this.works.values()]) this.resumeOne(w);
         this.look();
+    }
+
+    private resumeOne(w: Work) {
+        // Its lead was deleted, and the trash has been emptied of it or will be.
+        const file = findSessionAnywhere(w.id);
+        if (!file) return this.forget(w);
+        // Another Cavvy on this home runs it: nothing of it is touched here until that one is gone (look).
+        if ((w.state === "working" || w.ending) && sessionHolder(file) !== undefined) return void this.elsewhere.add(w.id);
+        // Cut off in its last message: what's known of how it ended shows all the same.
+        if (w.ending) this.ended(w);
+        if (w.state === "working") {
+            const now = Date.now();
+            w.restarts = [...w.restarts.filter((t) => now - t < 3_600_000), now];
+            // Agents that owe a report were cut off, or had it lost on the way. The lead: looked at once it's open (restarted).
+            for (const t of activeTasks(w)) for (const s of [t.worker, t.checker]) if (s && roleOf(w, s)) memberOf(w, s).resume = "restart";
+            if (w.final?.checker) memberOf(w, w.final.checker).resume = "restart";
+            this.restarted.add(w.id);
+            if (w.restarts.length > orchestrateTiming.restarts) this.pauseNow(w, `Cavvy restarted ${w.restarts.length} times within an hour while this was going on.`, true);
+            else this.save(w);
+        }
+        this.holding.delete(w.id);
+        void this.kick(w.id);
+        // Folders that were in use when their work was merged.
+        for (const t of w.tasks) void this.tidy(w, t);
+    }
+
+    /** Work another running Cavvy has open. */
+    private elsewhere = new Set<string>();
+
+    /** That Cavvy is gone: what it saved last goes on here. */
+    private takeBack() {
+        for (const id of [...this.elsewhere]) {
+            const file = findSessionAnywhere(id);
+            if (file && sessionHolder(file) !== undefined) continue;
+            this.elsewhere.delete(id);
+            const now = loadWorks().find((w) => w.id === id);
+            if (!now) continue;
+            this.keep(now);
+            this.resumeOne(now);
+        }
     }
     private restarted = new Set<string>();
 
@@ -192,6 +210,7 @@ export class Orchestrator {
         const going = [...this.works.values()].some((w) => w.state === "working");
         if (going && !this.timer && !this.stopping) {
             this.timer = setInterval(() => {
+                this.takeBack();
                 for (const w of this.works.values()) if (w.state === "working") void this.kick(w.id);
             }, orchestrateTiming.lookMs);
             this.timer.unref?.();
@@ -244,7 +263,7 @@ export class Orchestrator {
     private room(): number {
         let busy = 0;
         for (const w of this.works.values()) if (w.state === "working") busy += activeTasks(w).length;
-        return herePlace().most - busy;
+        return (orchestrateTiming.atOnce ?? herePlace().most) - busy;
     }
 
     /** The sessions the next step looks at, open. False when one can't be and the work is paused for it. */
@@ -322,6 +341,8 @@ export class Orchestrator {
 
     /** News for a member, as Cavvy's: into its running turn, or a turn of its own. */
     private say(w: Work, session: string, label: string, text: string, message?: string) {
+        // Paused or stopped meanwhile: it isn't woken. What it missed is in the plan, which it's told when the work goes on.
+        if (w.state !== "working" && !w.ending) return;
         const rt = this.engine.get(session);
         const wakes = rt?.toolState.wakes;
         if (!rt || !wakes) return;
@@ -400,7 +421,8 @@ export class Orchestrator {
     /** No freer than the user chose, and no freer than the lead is now if they've since asked for more say. */
     private modeNow(w: Work): PermissionMode {
         const lead = this.engine.get(w.id)?.mode;
-        return lead && lead !== "plan" ? narrowerMode(w.mode, lead) : w.mode;
+        if (lead && lead !== "plan") w.mode = narrowerMode(w.mode, lead);
+        return w.mode;
     }
 
     private accounts(w: Work): Record<string, string> {
@@ -438,6 +460,12 @@ export class Orchestrator {
             if (!rt) return;
             const base = await head(rt.ws.cwd);
             if (!base) throw new Error("Git couldn't read its worktree.");
+            // Cancelled, or the work stopped, while Git was asked. (Paused: it waits with the rest.)
+            if (t.state !== "waiting" || !w.tasks.includes(t) || (w.state !== "working" && w.state !== "paused")) {
+                delete w.members[rt.id];
+                this.save(w);
+                return this.engine.release(rt.id);
+            }
             Object.assign(t, { state: "working", worker: rt.id, checker: undefined, folder: rt.ws.cwd, base, commit: undefined, startedAt: Date.now(), endedAt: undefined } satisfies Partial<Task>);
             // Saved with its session's id before it's told anything: after a crash no second one is started for it.
             this.save(w);
@@ -506,6 +534,8 @@ export class Orchestrator {
             verdict: async (o) => {
                 const m = mine();
                 if (!m || m.w.state !== "working") return gone;
+                const changed = o.pass && m.r.task ? await this.changedSince(m.w, m.r.task, rt) : undefined;
+                if (changed) return changed;
                 progressed(m.w, rt.id);
                 const text = clip(o.findings, ORCHESTRATE_LIMITS.report);
                 if (!m.r.task) await (o.pass ? this.finalPassed(m.w, rt) : this.finalFound(m.w, text));
@@ -591,6 +621,22 @@ export class Orchestrator {
         return { text: `Handed in at ${commit.slice(0, 12)}${commit === t.base ? " (no commits: nothing was changed)" : ""}. Another agent checks it now. End your turn and leave the folder as it is: you're told if anything has to change.` };
     }
 
+    /** What passed has to be the commit that's merged. An answer when the folder no longer is that commit, or the check is no longer this one's. */
+    private async changedSince(w: Work, t: Task, checker: Runtime): Promise<Answer | undefined> {
+        const at = await head(t.folder!);
+        const dirty = await uncommitted(t.folder!, false);
+        if (w.state !== "working" || t.state !== "checking" || t.checker !== checker.id) return { text: "This isn't yours to do any more: the plan changed or the work was stopped. End your turn.", error: true };
+        if (!at || !dirty) return { text: `Git can't read ${t.folder}. Put it right, then call this again.`, error: true };
+        if (dirty.length) return { text: `Not noted: files in the folder were changed since they were handed in (${some(dirty)}). If your check changed them, undo that and look whether your verdict holds without it. Then call this again.`, error: true };
+        if (at === t.commit) return undefined;
+        // Its author committed more: that's what is handed in now, and it's checked from the start.
+        if (!(await isIn(t.folder!, t.base!, at))) return { text: `Not noted: HEAD is no longer ${t.commit!.slice(0, 12)}, which was handed in. Put it back (git checkout --detach ${t.commit!.slice(0, 12)}), then call this again.`, error: true };
+        t.commit = at;
+        this.found(w, t, "Its author committed more while it was being checked.", true);
+        void this.kick(w.id);
+        return { text: "The author committed more after handing it in, so another agent checks it again. You're done: end your turn." };
+    }
+
     /** A check said no. `unfinished`: it never said anything, so another looks, and its author has nothing to fix. */
     private found(w: Work, t: Task, findings: string, unfinished = false) {
         t.rounds++;
@@ -627,6 +673,8 @@ export class Orchestrator {
                     const undone = await git(w.folder, [...NO_HOOKS, "merge", "--abort"]);
                     if (undone.code !== 0) return this.pauseNow(w, `A merge couldn't be undone in ${w.folder}: ${why(undone.stderr)}`, true);
                 }
+                // Stopped while Git was at it: it stays cancelled.
+                if (t.state !== "merging") return;
                 if (!conflicts.length) return wait("A merge failed", `Git says: ${why(r.stderr || r.stdout)}`);
                 Object.assign(t, { state: "working", checker: undefined, found: `It conflicts with what was merged meanwhile, in ${some(conflicts)}.` } satisfies Partial<Task>);
                 this.save(w);
@@ -701,12 +749,13 @@ export class Orchestrator {
             this.save(w);
             return this.say(w, w.id, "The branch changed during the check", "The check passed, but your folder has changed since it was handed in. Commit what belongs there, then hand it in again with FinishWork.");
         }
-        const pull = w.pull && !w.pr ? await this.openPull(w) : undefined;
+        // Gone on with after its end, its pull request gets what's new: the same way opens or updates it.
+        const pull = w.pull ? await this.openPull(w) : w.pr ? "Push the branch: the pull request doesn't have the latest commits." : undefined;
         // Paused or stopped while it was pushed.
         if (w.state !== "working" || w.final?.checker !== checker.id) return this.save(w);
         if (pull) w.left.push(pull);
         await this.end(w, "done");
-        this.say(w, w.id, "The check passed", `The whole passed its check, so the work is done. ${w.pr ? `Cavvy pushed the branch and opened the pull request: ${w.pr}` : pull ? `The pull request couldn't be opened, which the user is told: ${pull}` : `It's on the branch ${w.branch}.`}\n\nWrite the user the last message, for someone who has read none of this: what there is now and how to try it, what was checked, what you decided for them, and what's left for them. Short, plain, and nothing that isn't so. Start nothing new.${this.unansweredText(w)}`);
+        this.say(w, w.id, "The check passed", `The whole passed its check, so the work is done. ${pull ? `The pull request isn't up to date, which the user is told: ${pull}` : w.pr ? `Cavvy pushed the branch, and the pull request has it: ${w.pr}` : `It's on the branch ${w.branch}.`}\n\nWrite the user the last message, for someone who has read none of this: what there is now and how to try it, what was checked, what you decided for them, and what's left for them. Short, plain, and nothing that isn't so. Start nothing new.${this.unansweredText(w)}`);
     }
 
     /** Pushes the branch and opens its pull request. Undefined once it's open; else what the user has to do. */
@@ -768,8 +817,7 @@ export class Orchestrator {
     // Pausing and stopping
 
     private cutOne(session: string) {
-        const rt = this.engine.get(session);
-        rt?.interrupt({ queueBack: true });
+        this.engine.get(session)?.rest();
     }
 
     /** Every agent stops what it's doing; those cut off are told to go on when the work does. */
@@ -778,11 +826,9 @@ export class Orchestrator {
             const rt = this.engine.get(s);
             if (!rt) continue;
             const now = rt.workSeen();
-            if (!now.busy && !now.asking && !now.pending) continue;
-            if (resume && roleOf(w, s)) memberOf(w, s).resume = resume;
-            rt.interrupt({ queueBack: true });
-            // Idle with something on its way: that waits too.
-            rt.toolState.wakes?.pause();
+            if (resume && roleOf(w, s) && (now.busy || now.asking || now.pending)) memberOf(w, s).resume = resume;
+            // An idle one too: a monitor, a sub-agent or its limit's reset would start it again.
+            rt.rest();
         }
     }
 
@@ -799,6 +845,7 @@ export class Orchestrator {
     private lead(id: string): Work {
         const w = this.works.get(id);
         if (!w) throw new RpcError("This session doesn't lead any work.", "not_found");
+        if (this.elsewhere.has(id)) throw new RpcError("Another Cavvy is running this. Use its window.", "in_use");
         return w;
     }
 
@@ -826,9 +873,9 @@ export class Orchestrator {
             // What was stopped or waiting for a retry is told to go on; the lead hears the user's own message instead.
             if (roleOf(w, s) && (held || this.engine.get(s)?.lastTurnStatus === "aborted" || this.engine.get(s)?.lastTurnStatus === "error")) m.resume = "paused";
             if (byMessage && s === w.id) m.resume = undefined;
-            this.engine.get(s)?.toolState.wakes?.resume();
         }
         this.save(w);
+        for (const s of Object.keys(w.members)) this.engine.get(s)?.goOn();
         void this.kick(w.id);
     }
 
@@ -854,9 +901,10 @@ export class Orchestrator {
     userSent(session: string) {
         const w = this.of(session);
         if (!w) return;
+        // After a stop, what the user starts here themselves runs as in any chat.
+        if (w.state !== "working" && w.state !== "paused") this.reopened.add(session);
         if (session === w.id) {
             if (w.state === "paused") return this.resume(w, true);
-            if (w.state !== "working") this.reopened.add(w.id);
             // The user is here: what they ask for now is between them and the lead.
             if (w.ending) this.ended(w);
             return;
@@ -908,7 +956,8 @@ export class Orchestrator {
         if (w.ending && rt.id === w.id) return this.ended(w);
         const r = w.state === "working" ? roleOf(w, rt.id) : undefined;
         if (!r) {
-            if (rt.id === w.id || this.keeps(rt.id)) return;
+            // A task's author is done talking: its check can start.
+            if (rt.id === w.id || this.keeps(rt.id)) return void this.kick(w.id);
             this.engine.release(rt.id);
             // Its task may have been merged while it said its last words, which kept the folder.
             for (const t of w.tasks) if (t.worker === rt.id || t.checker === rt.id) void this.tidy(w, t);
@@ -948,7 +997,9 @@ export class Orchestrator {
                 note(w.unanswered, it.question);
                 return { kind: "question", answers: [`${ALONE} Decide this yourself, as the user would most likely want it, and say in your report what you decided.`] };
             case "plan":
-                return { kind: "plan", approved: true, mode: w.mode as "auto" | "bypassPermissions" };
+                // The user asked to see it.
+                if (w.planning && rt.id === w.id) return undefined;
+                return { kind: "plan", approved: true, mode: this.modeNow(w) as "auto" | "bypassPermissions" };
             case "confirm":
                 note(w.unanswered, it.title);
                 return { kind: "confirm", choice: "no" };
@@ -970,6 +1021,27 @@ export class Orchestrator {
     /** Not in the sidebar: a member other than the lead. */
     hidden(session: string): boolean {
         return this.owner.has(session) && this.owner.get(session) !== session;
+    }
+
+    /** Nothing of it starts by itself: its team is paused, or was stopped. */
+    resting(session: string): boolean {
+        const w = this.of(session);
+        return Boolean(w && (w.state === "paused" || (w.state === "stopped" && !this.reopened.has(session))));
+    }
+
+    /** What becomes of it after a restart is the work's to say. */
+    resumes(session: string): boolean {
+        const w = this.of(session);
+        return Boolean(w && (session !== w.id || w.state === "working" || w.state === "paused" || w.ending));
+    }
+
+    /** The user set the mode of a session: a narrower one holds for the team, and a plan they asked for is theirs to approve. */
+    modeSet(session: string, mode: PermissionMode) {
+        const w = this.works.get(session);
+        if (!w || w.state !== "working" && w.state !== "paused") return;
+        w.planning = mode === "plan" ? true : undefined;
+        this.modeNow(w);
+        this.save(w);
     }
 
     /** Not to be closed with no window on it: the work needs it. */

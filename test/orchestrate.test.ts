@@ -82,6 +82,21 @@ describe("what's next", () => {
         expect(next(w)).toMatchObject({ do: "start", task: { id: "3" } });
     });
 
+    test("with no agent free, what's ready waits: the lead isn't told to go on", () => {
+        const w = planned(T("a"));
+        expect(next(w, {}, 0)).toBeUndefined();
+        expect(next(w, {}, 1)).toMatchObject({ do: "start" });
+    });
+
+    test("a task isn't checked before its author's turn is over", () => {
+        const w = planned(T("a"));
+        Object.assign(w.tasks[0]!, { state: "checking", worker: "w1" });
+        expect(next(w, { w1: idle({ busy: true }) })).toBeUndefined();
+        expect(next(w, { w1: idle({ busy: true, lastActive: NOW - orchestrateTiming.hungMs }) })).toEqual({ do: "interrupt", session: "w1" });
+        expect(next(w)).toMatchObject({ do: "check", task: { id: "1" } });
+        expect(next(w, { w1: undefined })).toMatchObject({ do: "check" });
+    });
+
     test("nothing while paused, stopped or over", () => {
         for (const state of ["paused", "stopped", "done", "problems"] as const) expect(next(Object.assign(working(), { state }))).toBeUndefined();
     });

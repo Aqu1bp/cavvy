@@ -129,6 +129,68 @@ describe("a team in trouble", () => {
         }
     }, 40_000);
 
+    test("what its author commits after handing it in is checked too, before it's merged", async () => {
+        const late: string[] = [];
+        kit.script = (a) =>
+            plain(a, {
+                checker: (x) => {
+                    if (!x.text.includes("# Check a task: one.txt")) return undefined;
+                    if (!late.length) return late.push("x"), bash("echo more > late.txt && git add -A && git commit -qm late");
+                    return undefined;
+                },
+            });
+        const t = await kit.start(kit.repo("late"));
+        try {
+            await t.ends(t.id);
+            const v = t.view(t.id);
+            expect([v.state, v.tasks[0]!.rounds]).toEqual(["done", 1]);
+            expect(existsSync(join(t.engine.runtimes.get(t.id)!.ws.cwd, "late.txt"))).toBe(true);
+        } finally {
+            await t.engine.stop();
+        }
+    }, 40_000);
+
+    test("paused, nothing starts by itself: what its agents hear meanwhile waits", async () => {
+        let asked = 0, reached = false;
+        kit.script = async (a) => {
+            asked++;
+            if (a.text.includes("# Task: one.txt") && !used(a, "Bash")) (reached = true), await Bun.sleep(600);
+            return plain(a);
+        };
+        const t = await kit.start(kit.repo("rest"));
+        try {
+            await until("a worker", () => reached);
+            await t.ask("orchestrate.control", { id: t.id, action: "pause" });
+            await until("everyone to stop", () => ![...t.engine.runtimes.values()].some((rt) => rt.busy));
+            const before = asked;
+            for (const rt of t.engine.runtimes.values()) {
+                rt.toolState.wakes!.push({ source: "monitor", key: "m", label: "log", text: "a line" } as never);
+                // As an agent's limit that resets while the work is paused.
+                (rt as any).schedules.scheduler.add({ kind: "resume", prompt: "Go on", at: Date.now() + 50 });
+            }
+            await Bun.sleep(1500);
+            expect(asked).toBe(before);
+            await t.ask("orchestrate.control", { id: t.id, action: "resume" });
+            await t.ends(t.id);
+            expect(t.view(t.id).state).toBe("done");
+        } finally {
+            await t.engine.stop();
+        }
+    }, 40_000);
+
+    test("a key in the prompt isn't in the branch's name", async () => {
+        const app = await kit.open();
+        kit.script = () => ({ text: "ok" });
+        try {
+            const key = `ghp_${"a1b2c3d4".repeat(5)}`.slice(0, 40);
+            const { id } = await app.ask("orchestrate.start", { cwd: kit.repo("key"), text: `use ${key} to log in`, mode: "auto" });
+            expect(app.view(id).branch).toStartWith("orchestrate/use-");
+            expect(app.view(id).branch).not.toContain("a1b2c3");
+        } finally {
+            await app.engine.stop();
+        }
+    }, 20_000);
+
     test("not started where it can't work by itself: another mode, no repository, no words", async () => {
         const app = await kit.open();
         try {

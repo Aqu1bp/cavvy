@@ -816,7 +816,11 @@ export class Engine {
                 if (this.stopping) throw new RpcError("Cavvy server is stopping.", "stopping");
                 return own ? this.createInOwnWorktree(cwd, own, opts, start) : this.createSession(cwd, { ...opts, from: opts.listedUnder, onBranch: true });
             },
-            release: (id) => this.unloadLater(id),
+            release: (id) => {
+                // A server it left running would keep it open, and its folder in use. Not under the eyes of someone reading it.
+                if (![...this.clients].some((c) => c.subs.has(id))) void this.runtimes.get(id)?.stopShells().catch((e: unknown) => this.failed(`session ${id}: couldn't stop its commands`, e));
+                this.unloadLater(id);
+            },
             removeWorktree: async (from, worktree) => {
                 const there = within(realPath(worktree));
                 const sessions = [...[...this.runtimes.values()].filter((rt) => rt.folders.some(there)).map((rt) => rt.id), ...[...this.closingIn].filter(([, dirs]) => dirs.some(there)).map(([id]) => id)];
@@ -824,6 +828,7 @@ export class Engine {
                 if (sessions.some((id) => [...this.clients].some((c) => c.subs.has(id)))) return;
                 for (const id of sessions) {
                     const rt = this.runtimes.get(id);
+                    await rt?.stopShells();
                     if (rt && !rt.idle) return;
                     if (rt) await this.unload(rt);
                     else if (this.closing.has(id)) await this.afterClosing(id);
@@ -865,8 +870,9 @@ export class Engine {
         this.stopThemes = watchThemes(() => this.broadcast({ type: "themes.changed", themes: listThemes() }));
         this.updates.start();
         this.reopenScheduled();
-        void this.resumeWorking();
+        // First: it says which sessions go on with their team's work, and which don't.
         this.orchestrator.resumeAll();
+        void this.resumeWorking();
         // Side chats left by a server that stopped: discarded with it.
         let left: string[] = [];
         try {
@@ -996,7 +1002,7 @@ export class Engine {
         for (const [id, e] of this.working.entries()) {
             if (this.stopping) return;
             // A team's agents go on as their work says (Orchestrator.resumeAll).
-            if (this.orchestrator.keeps(id)) {
+            if (this.orchestrator.resumes(id)) {
                 this.working.ended(id);
                 continue;
             }
@@ -5982,6 +5988,7 @@ export class Engine {
                 if (this.implementing.has(p.id)) throw new RpcError("This plan is being taken to a worktree. Wait for that to finish before changing its mode.", "busy");
                 if (!PERMISSION_MODES.includes(p.mode)) throw new RpcError("Unknown mode");
                 if (!this.runtime(p.id).setMode(p.mode)) throw new RpcError("Bypass mode is off. Start the GUI with --dangerously-skip-permissions or set permissions.allowBypass in your user settings.");
+                this.orchestrator.modeSet(p.id, p.mode);
                 return null;
             case "session.draft":
                 if (typeof p.present !== "boolean") throw new RpcError("present must be a boolean");

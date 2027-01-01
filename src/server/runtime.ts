@@ -98,6 +98,7 @@ import { loadQueue, saveQueue } from "../agent/queue-store";
 import { RpcError } from "./rpc-error";
 import { fileDiff, textOf as bufText, trimInput } from "./diffs";
 import { gitBusy, gitTrust, hasRunningShell, hasRunningTask, type GitAction } from "./git-availability";
+import { killAllShells } from "../tools/bash";
 import { gitChanges, gitLog, replyLines } from "./git-changes";
 import { GitHandles, redactedError } from "./git-handles";
 import { sameFolder, sessionWorktree, sessionWorktrees, workingWorktree } from "./session-worktrees";
@@ -1507,7 +1508,7 @@ export class Runtime {
     private schedulable(): boolean {
         // Kept sign-in cards can stay up while the schedule runs.
         const asking = [...this.pending.keys()].some((id) => !this.signIns.kept(id));
-        return !this.closed && !asking && !this.committing && !this.queued.length && Boolean(this.agent)
+        return !this.closed && !this.engine.orchestrator.resting(this.id) && !asking && !this.committing && !this.queued.length && Boolean(this.agent)
             && scheduleReady(this, this.idleCompacting, this.modelSetup) && !this.needsAccount();
     }
 
@@ -5185,6 +5186,8 @@ export class Runtime {
     }
 
     private wake() {
+        // Its team is paused or stopped: what it reports waits until the work goes on, or the user writes here.
+        if (this.engine.orchestrator.resting(this.id)) return;
         wakeTurn(this, {
             accounts: () => this.accounts,
             check: () => this.wake(),
@@ -6273,6 +6276,25 @@ export class Runtime {
             started: this.session.messageCount > 0,
             lastActive: this.lastActive,
         };
+    }
+
+    /** Its team's work is paused, stopped or done with it: what it does stops, and nothing of it starts by itself. */
+    rest() {
+        this.interrupt({ queueBack: true });
+        this.toolState.wakes?.pause();
+        this.stopAgent();
+    }
+
+    /** What waited while it rested goes on. */
+    goOn() {
+        this.toolState.wakes?.resume();
+        this.schedules.poke();
+        this.wake();
+    }
+
+    /** Stops the commands it left running in the background. */
+    async stopShells() {
+        if (hasRunningShell(this.toolState.shells.values(), false)) await killAllShells({ state: this.toolState });
     }
 
     /** What it's doing, in a few words. */

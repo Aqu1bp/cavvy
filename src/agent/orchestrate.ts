@@ -45,6 +45,8 @@ export const orchestrateTiming = {
     retryMs: [MINUTE, 5 * MINUTE, 15 * MINUTE, 30 * MINUTE],
     /** Errors for this long, with nothing in between that worked: the work pauses. */
     failingMs: 12 * 60 * MINUTE,
+    /** Agents at once on this machine, for tests: else what it has room for. */
+    atOnce: undefined as number | undefined,
     /** Cavvy restarted this often within the hour with the work going on: it may be what brings Cavvy down. */
     restarts: 3,
 };
@@ -119,6 +121,8 @@ export interface Work {
     base: string;
     /** The mode the user chose: no agent gets a freer one. */
     mode: PermissionMode;
+    /** The user put the lead in Plan mode: its plan is theirs to approve. */
+    planning?: true;
     state: WorkState;
     /** Why it's paused, or what stands in the way at the end. */
     note?: string;
@@ -160,6 +164,9 @@ export function memberOf(w: Work, session: string): Member {
 export const activeTasks = (w: Work) => w.tasks.filter((t) => t.state === "working" || t.state === "checking" || t.state === "merging");
 /** Neither done nor given up on. */
 export const openTasks = (w: Work) => w.tasks.filter((t) => t.state === "waiting" || t.state === "working" || t.state === "checking" || t.state === "merging");
+
+/** The next task with nothing to wait for but a free agent. */
+const readyTask = (w: Work) => w.tasks.find((t) => t.state === "waiting" && t.needs.every((id) => w.tasks.find((x) => x.id === id)?.state === "done"));
 
 /** What `session` is in the work, if it's working for it now. */
 export function roleOf(w: Work, session: string): { role: Role; task?: Task; final?: true } | undefined {
@@ -356,21 +363,26 @@ export function decide(w: Work, seen: (session: string) => Seen | undefined, now
         return "idle";
     };
 
+    /** Not before its author's turn is over: the check runs in the same folder. */
+    const checkable = (t: Task): Action | undefined => {
+        const s = t.worker ? seen(t.worker) : undefined;
+        if (!s?.busy) return { do: "check", task: t };
+        return now - s.lastActive >= orchestrateTiming.hungMs ? { do: "interrupt", session: t.worker! } : undefined;
+    };
+
     // One merge at a time, before anything new starts from the branch.
     const merging = w.tasks.find((t) => t.state === "merging" && !t.blocked);
     if (merging) return { do: "merge", task: merging };
     for (const t of w.tasks) {
-        const a = t.state === "working" ? owes(t.worker!, t) : t.state === "checking" ? (t.checker ? owes(t.checker, t) : { do: "check" as const, task: t }) : undefined;
+        const a = t.state === "working" ? owes(t.worker!, t) : t.state === "checking" ? (t.checker ? owes(t.checker, t) : checkable(t)) : undefined;
         if (a) return a;
     }
     if (w.final) {
         const a = w.final.checker ? owes(w.final.checker) : { do: "check" as const };
         if (a) return a;
     }
-    if (w.starts < ORCHESTRATE_LIMITS.starts && room > 0 && !w.final) {
-        const ready = w.tasks.find((t) => t.state === "waiting" && t.needs.every((id) => w.tasks.find((x) => x.id === id)?.state === "done"));
-        if (ready) return { do: "start", task: ready };
-    }
+    const ready = w.starts < ORCHESTRATE_LIMITS.starts && !w.final ? readyTask(w) : undefined;
+    if (ready && room > 0) return { do: "start", task: ready };
 
     const lead = seen(w.id);
     if (!lead) return undefined;
@@ -379,7 +391,8 @@ export function decide(w: Work, seen: (session: string) => Seen | undefined, now
     if (other !== "idle") return other;
     if (!lead.started) return { do: "tell", session: w.id, what: "brief" };
     // The others are at it: the lead hears when there's news. A merge that waits on it is its to clear.
-    if (w.final || activeTasks(w).some((t) => !t.blocked)) return undefined;
+    // So it does when another team has the machine: a task of its own starts once there's room.
+    if (w.final || ready || activeTasks(w).some((t) => !t.blocked)) return undefined;
     if (lead.background && now - lead.lastActive < orchestrateTiming.backgroundMs) return undefined;
     if (m.nudges >= ORCHESTRATE_LIMITS.nudges || m.nudgesInAll >= ORCHESTRATE_LIMITS.nudgesInAll) return { do: "pause", why: w.starts >= ORCHESTRATE_LIMITS.starts ? `It has started ${w.starts} agents, as many as it may.` : NO_PROGRESS };
     return { do: "tell", session: w.id, what: "nudge" };

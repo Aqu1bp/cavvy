@@ -49,6 +49,9 @@ export async function teamKit(home: string, permissions: Record<string, unknown>
     const { Engine } = await import("../../src/server/engine");
     const { trustUntilExit } = await import("../../src/config/trust");
     const { gitArgv, gitEnv } = await import("../../src/util/git");
+    const { orchestrateTiming } = await import("../../src/agent/orchestrate");
+    // As many at once wherever it runs: what overlaps doesn't depend on the machine.
+    orchestrateTiming.atOnce = 4;
     type E = InstanceType<typeof Engine>;
     const kit = { script: ((a) => plain(a)) as (a: Asked) => Say | Promise<Say> };
     const model = startScriptedModel((a) => kit.script(a));
