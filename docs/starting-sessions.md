@@ -17,6 +17,7 @@ With `CAVVY_HOME` set, the folders go in `<CAVVY_HOME>-chats` instead.
 | Home with No project chosen | The project button says "No project". There's no branch row, no terminal sessions and no question about trust. Typing `@` offers no files: there are none yet. |
 | New session, from a session without a project | Home with No project, never the last session's folder. |
 | Cavvy is opened again | Home is as it was left, No project included. |
+| `~/cavvy-chats` was deleted | Home still says No project, and the next message makes it again. |
 | The folder can't be made | The message stays in the box, and an error says why. No session is listed. |
 | A server with no projects yet | Home there starts with No project. |
 | A server with an older Cavvy | "Update Cavvy on *name* to start without a project." Home stays as it was. |
@@ -24,7 +25,7 @@ With `CAVVY_HOME` set, the folders go in `<CAVVY_HOME>-chats` instead.
 
 Must never happen:
 
-- Two sessions share a folder, or a session starts in a folder that had something in it.
+- Two sessions started without a project share a folder, or one starts in a folder that had something in it. (A fork or a side chat, or a session an agent starts from one, works in that one's folder, as in any project.)
 - `~/cavvy-chats` shows up as a project called "cavvy-chats", is suggested while setting up, or is trusted as a whole.
 - The agent is told it's in a worktree, or to make a branch.
 
