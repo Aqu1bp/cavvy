@@ -234,7 +234,7 @@ test("a prompt put in its place in a terminal doesn't get its images", async () 
 test("more than a few in one reply, and one named as an object's own member", async () => {
     const s = await setup("native");
     try {
-        const names = ["constructor", ...Array.from({ length: 59 }, (_, i) => `p${i}.png`)];
+        const names = ["constructor", "__proto__", ...Array.from({ length: 58 }, (_, i) => `p${i}.png`)];
         for (const [i, n] of names.entries()) writeFileSync(join(s.cwd, n), png(i));
         await s.ask({ text: names.map((n) => `![x](${n})`).join("\n") });
         await s.rt().picturesKept();
@@ -245,8 +245,8 @@ test("more than a few in one reply, and one named as an object's own member", as
     }
 }, 30_000);
 
-test("a fork made as the turn ends has its images", async () => {
-    const s = await setup("native");
+for (const kind of ["native", "cli"] as const) test(`a fork made as the turn ends has its images (${kind})`, async () => {
+    const s = await setup(kind);
     try {
         writeFileSync(s.shot, png(1));
         await s.ask({ text: "![Shot](shot.png)" });
@@ -254,6 +254,27 @@ test("a fork made as the turn ends has its images", async () => {
         const fork = (await s.engine.handle(s.c, "session.fork", { id: s.id, index: t.prompt!.index, text: t.prompt!.text, turn: t.id })) as SessionSnapshot;
         rmSync(s.shot);
         expect(await s.shown(fork.turns, fork.state.id)).toEqual(["version 1"]);
+    } finally {
+        await s.engine.stop();
+    }
+}, 30_000);
+
+test("a reply given to the turn before while its image is read (a steer taken back) has it", async () => {
+    const s = await setup("cli");
+    try {
+        writeFileSync(s.shot, png(1));
+        await s.ask({ text: "one" });
+        await s.ask({ text: "two" });
+        const rt = s.rt() as any;
+        const [a, b] = rt.view.turns.filter((t: Turn) => t.prompt);
+        const block = { t: "text", id: "moved", text: "![Shot](shot.png)" };
+        rt.op({ op: "block", turnId: b.id, block });
+        rt.keepPictures(b.id, "moved");
+        rt.op({ op: "block.remove", turnId: b.id, blockId: "moved" });
+        rt.op({ op: "block", turnId: a.id, block });
+        await rt.picturesKept();
+        rmSync(s.shot);
+        expect(await s.shown((await s.reopen()).turns)).toEqual(["version 1"]);
     } finally {
         await s.engine.stop();
     }

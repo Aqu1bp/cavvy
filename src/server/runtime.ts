@@ -2890,13 +2890,15 @@ export class Runtime {
 
     /** Keeps the local images a reply shows as they are now (reply-images.ts): the ones it has no copy of yet. */
     private keepPictures(turnId: string | undefined, blockId: string) {
+        // (A steer taken back gives its replies to the turn before: wherever it is by then.)
+        const turnOf = () => (this.blockIn(turnId, blockId) ? turnId : this.view.turns.findLast((t) => t.blocks.some((b) => b.id === blockId))?.id);
         const reply = () => {
-            const b = this.blockIn(turnId, blockId);
+            const b = this.blockIn(turnOf(), blockId);
             return b?.t === "text" && b.text.includes("![") ? b : undefined;
         };
         const text = reply()?.text;
         if (!turnId || text === undefined) return;
-        const r = this.pictures.get(blockId) ?? { images: {}, asked: new Set<string>(), at: undefined, logged: undefined };
+        const r = this.pictures.get(blockId) ?? { images: Object.create(null), asked: new Set<string>(), at: undefined, logged: undefined };
         this.pictures.set(blockId, r);
         // (Known once the message is whole: maybe while its first copies are being made.)
         r.at ??= this.replyAt.get(blockId);
@@ -2915,7 +2917,8 @@ export class Runtime {
             .then(() => {
                 // Gone meanwhile (rewound).
                 const now = reply();
-                if (!now || !Object.keys(r.images).length) return;
+                const turnId = turnOf();
+                if (!now || !turnId || !Object.keys(r.images).length) return;
                 const images = { ...r.images };
                 if (JSON.stringify(now.images) !== JSON.stringify(images)) this.patchBlock(blockId, { images }, turnId);
                 // An agent CLI's turn has them in its logged steps.
@@ -2937,6 +2940,8 @@ export class Runtime {
     /** The images of the replies so far are kept (not waited for long: a file on a network disk that's gone may never be read). */
     async picturesKept(): Promise<void> {
         await Promise.race([Promise.all(this.picturing), Bun.sleep(closeTiming.turnMs)]);
+        // An agent CLI's are in its steps.
+        this.syncSteps();
     }
 
     /** It did work: it goes up the sidebar, and its file says so (Session.worked). */

@@ -210,6 +210,8 @@ export class UiLog {
     agents = new Map<string, AgentRun>();
     /** What its replies showed, by where their message is ("seg:index"). */
     pictures = new Map<string, Extract<UiRecord, { t: "pictures" }>[]>();
+    /** The latest of them: a turn starting after it took none of their places (not each looked at, for each turn). */
+    private lastPicture?: { seg: number; index: number };
     /** Steps the log no longer keeps of each sub-agent (beyond its latest AGENT_KEPT): a late change to one doesn't bring it back. */
     private evicted = new Map<string, Set<string>>();
     state: UiState = {};
@@ -404,6 +406,7 @@ export class UiLog {
         this.steps = all.steps;
         this.agents = all.agents;
         this.pictures = all.pictures;
+        this.lastPicture = all.lastPicture;
         this.evicted = all.evicted;
         this.state = all.state;
         this.lastStarted = all.lastStarted;
@@ -440,7 +443,10 @@ export class UiLog {
             if (start) {
                 this.steps.delete(k);
                 // Its replies come after it: those there were rewound with it.
-                for (const [at, [p]] of this.pictures) if (p!.seg === r.seg && p!.index >= r.index) this.pictures.delete(at);
+                if (this.lastPicture?.seg === r.seg && this.lastPicture.index >= r.index) {
+                    for (const [at, [p]] of this.pictures) if (p!.seg === r.seg && p!.index >= r.index) this.pictures.delete(at);
+                    this.lastPicture = { seg: r.seg, index: r.index - 1 };
+                }
                 this.lastStarted = k;
                 // Light, only the turn that started last is read (lighten).
                 if (this.light) this.turns.clear();
@@ -481,7 +487,10 @@ export class UiLog {
             this.steps.set(`${r.seg}:${r.index}`, { blocks: r.blocks, prompt: r.prompt });
         } else if (r.t === "pictures") {
             const k = `${r.seg}:${r.index}`;
-            if (r.images && typeof r.images === "object") this.pictures.set(k, [...(this.pictures.get(k) ?? []).filter((p) => p.reply !== r.reply), r]);
+            if (!r.images || typeof r.images !== "object") return;
+            const last = this.lastPicture;
+            if (!last || r.seg > last.seg || (r.seg === last.seg && r.index > last.index)) this.lastPicture = { seg: r.seg, index: r.index };
+            this.pictures.set(k, [...(this.pictures.get(k) ?? []).filter((p) => p.reply !== r.reply), r]);
         } else if (r.t === "state") {
             const { t: _, ...state } = r;
             this.state = { ...this.state, ...state };
@@ -579,10 +588,10 @@ export function forkUiLog(from: { file: string; id: string }, to: { file: string
     const source = o.source === undefined ? new UiLog(from.file, from.id) : o.source;
     // None to fork (an original that never had one, or lost it).
     if (!source) return;
-    const pictures = new Set<string>();
-    const out = [...forkUiLines(source, o.segments ?? readSegments(to.file), pictures)];
+    const segments = o.segments ?? readSegments(to.file);
+    forkPictures(source, to, segments);
+    const out = [...forkUiLines(source, segments)];
     if (!out.length) return;
-    forkPictures(source, to, pictures);
     const file = uiLogFile(to.file, to.id);
     const tmp = `${file}.${process.pid}.tmp`;
     try {
@@ -607,13 +616,13 @@ export function forkUiLog(from: { file: string; id: string }, to: { file: string
 export async function forkUiLogSoon(to: { file: string; id: string }, source: UiLog, segments: Segment[]): Promise<void> {
     const file = uiLogFile(to.file, to.id);
     const tmp = `${file}.${process.pid}.tmp`;
-    const pictures = new Set<string>();
+    forkPictures(source, to, segments);
     let fh: Awaited<ReturnType<typeof open>> | undefined;
     try {
         let chunk: string[] = [];
         let size = 0;
         let since = performance.now();
-        for (const line of forkUiLines(source, segments, pictures)) {
+        for (const line of forkUiLines(source, segments)) {
             chunk.push(line);
             size += line.length;
             if (size < 4 * 1024 * 1024 && performance.now() - since < 8) continue;
@@ -635,7 +644,6 @@ export async function forkUiLogSoon(to: { file: string; id: string }, source: Ui
         if (chunk.length) await fh.write(chunk.join("\n") + "\n");
         await fh.close();
         fh = undefined;
-        forkPictures(source, to, pictures);
         await chmod(tmp, 0o600);
         await rename(tmp, file);
     } catch {
@@ -645,8 +653,19 @@ export async function forkUiLogSoon(to: { file: string; id: string }, source: Ui
     }
 }
 
-/** A fork has its own copies of what its replies showed (`keys`): links to the original's, so they take no more room and outlive it. */
-function forkPictures(source: UiLog, to: { file: string; id: string }, keys: Set<string>) {
+/**
+ * A fork has its own copies of what its replies showed (not what came after them): links to the original's, so they
+ * take no more room and outlive it. Before its log is written: the original may be deleted meanwhile.
+ */
+function forkPictures(source: UiLog, to: { file: string; id: string }, segments: Segment[]) {
+    const keys = new Set<string>();
+    const has = (seg: number, index: number) => Boolean(segments[seg]?.messages[index]);
+    const add = (images: Record<string, string> = {}) => Object.values(images).forEach((k) => keys.add(k));
+    for (const of of source.pictures.values()) for (const p of of) if (has(p.seg, p.index)) add(p.images);
+    for (const [at, { blocks }] of source.steps) {
+        const [seg, index] = at.split(":").map(Number);
+        if (has(seg!, index!)) for (const b of blocks) if (b.t === "text") add(b.images);
+    }
     // (The log is in its project's ui/ folder, by the session's id: uiLogFile.)
     if (keys.size) linkKept(toolImagesDir(dirname(source.path), basename(source.path, ".jsonl")), toolImagesDir(to.file, to.id), keys);
 }
@@ -660,7 +679,7 @@ function forkPictures(source: UiLog, to: { file: string; id: string }, keys: Set
  * whole and every tool at the end, it read all of it (0.6 s for a 100,000-item Claude Code session's fork, each time
  * it was opened).
  */
-function* forkUiLines(source: UiLog, segments: Segment[], /** The images its lines name, added as they come. */ pictures: Set<string>): Generator<string> {
+function* forkUiLines(source: UiLog, segments: Segment[]): Generator<string> {
     let calls = new Set<string>();
     /** The turn whose steps and tools are being written: its end goes after them. */
     let current: Extract<UiRecord, { t: "turn" }> | undefined;
@@ -687,20 +706,14 @@ function* forkUiLines(source: UiLog, segments: Segment[], /** The images its lin
             }
             if (m.role === "assistant") {
                 for (const p of m.content) if (p.type === "tool_call") calls.add(p.id);
-                for (const p of source.pictures.get(`${si}:${index}`) ?? []) {
-                    yield redactedJson(p);
-                    for (const k of Object.values(p.images)) pictures.add(k);
-                }
+                for (const p of source.pictures.get(`${si}:${index}`) ?? []) yield redactedJson(p);
             }
             if (m.role !== "user") continue;
             const blocks = source.shown(si, index, m);
             if (!blocks) continue;
             yield redactedJson({ t: "blocks", seg: si, index, prompt: promptKey(m), blocks });
             any = true;
-            for (const b of blocks) {
-                if (b.t === "tool") calls.add(b.id);
-                else if (b.t === "text") for (const k of Object.values(b.images ?? {})) pictures.add(k);
-            }
+            for (const b of blocks) if (b.t === "tool") calls.add(b.id);
         }
     }
     for (const id of calls) if (source.tools.has(id)) any = true;
