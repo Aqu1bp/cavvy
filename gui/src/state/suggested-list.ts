@@ -3,9 +3,9 @@ import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import type { SuggestionNote, SuggestionRow } from "@shared/protocol";
 import { plural } from "../lib/format";
 import { machine } from "../lib/platform";
-import { app } from "./app";
+import { app, projectLabel } from "./app";
 import { prefs } from "./prefs";
-import { failed, follow, keyOf, loadSuggested, projectKey, projectName, sawSuggested, sectioned, sessionTitle, sorting, waiting, waitingSignature } from "./suggested";
+import { failed, follow, keyOf, loadSuggested, projectKey, sawSuggested, sectioned, sessionTitle, sorting, waiting, waitingSignature } from "./suggested";
 import { chooseEffort, defaultsOf, modelsOf } from "./suggestions";
 
 // Keep the project when the page closes. Losing its last task shows all projects again.
@@ -39,7 +39,7 @@ export function createSuggestedList(query: () => string, signature = waitingSign
             const key = projectKey(r);
             const had = by.get(key);
             if (had) had.n++;
-            else by.set(key, { key, name: projectName(r.project), machine: r.machine, n: 1 });
+            else by.set(key, { key, name: projectLabel(r.project), machine: r.machine, n: 1 });
         }
         return [...by.values()].sort((a, b) => b.n - a.n);
     });

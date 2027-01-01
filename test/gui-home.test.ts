@@ -197,7 +197,7 @@ test("a prefix goes in where the caret is, as typing would: an @ after a word ge
     expect(events).toEqual(["input", "input"]);
 });
 
-function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]; machine?: string; on?: string; projectsLoaded?: boolean; sessionsLoaded?: boolean; setupOpen?: boolean } = {}) {
+function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; models?: unknown[]; providers?: unknown[]; machine?: string; on?: string; none?: boolean; projectsLoaded?: boolean; sessionsLoaded?: boolean; setupOpen?: boolean } = {}) {
     const trusts: unknown[] = [];
     const tabs: string[] = [];
     const cliProps: Record<string, any>[] = [];
@@ -211,7 +211,7 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
     // Setting up (Setup.tsx): whether Home keeps it open, and its screen, here at once.
     const Home = componentCode("Home", {
         node, Show, For, createSignal, onCleanup: (f: () => void) => void cleanups.push(f), onMount: stub, React: { Fragment: "Fragment" },
-        createResource: () => [() => ({ needsTrust: o.needsTrust ?? [], askTrust: o.askTrust, git: true, branch: "main" }), { refetch: stub }],
+        createResource: () => [() => ({ needsTrust: o.needsTrust ?? [], askTrust: o.askTrust, git: !o.none, branch: o.none ? undefined : "main" }), { refetch: stub }],
         ChevronDown: "ChevronDown", FolderGit2: "FolderGit2", FolderOpen: "FolderOpen", KeyRound: "KeyRound", Plug: "Plug", ShieldAlert: "ShieldAlert", Shield: "Shield", ShieldQuestion: "ShieldQuestion",
         app: { conn: "open", homeCwd: o.cwd === undefined ? "/work/cavvy" : o.cwd || undefined, providers: o.providers ?? [], projects: [], projectsLoaded: o.projectsLoaded ?? true, sessionsLoaded: o.sessionsLoaded ?? true, models: o.models ?? [{ models: [{}] }], modelsLoaded: true, modelsLoading: false },
         Dynamic: tagged("Dynamic"), setupOpen: () => o.setupOpen ?? false,
@@ -226,7 +226,7 @@ function home(o: { cwd?: string; needsTrust?: string[]; askTrust?: boolean; mode
         homeJumped: () => false, inspect: stub, inspectedBefore: () => undefined, forgetInspected: stub,
         requestComposerFocus: stub, setSettingsTab: (t: string) => void tabs.push(t), homeHeld: () => false, setHomeHeld: stub,
         ago: stub, basename: (p: string) => p.split("/").pop(), now: stub, isWindowShown: () => true,
-        gitDialog: () => undefined, homeProject: () => (o.cwd === undefined ? "/work/cavvy" : o.cwd && projectFolder(o.cwd)), homeMenus: stub, lazy: () => tagged("ProjectMenu"), Suspense: tagged("Suspense"),
+        gitDialog: () => undefined, isNoProject: () => Boolean(o.none), projectLabel: (p: string) => (o.none ? "No project" : p.split("/").pop()), homeProject: () => (o.cwd === undefined ? "/work/cavvy" : o.cwd && projectFolder(o.cwd)), homeMenus: stub, lazy: () => tagged("ProjectMenu"), Suspense: tagged("Suspense"),
         document: { execCommand: () => false },
         CliSessions: (p: Record<string, any>) => (cliProps.push(p), { tag: "CliSessions", props: p, children: [] }),
         Composer: tagged("Composer"), ErrorCards: tagged("ErrorCards"), Menu: tagged("Menu"), ProviderIcon: tagged("ProviderIcon"), WorktreePicker: tagged("WorktreePicker"),
@@ -303,6 +303,21 @@ test("with no folder Home asks for one, with no folder or branch rows and no pre
     expect(byClass(h.card, "div", "home-row")).toHaveLength(1);
     expect(elements(h.hints, "button")).toHaveLength(0);
     expect(elements(h.tree, "CliSessions")).toHaveLength(0);
+});
+
+test("with no project Home says so, never its folder: no branch, no terminal sessions, no trust, and no files to mention", () => {
+    const h = home({ cwd: "/home/me/cavvy-chats", none: true });
+    expect(text(elements(h.card, "h1"))).toBe("What should we work on?");
+    const chip = byClass(h.card, "button", "home-select")[0]!;
+    expect([text(chip), chip.props.title]).toEqual(["No project", undefined]);
+    expect(byClass(h.card, "div", "home-row")).toHaveLength(1);
+    for (const tag of ["WorktreePicker", "CliSessions"]) expect(elements(h.tree, tag)).toHaveLength(0);
+    expect(byClass(h.tree, "section", "home-trust")).toHaveLength(0);
+    expect(h.lead).toBeUndefined();
+    expect(elements(h.hints, "button").map((b) => text(b))).toEqual(["/commands", "!shell"]);
+    expect(h.composer.props.placeholder).toBe("Describe a task or ask a question");
+    // Comparing makes worktrees: why it's off is true here too.
+    expect(h.composer.props.compare).toEqual({ available: false, why: "Needs a Git repository" });
 });
 
 test("the trust card lists the folder's files and keeps both answers", async () => {

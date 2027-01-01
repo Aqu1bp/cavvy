@@ -21,7 +21,8 @@ import { listChanges } from "../lib/list-changes";
 import { paths } from "./filelinks";
 import { repeatedToast, ToastLifetime, toastMs, type Toast, type ToastAction } from "../lib/toasts";
 export type { Toast } from "../lib/toasts";
-import { projectFolder, worktreeRemote } from "../lib/home-project";
+import { NO_PROJECT, projectFolder, worktreeRemote } from "../lib/home-project";
+import { basename } from "../lib/format";
 import { DelayedPending } from "../lib/delayed-pending";
 import { safeRenderText } from "../lib/render-error";
 import { afterFailedReopen } from "../lib/reopen";
@@ -734,15 +735,17 @@ export function senderSession(from: string, here: string, resolve: (name: string
     return id;
 }
 
+/** The folder Home is restored in stands for "No project". */
+let restoredNone: boolean | undefined;
+
 /** Per webview/tab, separate from device-wide preferences and auth links. */
 function loadNavigation(): Pick<AppState, "activeId" | "homeCwd"> {
     try {
         const saved = JSON.parse(sessionStorage.getItem(NAVIGATION_KEY) ?? "null");
         if (typeof saved?.activeId === "string" && typeof saved?.on === "string") restoredOn.set(saved.activeId, saved.on);
-        return {
-            activeId: typeof saved?.activeId === "string" && saved.activeId ? saved.activeId : undefined,
-            homeCwd: typeof saved?.homeCwd === "string" && saved.homeCwd ? saved.homeCwd : undefined,
-        };
+        restoredNone = saved?.homeCwd && saved.none;
+        const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+        return { activeId: text(saved?.activeId), homeCwd: text(saved?.homeCwd) };
     } catch {
         return {};
     }
@@ -776,6 +779,36 @@ export const [app, setApp] = createStore<AppState>({
     ...loadNavigation(),
 });
 
+/** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
+export const homeKey = (path: string, on: string | undefined) => `${on === undefined ? "" : `@${on}`}\n${path}`;
+/**
+ * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
+ * worktree of its own, what one starts from when that isn't the folder's commit, the mode one starts in with none
+ * picked, the project a worktree belongs to (an older one says none of them), and whether it stands for "No project"
+ * (kept over a reload, so its folder is never named meanwhile).
+ */
+export const [homeInspected, setHomeInspected] = createSignal<{ key: string } & Partial<ProjectInfo> | undefined>(restoredNone ? { key: homeKey(app.homeCwd!, undefined), none: true } : undefined);
+export function rememberHomeInspection(key: string, info: ProjectInfo) {
+    setHomeInspected({ ...info, key });
+}
+/** What Home last inspected, if it's `cwd` on `on`. */
+const inspectedAt = (cwd: string | undefined, on: string | undefined) => {
+    const i = homeInspected();
+    return cwd && i?.key === homeKey(cwd, on) ? i : undefined;
+};
+/** And of its folder now. */
+const homeInfo = () => inspectedAt(app.homeCwd, homeOn());
+/**
+ * `cwd` (Home's) is where sessions without a project go (projects.none), not a project: as its server says it of the folder,
+ * else of the recent ones, else by the sessions started there.
+ */
+export function isNoProject(cwd = app.homeCwd): boolean {
+    const i = inspectedAt(cwd, homeOn());
+    return i ? !!i.none : homeProjects().some((p) => p.none && p.path === cwd) || [...app.sessions, ...app.archived].some((s) => s.from === cwd && s.projectName === NO_PROJECT);
+}
+/** What the project in `cwd` is called. */
+export const projectLabel = (cwd: string) => (isNoProject(cwd) ? NO_PROJECT : basename(cwd));
+
 /** Nothing connected: the model lists are in and none has a model. Kept while they load again (opening the model
  *  picker does that), so what depends on it doesn't go and come back. */
 export const noModel = () => Boolean(app.modelsLoaded && app.models.every((g) => !g.models.length));
@@ -787,7 +820,7 @@ createRoot(() => createEffect(() => {
     // Another machine's: which, to open it from there again after a reload (machineOf). Read once as it's picked.
     const on = id !== undefined ? untrack(() => machineOf(id)) : undefined;
     // Home's folder on another machine isn't one here: a reload starts in this machine's latest.
-    const saved = JSON.stringify({ activeId: id, homeCwd: homeOn() === undefined ? app.homeCwd : undefined, ...(on !== machine ? { on: on ?? "" } : {}) });
+    const saved = JSON.stringify({ activeId: id, homeCwd: homeOn() === undefined ? app.homeCwd : undefined, none: isNoProject(), ...(on !== machine ? { on: on ?? "" } : {}) });
     try {
         sessionStorage.setItem(NAVIGATION_KEY, saved);
     } catch {
@@ -1586,30 +1619,14 @@ export function clearHomeChoice(cwd: string, on: string | undefined, sent: { own
     if (sent.own === false && homeDirect() === homeKey(cwd, on)) setHomeDirect(undefined);
     if (startPicked(cwd, on) === sent.start) pickStart(cwd, on);
 }
-/**
- * Home's folder, on its machine (homeKey), as Home last inspected it: whether its server offers a new session there a
- * worktree of its own, what one starts from when that isn't the folder's commit, the mode one starts in with none
- * picked, and the project a worktree belongs to (an older one says none of them).
- */
-export const [homeInspected, setHomeInspected] = createSignal<{ key: string; own: boolean; from?: string; mode?: PermissionModeId; project?: string }>();
-export function rememberHomeInspection(key: string, info: ProjectInfo) {
-    setHomeInspected({ key, own: Boolean(info.ownWorktree), from: info.worktreeFrom, mode: info.startMode, project: info.project });
-}
 /** A worktree of its own being made for the session sent from Home. */
 export const [homeMaking, setHomeMaking] = createSignal(false);
-/** The window's own machine (undefined) isn't this computer in a window on a server (""): one's mode isn't shown for the other's folder. */
-export const homeKey = (path: string, on: string | undefined) => `${on === undefined ? "" : `@${on}`}\n${path}`;
-/** What Home last inspected, if it's `cwd` on `on`. */
-const inspectedAt = (cwd: string | undefined, on: string | undefined) => {
-    const i = homeInspected();
-    return cwd && i?.key === homeKey(cwd, on) ? i : undefined;
-};
 /** Home's folder offers its next session a worktree of its own. */
-export const homeOwnOffered = () => Boolean(inspectedAt(app.homeCwd, homeOn())?.own);
+export const homeOwnOffered = () => Boolean(homeInfo()?.ownWorktree);
 /** The project Home's folder is in: the folder, or the main checkout it's a worktree of. */
-export const homeProject = () => app.homeCwd && projectFolder(app.homeCwd, inspectedAt(app.homeCwd, homeOn())?.project);
+export const homeProject = () => app.homeCwd && projectFolder(app.homeCwd, homeInfo()?.project);
 /** The mode a session sent from Home starts in with none picked, as its server said of the folder: the project's own default counts there. */
-export const homeStartMode = () => inspectedAt(app.homeCwd, homeOn())?.mode;
+export const homeStartMode = () => homeInfo()?.startMode;
 /**
  * The mode Home's composer names: the one picked there, else its folder's. A message sent from Home asks for it
  * (actions.ts send), as a Compare run does, so the session starts in what was shown whatever has changed since.
@@ -1620,15 +1637,19 @@ export const homeShownMode = () => homeModeOf() ?? homeStartMode();
 /**
  * A session sent from `cwd` on `on` asks for a worktree of its own unless the user picked the folder itself, or none was
  * offered when Home looked (a repository with no commits yet, say): it works where Home says. In a folder not inspected
- * yet it asks, and its server makes one where it can (an older one ignores the ask).
+ * yet it asks, and its server makes one where it can (an older one ignores the ask). With no project it always asks:
+ * the session's folder is named from its message.
  */
-export const asksOwnWorktree = (cwd: string, on: string | undefined) => homeDirect() !== homeKey(cwd, on) && inspectedAt(cwd, on)?.own !== false;
+export const asksOwnWorktree = (cwd: string, on: string | undefined) => {
+    const i = inspectedAt(cwd, on);
+    return homeDirect() !== homeKey(cwd, on) && (!i || Boolean(i.ownWorktree || i.none));
+};
 /** A session sent from Home gets a worktree of its own: offered, and the user hasn't picked the folder itself. */
 export const homeOwnWorktree = () => homeOwnOffered() && asksOwnWorktree(app.homeCwd!, homeOn());
 /** The branch (its full name) Home says a worktree of its own starts from, when it isn't the folder's commit: a Compare run's start there too. */
 export function homeStartsFrom(): string | undefined {
     if (!homeOwnWorktree()) return undefined;
-    const usual = inspectedAt(app.homeCwd, homeOn())?.from;
+    const usual = homeInfo()?.worktreeFrom;
     return startPicked(app.homeCwd, homeOn()) ?? worktreeRemote(usual);
 }
 

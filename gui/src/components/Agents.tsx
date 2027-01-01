@@ -7,6 +7,7 @@
 import { createEffect, createMemo, createSignal, Index, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { ArrowLeft, Bot, ChevronRight, CornerDownLeft, Square } from "lucide-solid";
 import { LiveLine } from "./LiveLine";
+import { newSessionIn } from "../lib/home-project";
 import { createAgentLine, liveThoughtId, workSegments } from "../lib/live-line";
 import { prefs } from "../state/prefs";
 import type { AgentRun, Block, NoticeBlock, TextBlock, ThinkingBlock } from "@shared/protocol";
@@ -144,7 +145,7 @@ export function AgentView(p: { handle: SessionHandle; agent: AgentRun }) {
     return (
         <>
             <TitleBar end={<ClosePane />}>
-                <Crumb title={`New session in ${st().projectName}`} onClick={() => newSession(homeFolderOf(p.handle.id, st().cwd), machineFor(p.handle.id))}>
+                <Crumb title={newSessionIn(st().projectName)} onClick={() => newSession(homeFolderOf(p.handle.id, st().cwd), machineFor(p.handle.id))}>
                     <Monogram name={st().projectName} size={14} />
                     <span class="truncate">{st().projectName}</span>
                 </Crumb>

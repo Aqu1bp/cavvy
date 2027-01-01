@@ -49,6 +49,8 @@ function fixture(o: { providers: any[]; accounts?: Record<string, AccountInfo>; 
     const opened: string[] = [];
     const tabs: string[] = [];
     const projects: unknown[][] = [];
+    /** What hands the keyboard on (queueMicrotask in the page), run when asked to. */
+    const focusing: (() => void)[] = [];
     let chosen: string | undefined;
     const noop = async () => {};
     const terminalActions: any = { loginAccount: (...args: unknown[]) => void logins.push(args) };
@@ -65,14 +67,14 @@ function fixture(o: { providers: any[]; accounts?: Record<string, AccountInfo>; 
     let sky: { agents: { id: string; level: number }[]; later: boolean } | undefined;
     const Setup = component(source("components/Setup.tsx"), "Setup", {
         ...state, terminalActions, app, rpc, noModel: () => app.modelsLoaded && app.models.every((g: any) => !g.models.length), setupOpen, isElectron: o.electron ?? false, serversUi: async () => ({ openMachines: (at: unknown) => void menus.push(at) }), reportError: () => undefined,
-        chooseProject: async () => chosen, openProject: async (...args: unknown[]) => void projects.push(args), keepFirstFolder: () => void remembered++,
+        openNoProject: async () => void projects.push(["none"]), chooseProject: async () => chosen, openProject: async (...args: unknown[]) => void projects.push(args), keepFirstFolder: () => void remembered++,
         setSettingsTab: (t: string) => void tabs.push(t), setSetupOpen: (v: boolean) => (v || done++, setSetupOpen(v)), setWelcome: (v: boolean) => void (welcomed = v),
         activeTheme: () => "dark", prefs: { motion: "instant" }, SetupSky: (p: typeof sky) => ((sky = p), null),
         ago: () => "2d", tildify: (p: string, home?: string) => (home && p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p), now: () => 0,
         openExternal: (url: string) => void opened.push(url),
-        ProviderIcon: none, CopyButton: none, Check: none, ExternalLink: none, Folder: none, FolderOpen: none, KeyRound: none, ArrowRight: none,
+        ProviderIcon: none, CopyButton: none, Check: none, ExternalLink: none, Folder: none, FolderOpen: none, KeyRound: none, ArrowRight: none, SquarePen: none,
         // The page itself: nothing to scroll or to hand the keyboard to here.
-        onMount: () => undefined, queueMicrotask: () => undefined,
+        onMount: () => undefined, queueMicrotask: (f: () => void) => void focusing.push(f),
     });
     const root = node("root");
     const dispose = renderer.render(() => Setup({}), root);
@@ -89,6 +91,14 @@ function fixture(o: { providers: any[]; accounts?: Record<string, AccountInfo>; 
         failing: (errors: Record<string, Error>) => { fail = errors; },
         /** Calls of `key` wait until what this returns is called. */
         hold: (key: string) => { let go!: () => void; held[key] = new Promise((r) => (go = r)); return go; },
+        remembered: () => remembered,
+        /** The button that takes the keyboard. */
+        focused: () => {
+            let at: string | undefined;
+            for (const n of nodes()) if (n.tag === "button") Object.assign(n, { focus: () => void (at = text(n)) });
+            for (const run of focusing.splice(0)) run();
+            return at;
+        },
         choose: (path?: string) => { chosen = path; },
     };
 }
@@ -410,9 +420,9 @@ test("the project step offers the folders the user's CLI history names, and any 
         // Drawn once the folders are known.
         expect(f.nodes().some((n) => n.tag === "h1")).toBe(false);
         await settle();
-        expect(f.title()).toBe("Open a project");
+        expect(f.title()).toBe("Choose where to start");
         const rows = () => f.nodes().filter((n) => n.tag === "button" && n.props.class?.includes("setup-folder"));
-        expect(rows().map((r) => text(r))).toEqual(["shop~/code/shop2d", "blog~/code/blog2d", "Choose another folder…"]);
+        expect(rows().map((r) => text(r))).toEqual(["shop~/code/shop2d", "blog~/code/blog2d", "Choose another folder…", "Start without a project"]);
         rows()[1]!.props.onClick();
         await settle();
         expect(f.projects).toEqual([["/Users/me/code/blog", true]]);
@@ -424,6 +434,12 @@ test("the project step offers the folders the user's CLI history names, and any 
         rows()[2]!.props.onClick();
         await settle();
         expect(f.projects.at(-1)).toEqual(["/Users/me/elsewhere", true]);
+        rows()[3]!.props.onClick();
+        await settle();
+        expect(f.projects.at(-1)).toEqual(["none"]);
+        // Kept as the folder Cavvy opens in again, as any other chosen here.
+        expect(f.remembered()).toBe(3);
+        expect(f.focused()).toBe("shop~/code/shop2d");
         // Back to the agents.
         f.button("Back").props.onClick();
         expect(f.kept()).toBe(true);
@@ -431,7 +447,12 @@ test("the project step offers the folders the user's CLI history names, and any 
     const empty = fixture({ providers: CLIS(), mode: "project" });
     try {
         await settle();
-        expect(empty.nodes().filter((n) => n.tag === "button").map((r) => text(r))).toEqual(["Choose a folder…", "Back"]);
+        expect(empty.nodes().filter((n) => n.tag === "button").map((r) => text(r))).toEqual(["Start without a project", "Choose a folder…", "Back"]);
+        // Enter goes on without one.
+        expect(empty.focused()).toBe("Start without a project");
+        empty.button("Start without a project").props.onClick();
+        await settle();
+        expect(empty.projects).toEqual([["none"]]);
         expect(empty.text()).not.toContain("Recent in");
         expect(empty.kept()).toBe(false);
     } finally { empty.dispose(); }
@@ -445,7 +466,7 @@ test("the models step stays until the user goes on, and the project step is near
         expect(f.kept()).toBe(true);
         f.button("Continue").props.onClick();
         await settle();
-        expect(f.title()).toBe("Open a project");
+        expect(f.title()).toBe("Choose where to start");
         expect(f.later()).toBe(true);
     } finally { f.dispose(); }
 });
@@ -494,7 +515,7 @@ test("Continue goes on once the first is on, and the others follow; one that can
         f.button("Continue").props.onClick();
         await settle();
         // Codex hasn't answered: the project step is up without it. All were asked for, in order, should the window go elsewhere now.
-        expect(f.title()).toBe("Open a project");
+        expect(f.title()).toBe("Choose where to start");
         const all = [{ provider: "claude-code" }, { provider: "codex" }, { provider: "grok" }];
         expect(f.of("providers.connectCli")).toEqual(all);
         // Back meanwhile: those still to come can't be changed, and going on again doesn't ask for them twice.
@@ -504,7 +525,7 @@ test("Continue goes on once the first is on, and the others follow; one that can
         expect(f.toggle("Grok Build")!.props.disabled).toBe(true);
         f.button("Continue").props.onClick();
         await settle();
-        expect(f.title()).toBe("Open a project");
+        expect(f.title()).toBe("Choose where to start");
         codex();
         grok();
         await settle();
@@ -580,7 +601,7 @@ test("going on lets go of a sign-in that gave up, and in time of one still open 
         f.heard({ view: { step: "browser", url: "https://auth.example/authorize" } }, "grok");
         f.button("Continue").props.onClick();
         await settle();
-        expect(f.title()).toBe("Open a project");
+        expect(f.title()).toBe("Choose where to start");
         expect(f.of("providers.signInAct")).toEqual([{ provider: "codex", action: { action: "later" } }]);
         f.heard({ end: "later" });
         f.timers.at(-1)!();
@@ -630,7 +651,7 @@ test("a model list that takes its time: what's connected says which step it is",
     const back = fixture({ providers: CLIS().map((p) => (p.id === "codex" ? { ...p, configured: true } : p)), modelsLoaded: false });
     try {
         await settle();
-        expect(back.title()).toBe("Open a project");
+        expect(back.title()).toBe("Choose where to start");
     } finally { back.dispose(); }
     // The providers haven't answered either: the sky, and nothing on the sheet yet.
     const early = fixture({ providers: [], modelsLoaded: false });
@@ -650,7 +671,7 @@ test("someone who works on a server can go there from either step", async () => 
         await settle();
         f.button("Continue").props.onClick();
         await settle();
-        expect(f.title()).toBe("Open a project");
+        expect(f.title()).toBe("Choose where to start");
         press();
         await settle();
         expect(f.menus).toEqual(["the button", "the button"]);

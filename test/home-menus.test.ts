@@ -7,7 +7,7 @@ import { join } from "path";
 import { isolate, tempDir } from "./helpers/isolate";
 import { componentCode, elements } from "./gui-component-harness";
 import type { GitBranchList, ProjectInfo, WorktreeInfo } from "../src/server/protocol";
-import { projectFolder, recentProjects } from "../gui/src/lib/home-project";
+import { newSessionIn, NO_PROJECT, projectFolder, recentProjects } from "../gui/src/lib/home-project";
 import { findStart, startRows, type UsualStart } from "../gui/src/lib/start-rows";
 import { findWorktrees, worktreeRow, worktreeRows } from "../gui/src/lib/worktree-rows";
 
@@ -32,6 +32,12 @@ test("a worktree belongs to its project: by its server's word, or by where Cavvy
     expect(recentProjects([project("/home/me/code/app"), project("/home/me/app"), project("/app"), project("/home/me/web")], "/home/me")).toEqual([
         { path: "/home/me/code/app", name: "app", where: "~/code" }, { path: "/home/me/app", name: "app", where: "~" }, { path: "/app", name: "app", where: "/" }, { path: "/home/me/web", name: "web" },
     ]);
+});
+
+test("No project isn't one of the projects, and a session there is started without one", () => {
+    const none = { ...project("/home/me/cavvy-chats"), name: NO_PROJECT, none: true } as ProjectInfo;
+    expect(recentProjects([none, project("/home/me/web")])).toEqual([{ path: "/home/me/web", name: "web" }]);
+    expect([newSessionIn("web"), newSessionIn(NO_PROJECT)]).toEqual(["New session in web", "New session without a project"]);
 });
 
 test("a worktree's line says its branch, or its folder; where it is only when that says something, and what's wrong with it", () => {
@@ -84,7 +90,7 @@ function menu(o: { worktrees?: WorktreeInfo[]; error?: string; offered?: boolean
         on: (deps: () => unknown, f: (v: unknown) => unknown) => () => f(deps()),
         Menu: (p: any) => ({ tag: "Menu", props: p, children: [p.children] }),
         Check: "Check", FolderOpen: "FolderOpen", GitPullRequest: "GitPullRequest", Plus: "Plus", Search: "Search", Trash2: "Trash2",
-        worktreeRows, findWorktrees, recentProjects, startRows, findStart,
+        worktreeRows, findWorktrees, recentProjects, startRows, findStart, openNoProject: () => undefined,
     }, undefined, "HomeMenus");
     const tree = WorktreeMenu({
         open: true, anchor: () => undefined, onClose: () => undefined, sessions: [], home: "/home/me", offered: false, own: false, ...o,
@@ -94,6 +100,34 @@ function menu(o: { worktrees?: WorktreeInfo[]; error?: string; offered?: boolean
     const items = buttons.filter((b) => b.props.class === "menu-item");
     return { tree, did, buttons, items, lines: items.map((b) => `${b.props["aria-checked"] || b.props["aria-selected"] ? "✓ " : ""}${text(b)}`), search: elements(tree, "input").length };
 }
+
+test("the project menu: the recent projects, then No project, ticked when it's the choice, and Open folder", () => {
+    const did: string[] = [];
+    const chats = "/home/me/cavvy-chats";
+    const ProjectMenu = componentCode("ProjectMenu", {
+        node, React: { Fragment: "Fragment" }, Show: (p: any) => (p.when ? p.children : p.fallback), For: (p: any) => (p.each?.length ? p.each.map((x: unknown) => p.children(x)) : p.fallback),
+        Menu: (p: any) => ({ tag: "Menu", props: p, children: [p.children] }), Check: "Check", FolderOpen: "FolderOpen",
+        recentProjects, NO_PROJECT, isNoProject: (p?: string) => p === chats, openNoProject: async () => void did.push("none"),
+    }, undefined, "HomeMenus");
+    const open = (value: string | undefined, projects: ProjectInfo[]) => {
+        const tree = ProjectMenu({ open: true, anchor: () => undefined, onClose: () => did.push("closed"), projects, value, home: "/home/me", onPick: (p: string) => did.push(p), onBrowse: () => did.push("browse") });
+        const items = elements(tree, "button");
+        return { tree, items, lines: items.map((b) => `${b.props["aria-checked"] ? "✓ " : ""}${text(b)}`) };
+    };
+    const projects = [{ ...project(chats), none: true } as ProjectInfo, project("/home/me/web")];
+    const m = open(chats, projects);
+    expect(m.lines).toEqual(["web", "✓ No project", "Open folder…"]);
+    expect(m.items.map((b) => b.props.role)).toEqual(["menuitemradio", "menuitemradio", "menuitem"]);
+    // Its folder is nobody's business here.
+    expect(JSON.stringify(m.items.map((b) => b.props))).not.toContain("cavvy-chats");
+    m.items[1]!.props.onClick();
+    expect(did).toEqual(["closed", "none"]);
+    expect(open("/home/me/web", projects).lines).toEqual(["✓ web", "No project", "Open folder…"]);
+    // Nothing but No project so far.
+    const bare = open(chats, projects.slice(0, 1));
+    expect(bare.lines).toEqual(["✓ No project", "Open folder…"]);
+    expect(text(bare.tree)).toContain("No projects yet.");
+});
 
 test("the Branch menu: a worktree of its own, the worktrees, then making one", () => {
     const list = [wt("/home/me/app", { branch: "main", main: true, current: true }), wt(`${OWN}/fix-login`, { branch: "fix/login" }), wt(`${OWN}/gone`, { branch: "gone", exists: false })];
@@ -175,7 +209,7 @@ function startMenu(o: { branches?: GitBranchList; error?: string; value?: string
         createSignal: (v: unknown) => [() => v, () => undefined], createMemo: (f: (was: unknown) => unknown, was: unknown) => () => f(was), createEffect: () => undefined,
         on: (deps: () => unknown, f: (v: unknown) => unknown) => () => f(deps()),
         Menu: (p: any) => ({ tag: "Menu", props: p, children: [p.children] }),
-        Check: "Check", Search: "Search", startRows, findStart,
+        Check: "Check", Search: "Search", startRows, findStart, openNoProject: () => undefined,
     }, undefined, "HomeMenus");
     const tree = StartMenu({ open: true, anchor: () => undefined, onClose: () => undefined, usual: MAIN, ...o, onPick: (r?: string) => picked.push(r) });
     const items = elements(tree, "button");

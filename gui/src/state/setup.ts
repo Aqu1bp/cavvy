@@ -4,7 +4,7 @@
 import { createEffect, createRoot, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { AccountInfo, CliSignIn, ProviderInfo, SignInAction } from "@shared/protocol";
-import { app, noModel, refreshProviders, rpc, toast } from "./app";
+import { app, homeKey, noModel, refreshProviders, rememberHomeInspection, rpc, toast } from "./app";
 import { terminalActions } from "./ui";
 import { machine } from "../lib/platform";
 import { providerKey } from "./provider-keys";
@@ -206,8 +206,18 @@ export function keepFirstFolder() {
     } catch {}
 }
 
-/** The folder kept, if it's still there: what Home starts in while there are no recent ones. This computer's only. */
+/**
+ * What Home starts in while there are no recent projects: on this computer the folder kept, if it's still there ("No
+ * project" always is: its folder is made again with the next session); on a server, no project (an older one: nothing).
+ */
 export async function firstFolder(): Promise<string | undefined> {
     const path = machine ? undefined : localStorage.getItem(FIRST_FOLDER_KEY);
-    return path && (await rpc.call("projects.inspect", { path })).exists ? path : undefined;
+    if (!machine && !path) return undefined;
+    const info = await (path ? rpc.call("projects.inspect", { path }) : rpc.call("projects.none", {}));
+    if (!info.exists && !info.none) return undefined;
+    // The user went somewhere meanwhile.
+    if (app.homeCwd) return app.homeCwd;
+    // Home names it, and asks for what it shows there, by this.
+    if (info.none) rememberHomeInspection(homeKey(info.path, undefined), info);
+    return info.path;
 }
