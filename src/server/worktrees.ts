@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "pat
 import { cwdGitEnv, gitArgv, withoutCommits } from "../util/git";
 import { isInside } from "../util/files";
 import { LEGACY } from "../config/legacy";
-import { isTrusted, othersCode, trustedByUser, trustOwnOnly } from "../config/trust";
+import { escapesOwnTrust, isTrusted, othersCode, trustedByUser, trustOwnOnly } from "../config/trust";
 import { loadSettings, type Settings } from "../config/settings";
 import { runHooks } from "../agent/hooks";
 import { redact } from "../util/redact";
@@ -505,7 +505,7 @@ export async function createWorktree(o: Omit<CreateWorktreeParams, "branch"> & {
         throw new RpcError("Git couldn't create the worktree.", "git_failed");
     }
     if (isManaged(main, target.path, true)) excludeManagedWorktrees(main, log, linkedDirs(target.path)?.common);
-    if (foreign) trustOwnOnly(target.path);
+    if (foreign || escapesOwnTrust(main, target.path)) trustOwnOnly(target.path);
     return { path: target.path, branch, commit };
 }
 
@@ -541,7 +541,7 @@ export async function createWorktreeWithHooks(o: CreateWorktreeParams, log?: Log
     if (h.errors.length) throw new RpcError(`The WorktreeCreate hook failed: ${redact(h.errors[0]!)}`, "hook_failed");
     if (!h.worktreePath) throw new RpcError("The WorktreeCreate hook didn't print the new worktree's path.", "hook_failed");
     const path = hookWorktreePath(main, h.worktreePath);
-    if (othersCode(cwd)) trustOwnOnly(path);
+    if (othersCode(cwd) || escapesOwnTrust(main, path)) trustOwnOnly(path);
     const head = await runGitAsync(path, ["rev-parse", "--verify", "HEAD"], CREATE_TIMEOUT_MS);
     return { path, branch: o.branch, commit: head.code === 0 ? head.stdout.trim() : "" };
 }
