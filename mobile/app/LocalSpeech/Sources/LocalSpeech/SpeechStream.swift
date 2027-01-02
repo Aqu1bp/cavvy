@@ -9,6 +9,8 @@ public struct SpeechWindows {
     private var offset = 0
     private var energy: Float = 0
     private var still = 0
+    private var silent = 0
+    private var gaps = 0
     private var first = true
     private var best = (end: 0, energy: Float.infinity)
     private let live: Bool
@@ -19,16 +21,27 @@ public struct SpeechWindows {
         samples += block
         var windows: [[Float]] = []
         let hop = 320 // 20 ms
-        while offset + hop <= samples.count {
+        // Avoid decoding a short trailing breath as a separate utterance.
+        // File reads can look ahead without delaying the microphone. Leave
+        // room for the whole tail within the 25-second file window.
+        let tail = live ? 0 : 3 * Transcriber.sampleRate
+        while offset + hop + tail <= samples.count {
             let frame = samples[offset..<(offset + hop)]
             let power = frame.reduce(Float.zero) { $0 + $1 * $1 } / Float(hop)
             energy = max(power, energy * 0.987)
             still = power < max(energy * 0.006, 1e-9) ? still + 1 : 0
+            if !live {
+                silent = power < 1e-9 ? silent + 1 : 0
+                if silent == 1 { gaps += 1 }
+            }
             offset += hop
-            let limit = (live ? (first ? 5 : 9) : 25) * Transcriber.sampleRate
+            let limit = (live ? (first ? 5 : 9) : 25) * Transcriber.sampleRate - tail
             let minPause = live ? 21 : 35
             let ready = offset >= (live ? 1 : 3) * Transcriber.sampleRate && still >= minPause
-            if ready { windows.append(cut(offset)); continue }
+            // A brief silent join can separate languages in an edited file.
+            // On calls with frequent dropouts, wait for the usual pause.
+            let joined = offset >= 5 * Transcriber.sampleRate && silent >= 11 && gaps <= 5
+            if ready || joined { windows.append(cut(offset)); continue }
             if offset >= limit - Transcriber.sampleRate && power <= best.energy { best = (offset, power) }
             if offset >= limit { windows.append(cut(best.end)) }
         }
@@ -41,6 +54,8 @@ public struct SpeechWindows {
         first = false
         offset = 0
         still = 0
+        silent = 0
+        gaps = 0
         energy = 0
         best = (0, .infinity)
         return result

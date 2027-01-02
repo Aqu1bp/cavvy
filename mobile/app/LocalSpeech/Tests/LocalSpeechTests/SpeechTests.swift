@@ -46,6 +46,71 @@ final class SpeechTests: XCTestCase {
         }
     }
 
+    func testFileKeepsShortTailWithLastUtterance() {
+        // A short, nearly silent tail on its own can produce a new phrase.
+        var file = SpeechWindows(live: false)
+        let rate = Transcriber.sampleRate
+        let speech = [Float](repeating: 0.25, count: 4 * rate)
+        let hush = [Float](repeating: 0.0001, count: 3 * rate)
+        XCTAssertTrue(file.append(speech).isEmpty)
+        XCTAssertTrue(file.append(hush).isEmpty)
+        XCTAssertTrue(file.finish() == speech + hush)
+    }
+
+    func testFileStillSeparatesSpeakersAfterAPause() {
+        var file = SpeechWindows(live: false)
+        let rate = Transcriber.sampleRate
+        let first = [Float](repeating: 0.25, count: 5 * rate)
+        let second = [Float](repeating: 0.1, count: 4 * rate)
+        let recording = first + [Float](repeating: 0, count: rate) + second
+        var parts = file.append(recording)
+        if let end = file.finish() { parts.append(end) }
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertEqual(parts.flatMap { $0 }, recording)
+        XCTAssertGreaterThanOrEqual(parts.first?.count ?? 0, first.count)
+        XCTAssertGreaterThanOrEqual(parts.last?.count ?? 0, second.count)
+    }
+
+    func testBriefSilentJoinBetweenLanguagesInAFile() {
+        let rate = Transcriber.sampleRate
+        let speech = [Float](repeating: 0.15, count: 5 * rate + 129)
+        for floor: Float in [0, 0.001] {
+            let recording = speech + [Float](repeating: floor, count: rate / 4) + speech
+            var file = SpeechWindows(live: false)
+            var parts = [[Float]]()
+            for start in stride(from: 0, to: recording.count, by: 1131) {
+                parts += file.append(Array(recording[start..<min(start + 1131, recording.count)]))
+            }
+            if let end = file.finish() { parts.append(end) }
+            XCTAssertEqual(parts.count, floor == 0 ? 2 : 1)
+            XCTAssertTrue(parts.flatMap { $0 } == recording)
+        }
+    }
+
+    func testRepeatedDropoutsUseTheLongerPause() {
+        let hop = 320
+        let tone = [Float](repeating: 0.15, count: 49 * hop)
+        var recording = [Float]()
+        for _ in 0..<6 { recording += tone + [Float](repeating: 0, count: hop) }
+        recording += [Float](repeating: 0, count: 11 * hop)
+        for _ in 0..<4 { recording += tone }
+        var file = SpeechWindows(live: false)
+        XCTAssertTrue(file.append(recording).isEmpty)
+        XCTAssertTrue(file.finish() == recording)
+    }
+
+    func testLongFileDoesNotStrandTheLastSamples() {
+        let rate = Transcriber.sampleRate
+        let samples = [Float](repeating: 0.15, count: rate * 25 + 1)
+        var file = SpeechWindows(live: false)
+        var parts = file.append(Array(samples.dropLast()))
+        parts += file.append([samples.last!])
+        if let tail = file.finish() { parts.append(tail) }
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertTrue(parts.allSatisfy { (3 * rate ... 25 * rate).contains($0.count) })
+        XCTAssertTrue(parts.flatMap { $0 } == samples)
+    }
+
     func testChannelMixKeepsBothSidesOfCallsAndOppositePolarity() throws {
         let mono = try Transcriber.mono([0.75, -0.25], channels: 1)
         XCTAssertEqual(try Transcriber.mono([0.75, 0, -0.25, 0], channels: 2), mono)
