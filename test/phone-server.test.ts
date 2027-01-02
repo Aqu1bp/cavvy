@@ -77,6 +77,10 @@ test("a phone's sign-in opens the server's socket from its own loopback, and a p
     const { token, id } = await connected(s);
     const { ws, closed } = await socket(s, token);
     expect((await call(ws!, "hello", { client: "phone" })).result).toMatchObject({ protocol: 1, far: true });
+    for (const on of [true, false]) {
+        const reply = await call(ws!, "servers.setSshRelay", { name: "box", on });
+        expect(reply.error?.code).toBe("unsupported");
+    }
     // The same name without a sign-in, a wrong one, or a page's: refused as before.
     expect((await socket(s, "0".repeat(64))).ws).toBeUndefined();
     expect((await socket(s, token, { Host: "evil.example:80" })).ws).toBeUndefined();
@@ -148,10 +152,10 @@ function fake(answer: (method: string) => unknown) {
 }
 
 test("the user's servers let the phone in, under the names they have here", async () => {
-    const good = fake(() => ({ id: "b".repeat(64), name: "vps-1234", platform: "linux", relay: "https://relay.example.com/" }));
+    const good = fake(() => ({ id: "b".repeat(64), name: "vps-1234", platform: "linux", brings: true, relay: "https://relay.example.com/" }));
     const old = fake(() => Object.assign(new Error("?"), { code: "unknown_method" }));
     const r = await introduce(PHONE, ["fra", "old", "away"], new Map([["fra", good], ["old", old]]));
-    expect(r.machines).toEqual([{ id: "b".repeat(64), name: "fra", platform: "linux", relay: "https://relay.example.com/" }]);
+    expect(r.machines).toEqual([{ id: "b".repeat(64), name: "fra", platform: "linux", brings: true, relay: "https://relay.example.com/" }]);
     expect(r.names).toEqual(["fra", "old", "away"]);
     expect(r.waiting).toEqual(expect.arrayContaining([{ name: "old", why: "old" }, { name: "away", why: "away" }]));
 });

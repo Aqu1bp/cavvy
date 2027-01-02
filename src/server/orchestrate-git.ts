@@ -4,7 +4,7 @@
 
 import { redact } from "../util/redact";
 import type { ServerEntry } from "../servers/store";
-import { shQuote, sshCommandArgv } from "../servers/ssh";
+import { prepareSsh, shQuote, sshCommandArgv } from "../servers/ssh";
 import { runGitAsync, type GitRun } from "./worktrees";
 
 const GIT_MS = 120_000;
@@ -70,8 +70,8 @@ export async function staysHere(folder: string): Promise<string | undefined> {
 // To a server and back
 
 /** SSH as Cavvy's other connections to the server are made. Git names a host of its own, which isn't used. */
-function over(e: ServerEntry) {
-    const [bin, ...args] = sshCommandArgv(e, "");
+async function over(e: ServerEntry) {
+    const [bin, ...args] = sshCommandArgv(await prepareSsh(e), "");
     const command = [bin!, ...args.slice(0, -1)].map(shQuote).join(" ");
     return { GIT_SSH_COMMAND: `f() { shift; exec ${command} "$@"; }; f`, GIT_SSH_VARIANT: "simple" };
 }
@@ -79,13 +79,13 @@ const at = (path: string) => `cavvy-server:${path}`;
 
 /** Commits of `folder`'s repository, each under its ref in the server's. */
 export async function push(folder: string, e: ServerEntry, path: string, refs: Record<string, string>) {
-    const r = await runGitAsync(folder, [...NO_HOOKS, "push", "--quiet", "--force", "--no-verify", "--no-signed", "--recurse-submodules=no", at(path), ...Object.entries(refs).map(([ref, commit]) => `${commit}:${ref}`)], MOVE_MS, { env: over(e) });
+    const r = await runGitAsync(folder, [...NO_HOOKS, "push", "--quiet", "--force", "--no-verify", "--no-signed", "--recurse-submodules=no", at(path), ...Object.entries(refs).map(([ref, commit]) => `${commit}:${ref}`)], MOVE_MS, { env: await over(e) });
     if (r.code !== 0) throw new Error(`The code couldn't be sent to ${e.name}: ${why(r.stderr)}`);
 }
 
 /** A ref of the server's repository, kept here as `to`. */
 export async function fetch(folder: string, e: ServerEntry, path: string, ref: string, to: string, commit: string) {
-    const r = await runGitAsync(folder, [...NO_HOOKS, "fetch", "--quiet", "--force", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", at(path), `${ref}:${to}`], MOVE_MS, { env: over(e) });
+    const r = await runGitAsync(folder, [...NO_HOOKS, "fetch", "--quiet", "--force", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", at(path), `${ref}:${to}`], MOVE_MS, { env: await over(e) });
     if (r.code !== 0) throw new Error(`The work couldn't be fetched from ${e.name}: ${why(r.stderr)}`);
     const got = await git(folder, ["rev-parse", "--verify", `${to}^{commit}`]);
     if (got.stdout.trim() !== commit) throw new Error(`${e.name} sent another commit than it said.`);

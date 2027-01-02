@@ -9,6 +9,7 @@ import { NO_SCHEDULES, scheduleReady, SessionSchedules, type ScheduleAction } fr
 import { jobLine } from "../agent/schedule-tools";
 import { pastTool, sessionTools } from "../agent/tool-list";
 import type { ThemeEntry } from "../themes/format";
+import { OPEN_BYTES, OPEN_TURNS } from "./resume-wire";
 import type { ThemeReplaced } from "./protocol";
 import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
@@ -1894,6 +1895,17 @@ export class Runtime {
         const at = this.sentLately.findIndex((b) => b.seq === seq + 1);
         if (at < 0) return undefined;
         return { resumed: true, seq: this.batch, ops: this.sentLately.slice(at).flatMap((b) => b.ops) };
+    }
+
+    /** A window's first page only when it needs no history read or wait.
+     * A normal open handles unread turns and any store errors. */
+    loadedPage(fold: boolean): SessionSnapshot | undefined {
+        if (this.unread || this.earlierBuilt) return;
+        try {
+            return this.snapshot(OPEN_TURNS, OPEN_BYTES, fold);
+        } catch {
+            return;
+        }
     }
 
     snapshot(last?: number, budget?: number | { maximum: number }, fold = false, upTo?: number): SessionSnapshot {

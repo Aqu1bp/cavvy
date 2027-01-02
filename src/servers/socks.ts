@@ -6,7 +6,7 @@
 import { connect } from "net";
 import { childEnv } from "../util/env";
 import { freePort } from "./connect";
-import { hostOf, sshFailure, SshError, sshSocksArgv } from "./ssh";
+import { hostOf, prepareSsh, sshFailure, SshError, sshSocksArgv } from "./ssh";
 import type { ServerEntry } from "./store";
 
 const STDERR_TAIL = 8000;
@@ -138,7 +138,7 @@ export class SocksForward implements BrowserProxy {
     }
 
     private async open(preferredPort?: number): Promise<number> {
-        const entry = this.entry();
+        const entry = await prepareSsh(this.entry());
         for (let attempt = 0; ; attempt++) {
             if (this.stopped || this.refs === 0) throw new SshError("other", "Stopped.");
             const port = attempt === 0 && preferredPort ? preferredPort : await freePort();

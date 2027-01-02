@@ -5,7 +5,7 @@
 // source with `bun`, so server changes need no rebuild.
 
 import { loopbackSocket, socketProtocols, type SocketAddress } from "../../src/server/socket-wire";
-import { CANCEL_RESTART, QUIT, readSidecarMessages } from "../../src/server/sidecar";
+import { CANCEL_RESTART, NETWORK_RETURNED, QUIT, readSidecarMessages } from "../../src/server/sidecar";
 import { canOpenExternal } from "../../src/util/web-url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -233,6 +233,10 @@ const host = new BrowserHost(() => win);
 let screenAway = false;
 const awayListeners = new Set<() => void>();
 let watchingAway = false;
+function networkReturned() {
+    if (info && !quitting && server?.stdin.writable) server.stdin.write(NETWORK_RETURNED);
+}
+
 function watchScreenAway() {
     if (watchingAway) return;
     watchingAway = true;
@@ -249,6 +253,7 @@ function watchScreenAway() {
     powerMonitor.on("unlock-screen", set("locked", false));
     powerMonitor.on("suspend", set("asleep", true));
     powerMonitor.on("resume", set("asleep", false));
+    powerMonitor.on("resume", networkReturned);
     powerMonitor.on("user-did-resign-active", set("switchedOut", true));
     powerMonitor.on("user-did-become-active", set("switchedOut", false));
 }
@@ -519,6 +524,7 @@ const fromGui = (e: IpcMainEvent | IpcMainInvokeEvent) => win !== undefined && e
 function bridge() {
     ipcMain.handle("sidecar_info", (e) => (fromGui(e) ? sidecarInfo() : Promise.reject(new Error("refused"))));
     ipcMain.on("window_ready", (e) => fromGui(e) && showWindow());
+    ipcMain.on("network_returned", (e) => fromGui(e) && networkReturned());
     ipcMain.on("problem", (e, p: unknown) => fromGui(e) && windowProblem(p));
     ipcMain.on("file_edits", (e, n: unknown) => {
         if (fromGui(e)) fileEdits = typeof n === "number" && n > 0 ? n : 0;

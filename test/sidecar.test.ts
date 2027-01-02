@@ -39,6 +39,16 @@ test("no other output supplies a connection, and a new process starts with an em
     expect(seen[0]).toMatchObject({ type: "ready", port: 1, token: "sample" });
 });
 
+test("waking up and returning online reach the running server without quitting it", () => {
+    let returns = 0;
+    const quit = readDesktopCommands(() => { throw new Error("unexpected restart"); }, () => returns++);
+    expect(quit(bytes("network-"))).toBeFalse();
+    expect(returns).toBe(0);
+    expect(quit(bytes("returned\nnetwork-returned\r\n"))).toBeFalse();
+    expect(returns).toBe(2);
+    expect(quit(bytes(QUIT))).toBeTrue();
+});
+
 test("cancelling the update keeps the server up. A following quit or legacy line stops it", () => {
     const data = bytes("restart-cancelled\r\nrestart-cancelled\nquit");
     for (let i = 0; i <= data.length; i++) {

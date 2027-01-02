@@ -28,6 +28,11 @@ interface Pending {
     reject: (e: Error) => void;
 }
 
+function subscribe<T>(listeners: Set<T>, fn: T) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+}
+
 export class Rpc {
     private ws?: WebSocket & { waiting?: () => boolean; rowSeq?: number; checkAfterIdle?: (expectChange: boolean) => void; uploading?: <T>(answer: Promise<T>) => Promise<T> };
     private frameListeners = new Set<(frame: BrowserImageFrame) => void>();
@@ -42,10 +47,10 @@ export class Rpc {
     private slowListeners = new Set<(slow: boolean) => void>();
     private noticeTimer?: ReturnType<typeof setTimeout>;
     private retryTimer?: ReturnType<typeof setTimeout>;
-    private retryDropped = isPhone ? quickRetry() : undefined;
+    private readonly retryDropped = quickRetry();
     private connecting = false;
     private generation = 0;
-    /** The phone's first call on reconnect, if the session on screen still has a position. */
+    /** The remote session on screen, if the connection can open it with the handshake. */
     resume?: () => ParamsOf<"session.open"> | undefined;
     private first?: string;
     state: ConnectionState = "connecting";
@@ -68,13 +73,11 @@ export class Rpc {
     }
 
     onFrame(fn: (frame: BrowserImageFrame) => void): () => void {
-        this.frameListeners.add(fn);
-        return () => this.frameListeners.delete(fn);
+        return subscribe(this.frameListeners, fn);
     }
 
     onSimulatorFrame(fn: (frame: SimulatorImageFrame) => void): () => void {
-        this.simulatorFrameListeners.add(fn);
-        return () => this.simulatorFrameListeners.delete(fn);
+        return subscribe(this.simulatorFrameListeners, fn);
     }
 
     /** Ephemeral input is never replayed after a disconnect. */
@@ -84,8 +87,7 @@ export class Rpc {
     }
 
     onEvent(fn: (e: ServerEvent) => void): () => void {
-        this.listeners.add(fn);
-        return () => this.listeners.delete(fn);
+        return subscribe(this.listeners, fn);
     }
 
     /** Something heard over another connection (another machine's, for its session open here), told as if heard here. */
@@ -95,6 +97,7 @@ export class Rpc {
 
     /** The phone can notice activity on a chat even before it sends its next request. */
     checkAfterIdle(seq?: number) {
+        if (!isPhone) return;
         const ws = this.ws;
         // The same row goes to both sockets. If this window got it first,
         // there's nothing to wait for. A new socket starts with no sequence.
@@ -103,8 +106,7 @@ export class Rpc {
     }
 
     onState(fn: (s: ConnectionState, attempt: number) => void): () => void {
-        this.stateListeners.add(fn);
-        return () => this.stateListeners.delete(fn);
+        return subscribe(this.stateListeners, fn);
     }
 
     private setState(s: ConnectionState) {
@@ -113,8 +115,7 @@ export class Rpc {
     }
 
     onSlow(fn: (slow: boolean) => void): () => void {
-        this.slowListeners.add(fn);
-        return () => this.slowListeners.delete(fn);
+        return subscribe(this.slowListeners, fn);
     }
 
     private updateNotice() {
@@ -138,17 +139,16 @@ export class Rpc {
         this.connecting = true;
         const generation = ++this.generation;
         let creds: Credentials | undefined;
+        let retry = false;
         try {
             creds = await this.credentials();
         } catch {
-            if (generation !== this.generation || this.closed) return;
-            this.connecting = false;
             // The desktop app's server isn't up yet (a slow first start, a restart): ask again.
-            if (this.retriesCredentials) return this.retry();
-            creds = undefined;
+            retry = this.retriesCredentials;
         }
         if (generation !== this.generation || this.closed) return;
         this.connecting = false;
+        if (retry) return this.retry();
         if (!creds) {
             this.setState("unauthorized");
             return;
@@ -178,7 +178,6 @@ export class Rpc {
             this.attempt = 0;
             this.first = first;
             this.setState("open");
-            this.first = undefined;
         };
         ws.onmessage = (m) => {
             if (this.ws !== ws || this.closed) return;
@@ -200,7 +199,6 @@ export class Rpc {
             // Refused before opening, more than a few times: a stale token, if the server answers at all. A link
             // that's down is refused the same way (a dropped connection to another machine): it's tried again.
             if (!opened && ev.code === 1006 && this.attempt >= 3 && !this.retriesCredentials) {
-                const generation = this.generation;
                 void reachable(creds.url).then((up) => {
                     if (this.closed || generation !== this.generation || this.ws) return;
                     if (up) this.setState("unauthorized");
@@ -208,7 +206,7 @@ export class Rpc {
                 });
                 return;
             }
-            this.retry(opened && this.retryDropped?.());
+            this.retry(opened && this.retryDropped());
         };
     }
 
@@ -231,9 +229,6 @@ export class Rpc {
     reconnectNow() {
         // A browser login code is single-use; let its credential exchange finish.
         if (this.closed || this.connecting || this.state === "open") return;
-        clearTimeout(this.retryTimer);
-        this.generation++;
-        this.connecting = false;
         const ws = this.ws;
         this.ws = undefined;
         ws?.close();
@@ -268,7 +263,12 @@ export class Rpc {
             return;
         }
         const p = this.pending.get(msg.id);
-        if (!p) return;
+        if (!p) {
+            // Opening the window can resume after the open event. If the
+            // answer already arrived, the later request needs a fresh id.
+            if (msg.id === 0) this.first = undefined;
+            return;
+        }
         this.pending.delete(msg.id);
         this.ages.remove(msg.id);
         this.updateNotice();
@@ -290,14 +290,13 @@ export class Rpc {
     async call<M extends Method>(method: M, params: ParamsOf<M>, where?: "here"): Promise<ResultOf<M>> {
         const elsewhere = where !== "here" && this.route?.(method, params);
         if (elsewhere) return elsewhere as Promise<ResultOf<M>>;
-        if (this.closed || this.state !== "open") throw new ConnectionLost("Not connected");
         const ws = this.ws;
-        if (!ws || ws.readyState !== WebSocket.OPEN) throw new ConnectionLost("Not connected");
+        if (this.closed || this.state !== "open" || ws?.readyState !== WebSocket.OPEN) throw new ConnectionLost("Not connected");
         // Send it normally too. Older servers, or one that no longer has the
         // conversation in memory, answer here. A server that did skips the duplicate.
         const first = this.first;
-        this.first = undefined;
         const id = first && method === "session.open" && first === resumeProtocol(params) ? 0 : this.next++;
+        if (id === 0) this.first = undefined;
         const frame = JSON.stringify({ id, method, params });
         const answer = new Promise<ResultOf<M>>((resolve, reject) => {
             this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });

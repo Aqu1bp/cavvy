@@ -115,7 +115,7 @@ interface Conn {
     answers?: boolean;
     /** What was asked in the socket's address, answered as it opens: the same message sent after it isn't done twice. */
     first?: string;
-    /** An authenticated phone's window, rejoining one live session. Never dispatched as an RPC. */
+    /** An authenticated remote window, rejoining one live session. Never dispatched as an RPC. */
     resume?: string;
     /** The machine it signed in as (with `signIns`), and which of that machine's clients made the sign-in. */
     machine?: string;
@@ -225,11 +225,11 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
         } catch {
             return;
         }
-        if (ws.data.resume) {
+        if (ws.data.resume && msg?.id === 0) {
             const first = ws.data.resume;
             ws.data.resume = undefined;
-            // A phone sends its normal first request too, for older servers.
-            if (msg?.id === 0 && msg.method === "session.open" && first === resumeProtocol(msg.params)) return;
+            // A window sends its normal first request too, for older servers.
+            if (msg.method === "session.open" && first === resumeProtocol(msg.params)) return;
         }
         if (typeof msg?.method !== "string") return;
         if (ws.data.browser && !msg.method.startsWith("browser.") && !msg.method.startsWith("simulator.")) { ws.close(1008, "Browser methods only"); return; }
@@ -314,7 +314,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                 // "/ws?answers": a phone's second connection, for what's large. It's only answered: what happens is told on the first.
                 const conn: Conn = { browser: url.pathname === STREAM_PATH, ...(url.searchParams.has("answers") ? { answers: true } : {}), ...(url.searchParams.has("first") ? { first: url.searchParams.get("first")! } : {}), machine: who?.machine, signedInBy: who?.client, held: new Map(), client: { subs: new Set(), send: () => {}, window, ...(who && !phone ? { signedInAs: who.machine } : {}), ...(remote ? { far: true } : {}) }, ...(url.pathname === HOST_PATH ? { desktop: {} } : {}), ...(remote ? { compress: true } : {}) };
                 if (phone) conn.client.phone = phone.machine;
-                if (phone && window && url.pathname === RPC_PATH && !conn.answers && conn.first === undefined) {
+                if (who && window && url.pathname === RPC_PATH && !conn.answers && conn.first === undefined) {
                     conn.resume = resume;
                 }
                 // Compression is offered to the windows on another machine only: one on this machine would compress what
@@ -395,7 +395,7 @@ export async function startServer(o: ServeOptions = {}): Promise<RunningServer> 
                     else ws.data.first = undefined;
                 } else if (ws.data.resume) {
                     const r = resumePosition(ws.data.resume);
-                    const result = r && engine.resumeWindow(c, r.id, r.epoch, r.seq);
+                    const result = r && engine.resumeWindow(c, r);
                     if (result) out.send(JSON.stringify({ id: 0, result } satisfies ServerMessage, wireReplacer));
                     else ws.data.resume = undefined;
                 }

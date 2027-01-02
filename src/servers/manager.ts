@@ -20,7 +20,7 @@ import { countCopied, describeCopy, describeLeft, planCopy, sendCopy } from "./c
 import type { HostCheck } from "./host";
 import { ServerBusy, setUpServer, type SetupProgress } from "./install";
 import { probeServer } from "./remote";
-import { NotSetUp, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, StoppedThere } from "./service";
+import { NotSetUp, PhonesKept, remoteCheck, remoteStatus, revokeOverSsh, serviceReport, stopRemote, StoppedThere } from "./service";
 import { relayedCall, type RelayAnswer } from "./relay";
 import { hostOf, keyCopyCommand, offeredHostKey, printable, SshError, trustHostKey, type OfferedHostKey } from "./ssh";
 import { SocksForward, type BrowserProxy } from "./socks";
@@ -38,7 +38,7 @@ function readKept(name: string): unknown {
         return undefined;
     }
 }
-function writeKept(name: string, sessions: unknown[], file = keptFile(name)) {
+function writeKept(name: string, sessions: unknown, file = keptFile(name)) {
     try {
         ensureDir(join(cavvyHome(), "servers"));
         const tmp = `${file}.tmp`;
@@ -147,6 +147,7 @@ export class ServerLinks {
         private o: {
             onProgress?: (p: ServerProgress) => void;
             onLink?: (e: ServerLinkEvent) => void;
+            onRelayUnconfirmed?: (name: string) => void;
             /** How a watched server is reached changed, or its sessions were listed anew. */
             onOverview?: (m: MachineOverview) => void;
             /** One session on a watched server changed, or went. */
@@ -202,7 +203,8 @@ export class ServerLinks {
                 sync: this.o.sync ? (ask) => this.syncFor(name, ask) : undefined,
                 peers: this.o.peers && ((op, params) => this.o.peers!(name, op, params)),
                 retryMs: this.o.watchRetryMs,
-                kept: { read: () => readKept(name), write: (sessions) => writeKept(name, sessions) },
+                resumeLists: { front: () => false },
+                kept: { read: () => readKept(name), write: (rows, base) => writeKept(name, base ? { ...base, rows } : rows) },
                 pending: { read: () => readPending(name), write: (changes) => writePending(name, changes) },
             });
             this.watches.set(name, w);
@@ -289,6 +291,7 @@ export class ServerLinks {
                 // Removing it can delete the machine too (ServerRemove): the window asks which is meant.
                 ...(s.cloud?.teardown?.length ? { rented: true } : {}),
                 ...(s.sync !== undefined ? { syncOn: s.sync } : {}),
+                ...(s.sshRelay ? { sshRelay: true } : {}),
                 ...(showSync ? { sync } : {}),
             };
         });
@@ -488,21 +491,34 @@ export class ServerLinks {
         return attempt;
     }
 
+    private fresh(linked: Linked): boolean {
+        return Date.now() - (linked.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS);
+    }
+
     private async reach(name: string, o: { retry?: boolean; renew?: boolean; quiet?: boolean }): Promise<ConnectResult> {
         const had = this.links.get(name);
         const up = (l: Linked) => l.link.state.state === "connected" && l.token !== undefined && l.localPort !== undefined;
+        if (had && o.retry && up(had)) {
+            await had.link.beforeRetry();
+            if (this.links.get(name) !== had) return { status: "failed", problem: { message: "The connection closed." } };
+        }
         if (had && up(had)) {
-            if (!o.renew && Date.now() - (had.signedAt ?? 0) < (this.o.renewAfterMs ?? RENEW_AFTER_MS)) return connectedTo(had);
+            if (!o.renew && this.fresh(had)) return connectedTo(had);
+            const previous = had.link.state;
             try {
                 const pairing = await had.link.pair();
-                had.token = await exchangeCode(had.localPort!, pairing.code);
+                had.token = pairing.token ?? await exchangeCode(had.localPort!, pairing.code);
                 had.run = pairing.run;
                 had.signedAt = Date.now();
                 return connectedTo(had);
             } catch {
-                // Not through this connection: made again below.
+                // A different SSH login may already have replaced the
+                // tunnel under the renewal. Never tear down its successor.
+                if (this.links.get(name) !== had) return { status: "failed", problem: { message: "The connection closed." } };
+                if (had.link.state !== previous && up(had)) return connectedTo(had);
             }
-        } else if (had && o.retry && had.link.state.state === "reconnecting") {
+        }
+        if (had && o.retry && had.link.state.state === "reconnecting") {
             // Coming back by itself: waited for, not replaced (the address and the sign-in then stay as they were).
             // Tried now rather than when its own wait is over: a window asks again when there's reason to.
             // Not for the watch of its sessions (`quiet`), which nobody is waiting on: the connection's own pace will do.
@@ -546,7 +562,7 @@ export class ServerLinks {
         await this.revoking.get(name);
         let linked!: Linked;
         const open = async (): Promise<ConnectResult> => {
-            const made: Linked = { entry, link: new ServerLink(entry, { onState: (s) => void this.linkChanged(name, made, s), resume }), opening: true };
+            const made: Linked = { entry, link: new ServerLink(entry, { onState: (s) => void this.linkChanged(name, made, s), resume, desktop: true }), opening: true };
             linked = made;
             this.links.set(name, made);
             await made.link.start();
@@ -588,11 +604,12 @@ export class ServerLinks {
         }
     }
 
-    /** Trades the connection's one-time code for a sign-in, once per run of the server's Cavvy. */
+    /** Keep a recent sign-in on the same run. When it's due for renewal,
+     * the reconnect has already obtained one over SSH. */
     private async signIn(linked: Linked, s: Extract<LinkState, { state: "connected" }>) {
         linked.localPort = s.localPort;
-        if (linked.token && linked.run === s.pairing.run) return;
-        linked.token = await exchangeCode(s.localPort, s.pairing.code);
+        if (linked.token && linked.run === s.pairing.run && this.fresh(linked)) return;
+        linked.token = s.pairing.token ?? await exchangeCode(s.localPort, s.pairing.code);
         linked.run = s.pairing.run;
         linked.signedAt = Date.now();
     }
@@ -626,6 +643,14 @@ export class ServerLinks {
         // Whoever waits on it hears now, not when their wait runs out: it says nothing more once it's out of the list.
         for (const told of [...(l.waiting ?? [])]) told();
         await l.link.stop({ signOut }).catch(() => undefined);
+    }
+
+    /** Back from sleep or online again. A server we haven't reached yet may have only a watch. */
+    networkReturned() {
+        for (const { link } of this.links.values()) link.networkReturned();
+        for (const [name, watch] of this.watches) {
+            if (!this.links.has(name) && !this.apart.has(name)) watch.poke();
+        }
     }
 
     /** Closes this Cavvy's connection to a server and signs it out there. Work there keeps running. */
@@ -667,15 +692,22 @@ export class ServerLinks {
             this.o.onOverview?.({ name, state: "removed", sessions: [] });
         }
         forgetPort(name);
-        this.removed.set(name, entry);
+        this.removed.set(name, { ...entry, sshRelay: undefined });
         if (this.watching) this.watchAll();
         const told = leaving && Promise.all([leaving.ask("phones.leave", {}, 4000), synced && leaving.syncNow((ask) => syncAllTo(ask, { includeSecrets: false }))].map((p) => Promise.resolve(p).catch(() => undefined)));
         const takeBack = leaving ? Promise.race([told, new Promise((r) => setTimeout(r, 20_000))]).finally(() => leaving.stop()) : Promise.resolve();
         const out = takeBack
             .then(() => this.drop(name, false))
             .then(() => revokeOverSsh(entry, thisDesktop().id))
-            .catch(() => undefined)
-            .then(() => {
+            .catch((e) => {
+                // PhonesKept comes after the relay removal receipt.
+                if (entry.sshRelay && !(e instanceof PhonesKept)) this.o.onRelayUnconfirmed?.(name);
+            })
+            .then(async () => {
+                if (entry.sshRelay) (await import("./relay-profile")).forgetRelay(entry);
+            })
+            .catch(() => this.o.onRelayUnconfirmed?.(name))
+            .finally(() => {
                 if (this.revoking.get(name) === out) this.revoking.delete(name);
             });
         this.revoking.set(name, out);
@@ -733,7 +765,12 @@ export class ServerLinks {
      */
     stopWatching() {
         this.stopped = true;
-        for (const w of this.watches.values()) w.stop();
+        for (const w of this.watches.values()) {
+            // A quick quit can beat the delayed list write. Finish it before
+            // stop() cancels the timer so the next launch has these rows.
+            w.keepNow();
+            w.stop();
+        }
         this.unwatchSynced();
     }
 
@@ -761,6 +798,20 @@ export class ServerLinks {
             });
         }
         return syncTo(ask, { basic: true }).then((files) => ({ files, state: {} }));
+    }
+
+    async setSshRelay(name: string, on: boolean) {
+        await this.revoking.get(name);
+        const { entry, unconfirmed } = await (await import("./relay-profile")).setSshRelay(name, on);
+        const linked = this.links.get(name);
+        // A running direct connection needs no interruption. Its next
+        // dial or sign-in should observe the user's choice immediately.
+        if (linked) {
+            linked.entry.sshRelay = entry.sshRelay;
+            linked.link.tryNow();
+        }
+        this.watches.get(name)?.poke();
+        return unconfirmed ? { relayUnconfirmed: true as const } : null;
     }
 
     /** Turns `name`'s sync with this machine on or off (ServerEntry.sync), and syncs it now if it's connected. */
@@ -1011,11 +1062,9 @@ export class ServerLinks {
 
     /** The engine is stopping: every connection is closed and signed out. */
     async stopAll() {
-        this.stopped = true;
-        this.unwatchSynced();
+        this.stopWatching();
         for (const f of this.socks.values()) f.stop();
         this.socks.clear();
-        for (const w of this.watches.values()) w.stop();
         this.watches.clear();
         for (const t of this.told.values()) clearTimeout(t);
         this.told.clear();
