@@ -507,12 +507,23 @@ test("a paired phone has to wait for the Mac to enable speech and removal ends i
     const request = { open: "speech", peer: p.id };
     expect(await ask(c, request)).toMatchObject({ ok: false });
     const states: boolean[] = [];
-    const { promise: ended, resolve } = Promise.withResolvers<void>();
-    link.shareSpeech("/model", (active) => { states.push(active); if (!active) resolve(); });
+    const untilStopped = () => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        link.shareSpeech(join(home, "model"), (active) => { states.push(active); if (!active) resolve(); });
+        return promise;
+    };
+    const off = untilStopped();
     expect(await ask(c, { ...request, peer: "invalid" })).toMatchObject({ ok: false });
     expect(await ask(c, request)).toMatchObject({ ok: true });
     expect(await ask(c, request)).toMatchObject({ ok: false, why: "busy" });
-    link.remove(p.id);
-    await ended;
+    link.shareSpeech(undefined, () => {});
+    await off;
     expect(states).toEqual([true, false]);
+    expect(await ask(c, request)).toMatchObject({ ok: false, why: "unavailable" });
+    expect(await ask(c, { open: "hello" })).toMatchObject({ ok: true });
+    const removed = untilStopped();
+    expect(await ask(c, request)).toMatchObject({ ok: true });
+    link.remove(p.id);
+    await removed;
+    expect(states).toEqual([true, false, true, false]);
 });

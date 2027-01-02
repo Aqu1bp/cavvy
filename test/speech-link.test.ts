@@ -30,6 +30,7 @@ test("the audio reader does not trust a length or assume a read contains a compl
 for (const [path, description] of [
     ["paired", "a paired offer accepts exactly its ephemeral peer without a relay"],
     ["wrongPeer", "a different endpoint cannot start the recognizer"],
+    ["revoked", "revoking permission closes an established speech stream while the reader is waiting"],
     ["missing", "the Mac reports a missing model before accepting any audio"],
 ] as const) {
     test(description, async () => {
@@ -41,7 +42,7 @@ for (const [path, description] of [
         b.bindAddr("127.0.0.1:0");
         const phone = await b.bind();
         const stop = new AbortController();
-        let called = false, received = "";
+        let called = false, received = "", reading = false;
         const { promise: dial, resolve } = Promise.withResolvers<{ id: string; addresses: string[] }>();
         const exchange = directSpeech({
             iroh, stop, peer: authorized ? phone.id().toString() : "0".repeat(64), folder: "fixture", local: true,
@@ -52,9 +53,16 @@ for (const [path, description] of [
             decode: path === "missing" ? undefined : async (s, folder) => {
                 called = true;
                 expect(folder).toBe("fixture");
-                await s.send.writeAll(await speechFrame(s, 4));
-                await s.send.finish();
-                await s.recv.read(1);
+                const echo = await speechFrame(s, 4);
+                if (path === "revoked") {
+                    const more = s.recv.read(1);
+                    reading = true;
+                    await Promise.all([more, s.send.writeAll(echo)]);
+                } else {
+                    await s.send.writeAll(echo);
+                    await s.send.finish();
+                    await s.recv.read(1);
+                }
             },
         });
         try {
@@ -76,13 +84,19 @@ for (const [path, description] of [
                     const part = await s.recv.read(100);
                     if (!part.length) break;
                     received += Buffer.from(part).toString();
+                    if (path === "revoked" && received === "AB") {
+                        stop.abort();
+                        break;
+                    }
                 }
-                await s.send.finish();
+                if (path === "revoked") await c.closed();
+                else await s.send.finish();
             } catch (error) {
                 if (authorized) throw error;
             }
             await exchange;
-            expect(called).toBe(path === "paired");
+            expect(called).toBe(path === "paired" || path === "revoked");
+            if (path === "revoked") expect(reading).toBe(true);
             if (path === "missing") expect(JSON.parse(received)).toEqual({ ready: false });
             else expect(received).toBe(authorized ? "AB" : "");
         } finally {
