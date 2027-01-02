@@ -3220,6 +3220,8 @@ export interface Methods {
      * in): only those are seen (SessionSummary.seenAt). Undefined: `id` (a window from before).
      */
     "session.shown": { params: { id?: string; reading?: string[] }; result: null };
+    /** A first message is being typed on Home, for a session in a worktree of its own in `cwd` (from the branch `from`): the server may have it made and its agent started by the time it's sent. */
+    "session.ready": { params: { cwd: string; mode?: PermissionModeId; from?: string }; result: null };
     /** `literal`: send a leading /word as a message. Unknown commands fail with `unknown_command`, so clients keep the draft. */
     /** `mode`: what it does if a turn is running (default: the followUpBehavior setting). */
     /**

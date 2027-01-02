@@ -1373,6 +1373,36 @@ export class Agent {
         if (!this.o.isSubagent && this.o.trusted?.()) void this.turnSnapshots?.warm()?.catch(() => undefined);
     }
 
+    /**
+     * The agent CLI started now for a first prompt that's being typed (AgentBackend.startAhead), where it may start ahead
+     * of one at all (startsAhead). Nothing goes to the model, and no turn runs: what it would ask then has no one to answer.
+     */
+    async startAhead(): Promise<void> {
+        const backend = this.client;
+        if (this.o.isSubagent || this.disposed || this.running || this.session.messageCount || !isAgentBackend(backend) || !backend.startAhead) return;
+        if (!this.startsAhead(this.hookSettings(), { signal: this.lifetime.signal })) return;
+        await loadAgentSecrets(this.model.provider);
+        if (this.disposed || this.running) return;
+        this.backendsUsed.add(backend);
+        const host: SessionHost = {
+            ...this.backendHooks(() => this.lifetime.signal),
+            mode: () => this.o.mode.get(),
+            fastMode: () => this.fastMode(),
+            effort: () => effortFor(this.model, this.o.settings().effort),
+            permission: async () => ({ allow: false, message: "Nothing has been asked yet.", stop: false }),
+            askQuestions: async () => undefined,
+            canAsk: () => false,
+            approvePlan: async () => ({ approved: false }),
+            setMode: () => {},
+            usage: () => {},
+            sessionId: () => {},
+            // What it says as it starts (a version too old for something), it says once.
+            emitSession: (e) => this.sessionEvent(e, this.session.accountId(this.model.provider), this.model.provider),
+        };
+        const sink: TurnSink = { emit: () => {}, drainQueued: () => [] };
+        await backend.startAhead({ ...this.backendTurn(this.lifetime.signal, host, sink), prompt: "", images: [] });
+    }
+
     private async checkpoint(prompt: string, snapshotOnly = false, record?: (checkpoint: number | undefined) => void): Promise<number | undefined> {
         const { id, taken } = this.startCheckpoint(prompt, snapshotOnly, record);
         await taken;

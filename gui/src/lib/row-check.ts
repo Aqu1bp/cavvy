@@ -4,7 +4,7 @@
 // when that happens. It's kept as a problem (lib/problems.ts) with what each hop holds, so the next time it happens
 // says which one.
 //
-// Not part of what the window loads to start: it's loaded once the lists are in (state/app.ts refreshSessions), and
+// Not part of what the window loads to start: it's loaded once the lists are in (after-lists.ts), and
 // watches from then on. It costs a timer while the two disagree, and asks the hops only if they still do after it.
 
 import { createEffect, createMemo, createRoot, onCleanup } from "solid-js";
