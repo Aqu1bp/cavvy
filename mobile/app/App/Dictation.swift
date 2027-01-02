@@ -78,8 +78,15 @@ struct Dictation: View {
         }
         .tint(p.accentText)
         .interactiveDismissDisabled(draft.busy || !draft.text.isEmpty)
-        .task(id: Store.shared.machines.map { $0.name.str + ($0.up.bool ? "+" : "-") }) {
-            macs = await SpeechMac.available()
+        .task(id: Store.shared.machines) {
+            let updated = await SpeechMac.available()
+            guard !Task.isCancelled else { return }
+            macs = updated
+            if let selected = draft.destination, !draft.busy, !updated.contains(selected) {
+                transfer = nil
+                draft.destination = nil
+                draft.warning = "Check the paired Mac and select it again."
+            }
         }
         .alert(item: $transfer) { request in
             Alert(title: Text("Use \(request.mac.name) for this recording?"),
@@ -141,7 +148,10 @@ struct Dictation: View {
                 if !draft.installed { pickingModel = true }
             }
             Section("Accuracy on a paired Mac") {
-                ForEach(macs) { mac in
+                if macs.contains(where: \.ambiguous) {
+                    Label("Give Macs distinct names in Settings", systemImage: "exclamationmark.triangle")
+                }
+                ForEach(macs.filter { !$0.ambiguous }) { mac in
                     Button(mac.online ? mac.name : "\(mac.name) · Offline", systemImage: "desktopcomputer") {
                         draft.warning = ""
                         draft.destination = mac

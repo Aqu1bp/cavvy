@@ -283,9 +283,19 @@ act({
 
     // ---- the message box
     speechMacLanguages: () => accuracyLanguages,
-    speechMacs: () => machineList()
-        .filter((m) => !m.via && !m.removed && !m.old && (m.platform === "darwin" || m.platform === "macos"))
-        .map((m) => ({ id: m.id, name: m.name, online: overviewOf(m.key) === "connected" && !cutOff(m.key) })),
+    speechMacs() {
+        // The name is the user's only way to identify the recipient in the consent dialog.
+        // An offline namesake could be the Mac they meant, too.
+        const macs = machineList().filter((m) => !m.via && !m.removed && (m.platform === "darwin" || m.platform === "macos"));
+        const labels = macs.map((m) => m.name.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim().toLowerCase());
+        return macs.flatMap((m, i) => {
+            if (m.old) return [];
+            const label = labels[i]!;
+            const ambiguous = !label || labels.indexOf(label) !== labels.lastIndexOf(label);
+            const online = !ambiguous && overviewOf(m.key) === "connected" && !cutOff(m.key);
+            return [{ id: m.id, name: m.name, online, ambiguous }];
+        });
+    },
     speechPatch: (p) => speechPatch(p.before, p.recent, p.part, p.rules) ?? { skipped: true },
     speechRules: (p) => vocabulary(p.rules),
     speechSuggestion: (p) => correctionHint(p.spoken, p.edited),

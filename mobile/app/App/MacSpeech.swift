@@ -7,10 +7,11 @@ struct SpeechMac: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let online: Bool
+    let ambiguous: Bool
 
     @MainActor static func available() async -> [SpeechMac] {
         let list = await Store.shared.run("speechMacs")
-        return list.list.map { SpeechMac(id: $0.id.str, name: $0.name.str, online: $0.online.bool) }
+        return list.list.map { SpeechMac(id: $0.id.str, name: $0.name.str, online: $0.online.bool, ambiguous: $0.ambiguous.bool) }
     }
 }
 
@@ -44,7 +45,7 @@ final class MacSpeech: Sendable {
     }
 
     static func open(_ mac: SpeechMac, language: String, quiet: Bool, live: Bool) async throws -> MacSpeech {
-        guard mac.online, await SpeechMac.available().contains(mac) else {
+        guard mac.online, !mac.ambiguous, await SpeechMac.available().contains(mac) else {
             throw LinkError(message: "Check the paired Mac and select it again.")
         }
         let ep = try await Endpoint.bind(options: EndpointOptions(preset: presetMinimal(), relayMode: RelayMode.disabled()))

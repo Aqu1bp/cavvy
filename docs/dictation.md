@@ -28,6 +28,6 @@ On iPhone and iPad, **Dictation options → Copy transcript** copies a finished 
 Open **Dictation settings** in the Mac editor. Both switches start off and expire when Cavvy quits.
 
 - **⇧⌥⌘D** opens a draft from another app. Start recording explicitly, review the result, then **Copy** it.
-- To use Accuracy from a paired iPhone or iPad, allow paired devices in that panel. On the phone or tablet, tap **On device**, pick the named Mac, choose a source and confirm the transfer. Only do this if you want that Mac to receive the audio. You can stop sharing on the Mac. The next recording defaults to the device again.
+- To use Accuracy from a paired iPhone or iPad, allow paired devices in that panel. On the phone or tablet, tap **On device**, pick the named Mac, choose a source and confirm the transfer. If two Macs share a name, give each a distinct name in **Settings → Machines** first. Only confirm if you want that Mac to receive the audio. You can stop sharing on the Mac. The next recording defaults to the device again.
 
 The ordinary pairing connection exchanges a request and temporary connection details. Audio and returned words use a separate, direct connection. Both devices need a reachable local IPv4 network for this option. If it can't connect, check the network or choose Compact on the device. There's no automatic switch to another recognizer or cloud service.
