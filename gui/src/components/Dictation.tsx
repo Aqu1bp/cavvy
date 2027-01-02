@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { AudioLines, BookOpen, FolderOpen, Mic, Settings2, ShieldCheck, Square, X } from "lucide-solid";
 import { correctionHint, insertSpeech, speechPatch, vocabulary, type Correction } from "../../../src/transcript/dictation";
-import { accuracyLanguages, compactLanguages, type SpeechAccess, type SpeechBridge, type SpeechStart } from "../../../src/transcript/speech";
+import { accuracyLanguages, compactLanguages, type SpeechAccess, type SpeechBridge, type SpeechStart, type SpeechPart } from "../../../src/transcript/speech";
 import { captureSpeech, type Capture } from "../lib/speech-capture";
 import { Dialog } from "./ui/Dialog";
 import "../styles/dictation.css";
@@ -50,6 +50,30 @@ export default function Dictation(p: {
         recent = [];
         setDraft(next);
     }
+    // Updating textarea.value ends an in-progress conversion. Let the input
+    // method commit the edit, then replay speech and its revisions in order.
+    let pending: SpeechPart[] | undefined;
+    function append(part: SpeechPart) {
+        const current = draft();
+        const patch = speechPatch(current, recent, part, rules());
+        if (!patch) return false;
+        recent = patch.recent;
+        spoken = recent.slice(-4).join("") || patch.add;
+        prefix = undefined;
+        setDetected(part.language);
+        const el = field;
+        const range = el && document.activeElement === el ? [el.selectionStart, el.selectionEnd] as const : undefined;
+        setDraft(current.slice(0, current.length - patch.erase.length) + patch.add);
+        if (el && range) el.setSelectionRange(...range);
+        else if (el) el.scrollTop = el.scrollHeight;
+        return true;
+    }
+    function committed(value: string) {
+        const waiting = pending;
+        pending = undefined;
+        if (draft() !== value) edit(value);
+        if (waiting) for (const part of waiting) append(part);
+    }
     function suggestion() {
         if (prefix === undefined || !draft().startsWith(prefix)) return;
         const hint = correctionHint(spoken, draft().slice(prefix.length));
@@ -81,19 +105,10 @@ export default function Dictation(p: {
                 setPhase("ready");
                 return;
             }
-            const current = draft();
-            const patch = speechPatch(current, recent, event.part, rules());
-            if (!patch) return;
-            job.received = true;
-            recent = patch.recent;
-            spoken = recent.slice(-4).join("") || patch.add;
-            prefix = undefined;
-            setDetected(event.part.language);
-            const el = field;
-            const range = el && document.activeElement === el ? [el.selectionStart, el.selectionEnd] as const : undefined;
-            setDraft(current.slice(0, current.length - patch.erase.length) + patch.add);
-            if (el && range) el.setSelectionRange(...range);
-            else if (el) el.scrollTop = el.scrollHeight;
+            if (pending) {
+                pending.push(event.part);
+                if (event.part.replaces == null) job.received = true;
+            } else if (append(event.part)) job.received = true;
         });
         onCleanup(unlisten);
         void bridge.info().then((settings) => {
@@ -257,6 +272,8 @@ export default function Dictation(p: {
                     <textarea class="speech-text" ref={field} value={draft()} aria-label="Transcript"
                         placeholder={phase() === "recording" ? "Listening for speech…" : busy() ? undefined : "Record or drop an audio file here."}
                         onDragOver={over} onDrop={(e) => drop(e)}
+                        onCompositionStart={() => { pending ??= []; }}
+                        onCompositionEnd={(e) => committed(e.currentTarget.value)}
                         onInput={(e) => edit(e.currentTarget.value)} />
                     <div class="speech-actions">
                         <Show when={!access().remote} fallback={<>
