@@ -83,13 +83,13 @@ import { gitRoot, gitBranch, mainOfWorktree, withoutCommits } from "../util/git"
 import { checkStart, createWorktreeWithHooks, currentBase, deleteBranchAtBase, enterSessionWorktree, ignoredWaiting, isPristine, listWorktrees, mainCheckoutOf, managedWorktreeOf, othersPresent, pickBase, planRemoval, readMarker, removeIfPristine, restoreWorktree, runGitAsync, runRemoval, shortBranch, suggestBranch, taskBranch, unpushedReason, worktreeWork, type Removal, type WorktreeMarker } from "./worktrees";
 import { defaultPlanPath, implementPrompt, planName, slugify, writePlanFile } from "./plans";
 import { billingOf, parseRunRequest, sessionWorktreeName, startRun, type RunHost, type RunRecord } from "./runs";
-import { gitChanges, readRegular, replyLines } from "./git-changes";
+import { gitChanges, replyLines } from "./git-changes";
 import { agentsByWorktree } from "./worktree-agents";
 import { holderOf } from "../agent/turn-places";
 import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
-import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage, tildePath } from "../util/files";
+import { expandPath, isInside, tildePath } from "../util/files";
 import { maskKey, redact, redactPrefix } from "../util/redact";
 import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
@@ -202,6 +202,7 @@ import { keepAwake } from "../agent/keep-awake";
 import { searchProject } from "./project-search";
 import { readProjectFile, saveProjectFile } from "./file-view";
 import { boxOf, fitted, thumbOf } from "./tool-images";
+import { readImageFile } from "./reply-images";
 
 export interface EngineOptions {
     /** How long without a turn running before memory is handed back (default SHRINK_IDLE_MS; tests). */
@@ -2085,6 +2086,8 @@ export class Engine {
     private async makeFork(original: Runtime, index: unknown, text: string, turnId: string, id: string, createdAt?: number): Promise<Runtime> {
         // Only to find a turn the window hasn't been sent: all of a 100,000-item Claude Code session's took 3 s.
         if (!original.hasTurn(turnId)) await original.allTurns();
+        // Its last replies' images are in its log once they're kept.
+        await original.picturesKept();
         // Its records and its log, a slice at a time, before anything's made (what's written meanwhile is read with the rest).
         let log: UiLog | undefined;
         let source: Line[];
@@ -5111,34 +5114,17 @@ export class Engine {
         });
     }
 
-    /**
-     * An image file a reply links to, anywhere on this machine (the model can
-     * read any file already, and showing one sends nothing out; mockups often
-     * live in /tmp). Relative paths are the session's. Judged by its bytes,
-     * never an SVG (it can carry script), and read as a regular file to a
-     * bound, so a FIFO named like an image can't block the server.
-     */
+    /** An image a reply shows (reply-images.ts): the session's copy of it, else the file as it is now. */
     private async readImage(p: Record<string, any>): Promise<{ mediaType: string; data: string; copy?: true; version?: string; same?: true }> {
         const { cwd } = this.openScope(p);
         const path = checkPathInput(p.path);
-        let real: string;
-        let dir: boolean;
-        try {
-            real = realpathSync(expandPath(path, cwd));
-            dir = statSync(real).isDirectory();
-        } catch {
-            throw new RpcError(`${p.path} doesn't exist`, "not_found");
-        }
-        if (dir) throw new RpcError(`${p.path} is a folder`, "invalid");
-        const r = await readRegular(real, MAX_SHOWN_IMAGE);
-        if (!r) throw new RpcError(`${p.path} isn't a regular file that can be read`, "not_image");
-        if (!r.buf) throw new RpcError(`${p.path} is too large to show (images up to ${MAX_SHOWN_IMAGE / 1024 / 1024} MB)`, "limit");
-        const bytes = r.buf, box = boxOf(p.box);
+        // The copy kept for a reply, or nothing: the file may be another picture by now.
+        const kept = p.kept === undefined ? undefined : this.runtime(p.sessionId).keptImage(text(p.kept, "kept", 40));
+        const { mediaType, bytes } = kept ? { mediaType: kept.mediaType, bytes: Buffer.from(kept.data, "base64") } : await readImageFile(path, cwd);
+        const box = boxOf(p.box);
         // Which bytes these are: one asked for again, larger, is the same picture or it's said that it isn't.
         const version = box && createHash("sha256").update(bytes).digest("hex").slice(0, 24);
         if (version && typeof p.version === "string" && p.version !== version) throw new RpcError(`${p.path} has changed since`, "changed");
-        const mediaType = sniffImage(bytes);
-        if (!mediaType) throw new RpcError(`${p.path} isn't a PNG, JPEG, GIF or WebP image`, "not_image");
         if (version && p.have === version) return { mediaType, data: "", version, same: true };
         const image = { mediaType, data: bytes.toString("base64") };
         if (!box) return image;

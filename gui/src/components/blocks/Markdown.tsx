@@ -82,7 +82,7 @@ function onLinkKey(e: KeyboardEvent) {
 }
 
 /** With `sessionId`, paths to files in that session's folders become links (see src/transcript/markdown.ts). */
-export function Markdown(p: { text: string; streaming?: boolean; class?: string; sessionId?: string; find?: string }) {
+export function Markdown(p: { text: string; streaming?: boolean; class?: string; sessionId?: string; find?: string; /** TextBlock.images. */ images?: Record<string, string> }) {
     return <RenderBoundary raw={() => p.text}><MarkdownContent {...p} /></RenderBoundary>;
 }
 
@@ -91,7 +91,7 @@ function HtmlBlock(p: { html: string; live: boolean }) {
     return <div class="md-block" ref={(el) => createRenderEffect(() => paint(el, p.html, p.live))} />;
 }
 
-function MarkdownContent(p: { text: string; streaming?: boolean; class?: string; sessionId?: string; find?: string }) {
+function MarkdownContent(p: { text: string; streaming?: boolean; class?: string; sessionId?: string; find?: string; /** TextBlock.images. */ images?: Record<string, string> }) {
     const r = new MarkdownRenderer();
     // While it streams, the text comes out at an even pace (see lib/reveal.ts),
     // and it reads as streaming until the last of it has.
@@ -102,7 +102,8 @@ function MarkdownContent(p: { text: string; streaming?: boolean; class?: string;
         if (!p.sessionId) return undefined;
         const r = replyImages(p.sessionId, p.find);
         onCleanup(r.dispose);
-        return r.load;
+        // (Asked as each is loaded: a copy kept since doesn't draw the reply again.)
+        return (path: string) => r.load(path, untrack(() => p.images?.[path]));
     });
     // Unchanged blocks keep their objects; positional owners also keep a growing
     // code block mounted when its source changes. Only a reply

@@ -121,12 +121,15 @@ export async function keepSentImages(sessionId: string, images: readonly ImageAt
     void promptWholes.get(promptKey(sessionId, key), () => Promise.resolve(images.map((i) => ({ mediaType: i.mediaType, data: i.data }))));
 }
 
-/** A reply's image kept past the reply (replyImages): its URL, and how many replies shown hold it. */
-type Kept = { url: Promise<string>; users: number };
+/** A reply's image kept past the reply (replyImages): its URL, how many replies shown hold it, and the session's copy it is, once known. */
+type Kept = { url: Promise<string>; users: number; copy?: string };
 /** By session, reply and path, the most recent last. */
 const kept = new Map<string, Kept>();
 /** Kept that no reply shows: the most recent ones. */
 const KEEP_REPLY_IMAGES = 16;
+
+/** Its URL, revoked once the viewer doesn't show it either. */
+const letGo = (k: Kept) => void k.url.then((url) => replyUrls.drop(url), () => undefined);
 
 /** Lets go of the least recent past the limit that no reply shows (revoked once the viewer doesn't show them either). */
 function trimKept() {
@@ -134,7 +137,7 @@ function trimKept() {
         if (kept.size <= KEEP_REPLY_IMAGES) return;
         if (k.users) continue;
         kept.delete(key);
-        void k.url.then((url) => replyUrls.drop(url), () => undefined);
+        letGo(k);
     }
 }
 
@@ -147,28 +150,30 @@ function trimKept() {
  * lets go of them when the reply is no longer shown (revoked once the viewer
  * showing one closes).
  */
-export function replyImages(sessionId: string, replyId?: string): { load: (path: string) => Promise<string>; dispose: () => void } {
-    const files = new ImageCache(16);
-    const urls = new Set<string>();
+export function replyImages(sessionId: string, replyId?: string): { load: (path: string, copy?: string) => Promise<string>; dispose: () => void } {
+    // Without a reply to keep them by, they're this one's alone.
+    const all = replyId ? kept : new Map<string, Kept>();
     const using = new Set<Kept>();
     let disposed = false;
-    const read = (path: string) => rpc.call("fs.image", { sessionId, path }).then(objectUrl);
-    const own = (url: string) => {
-        if (disposed) replyUrls.drop(url);
-        else urls.add(url);
-        return [url];
-    };
-    const keep = (path: string) => {
+    // `copy`: the session's own of it, as the reply showed it (TextBlock.images); none, the file as it is now.
+    const read = (path: string, copy?: string) => rpc.call("fs.image", { sessionId, path, kept: copy }).then(objectUrl);
+    const keep = (path: string, copy?: string) => {
         const key = `${sessionId}\0${replyId}\0${path}`;
-        let k = kept.get(key);
-        if (k) kept.delete(key);
+        let k = all.get(key);
+        // Replies are numbered anew when their session is read again: another one's picture isn't this one's.
+        // (It's let go of in its turn, as any other: trimKept.)
+        if (k && copy && (k.copy ??= copy) !== copy) {
+            all.set(key + k.copy, k);
+            k = undefined;
+        }
+        if (k) all.delete(key);
         else {
-            const made: Kept = { url: read(path), users: 0 };
+            const made: Kept = { url: read(path, copy), users: 0, copy };
             // A failed read isn't kept: asked again next time.
-            made.url.catch(() => kept.get(key) === made && kept.delete(key));
+            made.url.catch(() => all.get(key) === made && all.delete(key));
             k = made;
         }
-        kept.set(key, k);
+        all.set(key, k);
         if (!disposed && !using.has(k)) {
             using.add(k);
             k.users++;
@@ -177,12 +182,13 @@ export function replyImages(sessionId: string, replyId?: string): { load: (path:
         return k.url;
     };
     return {
-        load: (path) => (replyId ? keep(path) : files.get(path, () => read(path).then(own)).then((u) => u[0]!)),
+        load: keep,
         dispose: () => {
             disposed = true;
-            for (const url of urls) replyUrls.drop(url);
-            urls.clear();
-            for (const k of using) k.users--;
+            for (const k of using) {
+                k.users--;
+                if (!replyId) letGo(k);
+            }
             using.clear();
             trimKept();
         },

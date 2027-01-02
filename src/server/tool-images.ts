@@ -2,7 +2,7 @@
 // session so its row can show what the model looked at. A CLI's results reach Cavvy once, as they happen, and its
 // own session files are its own: so each image is kept here, beside the session's file history, by a hash of it.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { imageKey } from "../agent/image-key";
 import type { ImagePart } from "../providers/types";
@@ -42,6 +42,25 @@ export function readKept(dir: string, key: string): { mediaType: string; data: s
         return { mediaType: TYPE[key.split(".")[1]!]!, data: readFileSync(join(dir, key)).toString("base64") };
     } catch {
         return undefined;
+    }
+}
+
+/** Images kept in `from`, kept in `to` as well: a link each (a copy where there can't be one). One that isn't there is passed over. */
+export function linkKept(from: string, to: string, keys: Iterable<string>) {
+    for (const key of keys) {
+        if (!IMAGE_KEY.test(key)) continue;
+        const [a, b] = [join(from, key), join(to, key)];
+        try {
+            if (existsSync(b) || !existsSync(a)) continue;
+            mkdirSync(to, { recursive: true, mode: 0o700 });
+            try {
+                linkSync(a, b);
+            } catch {
+                copyFileSync(a, b);
+            }
+        } catch {
+            // Its place says it can't be shown.
+        }
     }
 }
 

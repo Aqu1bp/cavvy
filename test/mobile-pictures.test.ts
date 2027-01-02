@@ -60,6 +60,26 @@ test("one kept on the phone isn't sent again until its file is another", async (
     expect(await run("roomFor", { session: "nobody's" })).toBeFalsy();
 });
 
+test("a reply's picture is the one it showed, whatever its file is now", async () => {
+    const file = join(machine.cwd, "mock.png");
+    const other = join(import.meta.dir, "..", "desktop", "src-tauri", "icons", "128x128.png");
+    copyFileSync(other, file);
+    const rt = machine.engine.runtimes.get(session) as any;
+    const turn = rt.addBlock({ t: "text", id: "said-it", text: "![Mock](mock.png)" });
+    rt.keepPictures(turn, "said-it");
+    await rt.picturesKept();
+    copyFileSync(join(machine.cwd, "shot.png"), file);
+    // Once the phone has heard of it, the reply says which copy is its own.
+    let kept = "";
+    for (let i = 0; i < 100 && !kept; i++, await Bun.sleep(20)) kept = await run("pictureOf", { session, reply: "said-it", path: "mock.png" });
+    const r = await run("fileImage", { session, path: "mock.png", kept });
+    expect((await size(r)).width).toBe(128);
+    expect((await size(await run("fileImage", { session, path: "mock.png", kept, closely: true, version: r.version }))).width).toBe(128);
+    // None of its own: the file.
+    expect(await run("pictureOf", { session, reply: "said-it", path: "constructor" })).toBe("");
+    expect((await size(await run("fileImage", { session, path: "mock.png" }))).width).not.toBe(128);
+}, 20_000);
+
 test("nothing that happens is told on it a second time", async () => {
     await run("rename", { id: session, title: "Pictures" });
     await until(() => phone.views.get("s")?.title === "Pictures");

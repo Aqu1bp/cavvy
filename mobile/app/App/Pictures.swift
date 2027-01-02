@@ -133,12 +133,24 @@ struct FilePicture: View {
         }.whenNear(tries) { await load() }
     }
     private func open(_ g: Got) {
-        let n = session, version = g.version ?? "", k = "\(key(true))\n\(version)", file = path, keep = !reply.isEmpty
-        let whole: Viewer.Whole = { waits in try await Shown.bring("fileImage", ["session": n, "path": file, "closely": true, "version": version], session: n, key: k, keep: keep, disk: keep && !version.isEmpty ? "closely\n\(file)\n\(version)" : nil, waits: waits).map(\.im) }
+        let n = session, version = g.version ?? "", k = "\(key(true))\n\(version)", file = path, said = reply, keep = !reply.isEmpty
+        let whole: Viewer.Whole = { waits in
+            // The session's own copy, when it has one by now: the file may be another picture since.
+            let copy = (try? await Store.engine.call("pictureOf", ["session": n, "reply": said, "path": file]).string) ?? ""
+            return try await Shown.bring("fileImage", ["session": n, "path": file, "kept": copy, "closely": true, "version": version], session: n, key: k, keep: keep, disk: keep && !version.isEmpty ? "closely\n\(file)\n\(version)" : nil, waits: waits).map(\.im)
+        }
         Viewer.show([g.im], whole: g.whole ? nil : whole)
     }
     private func load() async {
         if sure { return }
+        // The session's own copy, which is always the same picture.
+        if got == nil, !reply.isEmpty, let k = try? await Store.engine.call("pictureOf", ["session": session, "reply": reply, "path": path]).string, !k.isEmpty {
+            do {
+                got = try await Shown.bring("fileImage", ["session": session, "path": path, "kept": k], session: session, key: "\(session)\n\(k)\ndrawn", disk: "kept\n\(k)", waits: { at = $0 ? .waiting : .loading }).first
+                sure = true
+            } catch { if !Task.isCancelled { at = .failed(why(error)) } }
+            return
+        }
         // By its name, not by the reply: those are numbered anew when a session is read again, and another could have its number.
         let file = reply.isEmpty ? nil : "file\n\(path)"
         var mine = got

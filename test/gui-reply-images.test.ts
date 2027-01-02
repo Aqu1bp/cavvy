@@ -7,8 +7,8 @@ import { resolve } from "node:path";
 test("a reply drawn again shows the images it had; a few are kept, none that's shown is let go", () => {
     const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", String.raw`
         import { expect, mock } from "bun:test";
-        const reads = [];
-        mock.module("./src/state/app", () => ({ handleFor: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", rpc: { call: async (method, params) => { reads.push(params.path); return { mediaType: "image/png", data: "iVBORw0KGgo=" }; } } }));
+        const reads = [], asked = [];
+        mock.module("./src/state/app", () => ({ handleFor: () => undefined, overLink: () => false, editorReaches: () => true, openFileLabel: () => "Open in editor", rpc: { call: async (method, params) => { reads.push(params.path); asked.push(params); return { mediaType: "image/png", data: "iVBORw0KGgo=" }; } } }));
         mock.module("./src/state/changes", () => ({ sessionReadReady: () => true }));
         mock.module("./src/lib/thumbnail", () => ({ thumbnail: async () => undefined }));
         mock.module("./src/lib/rpc", () => ({ RpcError: class extends Error {} }));
@@ -54,10 +54,27 @@ test("a reply drawn again shows the images it had; a few are kept, none that's s
         expect(revoked.has(shot)).toBe(true);
         expect(revoked.size).toBe(7);
 
+        // With the session's copy of it known: asked for by it; shown before that was known, it's the same picture still.
+        // Another reply given the same number since (the session read again) has another copy: its own.
+        const before = reads.length;
+        const live = replyImages("s", "reply-9");
+        const was = await live.load("mock.png");
+        live.dispose();
+        const known = replyImages("s", "reply-9");
+        expect(await known.load("mock.png", "aaa.png")).toBe(was);
+        expect(reads.length).toBe(before + 1);
+        known.dispose();
+        const renumbered = replyImages("s", "reply-9");
+        expect(await renumbered.load("mock.png", "bbb.png")).not.toBe(was);
+        expect(reads.length).toBe(before + 2);
+        expect(asked.at(-1)).toMatchObject({ path: "mock.png", kept: "bbb.png" });
+        renumbered.dispose();
+
         // Without a reply to keep them by (a sub-agent's result), they go with it, as before.
         const bare = replyImages("s");
         const own = await bare.load("x.png");
         bare.dispose();
+        await settled();
         expect(revoked.has(own)).toBe(true);
     `], { cwd: resolve(import.meta.dir, "../gui"), stdout: "pipe", stderr: "pipe" });
     expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0);
