@@ -2,8 +2,7 @@
 // a direct path where one opens, through a relay that can't read it where none does.
 //
 // One native file for each platform, picked where Cavvy is compiled (`bun build --target` settles process.platform and
-// arch), so a build carries only its own. Loaded the first time a phone is paired or shown a code: a Cavvy with no
-// phone never reads it.
+// arch), so a build carries only its own. Loaded on demand for phone connections or an opted-in SSH relay.
 
 export interface EndpointId {
     toString(): string;

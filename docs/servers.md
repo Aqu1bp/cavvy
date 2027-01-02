@@ -114,6 +114,22 @@ An agent on a server can't do any of this: servers are set up from your own mach
 
 A `LocalForward` in your SSH config for that host is opened along with Cavvy's own tunnel; if its port is taken, the connection fails.
 
+## When Wi-Fi blocks SSH
+
+Desktop and terminal connections use SSH directly by default. To give one server a second route, update Cavvy there and enable **SSH relay** in the Machines menu while direct SSH works. You can also run `cavvy servers relay box --on`. Cavvy checks that it can reach the server's SSH greeting through the new route before saving it.
+
+On the next connection, direct SSH gets a 250 ms head start. If its greeting hasn't arrived, Cavvy also tries [iroh](https://iroh.computer). It starts that attempt immediately if the direct connection fails. Only the first route to return an SSH greeting gets the login. OpenSSH checks the server's key and your login as usual. A changed host key or a refused login ends the attempt. A network that blocks both routes can still prevent a connection.
+
+Things to check before enabling it
+
+- The relay service can see the addresses of the computers using it. The connection is encrypted between the two endpoints. Iroh uses public relays by default and can switch to a direct path when one opens up. Setup itself contacts the relay.
+- The server's SSH daemon must accept connections on loopback. Relayed logins appear local to it. Check any `Match Address` rules, `from=` restrictions or rate limits that depend on the client's IP address. A computer holding the relay credential can reach that SSH port from outside the server's usual network.
+- Cavvy leaves SSH in charge of a configured proxy, jump host, bind address or interface, explicit address family, hostname canonicalization or host IP checks. These settings rule out the relay.
+
+Use the same button or `cavvy servers relay box --off` to turn it off. Removing the server also removes its relay setting. Undoing a server removal leaves the relay off. If the server can't confirm removal, Cavvy warns you and discards the local credential. A grant expires 30 days after setup or its last renewal over SSH. A later direct login without that credential doesn't renew it. To replace an expired grant, turn the relay on again over direct SSH.
+
+The relay listener runs separately so that SSH can still start or update a stopped Cavvy server. Turn the relay off before stopping the server if you also want to close this route. The relay credential only reaches SSH. It cannot sign in to Cavvy, and it is independent of [phone pairing](mobile.md).
+
 ### In the desktop app
 
 Under a new session's composer, the machine it will run on (**This Mac ▾**) lists your machines: this one and each server. **Add server…** asks for a name, an address (`user@host`, or `user@host:2222` when SSH isn't on port 22) and, if ssh wouldn't find it by itself, a key file; it then does what `cavvy servers add` does: shows the server's key when this machine hasn't seen it, puts Cavvy there, asks whether to keep it in sync with this machine, and says what the server lacks.
@@ -230,9 +246,11 @@ What doesn't carry on:
 
 ## How a machine signs in
 
-- Cavvy on a server listens on the server's loopback address only. Nothing is opened to the network, and no port needs opening in a firewall beyond SSH.
+- The Cavvy service listens on loopback. Desktop connections need only SSH. The optional SSH relay and paired phones use separate iroh listeners.
 - One Cavvy runs per user on a server, however many machines connect. A machine quitting or disconnecting doesn't stop it.
-- To connect, a machine runs a command on the server over SSH that makes a one-time code (good for two minutes), opens an SSH tunnel to Cavvy's port, and trades the code through the tunnel for a token of its own. Tokens are kept in the server's memory, make new connections for twelve hours, and are gone when Cavvy there restarts: a machine signs in again over SSH each time it connects. Nothing stored on your machine signs it in; your SSH key is what does.
+- The desktop opens an SSH tunnel while signing in over SSH. It gives the server a digest of a fresh random token and presents the token when it first connects. A browser or an older server uses a one-time code instead. Either way the first use must be within two minutes. The server keeps the sign-in in memory for twelve hours and forgets it on restart. Each new tunnel requires SSH authentication.
+- On reconnect, the desktop can sign in through a private Unix socket on the same SSH connection. The first time, it also runs the regular SSH command so a server that refuses socket forwarding doesn't hold up the window. Both ask for the same sign-in. Once the socket works, later reconnects use one SSH login. The socket accepts only sign-in requests.
+- When a connection drops, the desktop checks the new tunnel against the server it signed in to before letting a window use it. After sleep or a network change it checks the current tunnel first. A slow reply can arrive while Cavvy tries a replacement, in which case it keeps the original.
 - `cavvy gui --server` signs out what it signed in when it ends (Ctrl+C, or its terminal closing), if the server can be reached then. `cavvy servers remove` signs the whole machine out: its open connections close and its tokens stop working.
 - Agents on a server are the same user as Cavvy there, so file permissions don't keep them out of its folder. Cavvy's permission checker treats the server's own folder (`~/.cavvy/server`) as it does its credential files: the file tools are refused there, and a shell command that names it, or that runs `cavvy host` to sign a machine in, is asked about (not in Bypass, where nothing is). That's a guard against an agent wandering in, not a wall against one set on it.
 

@@ -38,7 +38,7 @@ actor Link {
         // A connection made while the paths were changing has just answered.
         let before = up.filter { !making($0.value) }
         if let e = try? await binding?.value { await e.networkChange() }
-        for (id, t) in before where up[id] == t { silent(id) }
+        for (id, t) in before where up[id] == t { silent(id, changed: true) }
     }
 
     // MARK: Whether there's a line at all
@@ -156,29 +156,52 @@ actor Link {
     }
     /// Those still being connected to, by machine.
     private var trying: [String: Task<Connection, Error>] = [:]
+    private var began: [String: ContinuousClock.Instant] = [:]
+    private var switched: ContinuousClock.Instant?
     private func making(_ t: Task<Connection, Error>) -> Bool { trying.values.contains(t) }
     /// There's a line again: what was being tried over the one that went waits for its next turn, up to 8 seconds. Tried anew.
     private func renew() { for t in trying.values { t.cancel() } }
     /// iOS says what the phone is connected to: nothing, or something else than before.
     func network(_ there: Bool) async {
         offline = !there
-        if there { await networkChanged() }
+        guard there else { return }
+        // A direct handoff need never pass through "offline". Don't keep a
+        // dial in the old path's backoff, or restart it on every path callback.
+        let now = ContinuousClock.now
+        if switched.map({ now - $0 > .seconds(3) }) ?? true {
+            for (id, t) in trying where began[id].map({ now - $0 > .milliseconds(600) }) == true {
+                switched = now
+                t.cancel()
+            }
+        }
+        await networkChanged()
     }
 
     /// What was opened to it isn't answered: is it there at all?
-    private func silent(_ id: String) {
+    private func silent(_ id: String, changed: Bool = false) {
         guard let t = up[id], asking[id]?.on != t else { return }
-        asking[id] = (t, Task { await check(id, t) })
+        asking[id] = (t, Task { await check(id, t, changed) })
     }
     private var asking: [String: (on: Task<Connection, Error>, done: Task<Void, Never>)] = [:]
     /// Asleep, a phone's clock stands still: a connection its machine gave up long ago looks as if it were there, for
     /// as long again as it takes to give one up. It's asked, and one that doesn't answer is made anew. (A machine says no to
     /// this one, which is an answer.)
-    private func check(_ id: String, _ t: Task<Connection, Error>) async {
+    private func check(_ id: String, _ t: Task<Connection, Error>, _ changed: Bool) async {
         defer { if asking[id]?.on == t { asking[id] = nil } }
         guard let c = try? await t.value, c.closeReason() == nil, up[id] == t else { return }
-        let heard = c.stats().udpRxBytes
-        if (try? await within(4) { try await Self.ask(c, ["open": "there"]) }) != nil { return }
+        let heard = c.stats().udpRxBytes, start = ContinuousClock.now
+        // After a handoff or sleep an old path can hold up a new dial until
+        // it closes. Give it six round trips, and the usual four seconds for
+        // a slow path or an ordinary stalled request. rtt() is in milliseconds.
+        let wait = changed ? min(4, max(0.7, 6 * Double(c.rtt() ?? 500) / 1000)) : 4
+        if (try? await within(wait) { try await Self.ask(c, ["open": "there"]) }) != nil { return }
+        // An upload can be in QUIC's send buffer even though it has left
+        // loopback. A brief handoff mustn't cut it off. Check *after* the
+        // probe too, in case the upload started as the app came back.
+        if wait < 4, up[id] == t, c.stats().udpRxBytes == heard,
+           doors.contains(where: { $0.key.hasPrefix(id) && $0.value.upload.busy(at: start) }) {
+            try? await Task.sleep(until: start + .seconds(4), clock: .continuous)
+        }
         // A busy link can take longer to answer the extra stream. Keep what's still coming in.
         guard up[id] == t, c.closeReason() == nil, c.stats().udpRxBytes == heard else { return }
         up[id] = nil
@@ -215,7 +238,7 @@ actor Link {
         var again = again
         guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
         while let t = up[id] {
-            if let c = try? await t.value, c.closeReason() == nil { return c }
+            if let c = try? await t.value, up[id] == t, c.closeReason() == nil { return c }
             guard left[id, default: 0] == was else { throw LinkError(message: "closed") }
             if up[id] == t { up[id] = nil }
             if t.isCancelled { again -= 1 }
@@ -224,8 +247,8 @@ actor Link {
         // One for everyone who asks: the sign-in made for a connection is good on that one alone.
         let at = try address(id, relay)
         let t = Task { let ep = try await endpoint(); try Task.checkCancellation(); return try await within(12) { try await ep.connect(addr: at, alpn: Self.linkAlpn) } }
-        up[id] = t; trying[id] = t
-        defer { if trying[id] == t { trying[id] = nil } }
+        up[id] = t; trying[id] = t; began[id] = .now
+        defer { if trying[id] == t { trying[id] = nil; began[id] = nil } }
         do {
             let c = try await t.value
             guard left[id, default: 0] == was else { try? c.close(errorCode: 0, reason: Data("bye".utf8)); throw LinkError(message: "closed") }
@@ -236,7 +259,10 @@ actor Link {
             }
             made[id] = (t, c)
             watchers[id] = c.watchPaths(callback: PathWatch { [paths] in paths(id, $0) })
-            Task { [paths] in _ = await c.closed(); paths(id, nil) }
+            Task {
+                _ = await c.closed()
+                if made[id]?.by == t { paths(id, nil) }
+            }
             return c
         } catch {
             if up[id] == t { up[id] = nil }
@@ -248,6 +274,7 @@ actor Link {
 
     /// Which try each connection came of.
     private var made: [String: (by: Task<Connection, Error>, on: Connection)] = [:]
+
     /// How often each was disconnected from: what was still being tried for it then isn't tried again.
     private var left: [String: Int] = [:]
 
@@ -330,6 +357,9 @@ actor Link {
         watchers[id] = nil; made[id] = nil
         ways = ways.filter { $0.value.0 != id }
         left[id, default: 0] += 1
+        began[id] = nil
+        asking.removeValue(forKey: id)?.done.cancel()
+        own[id] = nil
         trying.removeValue(forKey: id)?.cancel()
         if let t = up.removeValue(forKey: id) { Task { try? await t.value.close(errorCode: 0, reason: Data("bye".utf8)) } }
     }
@@ -503,6 +533,7 @@ final class Door: @unchecked Sendable {
     private(set) var open = true
     private static let queue = DispatchQueue(label: "cavvy.door")
     private let traffic: Traffic?
+    fileprivate let upload = Upload()
     var received: [String: Int] { ["list": traffic?.list.received ?? 0, "window": traffic?.window.received ?? 0] }
 
     /// A stream, whether its answer says it's what was asked for, and what to do when none comes.
@@ -516,7 +547,7 @@ final class Door: @unchecked Sendable {
         (p.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
         listener = try NWListener(using: p)
         traffic = webSocket ? Traffic() : nil
-        listener.newConnectionHandler = { [traffic] c in Door.carry(c, traffic, stream) }
+        listener.newConnectionHandler = { [traffic, upload] c in Door.carry(c, traffic, upload, stream) }
         let l = listener
         try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in
             let once = Once()
@@ -545,7 +576,7 @@ final class Door: @unchecked Sendable {
         }) ?? false
     }
 
-    private static func carry(_ c: NWConnection, _ counters: Traffic?, _ stream: @escaping @Sendable (Bool) async throws -> Opened) {
+    private static func carry(_ c: NWConnection, _ counters: Traffic?, _ upload: Upload, _ stream: @escaping @Sendable (Bool) async throws -> Opened) {
         c.start(queue: queue)
         Task {
             do {
@@ -583,8 +614,8 @@ final class Door: @unchecked Sendable {
                     // What's said here goes at once, behind that first line: it waits for its answer there, not here.
                     g.addTask {
                         do {
-                            if let first { try await send.writeAll(buf: first) }
-                            while let d = try await c.take() { try await send.writeAll(buf: d) }
+                            if let first { upload.wrote(first.count); try await send.writeAll(buf: first) }
+                            while let d = try await c.take() { upload.wrote(d.count); try await send.writeAll(buf: d) }
                             try await send.finish()
                         } catch { await ended(); throw error }
                     }
@@ -594,6 +625,15 @@ final class Door: @unchecked Sendable {
             } catch { c.cancel() }
         }
     }
+}
+
+/// A large write just before or during a path change. Small requests and
+/// keepalives on a silent connection don't hold up its replacement.
+private final class Upload: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: ContinuousClock.Instant?
+    func wrote(_ n: Int) { if n >= 4096 { lock.withLock { last = .now } } }
+    func busy(at start: ContinuousClock.Instant) -> Bool { lock.withLock { last.map { start - $0 < .seconds(4) } ?? false } }
 }
 
 // The loopback HTTP upgrade tells the two users of this port apart. A busy list, browser or

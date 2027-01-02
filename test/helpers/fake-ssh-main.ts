@@ -9,7 +9,7 @@
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { spawn } from "child_process";
-import { connect, createServer } from "net";
+import { connect, createServer, type Socket } from "net";
 import { join } from "path";
 
 const dir = process.env.FAKE_SSH_DIR!;
@@ -19,6 +19,7 @@ const opts = new Map<string, string>();
 const flags = new Set<string>();
 let port: string | undefined;
 let forward: string | undefined;
+let pairForward: string | undefined;
 let dynamic: string | undefined;
 let i = 0;
 for (; i < argv.length && argv[i] !== "--"; i++) {
@@ -29,7 +30,11 @@ for (; i < argv.length && argv[i] !== "--"; i++) {
         opts.set(kv.slice(0, eq), kv.slice(eq + 1));
     } else if (a === "-p") port = argv[++i];
     else if (a === "-i") opts.set("IdentityFile", argv[++i]!);
-    else if (a === "-L") forward = argv[++i];
+    else if (a === "-L") {
+        const path = argv[++i]!;
+        if (path.startsWith("/")) pairForward = path;
+        else forward = path;
+    }
     else if (a === "-D") dynamic = argv[++i];
     else flags.add(a);
 }
@@ -39,6 +44,9 @@ const command = argv[i + 2];
 const host = dest.slice(dest.lastIndexOf("@") + 1);
 
 interface Behavior {
+    refuseSocket?: boolean;
+    /** A controlled listener that can delay the tunnel's first health reply. */
+    tunnelTo?: number;
     /** Fail every connection this way. */
     fail?: "timeout" | "refused" | "dns" | "auth" | "closed";
     /** The key the server offers (a public key line's type and base64), when it isn't the first one it had. */
@@ -54,6 +62,7 @@ interface Behavior {
     vanishSessionAfterMs?: number;
     /** A connection that's slow to be made: having got as far as signing in, it waits until this file is there. */
     holdUntil?: string;
+    holdCommandsOnly?: boolean;
     /** A slow network between the two machines (fake-ssh.ts `link`). */
     link?: Link;
 }
@@ -69,7 +78,7 @@ interface Link {
     queueBytes: number;
 }
 const behavior: Behavior = existsSync(join(dir, "behavior.json")) ? JSON.parse(readFileSync(join(dir, "behavior.json"), "utf-8")) : {};
-appendFileSync(join(dir, "calls.jsonl"), JSON.stringify({ opts: Object.fromEntries(opts), flags: [...flags], port, forward, dynamic, separated, dest, command }) + "\n");
+appendFileSync(join(dir, "calls.jsonl"), JSON.stringify({ opts: Object.fromEntries(opts), flags: [...flags], port, forward, pairForward, dynamic, separated, dest, command }) + "\n");
 
 const fail = (text: string): never => {
     process.stderr.write(text + "\n");
@@ -129,7 +138,7 @@ if (!known.some((l) => l.split(" ").slice(1, 3).join(" ") === offered)) {
 if (opts.get("BatchMode") !== "yes") fail("fake ssh: a connection that could stop to ask for a password");
 if (behavior.fail === "auth") fail(`${dest}: Permission denied (publickey).`);
 
-if (behavior.holdUntil) while (!existsSync(behavior.holdUntil)) await Bun.sleep(20);
+if (behavior.holdUntil && (!behavior.holdCommandsOnly || command !== undefined)) while (!existsSync(behavior.holdUntil)) await Bun.sleep(20);
 
 const link = behavior.link;
 // Making the connection: its round trips, and the command line going up.
@@ -216,10 +225,20 @@ if (flags.has("-N")) {
     // -L 127.0.0.1:<local>:127.0.0.1:<remote>
     const parts = (forward ?? "").split(":");
     const local = Number(parts[1]);
-    const remote = Number(parts[3]);
-    const server = createServer((from) => {
-        const to = connect(remote, "127.0.0.1");
+    const remote = behavior.tunnelTo ?? Number(parts[3]);
+    const silent = join(dir, `silent-${process.pid}`);
+    const channels = new Set<ReturnType<typeof connect>>();
+    const carry = (from: Socket, path?: string) => {
+        if (existsSync(silent)) {
+            for (const channel of channels) channel.pause();
+            from.on("error", () => from.destroy());
+            from.resume();
+            return;
+        }
+        const to = path ? connect(path) : connect(remote, "127.0.0.1");
+        channels.add(to);
         const end = () => {
+            channels.delete(to);
             from.destroy();
             to.destroy();
         };
@@ -254,9 +273,22 @@ if (flags.has("-N")) {
             from.on("close", end);
             to.on("close", end);
         }
-    });
+    };
+    const server = createServer((from) => carry(from));
     server.on("error", (e) => fail(`bind [127.0.0.1]:${local}: ${(e as NodeJS.ErrnoException).code === "EADDRINUSE" ? "Address already in use" : e.message}\nchannel_setup_fwd_listener_tcpip: cannot listen to port: ${local}\nCould not request local forwarding.`));
     server.listen(local, "127.0.0.1", () => writeFileSync(join(dir, "tunnel.pid"), String(process.pid)));
+    if (pairForward) {
+        const [here, there] = pairForward.split(":");
+        if (!here || there !== join(dir, "home", ".cavvy", "server", "pair.sock")) fail("Unexpected SSH socket");
+        createServer((s) => behavior.refuseSocket ? s.destroy() : carry(s, there)).listen(here!);
+    }
+    // Some SSH wrappers stay alive after their forward and all its
+    // channels have closed. A window can retry inside this gap.
+    process.on("SIGUSR2", () => {
+        server.close();
+        for (const channel of channels) channel.destroy();
+        setTimeout(() => process.exit(255), 2500);
+    });
     process.on("SIGTERM", () => process.exit(0));
     await new Promise(() => {});
 }

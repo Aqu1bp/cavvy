@@ -4,16 +4,17 @@
 
 import { children, createEffect, createResource, createSignal, createUniqueId, For, Match, Show, Switch, type JSX } from "solid-js";
 import { render } from "solid-js/web";
-import { ArrowLeft, Check, ChevronDown, CircleArrowUp, Laptop, Plus, RefreshCw, Server, Trash2 } from "lucide-solid";
+import { ArrowLeft, Check, ChevronDown, CircleArrowUp, Laptop, Plus, RadioTower, RefreshCw, Server, Trash2 } from "lucide-solid";
 import type { ServerProblem, UnknownHost } from "@shared/protocol";
 import { homeRpc, machineIssue, setMachineIssue, switchMachine, trustMachine, userAsked } from "../lib/machines";
 import { machine, os } from "../lib/platform";
 import { createServerForm, hostKey, type AddStep } from "../lib/server-form";
 import { updateServer } from "../lib/server-update";
-import { app, homeOn, reportError, rpc, setApp, warmLink } from "../state/app";
+import { app, homeOn, reportError, rpc, setApp, toast, warmLink } from "../state/app";
 import { goHomeOn, goingTo } from "../state/go-home";
 import { HERE, removeServerOn, refreshServerList, serverList, serverTouched, setServerSync } from "../state/servers";
 import { Dialog } from "./ui/Dialog";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Menu } from "./ui/Menu";
 import { Spinner } from "./ui/bits";
 import { ServerConnect } from "./ServerConnect";
@@ -186,6 +187,23 @@ function ServerMenu(p: { anchor: () => HTMLElement | undefined }) {
     );
     const close = () => setServerMenu(false);
     const toggleSync = (name: string, next: boolean) => setServerSync(name, next, () => void refetch());
+    const [allow, setAllow] = createSignal<string>();
+    const [changing, setChanging] = createSignal<string>();
+    const relay = async (name: string, on: boolean) => {
+        if (changing()) return;
+        setChanging(name);
+        try {
+            const result = await servers().call("servers.setSshRelay", { name, on });
+            if (serverMenu()) void refetch();
+            void refreshServerList();
+            if (result?.relayUnconfirmed) toast(`Relay off locally. ${name} didn't confirm.`, "warn");
+            else toast(`SSH relay ${on ? "enabled" : "off"} for ${name}`, "info", { label: "Undo", run: () => relay(name, !on) });
+        } catch (e) {
+            reportError(e);
+        } finally {
+            setChanging(undefined);
+        }
+    };
     // It can be put back, so nothing is asked first. (A rented machine stays rented: deleting it is asked of an agent.)
     const remove = async (name: string, rented?: boolean) => {
         close();
@@ -196,7 +214,8 @@ function ServerMenu(p: { anchor: () => HTMLElement | undefined }) {
         }
     };
     return (
-        <Menu label="Machines" open={serverMenu()} anchor={p.anchor} onClose={close} align={menuAlign()} width={272} class="menu machine-menu">
+        <>
+        <Menu label="Machines" open={serverMenu()} anchor={p.anchor} onClose={close} align={menuAlign()} width={300} class="menu machine-menu">
             <button role="menuitemradio" aria-checked={!runsOn()} class="menu-item" onClick={() => (close(), goTo(undefined))}>
                 <span class="menu-check">
                     <Show when={!runsOn()}>
@@ -222,6 +241,21 @@ function ServerMenu(p: { anchor: () => HTMLElement | undefined }) {
                             </Show>
                         </button>
                         <span class="machine-acts">
+                            <button
+                                role="menuitem"
+                                class="icon-btn icon-btn-sm machine-act"
+                                title={s.sshRelay ? `Turn off SSH relay for ${s.name}` : `Allow a public relay when SSH to ${s.name} is blocked`}
+                                aria-label={`SSH relay for ${s.name}`}
+                                aria-pressed={s.sshRelay ? "true" : "false"}
+                                disabled={!!changing()}
+                                onClick={() => {
+                                    close();
+                                    if (s.sshRelay) void relay(s.name, false);
+                                    else setAllow(s.name);
+                                }}
+                            >
+                                <Show when={changing() !== s.name} fallback={<Spinner />}><RadioTower size={14} /></Show>
+                            </button>
                             <button
                                 role="menuitem"
                                 class={`icon-btn icon-btn-sm machine-act${s.sync?.state === "error" ? " tone-warn" : ""}`}
@@ -253,6 +287,11 @@ function ServerMenu(p: { anchor: () => HTMLElement | undefined }) {
                 <span class="menu-item-name">Add server…</span>
             </button>
         </Menu>
+        <ConfirmDialog open={!!allow()} title={`Allow an SSH relay for ${allow()}?`} confirmLabel="Allow relay" tone="primary"
+            onClose={() => setAllow(undefined)} onConfirm={() => relay(allow()!, true)}>
+            A public relay can see both IP addresses, and SSH sees relayed connections as local.
+        </ConfirmDialog>
+        </>
     );
 }
 

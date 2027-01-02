@@ -21,6 +21,8 @@ export interface ServerEntry {
     identityFile?: string;
     /** Where this server's host key is kept, when the user's ssh config keeps none for it (ssh.ts trustHostKey). */
     knownHostsFile?: string;
+    /** A reference into server-keys, never a transport token. */
+    sshRelay?: string;
     /** A machine rented for this (an agent created it): what it is, what it costs, and how it's given back. */
     cloud?: ServerCloud;
     /** Opt-in: sync this machine's Cavvy API keys and MCP server secrets to this server. Never syncs CLI subscription credentials. */
@@ -107,6 +109,7 @@ function checked(e: Partial<ServerEntry>): ServerEntry {
         out.knownHostsFile = f;
     }
     if (e.cloud !== undefined) out.cloud = checkedCloud(e.cloud);
+    if (typeof e.sshRelay === "string" && /^[a-f0-9]{32}$/.test(e.sshRelay)) out.sshRelay = e.sshRelay;
     if (typeof e.sync === "boolean") out.sync = e.sync;
     if (e.takeBack === true) out.takeBack = true;
     // Saved by an earlier build of this branch: key sync was the only switch.

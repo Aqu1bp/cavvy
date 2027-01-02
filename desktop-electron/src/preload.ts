@@ -166,6 +166,8 @@ addEventListener("DOMContentLoaded", sayGround);
 /** Counts the switches asked for: the last one is the one that loads the window. */
 let leaving = 0;
 
+window.addEventListener("online", () => ipcRenderer.send("network_returned"));
+
 const speech: SpeechBridge | undefined = process.platform === "darwin" && process.arch === "arm64" ? {
     info: () => ipcRenderer.invoke("speech_info"),
     configure: (key, on) => ipcRenderer.invoke("speech_configure", key, on),

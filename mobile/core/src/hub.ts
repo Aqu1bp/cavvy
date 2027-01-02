@@ -131,17 +131,18 @@ function keyFor(card: MachineCardInfo): string {
 export function addMachine(card: MachineCardInfo, via?: string): Machine {
     // Paired with: it's wanted here, and so is what it brings.
     if (!via) decline(Object.fromEntries(Object.entries(declined).filter(([id, by]) => id !== card.id && by !== card.id)));
+    const route = { ...(card.relay && { relay: card.relay }), ...(card.brings === true && { brings: true as const }) };
     const had = machines.find((m) => m.id === card.id);
     if (had) {
         // Named by who brings it, or itself, until the user names it.
         const named = had.name !== (had.as ?? had.name) || (via && via !== had.via);
-        const now: Machine = { ...had, ...(named ? {} : { name: card.name }), ...(via && via !== had.via ? {} : { as: card.name }), ...(via && had.via && via !== had.via ? { also: { ...had.also, [via]: card.name } } : {}), ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, removed: undefined, old: undefined, ...(via ? {} : { via: undefined, also: undefined }) };
+        const now: Machine = { ...had, ...(named ? {} : { name: card.name }), ...(via && via !== had.via ? {} : { as: card.name }), ...(via && had.via && via !== had.via ? { also: { ...had.also, [via]: card.name } } : {}), ...route, platform: card.platform, removed: undefined, old: undefined, ...(via ? {} : { via: undefined, also: undefined }) };
         if (JSON.stringify(now) !== JSON.stringify(had)) keep(machines.map((m) => (m === had ? now : m)));
         watch(now);
         watches.get(now.key)?.poke();
         return now;
     }
-    const made: Machine = { key: keyFor(card), name: card.name, as: card.name, id: card.id, ...(card.relay ? { relay: card.relay } : {}), platform: card.platform, ...(via ? { via } : {}) };
+    const made: Machine = { key: keyFor(card), name: card.name, as: card.name, id: card.id, ...route, platform: card.platform, ...(via ? { via } : {}) };
     keep([...machines, made]);
     watch(made);
     changedCount();

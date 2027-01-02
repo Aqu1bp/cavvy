@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { CANCEL_RESTART, QUIT, readDesktopCommands, readSidecarMessages, shareSpeech, sidecarLine } from "../src/server/sidecar";
+import { CANCEL_RESTART, NETWORK_RETURNED, QUIT, readDesktopCommands, readSidecarMessages, shareSpeech, sidecarLine } from "../src/server/sidecar";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 const ready = { type: "ready", port: 43371, token: "sample", version: "1.0 (café ☕)", build: "test-build" } as const;
@@ -39,6 +39,16 @@ test("no other output supplies a connection, and a new process starts with an em
     expect(seen[0]).toMatchObject({ type: "ready", port: 1, token: "sample" });
 });
 
+test("waking up and returning online reach the running server without quitting it", () => {
+    let returns = 0;
+    const quit = readDesktopCommands(() => { throw new Error("unexpected restart"); }, () => returns++);
+    expect(quit(bytes("network-"))).toBeFalse();
+    expect(returns).toBe(0);
+    expect(quit(bytes("returned\nnetwork-returned\r\n"))).toBeFalse();
+    expect(returns).toBe(2);
+    expect(quit(bytes(QUIT))).toBeTrue();
+});
+
 test("cancelling the update keeps the server up. A following quit or legacy line stops it", () => {
     const data = bytes("restart-cancelled\r\nrestart-cancelled\nquit");
     for (let i = 0; i <= data.length; i++) {
@@ -58,9 +68,11 @@ test("cancelling the update keeps the server up. A following quit or legacy line
 
 test("only a complete desktop message can share speech, and stopping it does not quit the app", () => {
     const values: (string | undefined)[] = [];
-    const data = bytes(shareSpeech("/Offline/हिन्दी\npath") + shareSpeech() + 'share-speech "file:relative"\n');
-    const read = readDesktopCommands(() => {}, (folder) => values.push(folder));
+    let returns = 0;
+    const data = bytes(shareSpeech("/Offline/हिन्दी\npath") + NETWORK_RETURNED + shareSpeech() + 'share-speech "file:relative"\n');
+    const read = readDesktopCommands(() => {}, () => returns++, (folder) => values.push(folder));
     for (const byte of data) expect(read(new Uint8Array([byte]))).toBeFalse();
+    expect(returns).toBe(1);
     expect(values).toEqual(["/Offline/हिन्दी\npath", undefined, undefined]);
     expect(read(bytes(QUIT + shareSpeech("/ignored")))).toBeTrue();
     expect(values).toHaveLength(3);

@@ -13,6 +13,7 @@ export function sidecarLine(message: SidecarMessage): string {
 
 export const QUIT = "quit\n";
 export const CANCEL_RESTART = "restart-cancelled\n";
+export const NETWORK_RETURNED = "network-returned\n";
 
 // A pipe can split any line, including in the middle of a character. Only
 // the newline commits a message. Each process gets a fresh reader.
@@ -55,10 +56,11 @@ const SHARE = "share-speech ";
 export const shareSpeech = (folder?: string) => SHARE + JSON.stringify(folder ?? null) + "\n";
 
 /** True once asked to quit. Older apps may write any line to stop the server. */
-export function readDesktopCommands(cancelRestart: () => void, share?: (folder?: string) => void) {
+export function readDesktopCommands(cancelRestart: () => void, networkReturned?: () => void, share?: (folder?: string) => void) {
     let quit = false;
     const read = lines((line) => {
         if (line + "\n" === CANCEL_RESTART) cancelRestart();
+        else if (line + "\n" === NETWORK_RETURNED) networkReturned?.();
         else if (share && line.startsWith(SHARE) && !quit) {
             let folder: unknown;
             try { folder = JSON.parse(line.slice(SHARE.length)); } catch { /* Disable it. */ }

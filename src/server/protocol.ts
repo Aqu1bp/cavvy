@@ -1182,7 +1182,7 @@ export interface SessionLists {
     sessions: SessionSummary[];
     archived: SessionSummary[];
     seq: number;
-    /** A phone may keep this exact answer as the starting point for its next list. */
+    /** A remote client may keep this exact answer as the starting point for its next list. */
     version?: string;
     /** Present only for a matching version. Start with that list, drop these ids, then put in the rows above. */
     changes?: { from: string; removed: string[] };
@@ -2520,6 +2520,8 @@ export interface ServerSummary {
     rented?: boolean;
     /** Kept in sync with this machine (ServerEntry.sync): on, off, or left out when it hasn't been asked. */
     syncOn?: boolean;
+    /** The user has allowed SSH to fall back to an encrypted relay. */
+    sshRelay?: boolean;
     /** Sync status when an error or pending sign-in needs attention. */
     sync?: ServerSyncStatus;
 }
@@ -2805,6 +2807,8 @@ export interface PhonesState {
 
 /** Where a machine is found by a phone, and what it's called: `id` its public key, `platform` its icon. */
 export interface MachineCardInfo {
+    /** The phone can bring its sign-in on the first stream. */
+    brings?: true;
     id: string;
     relay?: string;
     name: string;
@@ -2912,6 +2916,7 @@ export interface Methods {
     "servers.copy": { params: { name: string }; result: { took: string; left?: string } };
     "servers.sync": { params: { name?: string }; result: { results: ServerSyncItemResult[] } };
     "servers.setSync": { params: { name: string; on: boolean }; result: null };
+    "servers.setSshRelay": { params: { name: string; on: boolean }; result: null | { relayUnconfirmed: true } };
     "servers.check": { params: { name: string }; result: ServerCheck };
     /**
      * `retry`: the window's connection trying again by itself. `renew`: the sign-in it was last given opened nothing.
@@ -3053,7 +3058,7 @@ export interface Methods {
     "sessions.lists": {
         params: {
             limit?: number;
-            /** Phone: "" to start, then the last list's version. */
+            /** Remote clients use "" to start, then the last list's version. */
             since?: string;
             /** Rows edited since that list, to read back even if unchanged on the server. */
             refresh?: string[];
