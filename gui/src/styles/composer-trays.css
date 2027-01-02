@@ -742,3 +742,33 @@ pre.att-preview {
 :where(.main[data-narrow~="440"], .stage-pane[data-narrow~="440"]) .queue-kind {
     display: none;
 }
+
+/* ---------- orchestrated work (TeamTray.tsx) ---------- */
+.tray-team .btn-sm {
+    height: calc(24 * var(--sp));
+}
+
+.tray-team[data-tone="amber"] .tray-text {
+    color: var(--amber);
+}
+
+.tray-team[data-tone="green"] .tray-text {
+    color: var(--green);
+}
+
+.tray-team[data-tone="red"] .tray-text {
+    color: var(--red);
+}
+
+.tray-where {
+    flex: none;
+    padding-right: calc(6 * var(--sp));
+    color: var(--text-3);
+    font-size: calc(12 * var(--sp));
+}
+
+/* Home's Orchestrate switch. */
+.bar-team[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+}

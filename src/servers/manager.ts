@@ -729,6 +729,11 @@ export class ServerLinks {
         return (await this.watches.get(name)?.connectNow(5000)) ?? false;
     }
 
+    /** Every server there is. */
+    entries(): ServerEntry[] {
+        return listServers();
+    }
+
     /** The servers connected now, to ask about their sessions (src/server/far-peers.ts), by name. */
     connectedServers(): Map<string, MachineWatch> {
         return new Map([...this.watches].filter(([, w]) => w.overview().state === "connected"));

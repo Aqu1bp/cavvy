@@ -185,7 +185,7 @@ test("panel tabs follow external selections, reuse tools, and close to a neighbo
         inspectorPane: pane, setInspectorPane: select, simulatorOffered: available, browserUnseen: () => false, simulatorUnseen: () => false,
         setReview() {}, setPrefs() {}, panelFull: () => false, setPanelFull() {}, collapsePanel: () => { hidden = true; }, prefs: { fontSize: 16 },
         Menu: (p: any) => () => p.open && p.children, PanelPicker, BrowserPane: icon, FilesPane: () => node("files"), PanelActions: icon,
-        FileDiff: icon, GalleryVerticalEnd: icon, Folder: icon, SquareTerminal: icon, MessageSquareText: icon, Globe: icon, Smartphone: icon, Plus: icon, Check: icon, X: icon, Maximize2: icon,
+        FileDiff: icon, GalleryVerticalEnd: icon, Folder: icon, SquareTerminal: icon, MessageSquareText: icon, Globe: icon, Smartphone: icon, UsersRound: icon, Plus: icon, Check: icon, X: icon, Maximize2: icon,
         rowLive: () => true, neighborTab, tabName,
         onMount() {}, queueMicrotask() {},
     });

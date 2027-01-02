@@ -5,6 +5,7 @@
 import { createEffect, createRoot } from "solid-js";
 import { app, homeAt, homeOwnWorktree, homeShownMode, rpc, startPicked } from "./app";
 import { comparison } from "./comparison";
+import { teamOn } from "./orchestrate";
 
 /** What the server was last told, and when. */
 let told: { key: string; at: number } | undefined;
@@ -13,8 +14,8 @@ const AGAIN_MS = 30_000;
 
 function typed(text: string) {
     const cwd = app.homeCwd;
-    // Not a command, nor a message to several models (each gets a worktree as it's sent).
-    if (app.activeId !== undefined || !cwd || !text.trim() || /^[/!]/.test(text) || comparison.picks() || !homeOwnWorktree()) return;
+    // Not a command, nor a message to several models (each gets a worktree as it's sent), nor a team's (its lead gets one of its own).
+    if (app.activeId !== undefined || !cwd || !text.trim() || /^[/!]/.test(text) || comparison.picks() || teamOn() || !homeOwnWorktree()) return;
     const { there } = homeAt(), mode = homeShownMode(), from = startPicked(cwd, there?.on);
     const key = JSON.stringify([cwd, there?.on, mode, from]), now = Date.now();
     if (told?.key === key && now - told.at < AGAIN_MS) return;

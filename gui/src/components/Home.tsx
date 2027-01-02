@@ -19,8 +19,10 @@ import { forgetInspected, inspect, inspectedBefore } from "../state/home-ahead";
 import { Composer } from "./Composer";
 import { homeMenus, WorktreePicker } from "./WorktreePicker";
 import { ErrorCards } from "./ErrorCards";
+import { teamOn } from "../state/orchestrate";
 import { motionMs } from "./LiveLine";
 
+const TeamRow = lazy(() => import("./TeamHome").then((m) => ({ default: m.TeamRow })));
 const ProjectMenu = lazy(() => homeMenus().then((m) => ({ default: m.ProjectMenu })));
 
 /** The composer's prefixes, under it at its far end: a click types one where the caret is. */
@@ -239,7 +241,7 @@ export function Home() {
                 <div class="home-scroll" ref={setScroller}>
                     <div class="home-stack" ref={setStack}>
                         <section class="home-card card-surface card" aria-label="New session">
-                            <h1 class="home-title">{!app.homeCwd ? "Choose a project to start" : modelMissing() ? "Connect a model to start" : "What should we work on?"}</h1>
+                            <h1 class="home-title">{!app.homeCwd ? "Choose a project to start" : modelMissing() ? "Connect a model to start" : teamOn() ? "What should the team build?" : "What should we work on?"}</h1>
                             {/* A window on a server with no model: the ways to connect one there (Servers.tsx mountConnect). */}
                             <Show when={modelMissing()}>
                                 <div class="home-connect" role="group" aria-label="Connect a model" ref={mount("mountConnect")} />
@@ -261,7 +263,8 @@ export function Home() {
                             </div>
                             {/* Worktrees are made on the window's own machine. */}
                             <Show when={app.homeCwd && info()?.git}>
-                                <WorktreePicker cwd={app.homeCwd!} branch={info()?.branch} base={info()?.project && (info()!.worktreeFrom ?? "")} onMoved={() => void refetch()} />
+                                <Show when={teamOn()}><Suspense><TeamRow /></Suspense></Show>
+                                <WorktreePicker team={teamOn()} cwd={app.homeCwd!} branch={info()?.branch} base={info()?.project && (info()!.worktreeFrom ?? "")} onMoved={() => void refetch()} />
                             </Show>
                             {/* This computer's terminal sessions in the folder, to carry on here. */}
                             <Show when={app.homeCwd && homeOn() === undefined ? app.homeCwd : undefined} keyed>
@@ -302,7 +305,7 @@ export function Home() {
                             under={hints}
                             onText={(t) => setTyped(Boolean(t))}
                             compare={compareOption(app.homeCwd, inspected.loading ? undefined : Boolean(info()?.git), homeOn() !== undefined ? "Not on another machine yet." : undefined)}
-                            placeholder={!app.homeCwd ? "Choose a project folder to start" : "Describe a task or ask a question"}
+                            placeholder={!app.homeCwd ? "Choose a project folder to start" : teamOn() ? "Describe what it should do when it's finished" : "Describe a task or ask a question"}
                         />
                     </div>
                 </div>

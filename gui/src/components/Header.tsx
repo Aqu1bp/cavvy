@@ -5,9 +5,9 @@
 
 import { createEffect, createMemo, createSignal, For, lazy, on, Show, Suspense, type JSX } from "solid-js";
 import { Archive, ChevronDown, ClipboardCopy, Code, Copy, Ellipsis, FileDiff, GitBranch, Hand, History, Minimize2, PanelLeft, Pencil, Search, ShieldAlert, Sparkles, SquarePen, TerminalSquare, Trash2, X } from "lucide-solid";
-import type { SessionSummary } from "@shared/protocol";
+import type { SessionSummary, WorkMemberView } from "@shared/protocol";
 import type { SessionHandle } from "../state/app";
-import { app, homeFolderOf, homeProject, machineFor, editorReaches, reportError, rpc, toast } from "../state/app";
+import { activate, app, homeFolderOf, homeProject, machineFor, editorReaches, reportError, rpc, toast } from "../state/app";
 import { archive, deleteSession, editorName, exportSession, newSession, openInEditor, openReview, openWaiting, refreshEditors, rename, toggleSidebar } from "../state/actions";
 import { useFolderChanges } from "../state/changes";
 import { prefs } from "../state/prefs";
@@ -279,6 +279,15 @@ export function Header(p: { handle?: SessionHandle; title?: string }) {
                             {s().projectName}
                         </button>
                         <CrumbSep />
+                        {/* One of a team's agents: under its lead's chat. */}
+                        <Show when={s().orchestrate?.role !== "lead" && (s().orchestrate as WorkMemberView | undefined)}>
+                            {(w) => (
+                                <>
+                                    <Crumb title={`Back to ${w().lead.title}`} onClick={() => void activate(w().lead.id).catch(reportError)}>{w().lead.title}</Crumb>
+                                    <CrumbSep />
+                                </>
+                            )}
+                        </Show>
                         <Show
                             when={!editing()}
                             fallback={

@@ -12,6 +12,7 @@ export const sessionCommands = {
     init: { name: "init", description: "Create a CAVVY.md with notes about this codebase" },
     review: { name: "review", description: "Review the current changes (or a PR number) for bugs", args: "[pr|focus]" },
     goal: { name: "goal", description: "Keep working until a condition holds (/goal clear stops)", args: "[condition]" },
+    orchestrate: { name: "orchestrate", description: "Give this to a team of agents that builds, checks and opens the pull request by itself", args: "<what to build>" },
     trust: { name: "trust", description: "Trust this folder yourself (MCP approvals, diagnostics after edits)", noAttachments: true },
     btw: { name: "btw", description: "Ask about this session in a side chat, without adding to it", args: "<question>", noAttachments: true },
     loop: { name: "loop", description: "Run a prompt now and then every interval (default 10m); /loop stop stops it", args: "[interval] <prompt>", noAttachments: true },

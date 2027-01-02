@@ -24,6 +24,8 @@ export interface WakeInput {
     unlimited?: true;
     /** Kept in the session's log until it's told, so closing the session with it waiting loses nothing. */
     saved?: true;
+    /** From Cavvy itself, which runs the work this session is part of (src/agent/orchestrate.ts): told as it is, to be acted on. */
+    work?: true;
     /** Already delivered another way while this message was in flight. */
     superseded?: () => boolean;
     /** Called as a turn takes it (true), and again if that turn never got it and it waits once more (false). */
@@ -259,6 +261,11 @@ export class WakeQueue {
 
 /** The prompt for wakes: what happened, marked as not coming from the user. */
 export function formatWakes(wakes: Wake[]): string {
+    const work = wakes.filter((w) => w.work);
+    if (work.length) {
+        const rest = wakes.filter((w) => !w.work);
+        return [`From Cavvy, which runs the work this session is part of:\n\n${work.map((w) => w.text).join("\n\n")}`, ...(rest.length ? [formatWakes(rest)] : [])].join("\n\n");
+    }
     // Quoted text (a comment) can't close the tag and pass for Cavvy's own words.
     const body = wakes.map((w) => `<event source="${escapeAttr(w.source)}"${w.key ? ` key="${escapeAttr(w.key)}"` : ""}>\n${w.text.replace(/<(\/?)event\b/gi, "‹$1event")}\n</event>`).join("\n\n");
     const messages = wakes.filter((w) => w.from).length;

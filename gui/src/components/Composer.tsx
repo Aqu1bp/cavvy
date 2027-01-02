@@ -23,6 +23,7 @@ import { answerText, composerFileProblem, takesPdf } from "../lib/card-input";
 import { ProviderIcon } from "./ui/ProviderIcon";
 import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
+import { setTeamOn, teamOn } from "../state/orchestrate";
 import { ComposerMeter } from "./ComposerMeter";
 import { refModel } from "../lib/limits";
 import { AttachmentChips } from "./AttachmentChips";
@@ -54,6 +55,7 @@ import { tagsFor } from "../lib/tags-slot";
 import type { TagPlace } from "../lib/tags";
 import { completionEdit, completionToken, createCompletions, type MenuItem, type MenuStatus } from "../lib/completions";
 
+const TeamTray = lazy(() => import("./TeamTray"));
 const ComposerMenu = lazy(() => import("./ComposerMenu"));
 
 /** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
@@ -356,6 +358,12 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         const t = token();
         if (!ta || !t) return;
         const { insert, at } = completionEdit(item, t, text());
+        // On Home it's a switch: the prompt is written as any other.
+        if (item.kind === "command" && !item.mention && item.cmd.name === "orchestrate" && !p.sessionId && !p.aside) {
+            setText("");
+            dismissMenu();
+            return void setTeamOn(true);
+        }
         // Enter can run a complete command with no arguments. A click fills it in.
         const runs = run && item.kind === "command" && !item.mention && !item.cmd.args && text() === `/${item.cmd.name}`;
         if (t.kind === "mention") tagsFor("@")?.picked(place, insert);
@@ -429,10 +437,13 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // Compare is offered on the window's own Home. Keep a later choice when its sheet closes.
         const start = picks ? startPicked(home, undefined) : undefined;
         const ran = picks && { path: app.homeCwd!, models: [...picks], text: t, attachments: atts, mode: mode(), from: homeStartsFrom() };
+        const typed = !card && !p.aside ? message.match(/^\s*\/orchestrate(?:\s+([\s\S]*))?$/) : undefined;
+        const team = typed ? (typed[1]?.trim() ?? "") : !card && !sessionId && !p.aside && teamOn() && !message.trimStart().startsWith("/") ? message : undefined;
+        if (team === "") return finish(false), toast("Add what to build after /orchestrate", "warn");
         // A first comparison can still be loading its view. Don't send the old prompt or selection after leaving Home.
         const currentRun = () => Boolean(ran && draft.holds(submitted) && picks === runPicks() && !runProblem() && canSend()
             && app.homeCwd === home && homeStartsFrom() === ran.from && mode() === ran.mode && connFor(onId()) === "open");
-        const ok = card ? await card.answer(t, [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : opening ? await opening(message, atts, (id, sent) => draft.openedChat(submitted, id, sent)) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId } } : {}), sent, accepted: (id) => {
+        const ok = card ? await card.answer(t, [...atts]).catch(() => false) : ran ? await startRun(ran, currentRun) : team !== undefined ? await import("../state/team").then((m) => m.startTeam(team, [...atts])).catch((e: unknown) => (reportError(e), false)) : opening ? await opening(message, atts, (id, sent) => draft.openedChat(submitted, id, sent)) : await send(message, atts, { followUp: busy() ? followUp(opposite) : undefined, ...(p.aside ? { to: { id: sessionId } } : {}), sent, accepted: (id) => {
             if (!wasDeleted(id) && t.trim()) composerStorage.remember(id, t);
             // While what was sent is still in the box: not once it's cleared (quick), from the toast's retry, or on another
             // project's Home gone to meanwhile.
@@ -659,6 +670,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         // A message doesn't wait for an idle compaction: it stops it and goes.
         if (busy() && st()?.activity?.idle) return "Send to stop compacting…";
         if (busy()) return labels().placeholder;
+        if (teamTray()) return teamTray();
         return p.placeholder ?? "Ask, plan, or describe a change…";
     };
     // Review comments don't go with a card's answer: alone, they're no answer.
@@ -694,8 +706,13 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     /** A sign-in's card is up for this put-off row: the row isn't shown beside its own card. */
     const signInCardUp = (watchId: string) => interactions().some((i) => i.kind === "signin" && signInCardFor(watchId, i));
     const laterSignIns = () => (p.sessionId ? st()?.watches?.filter((w) => w.kind === "sign-in" && !signInCardUp(w.id)) ?? [] : []);
+    /** Orchestrated work's tray, until it's over: what its box says. */
+    const teamTray = () => {
+        const w = p.sessionId && !p.aside ? st()?.orchestrate : undefined;
+        return w && (w.role !== "lead" ? (w.done ? "Write to the lead instead" : "Tell this agent something") : w.state !== "done" && "Change something, or ask how it's going") || undefined;
+    };
     /** A tray sits on the box: its top corners square off to meet it. */
-    const attached = () => Boolean((p.sessionId && h() && stepsTrayShown(p.sessionId, h()!.view)) || (p.sessionId && st()?.queued.length) || laterSignIns().length);
+    const attached = () => Boolean((p.sessionId && h() && stepsTrayShown(p.sessionId, h()!.view)) || (p.sessionId && st()?.queued.length) || laterSignIns().length || teamTray());
     /** A turn runs, and no request card is up: what it's doing is the turn's live line (LiveLine.tsx), not a row here. */
     const working = () => Boolean(p.sessionId && busy() && !interactions().length && !far.asks?.(p.sessionId));
 
@@ -768,6 +785,7 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 <StashTray items={draft.stashes()} box={() => ta} onRestore={restoreStash} onDiscard={discardStash} />
             </Show>
             <div class="trays">
+                <Show when={teamTray() ? st() : undefined}>{(s) => <Suspense><TeamTray state={s()} /></Suspense>}</Show>
                 <Show when={p.sessionId ? h() : undefined}>{(handle) => <StepsTray sessionId={p.sessionId!} view={handle().view} />}</Show>
                 <Show when={p.sessionId && st()?.queued.length}>
                     <QueueTab sessionId={p.sessionId!} state={st()!} />
@@ -910,6 +928,11 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                         <Plus size={16} />
                     </button>
                     {pickers()}
+                    <Show when={p.variant === "home" && !p.aside}>
+                        <button type="button" class="bar-btn bar-team" aria-pressed={teamOn()} title={teamOn() ? "One agent instead" : "Give it to a team of agents"} onClick={() => (setTeamOn(!teamOn()), ta?.focus())}>
+                            <span class="bar-main">Orchestrate</span>
+                        </button>
+                    </Show>
                     <span class="composer-spacer" />
                     <span class="send-wrap">
                     <Show when={sendHint()}>

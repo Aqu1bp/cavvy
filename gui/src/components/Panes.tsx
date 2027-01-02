@@ -15,7 +15,9 @@ import { ErrorCards } from "./ErrorCards";
 import { Header } from "./Header";
 import { Transcript } from "./Transcript";
 import { Composer } from "./Composer";
-import { AgentView } from "./Agents";
+
+/** The same one the window opens over a session (App.tsx), fetched at idle. */
+const AgentView = lazy(() => import("./Agents").then((m) => ({ default: m.AgentView })));
 
 const FloatingScreens = lazy(() => import("./FloatingScreens").then((m) => ({ default: m.FloatingScreens })));
 

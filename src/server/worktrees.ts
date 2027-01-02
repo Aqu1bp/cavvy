@@ -248,7 +248,7 @@ function chosenTarget(location: string): Target {
 /** How long output is still read once Git has exited: a filter's background child can hold the pipe open indefinitely. */
 const DRAIN_MS = 500;
 
-interface GitRun {
+export interface GitRun {
     code: number | null;
     stdout: string;
     stderr: string;
@@ -261,8 +261,8 @@ interface GitRun {
  * Waits for Git itself (killed at the timeout), not for its pipes to close. `lazyFetch` only for the checkout itself.
  * `maxBytes`: at most that much of its output is kept, and Git is stopped once it writes more (`cut`). Exported for tests.
  */
-export async function runGitAsync(cwd: string, args: string[], timeoutMs: number, o: { lazyFetch?: boolean; maxBytes?: number } = {}): Promise<GitRun> {
-    const proc = spawn(gitArgv(args), { cwd, env: o.lazyFetch ? cwdGitEnv() : noLazyFetch(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+export async function runGitAsync(cwd: string, args: string[], timeoutMs: number, o: { lazyFetch?: boolean; maxBytes?: number; env?: Record<string, string> } = {}): Promise<GitRun> {
+    const proc = spawn(gitArgv(args), { cwd, env: { ...(o.lazyFetch ? cwdGitEnv() : noLazyFetch()), ...o.env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     let timedOut = false;
     const timer = setTimeout(() => {
         timedOut = true;

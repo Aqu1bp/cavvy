@@ -6,9 +6,12 @@ const BETWEEN = "one Cavvy asks another";
 const PHONES = "the page on a Mac that lets phones in";
 const UNASKED = "no window asks it either";
 const PICTURES = "asked by Swift, on the pictures' own socket (App/Stream.swift)";
+const TEAM = "a phone starts a team with /orchestrate and writes to its lead; the whole team is paused on a computer";
 
 export const NOT_ON_PHONE: Record<string, string> = {
     "offers.session": LENDS, "offers.asking": LENDS, "offers.moveBrowser": LENDS,
+    "orchestrate.places": TEAM, "orchestrate.start": TEAM, "orchestrate.control": TEAM,
+    "team.place": BETWEEN, "team.repo": BETWEEN, "team.start": BETWEEN, "team.sync": BETWEEN,
     "sync.files": BETWEEN, "sync.apply": BETWEEN, "sync.state": BETWEEN,
     "peers.read": BETWEEN, "peers.send": BETWEEN, "peers.start": BETWEEN,
     "phones.state": PHONES, "phones.showCode": PHONES, "phones.hideCode": PHONES, "phones.remove": PHONES,

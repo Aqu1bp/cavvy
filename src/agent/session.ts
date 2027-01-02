@@ -44,9 +44,16 @@ export interface SessionMeta {
     onBranch?: true;
     /** Started by the user from another session's suggested task (tasks.start). */
     suggestedBy?: SuggestedBy;
+    /** Part of orchestrated work (src/agent/orchestrate.ts): the lead's session id, and what this one is in it. */
+    work?: { id: string; role: "lead" | "worker" | "checker" };
     /** Made to sort its project's suggested tasks (suggestions.sort): its agent may update the notes of them all. */
     sorts?: true;
 }
+
+const validWork = (v: unknown): v is NonNullable<SessionMeta["work"]> => {
+    const w = v as SessionMeta["work"];
+    return Boolean(w) && typeof w!.id === "string" && ["lead", "worker", "checker"].includes(w!.role);
+};
 
 export interface ForkOrigin {
     id: string;
@@ -1295,7 +1302,7 @@ export class Session {
             }
             try {
                 const l = JSON.parse(raw) as Line;
-                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(l.onBranch === true ? { onBranch: true as const } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}) };
+                if (l.t === "meta") meta = { id: l.id, cwd: l.cwd, createdAt: l.createdAt, version: l.version, system: l.system, ...(l.forkOf ? { forkOf: l.forkOf } : {}), ...(typeof l.startedBy === "string" ? { startedBy: l.startedBy } : {}), ...(typeof l.from === "string" ? { from: l.from } : {}), ...(typeof l.startedOn === "string" ? { startedOn: l.startedOn } : {}), ...(l.onBranch === true ? { onBranch: true as const } : {}), ...(validSuggestedBy(l.suggestedBy) ? { suggestedBy: l.suggestedBy } : {}), ...(l.sorts === true ? { sorts: true as const } : {}), ...(validWork(l.work) ? { work: l.work } : {}) };
                 else lines.push(l);
             } catch {
                 // a torn final line from a crash; ignore it
