@@ -136,11 +136,29 @@ export function trustIsOwn(dir: string): boolean {
     return ownOnly().some((o) => caseless(o) === d);
 }
 
-/** Inside a folder whose trust is its own (trustOwnOnly) that the user hasn't trusted: someone else's code. */
+/** A whole repository (a clone: server/git-clone.ts), not a worktree of one, whose .git is a file. */
+function isRepository(dir: string): boolean {
+    try {
+        return lstatSync(join(dir, ".git")).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Someone else's code checked out in a repository of the user's, whose Git hooks could run it: inside a folder whose
+ * trust is its own (trustOwnOnly) that the user hasn't trusted. Not for being in a clone of its own, which has no hooks
+ * from anywhere else: it's asked about for what's in it, as any folder.
+ */
 export function othersCode(dir: string): boolean {
     const d = resolve(dir);
     const all = ownOnly();
-    return all.length > 0 && all.some((o) => insideOwn(onDisk(d), o)) && !trustedByUser(d);
+    return all.length > 0 && all.some((o) => insideOwn(onDisk(d), o) && !isRepository(o)) && !trustedByUser(d);
+}
+
+/** `path`, a new worktree of `main`, is trusted for where it is, while `main` is a clone the user hasn't trusted. */
+export function escapesOwnTrust(main: string, path: string): boolean {
+    return trustIsOwn(main) && !trustedByUser(main) && trustedByUser(path);
 }
 
 /**

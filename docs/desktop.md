@@ -39,7 +39,7 @@ After that, Cavvy updates itself to each new release. When one is out, a downloa
 
 ## Setting up
 
-The first time, Cavvy opens on setup, over the whole window. The night sky beside the steps gets a star trail for each agent you connect; the sidebar comes with your first project.
+The first time, Cavvy opens on setup, over the whole window. The night sky beside the steps gets a star trail for each agent you connect; the sidebar comes once you've chosen where to start.
 
 1. **Welcome to Cavvy.** Each coding agent Cavvy can use has a tile that says how it stands on this computer.
    - Installed and signed in: its account and plan, already picked. Click a tile to leave it out. One with only free models, or billed to an API key, starts unpicked. Once connected, turn it off in Settings → Providers.
@@ -48,7 +48,7 @@ The first time, Cavvy opens on setup, over the whole window. The night sky besid
    - Or add an API key: the provider is recognized from the key, and the key is checked before it's kept. **More providers** opens Settings → Providers.
 
    **Continue** (or Enter) connects what's picked, and goes on once the first is ready. **Use a server**, on both steps, is for working on another machine: nothing is needed on this one.
-2. **Open a project.** The folders you last used with Claude Code or Codex are offered, newest first (Enter opens the first), or choose any folder. Cavvy reads the folder names from those tools' session history and changes nothing there. Skipped when a project is already open.
+2. **Choose where to start.** The folders you last used with Claude Code or Codex are offered, newest first (Enter opens the first), or choose any folder. **Start without a project** needs none: see [Starting a session without a project](starting-sessions.md#without-a-project). Cavvy reads the folder names from those tools' session history and changes nothing there. Skipped when a project is already open.
 
 The first step comes back, beside the sidebar and without the sky, whenever no model is connected, such as after the last one is turned off in Settings. A window on a server doesn't show it: connect models there in Settings → Providers. `bun run gui:demo --setup` walks through it with stand-ins.
 

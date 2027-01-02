@@ -800,6 +800,8 @@ export interface SuggestionFrom {
     effort?: EffortLevel;
     /** Its folder is in a Git repository: a new worktree can be made there. */
     git: boolean;
+    /** It has no project: `cwd` is the folder that stands for that (projects.none), where its task gets a new folder of its own. */
+    none?: boolean;
 }
 
 /** Where a suggestion went. */
@@ -1338,6 +1340,8 @@ export interface ProjectInfo {
     askTrust?: boolean;
     branch?: string;
     git: boolean;
+    /** This is where sessions without a project go (projects.none), not a project: each started here gets a new folder in it. An older server doesn't say. */
+    none?: true;
     /** The project the folder belongs to: a worktree's is its repository's main checkout, any other folder is its own. An older server doesn't say. */
     project?: string;
     /** A new session here can have a worktree of its own (session.create's `worktree`). An older server doesn't say. */
@@ -2685,6 +2689,8 @@ export type ServerEvent =
     | { type: "models.changed" }
     /** A CLI's sign-in started with providers.signIn, to the windows that asked: how it stands (`view`), or how it ended. */
     | ({ type: "providers.signIn" } & CliSignIn)
+    /** How far a clone (projects.clone) is, to the window that asked: `step` is a plain word ("Receiving", "Checking out"). */
+    | { type: "projects.cloning"; id: string; step: string; percent?: number }
     /** A project's scripts changed (in any window); `project` is ProjectScripts.project. */
     | { type: "scripts.changed"; project: string }
     /** What the list says of suggested tasks changed, or a session began or stopped sorting them. */
@@ -3355,6 +3361,21 @@ export interface Methods {
      */
     "projects.browserMove": { params: { sessionId: string; title?: string; projectId?: string }; result: { state: BrowserState; id?: string } | null };
     "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
+    /** The folder that stands for "No project", made when it isn't there. A session.create in it gets a new folder of its own. */
+    "projects.none": { params: Record<string, never>; result: ProjectInfo };
+    /**
+     * Where a clone goes unless the user picks another folder: beside the project used last, else ~/Projects. Refused with
+     * "bad_url". `copy`: that repository is there already, and this is a free name for another (projects.clone `name`).
+     */
+    "projects.cloneTarget": { params: { url: string; parent?: string }; result: { name: string; parent: string; path: string; copy?: string; /** `path` as the errors of projects.clone write it (~ for that machine's home). An older server doesn't say. */ shown?: string } };
+    /**
+     * Clones into `parent`/<name>. `name`: the `copy` projects.cloneTarget gave. `id`: the caller's, for progress (projects.cloning) and cancelling. Refused with
+     * "bad_url", "cloned" (that repository is there already, in `folder`), "exists" (something else is, `folder`),
+     * "no_access", "sign_in" (GitHub, with `gh` signed out), "ssh", "cancelled" or "clone_failed"; nothing is left then.
+     */
+    "projects.clone": { params: { id: string; url: string; parent?: string; name?: string }; result: ProjectInfo };
+    /** Answered once nothing of it is left. */
+    "projects.cloneCancel": { params: { id: string }; result: null };
     /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */
     "projects.suggested": { params: Record<string, never>; result: SuggestedProject[] };
     "projects.worktrees": { params: { path: string }; result: WorktreeInfo[] };

@@ -21,6 +21,7 @@ import { GitHandles, redactedError } from "./git-handles";
 import { sameRepository, sessionWorktree } from "./session-worktrees";
 import { gitBranches, gitCreateBranch, gitFetch, gitPull, gitSwitch, gitSyncInfo, worktreeTop } from "./git-sync";
 import { gitPrWorktree, gitPullRequests } from "./git-pr";
+import { GitClones, type UsedFolder } from "./git-clone";
 import { github, type Github } from "./github/api";
 import { actOnGithub, createIssue } from "./github/act";
 import { GUIDE_SYSTEM, guidePrompt, parseGuide, ReviewGuides } from "./github/guide";
@@ -42,7 +43,8 @@ import { lstat, readdir, realpath, stat } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { isDeepStrictEqual } from "util";
 import { homedir, hostname, userInfo } from "os";
-import { APP_TITLE, APP_VERSION, cavvyHome, paths } from "../config/paths";
+import { APP_TITLE, APP_VERSION, cavvyHome, chatsRoot, paths } from "../config/paths";
+import { datedChatName, isChatFolder, isChatsRoot, listedFrom, listedUnder, makeChatFolder, makeChatsRoot, NO_PROJECT, projectNameOf } from "../config/chats";
 import { LEGACY } from "../config/legacy";
 import { computerUseEnabled, JsonFileError, loadedUnreadable, loadScope, loadScopeChecked, loadSettings, readJson, readJsonCached, settingsPath, unreadableSettings, updateSettings, worktreeSettings, writeJson, isEffort, type Effort, type Settings } from "../config/settings";
 import { savedIdleCompaction } from "../config/idle-compaction";
@@ -91,7 +93,7 @@ import { holderOf } from "../agent/turn-places";
 import { madeWorktrees, type MadeWorktree } from "../agent/worktree-owners";
 import { checkPathInput, confinePath, defaultDetectEnv, opensAsProject, opensInside, detectEditor, editorArgv, editorById, EDITOR_IDS, EDITORS, MAX_COL, MAX_LINE, position, takesLines, type DetectEnv } from "./editors";
 import { childEnv, pathSettling } from "../util/env";
-import { expandPath, isInside, MAX_SHOWN_IMAGE, sniffImage, tildePath } from "../util/files";
+import { expandPath, isInside, MAX_SHOWN_IMAGE, noRoom, sniffImage, tildePath } from "../util/files";
 import { maskKey, redact, redactPrefix } from "../util/redact";
 import { errorProblem, type Problem } from "../util/problems";
 import { whole } from "../util/scrub";
@@ -121,7 +123,7 @@ import { CLI_SOURCES, findCliSession, listCliProjects, listCliSessions, readCliT
 import { CliSignIns } from "./cli-sign-ins";
 import { cavvyLinks, importModel, keepCliLinks, keepSideChatLinks, linkKey, writeImportedSession, type CavvyLinks } from "./cli-import";
 import { CODEX_CLIENT_NAME } from "../backends/codex";
-import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, removeUnsavedSession, restoreSession, trashSession, type SessionFlags } from "./session-delete";
+import { checkId, claimForDelete, listTrash, locateSession, purgeTrash, removeChatFolder, removeUnsavedSession, restoreSession, savedSessionIn, trashSession, type SessionFlags } from "./session-delete";
 import { searchSessions, warmSearch } from "./search";
 import { usageDays, usageSummary } from "./usage";
 import { askMachines, USAGE_GRACE_MS, withMachines, type Asked } from "./usage-machines";
@@ -251,6 +253,8 @@ export interface EngineOptions {
      * this Cavvy last stopped carry on by themselves once it starts. A server's Cavvy gives it (src/servers/host.ts).
      */
     working?: string;
+    /** For tests: the home folder and the temporary folders clones look at. */
+    clones?: ConstructorParameters<typeof GitClones>[0];
     /** The clock snoozes wake by (tests). */
     now?: () => number;
     /** Told when a turn starts with none running, and when the last one running ends: a Mac server stays awake between the two (src/servers/wake.ts). */
@@ -664,6 +668,7 @@ export class Engine {
             this.broadcast({ type: "models.changed" });
         },
     });
+    private readonly clones: GitClones;
     /** Session titles, asked of one model together when several come at once (title-queue.ts). */
     readonly titles = new TitleQueue();
     readonly clients = new Set<EngineClient>();
@@ -810,6 +815,7 @@ export class Engine {
 
     constructor(private o: EngineOptions = {}) {
         this.fallbackModel = o.fallbackModel;
+        this.clones = new GitClones(o.clones);
         this.terminals = new Terminals({ graceMs: o.terminalGraceMs });
         this.unregisterAccountRoots = registerAccountRoots(() => this.accountProjects());
         if (!o.away) {
@@ -850,11 +856,11 @@ export class Engine {
         }
         for (const s of left) keepSideChatLinks(join(sideChatsDir(), s));
         rmSync(sideChatsDir(), { recursive: true, force: true });
-        purgeTrash();
+        this.purge();
         void this.dropLeftReadied();
         // Snoozes that ran out while Cavvy was closed wake now.
         this.sweep();
-        this.purgeTimer = setInterval(() => purgeTrash(), PURGE_EVERY_MS);
+        this.purgeTimer = setInterval(() => this.purge(), PURGE_EVERY_MS);
         this.purgeTimer.unref?.();
         // Plans are kept current while a window is there to show them (limitsTick).
         this.limitTimer = setInterval(() => void this.limitsTick(), limitTiming.tickMs);
@@ -998,6 +1004,7 @@ export class Engine {
         this.serverLinks?.stopWatching();
         for (const c of [...this.mcpCallbacks.values()]) c.stop();
         this.cliSignIns.stop();
+        const clonesStopped = this.clones.stop();
         this.planChecks.abort();
         // Plan checks: those waiting don't start; those running are stopped and waited for, alongside the rest of the
         // shutdown, as long as runCli may take to kill one that doesn't stop and give up on its output.
@@ -1031,6 +1038,7 @@ export class Engine {
         await waitForMcp(Promise.all([...this.workspaces.values()].map((w) => w.mcp.closeAll().catch(() => undefined))));
         await Promise.race([this.checkingPlans, new Promise((r) => setTimeout(r, 1500))]);
         await limitChecksStopped;
+        await clonesStopped;
         this.unregisterAccountRoots();
     }
 
@@ -1610,12 +1618,15 @@ export class Engine {
     }
 
     private settingsIn(p: string, found = projectConfigSummary(p)): Settings {
+        // No session works in the chats root itself: what's in it says nothing of one started there.
+        if (isChatsRoot(p)) return loadSettings(p, { trusted: false });
         return this.workspaces.get(p)?.settings ?? loadSettings(p, { trusted: isTrusted(p) || !found.length });
     }
 
     /** `withMode`: with the mode a session there starts in (Home's folder; not each of the recent ones). */
     inspectProject(path: string, withMode = false): ProjectInfo {
         const p = resolve(expandHome(path));
+        if (isChatsRoot(p)) return this.noProject(withMode);
         const exists = isDir(p);
         const trusted = exists && isTrusted(p);
         const found = exists ? projectConfigSummary(p) : [];
@@ -1643,8 +1654,29 @@ export class Engine {
         };
     }
 
+    /** "No project" as Home shows it: nothing to trust and no Git, also when the folder around it is a repository. */
+    private noProject(withMode: boolean): ProjectInfo {
+        const root = chatsRoot();
+        const exists = isDir(root);
+        return {
+            path: root,
+            name: NO_PROJECT,
+            exists,
+            trusted: exists,
+            needsTrust: [],
+            askTrust: false,
+            git: false,
+            none: true,
+            project: root,
+            ...(withMode && exists ? { startMode: this.startModeIn(root) } : {}),
+            openedAt: readStore().recent?.find((r) => r.path === root)?.at,
+        };
+    }
+
     async trustProject(path: string, trust: boolean): Promise<ProjectInfo> {
         const p = resolve(expandHome(path));
+        // Trust in it would reach into every session's folder.
+        if (isChatsRoot(p)) return this.noProject(true);
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         if (trust) {
             this.declined.delete(p);
@@ -1761,25 +1793,54 @@ export class Engine {
         void ws.mcp.closeAll().catch(() => undefined);
     }
 
-    private recentProjects(): ProjectInfo[] {
+    /** Every folder a session or the recent list names, as listed (sessions without a project under the chats root), newest first. */
+    private usedFolders(): [path: string, at: number][] {
         const seen = new Map<string, number>();
-        for (const r of readStore().recent ?? []) seen.set(r.path, Math.max(seen.get(r.path) ?? 0, r.at));
-        for (const [path, at] of this.usedAt) seen.set(path, Math.max(seen.get(path) ?? 0, at));
+        // Sessions without a project count for the folder theirs are in, never for their own.
+        const used = (path: string, at: number) => seen.set(listedUnder(path), Math.max(seen.get(listedUnder(path)) ?? 0, at));
+        for (const r of readStore().recent ?? []) used(r.path, r.at);
+        for (const [path, at] of this.usedAt) used(path, at);
         // Projects you've used from the terminal show up too.
         // A session in a worktree of its own counts for the project it was started from.
-        for (const s of listAllSessions(60)) if (!seen.has(s.from ?? s.cwd)) seen.set(s.from ?? s.cwd, s.updatedAt);
+        for (const s of listAllSessions(60)) if (!seen.has(listedUnder(s.cwd, s.from))) seen.set(listedUnder(s.cwd, s.from), s.updatedAt);
+        return [...seen].sort((a, b) => b[1] - a[1]);
+    }
+
+    /** For where a clone goes: what's been used in this run has been looked at already. */
+    private lastUsed = (): UsedFolder[] => this.usedFolders().map(([path]) => ({ path, seen: this.usedAt.has(path) }));
+
+    private async cloneProject(client: EngineClient, p: Record<string, any>): Promise<ProjectInfo> {
+        const id = text(p.id, "id", 200);
+        const path = await this.clones.clone({
+            id,
+            url: str(p.url, "url"),
+            parent: optText(p.parent, "parent", 4096),
+            name: optText(p.name, "name", 300),
+            used: this.lastUsed,
+            onStep: (at) => void (this.clients.has(client) && client.send({ type: "projects.cloning", id, ...at })),
+        });
+        // Another folder than what was there before by that name: nothing said or opened for that one counts.
+        this.declined.delete(path);
+        this.forgetWorkspace(path);
+        this.remember(path);
+        return this.inspectProject(path, true);
+    }
+
+    private recentProjects(): ProjectInfo[] {
         // The sixteen folders used last, then what they leave out of the sixteen projects used last: many worktrees of one
         // project don't push the others out.
         const out: ProjectInfo[] = [];
         const projects = new Set<string>();
-        for (const [path, at] of [...seen].sort((a, b) => b[1] - a[1])) {
+        for (const [path, at] of this.usedFolders()) {
             if (projects.size === 16) break;
             const project = mainOfWorktree(path) ?? path;
             const more = out.length >= 16;
             if (more && projects.has(project)) continue;
             const p = this.inspectProject(more ? project : path);
-            if (!p.exists) continue;
-            projects.add(project);
+            // The chats root once, also when it was opened by another spelling.
+            const key = p.none ? p.path : project;
+            if (!p.exists || (p.none && projects.has(key))) continue;
+            projects.add(key);
             out.push({ ...p, openedAt: at });
         }
         return out;
@@ -1788,8 +1849,9 @@ export class Engine {
     /** When each project was last used here: the recent list's order, between the store's writes. */
     private usedAt = new Map<string, number>();
 
-    private remember(path: string) {
+    private remember(folder: string) {
         const now = Date.now();
+        const path = listedUnder(folder);
         this.usedAt.delete(path);
         this.usedAt.set(path, now);
         if (this.usedAt.size > 64) this.usedAt.delete(this.usedAt.keys().next().value!);
@@ -1810,7 +1872,7 @@ export class Engine {
         return {
             id: rt.id,
             cwd: rt.ws.cwd,
-            projectName: basename(rt.session.meta.from ?? rt.ws.cwd) || rt.ws.cwd,
+            projectName: projectNameOf(rt.ws.cwd, rt.session.meta.from),
             title: rt.title ?? rt.firstPrompt()?.replace(/\s+/g, " ").slice(0, 120) ?? "New session",
             createdAt: rt.session.meta.createdAt,
             // Its file's time can be a moment later (a turn's end, saved once the turn is put away).
@@ -1826,7 +1888,7 @@ export class Engine {
             settled: lists.settled.has(rt.id),
             model: rt.session.model,
             live: true,
-            ...(rt.session.meta.from ? { from: rt.session.meta.from } : {}),
+            ...listedFrom(rt.ws.cwd, rt.session.meta.from),
             ...(rt.suggestedCount ? { suggested: rt.suggestedCount } : {}),
             run: run ? { ...run, ...(rt.ws.absent ? {} : { outcome: runOutcome(rt) }) } : undefined,
             ...snoozeOf(rt.id, lists),
@@ -1840,7 +1902,7 @@ export class Engine {
         const out = new Map<string, SessionSummary>();
         // Only the list asked for is read: the other side of `archived` grows with history.
         for (const s of listAllSessions(limit, { match: (s) => arch.has(s.id) === archived && !this.decidingTasks.has(s.id) })) {
-            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: basename(s.from ?? s.cwd) || s.cwd, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...(s.from ? { from: s.from } : {}), run: runs.get(s.id), ...(lists.waiting.get(s.id) ? { suggested: lists.waiting.get(s.id) } : {}), ...snoozeOf(s.id, lists) });
+            out.set(s.id, { id: s.id, cwd: s.cwd, projectName: projectNameOf(s.cwd, s.from), title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, messages: s.messages, status: "idle", ...(s.stopped ? { stopped: true as const } : {}), pinned: pinned.has(s.id), archived: arch.has(s.id), settled: settled.has(s.id), model: s.model, live: false, ...listedFrom(s.cwd, s.from), run: runs.get(s.id), ...(lists.waiting.get(s.id) ? { suggested: lists.waiting.get(s.id) } : {}), ...snoozeOf(s.id, lists) });
         }
         // A suggested task's session with only its refused prompt (in its composer): listed, though nothing's said in it
         // (the list is cut to `limit` below, as the rest are). One deleted since, or listed as any other now (something
@@ -1855,7 +1917,7 @@ export class Engine {
                 if (!file) gone.push(d.session);
                 continue;
             }
-            out.set(d.session, { id: d.session, cwd: label.cwd, projectName: basename(label.from ?? label.cwd) || label.cwd, ...(label.from ? { from: label.from } : {}), title: label.title, createdAt: d.at, updatedAt: d.at, messages: 0, status: "idle", pinned: pinned.has(d.session), archived: arch.has(d.session), settled: settled.has(d.session), live: false });
+            out.set(d.session, { id: d.session, cwd: label.cwd, projectName: projectNameOf(label.cwd, label.from), ...listedFrom(label.cwd, label.from), title: label.title, createdAt: d.at, updatedAt: d.at, messages: 0, status: "idle", pinned: pinned.has(d.session), archived: arch.has(d.session), settled: settled.has(d.session), live: false });
         }
         if (gone.length) updateStore((s) => {
             s.taskDrafts = (s.taskDrafts ?? []).filter((d) => !gone.includes(d.session));
@@ -1908,7 +1970,7 @@ export class Engine {
             id: h.id,
             title: redact(this.runtimes.get(h.id)?.title ?? h.title),
             cwd: h.cwd,
-            projectName: basename(h.cwd) || h.cwd,
+            projectName: projectNameOf(h.cwd),
             archived: arch.has(h.id),
             seg: h.seg,
             index: h.index,
@@ -1928,12 +1990,15 @@ export class Engine {
     /** `unlisted`: its folder isn't one of the user's projects (a session that lends to one on a server: guestFor). */
     async createSession(cwd: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string; unlisted?: boolean; guestOf?: string; from?: string; startedOn?: string; onBranch?: boolean; suggestedBy?: SuggestedBy; sorts?: boolean; /** Nobody is told of it yet (readySession). */ ahead?: boolean } = {}): Promise<Runtime> {
         const p = resolve(expandHome(cwd));
+        if (isChatsRoot(p)) return await this.createChat("", opts);
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
+        // Another one in a folder in the chats root (an agent's, say): listed with the rest of those without a project.
+        if (!opts.unlisted && !opts.from && isChatFolder(p)) opts = { ...opts, from: chatsRoot(), onBranch: true };
         const ws = this.workspaceFor(p);
         const session = Session.create(p);
         // Kept in its first line, so it lasts through compaction and restarts (StartSession's bound on chains).
         if (opts.startedBy) session.meta.startedBy = opts.startedBy;
-        if (opts.from) session.meta.from = opts.from;
+        if (opts.from) session.meta.from = listedUnder(p, opts.from);
         if (opts.startedOn) session.meta.startedOn = opts.startedOn;
         if (opts.onBranch) session.meta.onBranch = true;
         if (opts.suggestedBy) session.meta.suggestedBy = opts.suggestedBy;
@@ -1951,6 +2016,50 @@ export class Engine {
     }
 
     /**
+     * A new session without a project: in a new folder of its own in the chats root, named from `about` (its first
+     * message), else by the date. Every way to make a session in the root comes here, so none works in the root itself
+     * or in a folder that was there. One that can't start leaves no folder behind.
+     */
+    private async createChat(about: string, opts: Parameters<Engine["createSession"]>[1] = {}): Promise<Runtime> {
+        let path: string;
+        try {
+            path = makeChatFolder(sessionWorktreeName(about) ?? datedChatName(), (p) => this.liveIn(p) || savedSessionIn(p));
+        } catch (e) {
+            throw chatsRootError(e);
+        }
+        try {
+            // It's empty, so what it's said to have comes from around it (a repository the chats root is in): not
+            // asked about, as the folder is new, and not used.
+            if (projectConfigSummary(path).length && !isTrusted(path)) this.declined.add(path);
+            return await this.createSession(path, { ...opts, from: chatsRoot(), onBranch: true, startedOn: undefined });
+        } catch (e) {
+            await Promise.all([...this.runtimes.values()].filter((rt) => rt.ws.cwd === path).map((rt) => this.unload(rt).catch(() => undefined)));
+            this.chatGone(path);
+            throw e;
+        }
+    }
+
+    /** A session here works in `cwd`, or one closing does (one saved, here or in a terminal, is told by savedSessionIn). `but`: not that one. */
+    private liveIn(cwd: string, but?: string): boolean {
+        const open = [...this.runtimes.values()].filter((rt) => rt.id !== but).flatMap((rt) => rt.folders);
+        return [...open, ...[...this.closingIn].filter(([id]) => id !== but).flatMap(([, folders]) => folders)].some(within(cwd));
+    }
+
+    /** The session in `cwd` is gone for good: when that was its own folder in the chats root, it goes too if it's empty. */
+    private chatGone(cwd: string, id?: string) {
+        if (isChatFolder(cwd) && removeChatFolder(cwd, (p) => this.liveIn(p, id))) this.chatFolderGone(cwd);
+    }
+
+    private chatFolderGone(cwd: string) {
+        this.declined.delete(resolve(cwd));
+        this.forgetWorkspace(resolve(cwd));
+    }
+
+    private purge() {
+        purgeTrash({ live: (cwd) => this.liveIn(cwd), folderGone: (cwd) => this.chatFolderGone(cwd) });
+    }
+
+    /**
      * A new session in a worktree of its own: on no branch (its agent makes one, OWN_WORKTREE_NOTE), at the folder's
      * commit (or `from`, the branch the user picked; or origin/HEAD, as the `worktree.baseRef` setting says; always the
      * folder's for one another session's agent started, `startedBy`: StartSession says so), named from `about` (its first message), where
@@ -1960,8 +2069,11 @@ export class Engine {
      */
     private async createInOwnWorktree(cwd: string, about: string, opts: { model?: string; mode?: PermissionModeId; accounts?: Record<string, string>; startedBy?: string }, start?: string, /** Made before its message is sent (readySession): told where, just before. */ ahead?: (path: string) => void): Promise<Runtime> {
         const from = resolve(expandHome(cwd));
+        if (isChatsRoot(from)) return await this.createChat(about, opts);
         if (!isDir(from)) throw new RpcError(`${from} isn't a folder`);
         this.checkTrust(from);
+        // A folder in the chats root isn't in the repository around that, if there is one: only in one of its own.
+        if (!start && isChatFolder(from) && !isInside(realPath(gitRoot(from) ?? dirname(from)), realPath(from))) return await this.createSession(from, opts);
         // Nothing to check out: told from its files, not by Git failing to make one, which is no yes to work in the folder.
         if (!start && withoutCommits(from)) return await this.createSession(from, opts);
         const settings = this.workspaces.get(from)?.settings ?? loadSettings(from, { trusted: isTrusted(from) });
@@ -2038,7 +2150,7 @@ export class Engine {
      */
     private async readySession(cwd: string, opts: { mode?: PermissionModeId }, start?: string): Promise<void> {
         const from = resolve(expandHome(cwd));
-        if (this.stopping || !isDir(from) || (this.o.memoryShort ?? memoryShort)() || withoutCommits(from) || !this.mayReady(from)) return;
+        if (this.stopping || isChatsRoot(from) || !isDir(from) || (this.o.memoryShort ?? memoryShort)() || withoutCommits(from) || !this.mayReady(from)) return;
         this.checkTrust(from);
         const now = this.readyKey(cwd, opts.mode, start);
         if (!now || this.stopping) return;
@@ -2188,7 +2300,7 @@ export class Engine {
                 if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
                 // Each as a session made here would come out: Manual for what isn't a mode, and for Bypass where it isn't turned on (Runtime).
                 const real = (m: PermissionMode): PermissionMode => (PERMISSION_MODES.includes(m) ? modeAllowed(m, this.bypassAllowed(p)) : "default");
-                const folder = real(this.defaultMode(this.workspaceFor(p)));
+                const folder = real(isChatsRoot(p) ? defaultMode(this.settingsIn(p), p).mode : this.defaultMode(this.workspaceFor(p)));
                 // On the user's own computer, no freer than their own settings file says: the folder's file can ask
                 // for more of the user (Manual, Plan), but isn't their word on what another machine's session gets.
                 return onServer() ? folder : narrowerMode(folder, real(defaultMode(loadScope("user", p), p).mode));
@@ -2423,10 +2535,12 @@ export class Engine {
     /** Claude Code and Codex sessions that ran in this folder, newest first, marked when already in Cavvy. */
     cliSessionsList(cwd: string): CliSessionsList {
         const p = resolve(expandHome(cwd));
-        if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
+        // None to go on with without a project: each session there is a new one, in a folder of its own.
+        const none = isChatsRoot(p);
+        if (!none && !isDir(p)) throw new RpcError(`${p} isn't a folder`);
         const now = Date.now();
         const links = cavvyLinks(this.aliasesOf(p, []));
-        const listings = CLI_SOURCES.map((source) => ({ source, ...listCliSessions(source, p, { sort: (id, origin) => sortCliSession(links, source, id, origin) }) }));
+        const listings = CLI_SOURCES.map((source) => ({ source, ...(none ? { sessions: [], more: 0, held: [], moreHeld: 0 } : listCliSessions(source, p, { sort: (id, origin) => sortCliSession(links, source, id, origin) })) }));
         const sessions: CliSessionInfo[] = listings
             .flatMap((l) => [...l.sessions, ...l.held])
             .map((s) => ({
@@ -2477,6 +2591,8 @@ export class Engine {
         if (!CLI_SOURCES.includes(source as CliSource)) throw new RpcError("source must be claude-code or codex");
         if (!validCliId(id)) throw new RpcError("That isn't a Claude Code or Codex session id");
         const p = resolve(expandHome(cwd));
+        // None is listed there (cliSessionsList), and no session works in the chats root itself.
+        if (isChatsRoot(p)) throw new RpcError(`No ${getProvider(source as string)?.name ?? "terminal"} session ${String(id).slice(0, 200)} without a project`, "not_found");
         if (!isDir(p)) throw new RpcError(`${p} isn't a folder`);
         // The listing and trust checks in importNow belong to this folder.
         const key = `${p}\0${linkKey(source as CliSource, id)}`;
@@ -2655,6 +2771,8 @@ export class Engine {
                     this.closing.delete(id);
                     this.closingIn.delete(id);
                 }
+                // Never saved: nothing opens it again, so nothing needs its folder.
+                if (!this.runtimes.has(id) && !existsSync(file)) this.chatGone(cwd, id);
                 // Its files' history isn't kept for as long as the server runs, unless it's opened again meanwhile
                 // (the same history then) or its turn is still stopping (still saving to it).
                 if (!rt.closedMidTurn) void FileHistory.release(rt.session, () => !this.stopping && !this.runtimes.has(id) && !this.closing.has(id)).catch(() => undefined);
@@ -2952,6 +3070,8 @@ export class Engine {
             }
             throw e;
         }
+        // Never saved, so there's no Undo; one in the trash keeps its folder until it's purged.
+        if (!trashed && rt) this.chatGone(rt.ws.cwd, id);
         for (const c of this.clients) c.subs.delete(id);
         updateStore((s) => {
             for (const key of STORE_FLAGS) if (s[key]) s[key] = s[key]!.filter((x) => x !== id);
@@ -3400,9 +3520,12 @@ export class Engine {
         const suggestion = shownSuggestions(session.suggestions.values()).find((s) => s.id === suggestionId);
         if (!suggestion) throw new RpcError("That suggestion is gone.", "not_found");
         const { cwd: at, from } = session.meta;
+        const about = { title: live?.title ?? "", ...(session.model ? { model: session.model } : {}) };
+        const under = listedUnder(at, from);
+        if (under === chatsRoot()) return { suggestion, from: { ...about, cwd: under, git: false, none: true } };
         // Its worktree removed since: the project it was made from.
         const cwd = !isDir(at) && from && isDir(from) ? from : at;
-        return { suggestion, from: { title: live?.title ?? "", cwd, ...(session.model ? { model: session.model } : {}), git: Boolean(isDir(cwd) && gitRoot(cwd)) } };
+        return { suggestion, from: { ...about, cwd, git: Boolean(isDir(cwd) && gitRoot(cwd)) } };
     }
 
     /** What's been suggested in `cwd`'s repository and still counts (SUGGEST_LIMITS.knownMs), by any session. */
@@ -3730,10 +3853,11 @@ export class Engine {
         const effort = optText(p.effort, "effort", 20);
         if (effort && !isEffort(effort)) throw new RpcError(`${effort} isn't an effort level.`, "effort_unavailable");
         const cwd = resolve(expandHome(text(p.cwd, "cwd", 4096)));
-        if (!isDir(cwd)) throw new RpcError(`No folder ${cwd} here.`, "no_folder");
+        const none = isChatsRoot(cwd);
+        if (!none && !isDir(cwd)) throw new RpcError(`No folder ${cwd} here.`, "no_folder");
         // A folder with configuration that runs commands needs the user's trust first (as opening it would).
         try {
-            this.workspaceFor(cwd);
+            if (!none) this.workspaceFor(cwd);
         } catch (e) {
             if (e instanceof RpcError && e.code === "needs_trust") throw new RpcError(e.message, "needs_trust", e.folder ?? cwd);
             throw e;
@@ -3746,7 +3870,7 @@ export class Engine {
         const resume = asked || p.worktree === true ? await this.reusableTaskWorktree(origin.key, asked) : undefined;
         let made: { path: string; branch: string; commit?: string } | undefined;
         if (p.worktree === true || asked) {
-            const top = gitRoot(cwd);
+            const top = none ? undefined : gitRoot(cwd);
             if (!top) throw new RpcError("This folder isn't in a Git repository, so it can't have a worktree.", "not_git");
             try {
                 const w = resume ? listWorktrees(cwd).find((x) => x.managed && x.exists && x.branch && (resolve(x.path) === resolve(resume) || realPath(x.path) === realPath(resume))) : undefined;
@@ -3792,7 +3916,10 @@ export class Engine {
             // No mode: the folder's default, as a session the user makes there gets (session.create).
             // In a worktree made for it: listed under the project, its suggester's when it worked in one of its own.
             const project = made && (origin.machine ? cwd : this.projectIn(origin.session, cwd));
-            next = await this.createSession(there, { accounts, suggestedBy: origin, ...(project ? { from: project, onBranch: true } : {}) });
+            const opts = { accounts, suggestedBy: origin, ...(project ? { from: project, onBranch: true } : {}) };
+            next = none ? await this.createChat(prompt, opts) : await this.createSession(there, opts);
+            // Without a project: in the folder made for it.
+            if (none) there = next.ws.cwd;
         } catch (e) {
             if (!made) throw e;
             return failed(e);
@@ -5859,7 +5986,7 @@ export class Engine {
                 // `servers`: what was deleted on the servers this machine is connected to instead (the user's own
                 // computer, for its windows). Asked apart, so a slow server doesn't hold this machine's own list.
                 if (p.servers === true) return this.o.away || client.machine ? { rows: [], silent: [] } : await trashOnServers(this.serverLinks?.connectedServers() ?? new Map());
-                return listTrash().map((s) => ({ ...s, title: redact(s.title), ...(s.cwd ? { projectName: basename(s.cwd) || s.cwd } : {}) }));
+                return listTrash().map((s) => ({ ...s, title: redact(s.title), ...(s.cwd ? { projectName: projectNameOf(s.cwd) } : {}) }));
             }
             case "sessions.searchWarm":
                 // Not waited for: the first search finds what's been read by then, and reads the rest itself.
@@ -6927,9 +7054,26 @@ export class Engine {
                 if (p.home === true) client.homeProject = info.exists ? info.path : undefined;
                 return info;
             }
+            case "projects.none":
+                try {
+                    makeChatsRoot();
+                } catch (e) {
+                    throw chatsRootError(e);
+                }
+                return this.noProject(true);
+            case "projects.cloneTarget": {
+                const at = await this.clones.look(str(p.url, "url"), optText(p.parent, "parent", 4096), this.lastUsed);
+                return { ...at, shown: tildePath(at.path) };
+            }
+            case "projects.clone":
+                return await this.cloneProject(client, p);
+            case "projects.cloneCancel":
+                await this.clones.cancel(str(p.id, "id"));
+                return null;
             case "projects.suggested":
                 // On a server there's no terminal history of the user's to offer.
-                return this.o.away ? [] : listCliProjects({ skip: [cavvyHome()] });
+                // Nor sessions without a project, run from a terminal since.
+                return this.o.away ? [] : listCliProjects({ skip: [cavvyHome(), chatsRoot(), realPath(chatsRoot())] });
             case "git.sync": {
                 const cwd = this.gitFolder(p.cwd);
                 const info = await gitSyncInfo(cwd);
@@ -6983,11 +7127,13 @@ export class Engine {
                 return await this.githubCall(method, p);
             case "git.prWorktree": {
                 const pr = text(p.pr, "pr", 400);
+                refuseChatsRoot(p.cwd);
                 return await this.gitAction(p.cwd, false, (cwd) => gitPrWorktree(cwd, pr, this.o.log));
             }
             case "projects.worktrees":
                 return this.withoutReadied(listWorktrees(resolve(expandHome(str(p.path, "path")))));
             case "projects.createWorktree": {
+                refuseChatsRoot(p.path);
                 if (p.setup !== undefined && typeof p.setup !== "boolean") throw new RpcError("setup must be true or false", "invalid");
                 // Copy the client's accepted preview before checkout yields; never select a replacement later.
                 let preview: CreateWorktreeParams["setupScript"];
@@ -7016,6 +7162,7 @@ export class Engine {
             case "projects.removeWorktree":
                 return this.removeWorktree(resolve(expandHome(text(p.path, "path", 4096))), text(p.worktree, "worktree", 4096), optText(p.deleteIgnored, "deleteIgnored", 128));
             case "runs.start":
+                refuseChatsRoot(p.path);
                 return await startRun(this.runHost(), parseRunRequest(p, { validImage, resolvePath: (path) => resolve(expandHome(path)) }));
             case "projects.trust":
                 return this.trustProject(str(p.path, "path"), Boolean(p.trust));
@@ -7032,6 +7179,8 @@ export class Engine {
             case "fs.mentions": {
                 const cwd = resolve(str(p.cwd, "cwd"));
                 const query = str(p.query ?? "", "query");
+                // The message goes to a new folder: nothing here is in it.
+                if (isChatsRoot(cwd)) return [];
                 const ws = this.workspaces.get(cwd);
                 // The composer's @ shows a dozen; the Files tab's filter and Go to file ask for more.
                 const limit = Math.min(Math.max(Math.floor(Number(p.limit)) || 12, 1), 200);
@@ -7049,6 +7198,7 @@ export class Engine {
                 return await index.searchSoon(query, limit);
             }
             case "fs.children":
+                if (isChatsRoot(str(p.cwd, "cwd"))) return [];
                 return await projectChildren(str(p.cwd, "cwd"), str(p.dir, "dir"));
             case "fs.dirs":
                 return listDirs(str(p.path, "path"));
@@ -7264,6 +7414,18 @@ export class Engine {
 
 function expandHome(p: string): string {
     return p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
+}
+
+/** Git in the chats root is the repository around it, if anything's: refused as in any folder that isn't in one. */
+function refuseChatsRoot(path: unknown) {
+    if (typeof path === "string" && path && isChatsRoot(resolve(expandHome(path)))) throw new RpcError("This folder isn't in a Git repository.", "not_git");
+}
+
+/** Why a session without a project can't have a folder, in a few words. */
+function chatsRootError(e: unknown): RpcError {
+    const code = (e as NodeJS.ErrnoException).code;
+    const why = noRoom(e) ?? (code === "EACCES" || code === "EPERM" ? "permission denied" : code === "EROFS" ? "the disk is read-only" : code === "EEXIST" || code === "ENOTDIR" ? "something that isn't a folder is in the way" : redact((e as Error).message));
+    return new RpcError(`Couldn't make a folder in ${tildePath(chatsRoot())}: ${why}.`, "folder_failed");
 }
 
 /** The project a session in `cwd` is listed under: `project`, when it's another folder of the same repository, in any checkout of it. */

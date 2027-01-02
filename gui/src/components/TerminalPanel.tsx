@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, lazy, on, onCleanup, Show, untrack } from "solid-js";
 import { KeyRound, Play, Plus, X } from "lucide-solid";
 import "../styles/terminal.css";
-import { app, connOn, reportError, rpc, toast } from "../state/app";
+import { app, connOn, projectLabel, reportError, rpc, toast } from "../state/app";
 import { RpcError, type Rpc } from "../lib/rpc";
 import { machine } from "../lib/platform";
 import { terminalOpen, setTerminalOpen } from "../state/terminal";
@@ -233,7 +233,7 @@ export function TerminalPanel(p: { cwd?: string; hidden?: boolean; on?: string; 
                     <For each={currentTabs()}>{(tab) => <div class="terminal-tab" role="presentation" data-active={active()?.id === tab.id || undefined} data-ended={endedTabs()[tab.id] || undefined}>
                         <button role="tab" class="terminal-tab-main" aria-selected={active()?.id === tab.id} onClick={() => { terminalAsked(); setSelected(tab.id); }} title={tab.script?.setup ? `Setup script “${tab.script.name}” in ${tab.cwd}: ${tab.script.setup.command}` : tab.script ? `Script “${tab.script.name}” in ${tab.cwd}` : tab.cwd}>
                             {tab.script ? <Play size={11} fill="currentColor" stroke-width={0} /> : tab.login && !tab.login.install ? <KeyRound size={12} /> : undefined}
-                            <span class="truncate">{tabLabel(tab) ?? basename(tab.cwd)}</span>
+                            <span class="truncate">{tabLabel(tab) ?? (app.activeId ? basename : projectLabel)(tab.cwd)}</span>
                             {tabLabel(tab) ? undefined : <span class="terminal-tab-n"> {shellNumber(tab)}</span>}
                         </button>
                         <button class="terminal-tab-close" title="Close terminal and stop its shell" aria-label={`Close terminal ${tabLabel(tab) ?? shellNumber(tab)}`} onClick={() => close(tab)}><X size={12} /></button>

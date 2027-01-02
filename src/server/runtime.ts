@@ -90,6 +90,7 @@ import { HIDDEN_CHANGE } from "../util/hidden-change";
 import { redact, redactPrefix } from "../util/redact";
 import { redactedReport } from "../lsp/diagnostics";
 import { trustedByUser } from "../config/trust";
+import { listedFrom, projectNameOf } from "../config/chats";
 import { answerAttachments, attachedLabel, attachedPrompt, fileSaver, toWire, type AnswerAttach } from "./attachments";
 import { admitSteers, steeringBatch } from "../agent/steering";
 import { followUpFor, moveInQueue, type FollowUp } from "../agent/queue";
@@ -1458,8 +1459,8 @@ export class Runtime {
         return {
             id: this.id,
             cwd: this.ws.cwd,
-            projectName: basename(this.session.meta.from ?? this.ws.cwd) || this.ws.cwd,
-            ...(this.session.meta.from ? { from: this.session.meta.from } : {}),
+            projectName: projectNameOf(this.ws.cwd, this.session.meta.from),
+            ...listedFrom(this.ws.cwd, this.session.meta.from),
             title: this.session.title,
             createdAt: this.session.meta.createdAt,
             persisted: existsSync(this.session.path),

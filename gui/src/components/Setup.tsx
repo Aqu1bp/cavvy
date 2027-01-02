@@ -5,10 +5,11 @@
 // and the steps on a sheet over it. Loaded when it's first needed, not with the window.
 
 import { createEffect, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
-import { ArrowRight, Check, ExternalLink, Folder, FolderOpen, KeyRound } from "lucide-solid";
+import { ArrowRight, Check, ExternalLink, Folder, FolderDown, FolderOpen, KeyRound, SquarePen } from "lucide-solid";
 import type { ProviderInfo } from "@shared/protocol";
 import { app, noModel, reportError, rpc, serversUi } from "../state/app";
 import { chooseProject, openProject } from "../state/actions";
+import { homeMenus, openNoProject } from "./WorktreePicker";
 import { activeTheme, prefs } from "../state/prefs";
 import { setSettingsTab, setSetupOpen, setupOpen, setWelcome, terminalActions } from "../state/ui";
 import { accountOf, setupKey, checkCli, cliProviders, clis, connectWanted, install, keepFirstFolder, loginEnded, ready, setWanted, signIn, signInAct, tilesUp, wanted } from "../state/setup";
@@ -349,27 +350,30 @@ function crossfade(change: () => Promise<void>): Promise<void> {
 }
 
 function Project(p: { first: boolean }) {
-    // As many as keep this step the height of the first.
-    const [list] = createResource(() => rpc.call("projects.suggested", {}).then((all) => all.slice(0, 5), () => []));
+    // As many as fit a 1280×800 window with the rows under them.
+    const [list] = createResource(() => rpc.call("projects.suggested", {}).then((all) => all.slice(0, 4), () => []));
     const [opening, setOpening] = createSignal(false);
-    const open = async (path: string) => {
+    const go = async (home: () => Promise<void>) => {
         if (opening()) return;
         setOpening(true);
         try {
-            await (p.first ? crossfade(() => openProject(path, true)) : openProject(path, true));
+            await (p.first ? crossfade(home) : home());
             keepFirstFolder();
         } finally {
             setOpening(false);
         }
     };
+    const open = (path: string) => go(() => openProject(path, true));
+    const without = () => void go(openNoProject);
     const pick = async () => {
         const path = await chooseProject(true).catch((e) => void reportError(e));
         if (path) await open(path);
     };
+    const clone = () => void homeMenus().then((m) => m.openClone(open), reportError);
     let first: HTMLButtonElement | undefined;
-    let other: HTMLButtonElement | undefined;
-    // The likeliest answer takes the keyboard: Enter opens it.
-    createEffect(() => list.state === "ready" && queueMicrotask(() => (first ?? other)?.focus({ preventScroll: true })));
+    let none: HTMLButtonElement | undefined;
+    // The likeliest answer takes the keyboard: Enter goes on with it.
+    createEffect(() => list.state === "ready" && queueMicrotask(() => (first ?? none)?.focus({ preventScroll: true })));
     const some = () => Boolean(list()?.length);
     /** The CLIs whose history has them. */
     const whose = () => ["claude-code", "codex"].filter((id) => list()?.some((pr) => pr.from.includes(id))).map((id) => (id === "codex" ? "Codex" : "Claude Code")).join(" and ");
@@ -378,17 +382,27 @@ function Project(p: { first: boolean }) {
         <Show when={list.state === "ready"}>
             <div class="setup-col">
                 <header class="setup-head">
-                    <h1 class="setup-title">Open a project</h1>
-                    <p class="setup-lede">{some() ? `Recent in ${whose()}.` : "Any folder you want to work in."}</p>
+                    <h1 class="setup-title">Choose where to start</h1>
+                    <p class="setup-lede">{some() ? `Recent in ${whose()}.` : "You can open a project later."}</p>
                 </header>
                 <section class="setup-body" aria-label="Folders">
                     <Show
                         when={some()}
                         fallback={
-                            <button type="button" ref={other} class="setup-pick" disabled={opening()} onClick={() => void pick()}>
-                                <FolderOpen size={26} stroke-width={1.6} />
-                                Choose a folder…
-                            </button>
+                            <div class="setup-picks">
+                                <button type="button" ref={none} class="setup-pick" disabled={opening()} onClick={without}>
+                                    <SquarePen size={24} stroke-width={1.6} />
+                                    Start without a project
+                                </button>
+                                <button type="button" class="setup-pick" disabled={opening()} onClick={() => void pick()}>
+                                    <FolderOpen size={24} stroke-width={1.6} />
+                                    Choose a folder…
+                                </button>
+                                <button type="button" class="setup-pick" disabled={opening()} onClick={clone}>
+                                    <FolderDown size={24} stroke-width={1.6} />
+                                    Clone from a Git URL…
+                                </button>
+                            </div>
                         }
                     >
                         <div class="setup-folders">
@@ -408,6 +422,14 @@ function Project(p: { first: boolean }) {
                             <button type="button" class="setup-folder setup-other" disabled={opening()} onClick={() => void pick()}>
                                 <FolderOpen size={18} class="setup-folder-icon" />
                                 <span class="setup-folder-name">Choose another folder…</span>
+                            </button>
+                            <button type="button" class="setup-folder setup-other" disabled={opening()} onClick={clone}>
+                                <FolderDown size={18} class="setup-folder-icon" />
+                                <span class="setup-folder-name">Clone from a Git URL…</span>
+                            </button>
+                            <button type="button" class="setup-folder setup-other" disabled={opening()} onClick={without}>
+                                <SquarePen size={18} class="setup-folder-icon" />
+                                <span class="setup-folder-name">Start without a project</span>
                             </button>
                         </div>
                     </Show>

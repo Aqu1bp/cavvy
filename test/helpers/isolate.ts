@@ -1,7 +1,7 @@
 // Test isolation. Call isolate() at the top of every test file, BEFORE any
 // src module is imported (src modules are loaded with dynamic import()).
 //
-// - CAVVY_HOME points at a fresh temp dir, so ~/.cavvy is never touched.
+// - CAVVY_HOME points at a fresh temp dir, so ~/.cavvy is never touched (nor ~/cavvy-chats: its -chats sibling is used).
 // - CAVVY_NO_KEYCHAIN keeps the credential store off the OS keychain.
 // - CAVVY_BROWSER names no browser, so the Browser tools aren't offered unless a test sets it.
 // - CAVVY_SIMULATOR=0 hides the Mac's simulators, so the Simulator tools aren't offered unless a test fakes them.
@@ -45,6 +45,8 @@ const EXTRA = ["API_KEY", "BASE_URL", "MODEL", "CAVVY_MODEL"];
 
 export function isolate(): { home: string; cleanup: () => void } {
     const home = track(mkdtempSync(join(tmpdir(), "cavvy-test-")));
+    // Where sessions without a project go (chatsRoot): made beside it by a test that starts one.
+    const chats = track(`${home}-chats`);
     if (!resolve(home).startsWith(resolve(tmpdir()) + sep)) throw new Error(`refusing to use ${home} as CAVVY_HOME`);
     process.env.CAVVY_HOME = home;
     process.env.CAVVY_NO_KEYCHAIN = "1";
@@ -67,7 +69,7 @@ export function isolate(): { home: string; cleanup: () => void } {
     return {
         home,
         cleanup: () => {
-            for (const d of [home, claude, codex, agents]) rmSync(d, { recursive: true, force: true });
+            for (const d of [home, chats, claude, codex, agents]) rmSync(d, { recursive: true, force: true });
         },
     };
 }

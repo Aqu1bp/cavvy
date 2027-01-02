@@ -396,8 +396,11 @@ struct StartScreen: View {
                         pick("on", v.name.string ?? "a machine") { ForEach(v.machines.list, id: \.key.str) { m in Button { store.act("homeOn", ["machine": m["key"].str]) } label: { MenuLine(m.name.str, m.note.string, m["key"].str == v.on.str ? "checkmark" : m.kind.str == "mac" ? "laptopcomputer" : "server.rack") }.disabled(!m.up.bool) } }
                         // Another machine's, while the one picked hasn't answered: held in place, not shown.
                         if v.on.exists { Group {
-                            pick("in", v.project.string ?? "a folder") {
+                            // "No project" isn't somewhere it's in.
+                            pick(v.none.bool ? "" : "in", v.project.string ?? "a folder") {
+                                Button { store.act("noProject") } label: { MenuLine("No project", nil, v.none.bool ? "checkmark" : "bubble.left") }
                                 Button("Another folder…", systemImage: "folder.badge.plus") { store.act("pickProject") }
+                                Button("Clone from a Git URL…", systemImage: "square.and.arrow.down") { store.act("clone.ask") }
                                 if !v.projects.list.isEmpty { Divider() }
                                 ForEach(v.projects.list.prefix(20), id: \.path.str) { x in Button { store.act("project", ["path": x.path.str]) } label: { MenuLine(x.name.str, x.folder.string, x.on.bool ? "checkmark" : "folder") } }
                             }
@@ -414,7 +417,7 @@ struct StartScreen: View {
             .background { Ground(veil: .open) }
             .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true) }.padding(.horizontal, 12).padding(.bottom, 4) }
             .navigationBarTitleDisplayMode(.inline).roomToType($tight)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "arrow.turn.down.right") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Browser", systemImage: "globe") { Task { if let b = await store.run("browser.folder").id.string { go(.browser(b)) } } }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", icon: "git.branch") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists || v.going.bool).accessibilityLabel("This folder") } }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { if !v.none.bool { Button("Continue from a terminal…", systemImage: "arrow.turn.down.right") { store.sheet("cli-sessions") } }; Button("Terminal", systemImage: "terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Browser", systemImage: "globe") { Task { if let b = await store.run("browser.folder").id.string { go(.browser(b)) } } }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", icon: "git.branch") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists || v.going.bool).accessibilityLabel("This folder") } }
             .onAppear { if home == nil { home = Live("home"); box = Live("box"); typing = true; store.writingOn += 1 } }
             .task { await begin() }
             .onDisappear { if !begun { store.act("start.leave") } }

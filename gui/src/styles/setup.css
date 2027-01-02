@@ -19,7 +19,7 @@
     inset: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(calc(573.5 * var(--sp)), auto) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(calc(631.5 * var(--sp)), auto) minmax(0, 1fr);
     justify-items: center;
     overflow-y: auto;
     padding: calc(var(--header-h) + 8 * var(--sp)) calc(40 * var(--sp)) 0;
@@ -450,6 +450,14 @@
     font-weight: 500;
 }
 
+/* As tall as the first step's three rows of tiles, however many share it. */
+.setup-picks {
+    display: grid;
+    grid-auto-rows: 1fr;
+    gap: calc(10 * var(--sp));
+    height: calc((3 * 112 + 2 * 10) * var(--sp));
+}
+
 .setup-pick {
     display: flex;
     flex-direction: column;
@@ -457,7 +465,6 @@
     justify-content: center;
     gap: calc(12 * var(--sp));
     width: 100%;
-    height: calc((3 * 112 + 2 * 10) * var(--sp));
     border-radius: calc(12 * var(--sp));
     box-shadow: inset 0 0 0 1px var(--line-strong);
     color: var(--text);

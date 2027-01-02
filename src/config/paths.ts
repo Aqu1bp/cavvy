@@ -31,6 +31,14 @@ export function cavvyHome(): string {
     return defaultHome;
 }
 
+/**
+ * Where sessions without a project have their folders (config/chats.ts). Beside the Cavvy home, never in it: agents are
+ * kept out of that.
+ */
+export function chatsRoot(): string {
+    return process.env.CAVVY_HOME || process.env.HARNESS_HOME ? `${cavvyHome()}-chats` : join(homedir(), "cavvy-chats");
+}
+
 export const paths = {
     home: () => cavvyHome(),
     userSettings: () => join(cavvyHome(), "settings.json"),

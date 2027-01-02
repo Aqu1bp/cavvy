@@ -139,6 +139,7 @@ import { MAX_TABS, EarlyInput, terminalInputChunks } from "../gui/src/lib/termin
 import { RpcError } from "../gui/src/lib/rpc";
 import { frameDrag } from "../gui/src/lib/drag";
 import { terminalFontSize } from "../gui/src/lib/text-size";
+import { basename } from "../gui/src/lib/format";
 import { fakeFrames } from "./helpers/frames";
 
 function mounted(name: "TerminalPanel" | "TerminalScreen", opts: {
@@ -147,7 +148,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: {
     loginActions?: { loginEnded?: (provider: string, accountId: string) => Promise<boolean> | undefined; serverSignedIn?: (name: string) => void };
     cwd?: string; terminalKey?: (e: KeyboardEvent) => string; quitsApp?: (e: KeyboardEvent) => boolean;
     setPrefs?: (key: string, value: unknown) => void; setTerminalDrag?: (h: number | undefined) => void;
-    frames?: ReturnType<typeof fakeFrames>; visible?: boolean; panelHold?: () => unknown; props?: Record<string, unknown>; open?: boolean;
+    frames?: ReturnType<typeof fakeFrames>; visible?: boolean; session?: string; panelHold?: () => unknown; props?: Record<string, unknown>; open?: boolean;
 } = {}) {
     const [conn, setConn] = solid.createSignal(opts.conn ?? "open");
     const [panelOpen, setPanelOpen] = solid.createSignal(opts.open ?? false);
@@ -193,7 +194,7 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: {
         createElement(tag: string) { const node = { tag, props: {}, clientHeight: opts.visible ? 200 : 0, querySelector: () => null }; nodes.push(node); return node; },
         createTextNode: () => ({}), insertNode() {},
         setProp(node: any, key: string, value: any) { node.props[key] = value; },
-        insert(_node: any, value: any) { solid.createRenderEffect(() => resolve(value)); },
+        insert(node: any, value: any) { solid.createRenderEffect(() => { const v = resolve(value); if (typeof v === "string") node.text = v; }); },
     };
     // The panel, its screen (a chunk of its own, lazy there: here as it is) and what they share, as one source.
     const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -203,11 +204,11 @@ function mounted(name: "TerminalPanel" | "TerminalScreen", opts: {
     const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;");
     const noop = () => ({});
     const deps = {
-        renderer, ...solid, rpc, app: { get conn() { return conn(); } }, connOn: () => conn(), machine: undefined, setTerminalLogin() {}, RpcError, MAX_TABS, tabLabel, tabScript, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
+        renderer, ...solid, rpc, app: { get conn() { return conn(); }, activeId: opts.session }, projectLabel: (v: string) => v === "/home/me/cavvy-chats" ? "No project" : basename(v), connOn: () => conn(), machine: undefined, setTerminalLogin() {}, RpcError, MAX_TABS, tabLabel, tabScript, EarlyInput, TerminalClosures, terminalInputChunks, isTerminalReply,
         loadTabs: () => opts.saved ?? { tabs: [], next: 1, open: false }, restoreTabs, saveTabs: (value: SavedTabs, at?: string) => (saved.push(value), savedAt.push(at)),
         terminalOpen: panelOpen, setTerminalOpen: setPanelOpen, terminalActions: opts.loginActions ?? {}, prefs: { terminalHeight: 200, fontSize: 14 }, terminalFontSize, setPrefs: opts.setPrefs ?? (() => {}),
         setTerminalDrag: opts.setTerminalDrag ?? (() => {}), frameDrag: (o: Parameters<typeof frameDrag>[0]) => frameDrag({ ...o, frames: opts.frames ?? fakeFrames() }),
-        basename: (v: string) => v, tildify: (v: string) => v, withShortcut: (label: string) => label, terminalKey: opts.terminalKey ?? (() => "shell"), quitsApp: opts.quitsApp ?? (() => false), toast() {}, reportError() {}, refreshProviders() {}, setSettingsTab() {}, setupObscured: () => false, trustRequest: () => undefined,
+        basename, tildify: (v: string) => v, withShortcut: (label: string) => label, terminalKey: opts.terminalKey ?? (() => "shell"), quitsApp: opts.quitsApp ?? (() => false), toast() {}, reportError() {}, refreshProviders() {}, setSettingsTab() {}, setupObscured: () => false, trustRequest: () => undefined,
         Play: noop, Plus: noop, RotateCw: noop, TerminalIcon: noop, X: noop, ChevronDown: noop, PanelBottomClose: noop, KeyRound: noop, Maximize2: noop, Minimize2: noop,
         terminalMax: () => false, setTerminalMax() {}, setTerminalShown() {}, shellLayout: () => ({ terminal: { most: 560 } }), panelHold: opts.panelHold ?? (() => undefined), Terminal: Emulator,
         FitAddon: class { fit() { const t = terminals.at(-1)!; t.cols = fitted.cols; t.rows = fitted.rows; } },
@@ -250,6 +251,17 @@ test("the terminal is a tab with no separate bottom resize handle", () => {
         expect(panel.props["aria-label"]).toBe("Terminal");
         expect(m.nodes.some((n) => n.props.class === "terminal-resizer")).toBe(false);
     } finally { m.dispose(); }
+});
+
+test("a shell's tab is named as its project is on Home, No project too, and by the folder in a session", async () => {
+    for (const [cwd, session, name] of [["/home/me/cavvy-chats", undefined, "No project"], ["/home/me/app", undefined, "app"], ["/home/me/cavvy-chats/sort-photos", "s1", "sort-photos"], ["/home/me/cavvy-chats", "s-on-another-machine", "cavvy-chats"]] as const) {
+        const m = mounted("TerminalPanel", { cwd, session, saved: { tabs: [{ id: "t", terminal: "t", cwd, number: 1 }], next: 2, open: false } });
+        try {
+            await tick();
+            m.calls[0]!.resolve([{ id: "t", cwd }]); await tick();
+            expect(m.nodes.filter((n) => n.props.class === "truncate").map((n) => n.text)).toEqual([name]);
+        } finally { m.dispose(); }
+    }
 });
 
 test("real panel waits for a connection and retries interrupted reconciliation", async () => {

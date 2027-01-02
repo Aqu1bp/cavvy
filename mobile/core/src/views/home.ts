@@ -4,13 +4,13 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { ProjectInfo } from "@shared/protocol";
 import { cliKey, terminalList } from "../../../../gui/src/lib/cli-sessions";
-import { ago, basename } from "../../../../gui/src/lib/format";
-import { branchName, recentProjects, usualStart } from "../../../../gui/src/lib/home-project";
+import { ago } from "../../../../gui/src/lib/format";
+import { branchName, NO_PROJECT, recentProjects, usualStart } from "../../../../gui/src/lib/home-project";
 import { findStart, startRows } from "../../../../gui/src/lib/start-rows";
 import { findWorktrees, worktreeRows } from "../../../../gui/src/lib/worktree-rows";
 import { composerStorage } from "../../../../gui/src/lib/drafts";
 import { continueCliSession, openProject, trustAndContinue } from "../../../../gui/src/state/actions";
-import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, modelsFor, pickStart, providersFor, rememberHomeInspection, rpcFor, setHomeDirect, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
+import { app, homeDraftKey, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, homeProject, homeProjects, homeSettings, homeShownMode, isNoProject, modelsFor, pickStart, providersFor, rememberHomeInspection, rpcFor, setHomeDirect, startPicked, toast, trustRequest } from "../../../../gui/src/state/app";
 import { inspect } from "../../../../gui/src/state/home-ahead";
 import { serverTouched } from "../../../../gui/src/state/servers";
 import { comparison } from "../../../../gui/src/state/comparison";
@@ -21,7 +21,9 @@ import { worktreeHome } from "../../../../gui/src/state/worktree-home";
 import { act, formActions } from "../act";
 import { going, trusting } from "../composer";
 import { asked, page, type PageRow } from "../page";
+import { askClone, cloning } from "../clone";
 import { homeIn, short } from "../paths";
+import { keepNone, placeName } from "../places";
 import { view } from "../view";
 import { touched } from "./providers";
 import { homeProvider, modelView, modeView } from "./session";
@@ -68,6 +70,7 @@ view("home", () => {
                     setInfo({ key, info: i });
                     if (!trusting.on) setAnswered();
                     rememberHomeInspection(key, i);
+                    keepNone(a.on, a.cwd, Boolean(i.none));
                 },
                 (e: Error) => live && (setInfo({ key, error: e.message }), setAnswered()),
             );
@@ -84,14 +87,15 @@ view("home", () => {
         const p = i?.info;
         // Until the folder has been looked at, the line for its worktree keeps the place the last one had.
         if (i) git = Boolean(p?.git);
+        const noProject = a && isNoProject(a.cwd);
         const settings = homeSettings();
         const models = modelsFor(undefined);
         const picks = comparison.picks();
         const none = Boolean(here && a && models.length && !models.some((g) => g.models.length));
-        const trust = !here || (a && answered() === homeKey(a.cwd, a.on)) ? undefined : p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
+        const trust = !here || noProject || (a && answered() === homeKey(a.cwd, a.on)) ? undefined : p?.needsTrust?.length ? { files: p.needsTrust } : p?.askTrust && !none ? {} : undefined;
         return {
             on: machine, going: !here || undefined, name: nameOn(machine), machines: machineRows().map((m) => ({ key: m.key, name: m.name, kind: m.kind, up: m.up, note: m.note })),
-            cwd: a?.cwd, project: a && basename(homeProject() || a.cwd), folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git) || undefined, asking: !i || undefined, branch: p?.branch,
+            cwd: a?.cwd, project: a && (noProject ? NO_PROJECT : placeName(a.on, homeProject() || a.cwd)), none: noProject || undefined, folder: a && short(a.cwd), error: here ? i?.error : undefined, git: (a && git && !noProject) || undefined, asking: !i || undefined, branch: p?.branch,
             own: homeOwnWorktree() || undefined, start: startName(p), ownOffered: homeOwnOffered() || undefined, making: homeMaking() || undefined, trust,
             projects: recentProjects(homeProjects()).map((x) => ({ path: x.path, name: x.name, folder: short(x.path), on: x.path === homeProject() || undefined })),
             model: { ...modelView(undefined, undefined, defaultRef(settings, models), settings.effort), fast: settings.fastMode || undefined }, mode: modeView(homeShownMode() ?? settings.defaultMode ?? "acceptEdits", Boolean(settings.allowBypass), homeProvider()),
@@ -148,7 +152,7 @@ page("cli-sessions", () => {
         const at = picker();
         if (!at) return;
         return {
-            title: "Continue from a terminal", sub: basename(at.cwd), loading: !at.list.get() && !at.list.error(), error: at.error() || at.list.error(), empty: "No terminal sessions in this folder.",
+            title: "Continue from a terminal", sub: placeName(at.where, at.cwd), loading: !at.list.get() && !at.list.error(), error: at.error() || at.list.error(), empty: "No terminal sessions in this folder.",
             sections: [{
                 foot: menu().foot,
                 rows: menu().sessions.map((s): PageRow => {
@@ -162,6 +166,47 @@ page("cli-sessions", () => {
         };
     };
 });
+
+// ---- CloneDialog
+page<{ seq: number }>("clone", () => {
+    const c = cloning();
+    if (!c) return () => undefined;
+    const { url, setUrl, goes, there, failed, step, cancelling, cancel } = c.form;
+    const action = formActions();
+    act({
+        [action("clone.url")]: (p) => setUrl(p.text),
+        [action("clone.change")]: () => c.change(),
+        // Not waited for: it can take minutes.
+        [action("clone.start")]: () => void c.start(),
+        [action("clone.cancel")]: () => cancel(),
+        [action("clone.copy")]: () => void c.start(there()?.copy),
+        [action("clone.open")]: () => { const at = there(); if (at) return c.open(at.folder); },
+    });
+    return () => {
+        if (cloning() !== c) return undefined;
+        const s = step(), e = failed(), at = there(), to = goes(), off = Boolean(s);
+        const words = cancelling() ? "Cancelling…" : `${s?.step ?? "Cloning"}…`, percent = cancelling() ? undefined : s?.percent;
+        return {
+            title: "Clone a repository", sub: nameOn(c.on),
+            sections: [
+                { rows: [
+                    { k: "field", id: "url", label: "Git URL", mono: true, value: url(), placeholder: "https://github.com/owner/repo", draft: true, off, tone: e ? "danger" : undefined, do: [action("clone.url")] },
+                    Boolean(e) && { k: "note", id: "error", tone: "danger", label: e!.message },
+                    Boolean(at) && { k: "note", id: "there", label: at!.message },
+                ] },
+                Boolean(to) && { rows: [{ k: "row", id: "to", icon: "folder", ...(at ? { label: "Clone somewhere else" } : { label: "Goes in", detail: to!.shown ?? short(to!.path) }), value: "Change…", off, do: [action("clone.change")] }] },
+                Boolean(s) && { rows: [percent === undefined ? { k: "wait", id: "step", label: words } : { k: "meter", id: "percent", label: words, value: `${percent}%`, pct: percent }] },
+            ],
+            buttons: [
+                s ? { k: "button", id: "cancel", label: "Cancel", off: cancelling(), do: [action("clone.cancel")] }
+                    : at ? { k: "button", id: "open", label: "Open it", tone: "accent", do: [action("clone.open")] }
+                    : { k: "button", id: "clone", label: "Clone", tone: "accent", off: !url().trim(), do: [action("clone.start")] },
+                Boolean(at?.copy) && { k: "button", id: "copy", label: `Clone as ${at!.copy}`, do: [action("clone.copy")] },
+            ],
+        };
+    };
+});
+act({ "clone.ask": askClone });
 
 // ---- where in the repository
 

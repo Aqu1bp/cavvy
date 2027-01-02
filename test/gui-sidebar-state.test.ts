@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
-import { app, isUnread, refreshSessions, rpc, setApp, start, upsertsFirst } from "../gui/src/state/app";
+import { app, homeFolderOf, isNoProject, isUnread, refreshSessions, rpc, setApp, start, upsertsFirst } from "../gui/src/state/app";
 import { RpcError } from "../gui/src/lib/rpc";
+import { folderOf, sidebarEntries } from "../gui/src/lib/session-order";
 import type { ServerEvent, SessionSummary } from "../src/server/protocol";
 
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -204,4 +205,14 @@ test("read or unread as the session's machine says, else as this window last saw
     expect(isUnread(s("b", { updatedAt: 50_000 }))).toBe(true);
     // Working is never unread.
     expect(isUnread(s("a", { status: "running", updatedAt: 50_000, seenAt: 10_000 }))).toBe(false);
+});
+
+test("grouped by project, sessions without one are together under No project, and a new one from there is without one too", () => {
+    const chats = "/home/me/cavvy-chats";
+    setApp("sessions", [s("photos", { cwd: `${chats}/sort-photos`, from: chats, projectName: "No project", updatedAt: 3 }), s("web", { updatedAt: 2 }), s("poem", { cwd: `${chats}/a-poem`, from: chats, projectName: "No project" })]);
+    const headings = sidebarEntries(app.sessions, [], { groupBy: "project", archived: false, cards: 50, settled: 0, archive: 0 } as never).flatMap((e) => (e.kind === "project" ? [[e.name, folderOf(e.cwd)]] : e.kind === "card" ? [e.id] : []));
+    expect(headings).toEqual([["No project", chats], "photos", "poem", ["project", "/project"], "web"]);
+    expect(homeFolderOf("photos", `${chats}/sort-photos`)).toBe(chats);
+    // Known for what it is by those sessions, before Home has asked about it.
+    expect([isNoProject(chats), isNoProject("/project"), isNoProject(`${chats}/sort-photos`)]).toEqual([true, false, false]);
 });

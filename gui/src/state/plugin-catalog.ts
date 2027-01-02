@@ -2,14 +2,14 @@
 // even if another session takes the foreground while Settings is open.
 import { batch, createSignal } from "solid-js";
 import type { PluginActionParams, PluginsInfo } from "@shared/protocol";
-import { app, handleFor, homeOn, linkFor, machineOf, reportError, rowOf, rpc, toast } from "./app";
+import { app, handleFor, homeOn, isNoProject, linkFor, machineOf, reportError, rowOf, rpc, toast } from "./app";
 import { machine } from "../lib/platform";
 import { canInstallHere } from "../lib/plugins";
 
 export function pluginFolder(on: string): string | undefined {
     const id = app.activeId;
     const target = on || machine || "";
-    if (id === undefined) return (homeOn() ?? machine ?? "") === target ? app.homeCwd : undefined;
+    if (id === undefined) return (homeOn() ?? machine ?? "") === target && !isNoProject() ? app.homeCwd : undefined;
     // A managed worktree has its own project settings. Home can still
     // point to the checkout it came from, or to a previous session.
     return (machineOf(id) ?? "") === target ? rowOf(id)?.cwd ?? handleFor(id)?.view.state.cwd : undefined;

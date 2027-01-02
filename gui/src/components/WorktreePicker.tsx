@@ -1,7 +1,7 @@
 import { createMemo, createResource, createSignal, lazy, Show, Suspense } from "solid-js";
 import { ChevronDown, FolderGit2, GitBranch } from "lucide-solid";
 import type { GitBranchList, WorktreeInfo } from "@shared/protocol";
-import { app, homeInspected, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, rpcFor, pickStart, setHomeDirect, startPicked } from "../state/app";
+import { app, homeInspected, homeKey, homeMaking, homeOn, homeOwnOffered, homeOwnWorktree, reportError, rpcFor, pickStart, setHomeDirect, startPicked } from "../state/app";
 import { openProject } from "../state/actions";
 import { requestComposerFocus } from "../state/ui";
 import { openGit } from "./git-dialogs";
@@ -17,6 +17,8 @@ const RemoveWorktreeDialog = lazy(() => dialogs().then((m) => ({ default: m.Remo
 
 /** Home's menus: fetched as the pointer or the keyboard reaches what opens one (Home.tsx's project too). */
 export const homeMenus = () => import("./HomeMenus");
+/** Home with no project (state/no-project.ts, which comes with its menu). */
+export const openNoProject = () => homeMenus().then((m) => m.openNoProject()).catch(reportError);
 const WorktreeMenu = lazy(() => homeMenus().then((m) => ({ default: m.WorktreeMenu })));
 const StartMenu = lazy(() => homeMenus().then((m) => ({ default: m.StartMenu })));
 
@@ -100,7 +102,7 @@ export function WorktreePicker(p: { cwd: string; branch?: string; /** What a wor
     return <>
         <div class="home-row">
             <span class="home-label">Branch</span>
-            <button ref={anchor} class="select home-select" aria-label="Choose worktree" aria-haspopup="dialog" aria-expanded={open()} onPointerEnter={() => void homeMenus()} onFocus={() => void homeMenus()} onClick={toggle}>
+            <button ref={anchor} class="select home-select" aria-label="Choose worktree" aria-haspopup="dialog" aria-expanded={open()} onPointerEnter={homeMenus} onFocus={homeMenus} onClick={toggle}>
                 <Show when={own() || (current() && !current()!.main)} fallback={<GitBranch size={14} />}>
                     <FolderGit2 size={14} />
                 </Show>

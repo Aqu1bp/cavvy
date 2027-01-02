@@ -110,6 +110,14 @@ function listen() {
     process.on("SIGTERM", onSigterm);
 }
 
+/** Starts a git of the caller's own, in a process group of its own (`detached`), which is killed if Cavvy ends first. Call `over` once it has ended. */
+export function startGitGroup<T extends { pid: number }>(start: () => T): { proc: T; over: () => void } {
+    listen();
+    const proc = start();
+    liveGroups.add(proc.pid);
+    return { proc, over: () => void liveGroups.delete(proc.pid) };
+}
+
 /**
  * git() without blocking: the server goes on serving while it runs. The timeout bounds the whole call,
  * output included: git runs in a process group of its own, and at the deadline (or once `signal` aborts)

@@ -7,7 +7,7 @@ import { reconcile } from "solid-js/store";
 import type { ServerProblem, SessionSearchResult, UnknownHost } from "@shared/protocol";
 import { credentials, electron, machine, MACHINE_KEY, windowKey } from "./platform";
 import { Rpc, type Credentials } from "./rpc";
-import { app, pendingPicked, rpc, setApp, setConnNote, themeEvents } from "../state/app";
+import { app, isNoProject, pendingPicked, rpc, setApp, setConnNote, themeEvents } from "../state/app";
 import { PICKED_KEY } from "./picked";
 import { pickedOf } from "./picked-leaving";
 import { inspectorPane, PANE_KEY } from "../state/ui";
@@ -176,7 +176,7 @@ export function switchMachine(name: string | undefined, session?: string, folder
         if (name) sessionStorage.setItem(MACHINE_KEY, name);
         else sessionStorage.removeItem(MACHINE_KEY);
         // Where the window was (its session, its project) is the other machine's: here it would name nothing, or the wrong thing.
-        if (session || folder) sessionStorage.setItem("cavvy.navigation", JSON.stringify(session ? { activeId: session } : { homeCwd: folder }));
+        if (session || folder) sessionStorage.setItem("cavvy.navigation", JSON.stringify(session ? { activeId: session } : { homeCwd: folder, none: isNoProject(folder) || undefined }));
         else sessionStorage.removeItem("cavvy.navigation");
         // The side panel stays on the tab it was on: it's the same window to the user.
         sessionStorage.setItem(PANE_KEY, inspectorPane());

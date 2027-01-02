@@ -13,6 +13,7 @@ import { archive, archiveSessions, chooseProject, deleteSessions, newSession, op
 import { prefs, setPrefs } from "../state/prefs";
 import { github, onGithub, openGithub, agentFocus, railFree, requestComposerFocus, setDeletedOpen, setPaletteOpen, setRailDrag, setSettingsTab, settingsTab } from "../state/ui";
 import { frameDrag } from "../lib/drag";
+import { newSessionIn } from "../lib/home-project";
 import { ago, monogram, projectColor, since, wakeTime } from "../lib/format";
 import { byRunOrder, dayOf, folderOf, holdSidebar, isSnoozed, listedOnce, machineLabel, projectOf, revealDay, revealProject, sidebarEntries, sidebarIds, SESSION_PAGE, toggleProject, type DayLabel, type SidebarEntry } from "../lib/session-order";
 import { AWAY_WORDS, away, branchOf, modelOf, rowStatus, usualBranch } from "../state/session-row";
@@ -854,7 +855,7 @@ export function Sidebar() {
                                     <Show when={!open()}><span class="sgroup-count">{group().collapsed ? counts().get(gkey) : app.sessions.filter((s) => !s.settled && projectOf(s) === group().cwd).length}</span></Show>
                                     <Show when={needsYou()}><span class="dot" data-tone="amber" role="img" aria-label="A session here needs you" title="A session here needs you" /></Show>
                                 </button>
-                                <button class="icon-btn icon-btn-sm sgroup-add" title={`New session in ${group().name}`} aria-label={`New session in ${group().name}`} onClick={() => newSession(folderOf(group().cwd), group())}><Plus size={14} /></button>
+                                <button class="icon-btn icon-btn-sm sgroup-add" title={newSessionIn(group().name)} aria-label={newSessionIn(group().name)} onClick={() => newSession(folderOf(group().cwd), group())}><Plus size={14} /></button>
                             </div>
                             {rows()}
                         </section>;

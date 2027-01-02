@@ -2,14 +2,21 @@
 // starts from. A line for each choice, with what tells it from the others at the far end. Not in the startup bundle: fetched as the pointer reaches what opens them.
 
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
-import { Check, FolderOpen, GitPullRequest, Plus, Search, Trash2 } from "lucide-solid";
+import { Check, FolderDown, FolderOpen, GitPullRequest, Plus, Search, Trash2 } from "lucide-solid";
 import type { GitBranchList, ProjectInfo, SessionSummary, WorktreeInfo } from "@shared/protocol";
-import { recentProjects } from "../lib/home-project";
+import { NO_PROJECT, recentProjects } from "../lib/home-project";
+import { isNoProject, reportError } from "../state/app";
+import { openNoProject } from "../state/no-project";
 import { menuIndex } from "../lib/menu";
 import { findStart, startRows, type StartRow, type UsualStart } from "../lib/start-rows";
 import { findWorktrees, worktreeRows, type WorktreeRow } from "../lib/worktree-rows";
 import { Menu } from "./ui/Menu";
 import "../styles/review.css";
+
+// For those that fetch it with this (WorktreePicker.tsx).
+export { openNoProject };
+/** `open`: what opens the new folder, when it isn't Home as it is (setting up). */
+export const openClone = (open?: (path: string) => unknown) => import("./CloneDialog").then((m) => m.openClone(open), reportError);
 
 /** All the same, and all opening downwards: in a short window the list gets shorter (minHeight) instead. */
 const WIDTH = 380;
@@ -35,9 +42,17 @@ export function ProjectMenu(p: { open: boolean; anchor: () => HTMLElement | unde
                     </For>
                 </div>
                 <div class="home-menu-part">
+                    <button role="menuitemradio" aria-checked={isNoProject(p.value)} class="menu-item" onClick={() => (p.onClose(), void openNoProject())}>
+                        <Tick on={isNoProject(p.value)} />
+                        <span class="menu-item-name">{NO_PROJECT}</span>
+                    </button>
                     <button role="menuitem" class="menu-item" onClick={p.onBrowse}>
                         <FolderOpen size={14} />
                         <span class="menu-item-name">Open folder…</span>
+                    </button>
+                    <button role="menuitem" class="menu-item" onClick={() => (p.onClose(), void openClone())}>
+                        <FolderDown size={14} />
+                        <span class="menu-item-name">Clone from a Git URL…</span>
                     </button>
                 </div>
             </div>

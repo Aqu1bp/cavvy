@@ -4,6 +4,7 @@ import { expect, mock, test } from "bun:test";
 import { readFileSync } from "fs";
 import { transformSync } from "../gui/node_modules/@babel/core/lib/index.js";
 import solidPreset from "../gui/node_modules/babel-preset-solid/index.js";
+import { newSessionIn } from "../gui/src/lib/home-project";
 import * as solid from "../gui/node_modules/solid-js/dist/solid.js";
 import * as order from "../gui/src/lib/session-order";
 import * as format from "../gui/src/lib/format";
@@ -93,7 +94,7 @@ function fixture(count = 60, o: { actionOf?: (e: KeyboardEvent, contexts: readon
         Menu: (p: any) => { menus.push(p); return solid.createMemo(() => p.open ? p.children : null); },
         besideInFront: () => undefined, inSplit: () => false, setDraggedSession() {}, SESSION_DRAG: "application/x-cavvy-session",
         isTauri: false, isDesktop: false, isElectron: false, machine: undefined, connNote: () => undefined, serversUi: () => new Promise(() => {}), mod: "⌘", os: "macos", toggleSidebar() {}, setPaletteOpen() {}, setSettingsTab() {}, shortcut: () => "⌘+K", keyText: (k: string) => k.replaceAll("+", ""), withShortcut: (label: string) => label,
-        chooseProject() {}, newSession() {}, openProject() {}, pin() {}, rename() {}, archive() {}, settle() {},
+        chooseProject() {}, newSessionIn, newSession() {}, openProject() {}, pin() {}, rename() {}, archive() {}, settle() {},
         requestAnimationFrame: (fn: () => void) => { frames.set(++sequence, fn); return sequence; },
         cancelAnimationFrame: (id: number) => frames.delete(id),
         matchMedia: () => ({ matches: reduced }),

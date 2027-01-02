@@ -3,7 +3,6 @@
 import { batch, createMemo, createSignal, onCleanup, type Accessor, type Setter } from "solid-js";
 import { SCRIPT_ICONS, type ScriptIcon, type TerminalLogin } from "@shared/protocol";
 import { TerminalSession, type FirstShell } from "../../../../gui/src/lib/terminal-session";
-import { basename } from "../../../../gui/src/lib/format";
 import { RpcError, type Rpc } from "../../../../gui/src/lib/rpc";
 import { MAX_TABS, loadTabs, restoreTabs, saveTabs, tabLabel, tabScript, TerminalClosures, type SavedTab } from "../../../../gui/src/lib/terminal";
 import { app, connOn, handleFor, homeOn, linkFor, machineLink, machineOf, reportError, toast } from "../../../../gui/src/state/app";
@@ -17,6 +16,7 @@ import { openPrinted } from "../links";
 import { signInPage } from "../sign-in-page";
 import { openingError, page, type PageRow } from "../page";
 import { short } from "../paths";
+import { placeName } from "../places";
 import { view } from "../view";
 import { nameOn } from "./sessions";
 
@@ -187,8 +187,8 @@ view<{ id?: string; on?: string; cwd?: string }>("terminals", (p) => {
         return {
             on, name: nameOn(on), cwd, folder: cwd && short(cwd), ready: Boolean(cwd && m()?.ready()), conn: connOn(on), full: (m()?.shells().length ?? 0) >= MAX_TABS || undefined,
             tabs: mine.map((s) => {
-                const label = tabLabel(s.tab);
-                return { id: s.tab.id, label: label ?? (++shells === 1 ? basename(s.tab.cwd) : `${basename(s.tab.cwd)} ${shells}`), kind: s.tab.login && !s.tab.login.install ? "login" : s.tab.script ? "script" : undefined, ended: s.ended() ?? (s.away() ? undefined : s.loginNotice), away: s.away() || cutOff(on) || undefined, again: s.restartLabel };
+                const label = tabLabel(s.tab), folder = placeName(on, s.tab.cwd);
+                return { id: s.tab.id, label: label ?? (++shells === 1 ? folder : `${folder} ${shells}`), kind: s.tab.login && !s.tab.login.install ? "login" : s.tab.script ? "script" : undefined, ended: s.ended() ?? (s.away() ? undefined : s.loginNotice), away: s.away() || cutOff(on) || undefined, again: s.restartLabel };
             }),
         };
     };

@@ -314,7 +314,7 @@ function realFolder(p: string, cache: Map<string, string>): string {
  * The folder macOS asks the user about before an app may look inside it, if this path is in one (Files and Folders, in
  * Privacy & Security).
  */
-function guardedFolder(p: string): string | undefined {
+export function guardedFolder(p: string): string | undefined {
     if (process.platform !== "darwin") return undefined;
     const home = homedir();
     for (const name of ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Library/Mobile Documents"]) {
