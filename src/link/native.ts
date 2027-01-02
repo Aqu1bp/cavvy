@@ -61,8 +61,9 @@ export interface Iroh {
     Endpoint: { builder(): EndpointBuilder };
     EndpointId: { fromString(s: string): EndpointId };
     EndpointAddr: new (id: EndpointId, relay?: string | null, addresses?: string[] | null) => EndpointAddr;
-    RelayMode: { customFromUrls(urls: string[]): unknown };
+    RelayMode: { customFromUrls(urls: string[]): unknown; disabled(): unknown };
     SecretKey: { fromBytes(b: Uint8Array): { public(): EndpointId } };
+    presetMinimal(b: EndpointBuilder): void;
     presetN0(b: EndpointBuilder): void;
     presetN0DisableRelay(b: EndpointBuilder): void;
 }

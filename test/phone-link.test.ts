@@ -469,3 +469,22 @@ test("a computer that let no phone in changes nothing", async () => {
     link.machineGone(LAPTOP);
     expect(link.state().phones).toHaveLength(1);
 });
+
+test("a paired phone has to wait for the Mac to enable speech and removal ends its pending request", async () => {
+    const { link } = machine();
+    const p = await phone(link);
+    const { url } = await link.showCode();
+    expect((await pair(p, codeOf(url))).ok).toBe(true);
+    const c = await p.connect(LINK_ALPN);
+    const request = { open: "speech", peer: p.id };
+    expect(await ask(c, request)).toMatchObject({ ok: false });
+    const states: boolean[] = [];
+    const { promise: ended, resolve } = Promise.withResolvers<void>();
+    link.shareSpeech("/model", (active) => { states.push(active); if (!active) resolve(); });
+    expect(await ask(c, { ...request, peer: "invalid" })).toMatchObject({ ok: false });
+    expect(await ask(c, request)).toMatchObject({ ok: true });
+    expect(await ask(c, request)).toMatchObject({ ok: false, why: "busy" });
+    link.remove(p.id);
+    await ended;
+    expect(states).toEqual([true, false]);
+});

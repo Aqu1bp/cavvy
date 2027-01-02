@@ -158,7 +158,7 @@ struct Home: View {
 }
 func machineIcon(_ m: J) -> String { m.kind.str == "mac" ? "laptopcomputer" : "server.rack" }
 
-/// Before anything's connected: the one thing to do.
+/// Drafts and on-device dictation can be used before pairing.
 private struct Pairing: View {
     @Environment(\.p) private var p
     var body: some View {
@@ -167,6 +167,9 @@ private struct Pairing: View {
             Text("Your sessions, here").font(.ui(28, .semibold)).tracking(-0.6).foregroundStyle(p.fg)
             Text("On your Mac, open Cavvy's Settings and choose Phone. Then scan its code.").font(.ui(17)).lineSpacing(3).foregroundStyle(p.fg2).multilineTextAlignment(.center)
             Button("Scan the code") { Store.shared.sheet("pair") }.buttonStyle(Press(kind: .ink, height: 52)).padding(.top, 18)
+            Button { Store.shared.nav.go(.new) } label: {
+                Label("Draft offline", systemImage: "mic").font(.ui(16, .medium)).frame(minHeight: 44)
+            }.foregroundStyle(p.fg)
         }.padding(.horizontal, 34).padding(.top, 150).frame(maxWidth: .infinity)
     }
 }

@@ -123,7 +123,10 @@ export async function serveCommand(sub: "gui" | "serve", args: string[], env: Se
         // waits for us to close the sessions), and if it's gone, so are we.
         void (async () => {
             const reader = Bun.stdin.stream().getReader();
-            const quit = readDesktopCommands(updateQuitCancelled);
+            const quit = readDesktopCommands(updateQuitCancelled, (folder) => {
+                if (process.platform !== "darwin" || process.arch !== "arm64") return;
+                srv.engine.phones?.shareSpeech(folder, (busy) => process.stdout.write(sidecarLine({ type: "speech-active", busy })));
+            });
             try {
                 for (;;) {
                     const { done, value } = await reader.read();

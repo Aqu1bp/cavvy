@@ -2,3 +2,6 @@
 build
 Info.plist
 Script/*.js
+LocalSpeech/.build/
+LocalSpeech/.swiftpm/
+LocalSpeech/Runtime/

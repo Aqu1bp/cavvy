@@ -176,6 +176,30 @@ describe("the core on its own", () => {
         expect(views.get("v3").text).toBe("the question\nhalf a thought");
     });
 
+    test("reviewing speech is local and only the same, unchanged draft can accept it", async () => {
+        const before = views.get("v3");
+        const askedBefore = asked.length;
+        const req = { draft: before.draft, text: before.text, speech: "note\n".repeat(500), start: 0, end: 3 };
+        const languages = (await call("speechMacLanguages"))?.v;
+        expect(languages).toContain("es");
+        expect(languages).toContain("wo");
+        const rules = (await call("speechRules", { rules: [{ heard: "Kay", write: "K" }] }))?.v;
+        const hint = { spoken: "For Kay", edited: "For Kaye" };
+        expect((await call("speechSuggestion", hint))?.v).toEqual({ heard: "Kay", write: "Kaye" });
+        const part = { language: "en", text: "Kay" };
+        const preview = (await call("speechPatch", { before: "for", recent: [], part, rules }))?.v;
+        expect(preview).toEqual({ erase: "", add: " K", recent: [" K"] });
+        const review = { before: "for K", recent: preview.recent, part: { ...part, text: "Kay and me", replaces: 1 }, rules };
+        expect((await call("speechPatch", review))?.v).toEqual({ erase: " K", add: " K and me", recent: [] });
+        expect((await call("speechPatch", { ...review, recent: [] }))?.v).toEqual({ skipped: true });
+        const proposal = (await call("insertSpeech", req))?.v;
+        expect(proposal).toEqual({ text: req.speech + before.text.slice(3), cursor: req.speech.length });
+        expect((await call("insertSpeech", { ...req, draft: "elsewhere" }))?.v?.text).toBeUndefined();
+        expect((await call("insertSpeech", { ...req, text: "another edit" }))?.v?.text).toBeUndefined();
+        expect(views.get("v3")).toEqual(before);
+        expect(asked.length).toBe(askedBefore);
+    });
+
     test("what's written for a machine that hasn't answered is that machine's", async () => {
         const box = () => views.get("v3");
         const had = box().draft;

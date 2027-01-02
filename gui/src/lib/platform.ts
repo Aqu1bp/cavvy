@@ -18,6 +18,7 @@ export interface QuitAsk {
 
 /** The Electron desktop app's bridge (desktop-electron/src/preload.ts). */
 export interface ElectronBridge {
+    speech?: import("../../../src/transcript/speech").SpeechBridge;
     sidecarInfo(): Promise<SocketAddress>;
     windowReady(): void;
     /** Loads the window again with its picture kept on screen until the new page is ready (going to another machine). */

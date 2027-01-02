@@ -11,6 +11,19 @@ xcodebuild -project Cavvy.xcodeproj -scheme Cavvy -skipPackagePluginValidation \
 
 SwiftTerm brings a build plugin that writes its version into a source file, which Xcode asks about once; the flag answers it.
 
+XcodeGen runs `LocalSpeech/prepare.sh` to fetch and verify the pinned [whisper.cpp framework](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907). The framework contains no speech model. [Offline dictation](../../docs/dictation.md) explains the separate model import. Test the runtime on the Mac with `swift test --package-path LocalSpeech` from this folder. To include the private pack check, supply `CAVVY_TEST_SPEECH_PACK` and `CAVVY_TEST_SPEECH_AUDIO` pointing to the pack and the folder of public QA clips.
+
+### Test an import without a private pack
+
+Download the public [Whisper large-v3-turbo Q5_0 file](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3-turbo-q5_0.bin) and [Silero speech detector](https://huggingface.co/ggml-org/whisper-vad/blob/main/ggml-silero-v6.2.0.bin). From the repository root, put both files in `bench-results/` and run
+
+```sh
+bun scripts/compact-speech.ts bench-results/ggml-large-v3-turbo-q5_0.bin \
+  bench-results/ggml-silero-v6.2.0.bin bench-results/Stock.cavvyspeech
+```
+
+The command checks the input hashes and refuses to replace an existing file. Import the new file from Files. This exercises the phone and tablet with stock Whisper. The fine-tuned build and Mac Accuracy use the separate kit.
+
 ## How it's put together
 
 - `../core` is the window's own state code (`gui/src/state`, `gui/src/lib`), bundled into `Script/core.js` by a build phase and run in JavaScriptCore by `Core/Engine.swift`. What a session is, what a button does and what's said about it are decided there, as in the window. A rule belongs in that code, not in Swift.

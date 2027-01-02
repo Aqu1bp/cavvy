@@ -90,7 +90,7 @@ export async function pack(o: { install?: boolean; serverBuilds?: boolean; relea
         appCopyright: "MIT License",
         icon: join(repo, "desktop", "src-tauri", "icons", "icon.icns"),
         darwinDarkModeSupport: true,
-        extendInfo: { LSMinimumSystemVersion: info.minimumSystemVersion },
+        extendInfo: { LSMinimumSystemVersion: info.minimumSystemVersion, NSMicrophoneUsageDescription: "Dictate a draft on this Mac and review it before sending." },
         platform: "darwin",
         arch,
         electronVersion: electronVersion(),

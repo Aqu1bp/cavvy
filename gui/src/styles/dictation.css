@@ -1,0 +1,107 @@
+.speech-settings, .speech-actions, .speech-state, .speech-settings label {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+}
+.speech-settings, .speech-actions {
+    flex-wrap: wrap;
+}
+.speech-settings, .speech-change, .speech-words, .speech-problem {
+    font-size: calc(12.5 * var(--sp));
+    color: var(--fg-2);
+}
+.speech-settings select, .speech-words input, .speech-text {
+    appearance: auto;
+    background: var(--sheet-2);
+    color: var(--fg);
+    padding: calc(7 * var(--sp)) calc(9 * var(--sp));
+    border: 1px solid var(--line);
+    border-radius: calc(8 * var(--sp));
+    min-width: 0;
+}
+.speech-folder {
+    padding: calc(20 * var(--sp)) calc(12 * var(--sp));
+    text-align: center;
+    border: 1px dashed var(--line);
+    border-radius: calc(8 * var(--sp));
+}
+.speech-settings select {
+    max-width: calc(145 * var(--sp));
+    font: inherit;
+}
+.speech-settings label {
+    gap: calc(5 * var(--sp));
+    margin-right: auto;
+    cursor: pointer;
+}
+.speech-permissions {
+    display: grid;
+    gap: calc(16 * var(--sp));
+}
+.speech-permissions label {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    cursor: pointer;
+}
+.speech-permissions input, .speech-settings input {
+    accent-color: var(--accent-text);
+}
+.speech-text {
+    width: 100%;
+    resize: vertical;
+    min-height: calc(104 * var(--sp));
+    height: min(32vh, calc(215 * var(--sp)));
+    flex: none;
+    background: var(--sheet);
+    font: inherit;
+    font-size: calc(15 * var(--sp));
+    line-height: 1.55;
+    padding: calc(13 * var(--sp));
+}
+.speech-text::placeholder, .speech-words input::placeholder {
+    color: var(--fg-3);
+}
+.speech-change {
+    margin-left: auto;
+    cursor: pointer;
+    padding: calc(4 * var(--sp));
+}
+.speech-change:hover {
+    text-decoration: underline;
+}
+.speech-state {
+    flex: 1;
+    flex-wrap: wrap;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.speech-dot {
+    width: calc(8 * var(--sp));
+    height: calc(8 * var(--sp));
+    background: var(--danger);
+    border-radius: 50%;
+}
+.speech-problem {
+    color: var(--danger);
+}
+.speech-words {
+    display: grid;
+    align-items: center;
+    gap: calc(8 * var(--sp));
+    grid-template-columns: 1fr 1fr calc(54 * var(--sp));
+    overflow-wrap: anywhere;
+}
+.speech-words input {
+    font: inherit;
+}
+.speech-suggestion {
+    max-width: 100%;
+    min-height: calc(32 * var(--sp));
+    padding-block: calc(6 * var(--sp));
+    align-self: flex-start;
+    overflow-wrap: anywhere;
+    height: auto;
+    white-space: normal;
+    text-align: start;
+}

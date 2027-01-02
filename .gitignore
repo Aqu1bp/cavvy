@@ -20,3 +20,6 @@ desktop-electron/bench-*.json
 # The Mac checks' baseline (bench-mac.ts) is kept.
 !desktop-electron/bench-mac-baseline.json
 /bench-results/
+
+# Imported local speech weights and mobile transfer files
+*.cavvyspeech

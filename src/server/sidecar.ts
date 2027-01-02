@@ -4,6 +4,7 @@ import type { SocketAddress } from "./socket-wire";
 
 type SidecarMessage =
     | ({ type: "ready"; version?: string; build?: string } & SocketAddress)
+    | { type: "speech-active"; busy: boolean }
     | { type: "quit-for-update" };
 
 export function sidecarLine(message: SidecarMessage): string {
@@ -38,6 +39,7 @@ export function readSidecarMessages(receive: (message: SidecarMessage) => void) 
             return; // Other output on stdout.
         }
         if (message?.type === "quit-for-update") receive({ type: "quit-for-update" });
+        if (message?.type === "speech-active" && typeof message.busy === "boolean") receive({ type: "speech-active", busy: message.busy });
         if (message?.type !== "ready") return;
         const { port, token, version, build } = message;
         if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || !token.trim()) return;
@@ -49,12 +51,19 @@ export function readSidecarMessages(receive: (message: SidecarMessage) => void) 
     });
 }
 
+const SHARE = "share-speech ";
+export const shareSpeech = (folder?: string) => SHARE + JSON.stringify(folder ?? null) + "\n";
+
 /** True once asked to quit. Older apps may write any line to stop the server. */
-export function readDesktopCommands(cancelRestart: () => void) {
+export function readDesktopCommands(cancelRestart: () => void, share?: (folder?: string) => void) {
     let quit = false;
     const read = lines((line) => {
         if (line + "\n" === CANCEL_RESTART) cancelRestart();
-        else quit = true;
+        else if (share && line.startsWith(SHARE) && !quit) {
+            let folder: unknown;
+            try { folder = JSON.parse(line.slice(SHARE.length)); } catch { /* Disable it. */ }
+            share(typeof folder === "string" && folder.startsWith("/") ? folder : undefined);
+        } else quit = true;
     });
     return (bytes: Uint8Array) => {
         read(bytes);

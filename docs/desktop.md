@@ -10,6 +10,8 @@ bun run gui:demo           # try it without API keys: a mock model and a demo pr
 
 ## The desktop app
 
+On an Apple silicon Mac, use [offline dictation](dictation.md) to record or import audio into a draft. You'll need the separate LocalSpeech folder.
+
 The desktop app wraps the same GUI in a window of its own ([Electron](https://www.electronjs.org)), where the Browser pane is a real Chromium page that you use directly and the agent drives too (`desktop-electron/`). The agent runs alongside it, the CLI compiled with `bun build --compile`:
 
 ```bash

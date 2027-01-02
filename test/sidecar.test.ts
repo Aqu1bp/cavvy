@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { CANCEL_RESTART, QUIT, readDesktopCommands, readSidecarMessages, sidecarLine } from "../src/server/sidecar";
+import { CANCEL_RESTART, QUIT, readDesktopCommands, readSidecarMessages, shareSpeech, sidecarLine } from "../src/server/sidecar";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 const ready = { type: "ready", port: 43371, token: "sample", version: "1.0 (café ☕)", build: "test-build" } as const;
@@ -54,4 +54,19 @@ test("cancelling the update keeps the server up. A following quit or legacy line
         expect(readDesktopCommands(() => cancels++)(bytes(CANCEL_RESTART + final))).toBeTrue();
         expect(cancels).toBe(1);
     }
+});
+
+test("only a complete desktop message can share speech, and stopping it does not quit the app", () => {
+    const values: (string | undefined)[] = [];
+    const data = bytes(shareSpeech("/Offline/हिन्दी\npath") + shareSpeech() + 'share-speech "file:relative"\n');
+    const read = readDesktopCommands(() => {}, (folder) => values.push(folder));
+    for (const byte of data) expect(read(new Uint8Array([byte]))).toBeFalse();
+    expect(values).toEqual(["/Offline/हिन्दी\npath", undefined, undefined]);
+    expect(read(bytes(QUIT + shareSpeech("/ignored")))).toBeTrue();
+    expect(values).toHaveLength(3);
+
+    const seen: unknown[] = [];
+    const activity = readSidecarMessages((message) => seen.push(message));
+    activity(bytes('{"type":"speech-active","busy":"yes"}\n' + sidecarLine({ type: "speech-active", busy: true })));
+    expect(seen).toEqual([{ type: "speech-active", busy: true }]);
 });

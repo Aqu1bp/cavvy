@@ -91,7 +91,7 @@ export interface LinkState {
     code?: PairingCode;
 }
 
-type Head = { open: "hello" } | { open: "cavvy"; pictures?: boolean; chat?: boolean; token?: string } | { open: "port"; port: number } | { open: "machines" };
+type Head = { open: "hello" } | { open: "speech"; peer: string } | { open: "cavvy"; pictures?: boolean; chat?: boolean; token?: string } | { open: "port"; port: number } | { open: "machines" };
 
 const same = (a: string, b: string) => {
     const x = Buffer.from(a);
@@ -178,6 +178,7 @@ export class PhoneLink {
     }
 
     private hangUp(c: Connection, why: string) {
+        if (this.speaking?.owner === c) this.speaking.stop.abort();
         try {
             c.close(1n, enc.encode(why));
         } catch {
@@ -501,6 +502,7 @@ export class PhoneLink {
         this.conns.set(c, id);
         void c.closed().catch(() => "").then(() => {
             this.conns.delete(c);
+            if (this.speaking?.owner === c) this.speaking.stop.abort();
             for (const [t, g] of [...this.tokens]) if (g.conn === c) this.dropToken(t);
             this.host.changed?.();
         });
@@ -548,12 +550,45 @@ export class PhoneLink {
         }, this.o.replacedMs ?? REPLACED_MS).unref?.();
     }
 
+    private speech?: { folder: string; activity: (busy: boolean) => void };
+    private speaking?: { owner: Connection; stop: AbortController };
+
+    /** Only the local desktop process can turn sharing on. No RPC sets a folder. */
+    shareSpeech(folder: string | undefined, activity: (busy: boolean) => void) {
+        this.speaking?.stop.abort();
+        this.speech = folder ? { folder, activity } : undefined;
+    }
+
     private async stream(c: Connection, phone: string, s: BiStream) {
         const { line, rest } = await within(firstLine(s), LINE_MS);
         const head = JSON.parse(line) as Head;
         // Removed while this was on its way.
         if (this.conns.get(c) !== phone || !this.phones.some((p) => p.id === phone)) throw new Error("removed");
         switch (head.open) {
+            case "speech": {
+                const sharing = this.speech, device = this.phone(phone);
+                if (!sharing || !device || (device.by && !device.here) || rest.length || typeof head.peer !== "string" || !PHONE_ID.test(head.peer)) {
+                    return refuse(s, "unavailable");
+                }
+                if (this.speaking) return refuse(s, "busy");
+                const stop = new AbortController();
+                this.speaking = { owner: c, stop };
+                sharing.activity(true);
+                try {
+                    const { directSpeech } = await import("./speech");
+                    await directSpeech({
+                        iroh: this.iroh(), peer: head.peer, folder: sharing.folder, stop, local: this.o.local,
+                        offer: async (value) => {
+                            await say(s, value);
+                            await s.send.finish();
+                        },
+                    });
+                } finally {
+                    this.speaking = undefined;
+                    sharing.activity(false);
+                }
+                return;
+            }
             case "hello": {
                 const token = randomBytes(32).toString("hex");
                 this.admit(token, phone, c);

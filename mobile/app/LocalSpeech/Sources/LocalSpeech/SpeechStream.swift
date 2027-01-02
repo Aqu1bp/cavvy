@@ -1,0 +1,222 @@
+import AVFoundation
+import Foundation
+import UniformTypeIdentifiers
+
+/// Split at a pause, keeping every sample. Live speech gets a shorter first
+/// window. The speech detector, not the pause threshold, decides what to keep.
+public struct SpeechWindows {
+    private var samples: [Float] = []
+    private var offset = 0
+    private var energy: Float = 0
+    private var still = 0
+    private var first = true
+    private var best = (end: 0, energy: Float.infinity)
+    private let live: Bool
+
+    public init(live: Bool) { self.live = live }
+
+    public mutating func append(_ block: [Float]) -> [[Float]] {
+        samples += block
+        var windows: [[Float]] = []
+        let hop = 320 // 20 ms
+        while offset + hop <= samples.count {
+            let frame = samples[offset..<(offset + hop)]
+            let power = frame.reduce(Float.zero) { $0 + $1 * $1 } / Float(hop)
+            energy = max(power, energy * 0.987)
+            still = power < max(energy * 0.006, 1e-9) ? still + 1 : 0
+            offset += hop
+            let limit = (live ? (first ? 5 : 9) : 25) * Transcriber.sampleRate
+            let minPause = live ? 21 : 35
+            let ready = offset >= (live ? 1 : 3) * Transcriber.sampleRate && still >= minPause
+            if ready { windows.append(cut(offset)); continue }
+            if offset >= limit - Transcriber.sampleRate && power <= best.energy { best = (offset, power) }
+            if offset >= limit { windows.append(cut(best.end)) }
+        }
+        return windows
+    }
+
+    private mutating func cut(_ end: Int) -> [Float] {
+        let result = Array(samples.prefix(end))
+        samples.removeFirst(end)
+        first = false
+        offset = 0
+        still = 0
+        energy = 0
+        best = (0, .infinity)
+        return result
+    }
+
+    public mutating func finish() -> [Float]? { samples.isEmpty ? nil : cut(samples.count) }
+}
+
+/// Keep one short phrase while its previews appear in the editor. A pause
+/// or a hard boundary can cut a word in two. Reread only unambiguous groups.
+private actor LivePhrase {
+    private var samples = [Float]()
+    private var previews = [SpeechPart]()
+    private var count = 0
+
+    func accept(_ window: [Float], reader: Transcriber, update: @Sendable (SpeechPart) async -> Void) async throws {
+        if samples.count + window.count > 25 * Transcriber.sampleRate {
+            try await finish(reader: reader, update: update)
+        }
+        samples += window
+        count += 1
+        if let part = try await reader.decode(window, live: true) {
+            previews.append(part)
+            await update(part)
+        }
+        if samples.count >= 18 * Transcriber.sampleRate || count >= 24 {
+            try await finish(reader: reader, update: update)
+        }
+    }
+
+    func finish(reader: Transcriber, update: @Sendable (SpeechPart) async -> Void) async throws {
+        defer {
+            samples.removeAll(keepingCapacity: true)
+            previews.removeAll()
+            count = 0
+        }
+        try Task.checkCancellation()
+        guard count > 1, samples.count >= 3 * Transcriber.sampleRate, let first = previews.first,
+              previews.allSatisfy({ $0.language == first.language }) else { return }
+        let bytes = previews.reduce(0) { $0 + $1.text.utf8.count }
+        do {
+            guard let whole = try await reader.decode(samples, live: false), whole.text.utf8.count * 5 >= bytes * 3 else { return }
+            try Task.checkCancellation()
+            await update(SpeechPart(text: whole.text, language: whole.language, replaces: previews.count))
+        } catch SpeechFailure.decode {
+            // An optional second pass can fail, leaving usable previews in place.
+        }
+    }
+}
+
+extension Transcriber {
+    public func transcribe(live: AsyncThrowingStream<[Float], Error>, update: @Sendable (SpeechPart) async -> Void) async throws {
+        let phrase = LivePhrase()
+        try await windows(live: live) { window in
+            try await phrase.accept(window, reader: self, update: update)
+        }
+        try await phrase.finish(reader: self, update: update)
+    }
+
+    public func windows(live: AsyncThrowingStream<[Float], Error>, consume: @Sendable ([Float]) async throws -> Void) async throws {
+        var pending = SpeechWindows(live: true)
+        for try await block in live {
+            try Task.checkCancellation()
+            for window in pending.append(block) { try await consume(window) }
+        }
+        try Task.checkCancellation()
+        if let window = pending.finish() { try await consume(window) }
+    }
+
+    public func transcribe(file: URL, update: @Sendable (SpeechPart) async -> Void) async throws {
+        try await windows(file: file) { window in
+            if let part = try await self.decode(window, live: false) { await update(part) }
+        }
+    }
+
+    /// Decode the first audio track without creating a full-length PCM file.
+    public func windows(file: URL, consume: @Sendable ([Float]) async throws -> Void) async throws {
+        guard file.isFileURL else { throw SpeechFailure.emptyFile }
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey])
+        guard values.isRegularFile == true, let type = values.contentType,
+              type.conforms(to: .audio) || type.conforms(to: .movie) else { throw SpeechFailure.emptyFile }
+        if file.pathExtension.lowercased() == "webm" {
+            let voice = try WebMVoice(file)
+            var pending = SpeechWindows(live: false)
+            while let samples = try voice.next() {
+                for window in pending.append(samples) { try await consume(window) }
+            }
+            try Task.checkCancellation()
+            if let window = pending.finish() { try await consume(window) }
+            return
+        }
+        let asset = AVURLAsset(url: file, options: [
+            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
+        ])
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw SpeechFailure.emptyFile }
+        let reader = try AVAssetReader(asset: asset)
+        let format: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Self.sampleRate,
+            AVLinearPCMIsFloatKey: true, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: format)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw SpeechFailure.emptyFile }
+        reader.add(output)
+        guard reader.startReading() else { throw SpeechFailure.emptyFile }
+        defer { reader.cancelReading() }
+        var pending = SpeechWindows(live: false)
+        var received = false
+        while let samples = try Self.read(output) {
+            try Task.checkCancellation()
+            if samples.isEmpty { continue }
+            received = true
+            for window in pending.append(samples) { try await consume(window) }
+        }
+        try Task.checkCancellation()
+        guard received && reader.status == .completed else { throw SpeechFailure.emptyFile }
+        if let window = pending.finish() { try await consume(window) }
+    }
+
+    private static func read(_ output: AVAssetReaderTrackOutput) throws -> [Float]? {
+        try autoreleasepool {
+            guard let buffer = output.copyNextSampleBuffer() else { return nil }
+            guard let bytes = CMSampleBufferGetDataBuffer(buffer),
+                  let format = CMSampleBufferGetFormatDescription(buffer),
+                  let info = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+                  info.mSampleRate == Double(Self.sampleRate), info.mFormatID == kAudioFormatLinearPCM,
+                  info.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+                  info.mFormatFlags & (kAudioFormatFlagIsNonInterleaved | kAudioFormatFlagIsBigEndian) == 0,
+                  (1...32).contains(info.mChannelsPerFrame), info.mBitsPerChannel == 32,
+                  info.mBytesPerFrame == 4 * info.mChannelsPerFrame else { throw SpeechFailure.emptyFile }
+            let size = CMBlockBufferGetDataLength(bytes)
+            guard size % 4 == 0 && size <= 16 << 20 else { throw SpeechFailure.emptyFile }
+            if size == 0 { return [] }
+            var samples = [Float](repeating: 0, count: size / 4)
+            let result = samples.withUnsafeMutableBytes {
+                CMBlockBufferCopyDataBytes(bytes, atOffset: 0, dataLength: size, destination: $0.baseAddress!)
+            }
+            guard result == kCMBlockBufferNoErr else { throw SpeechFailure.emptyFile }
+            return try mono(samples, channels: Int(info.mChannelsPerFrame))
+        }
+    }
+
+    /// A call may have a different speaker on each channel. Mix active channels
+    /// together, keeping one intact if opposite polarities would erase the speech.
+    static func mono(_ samples: [Float], channels: Int) throws -> [Float] {
+        guard (1...32).contains(channels), samples.count.isMultiple(of: channels),
+              samples.allSatisfy(\.isFinite) else { throw SpeechFailure.emptyFile }
+        guard channels > 1, !samples.isEmpty else { return samples }
+        var power = [Double](repeating: 0, count: channels)
+        var combined = 0.0
+        var mix = [Float](repeating: 0, count: samples.count / channels)
+        for frame in mix.indices {
+            var sum = 0.0
+            for channel in 0..<channels {
+                let value = Double(samples[frame * channels + channel])
+                power[channel] += value * value
+                sum += value
+            }
+            combined += sum * sum
+            mix[frame] = Float(sum)
+        }
+        let loudest = power.indices.max { power[$0] < power[$1] }!
+        if combined < 0.05 * power.reduce(0, +) {
+            // In compressed stereo the louder side may switch with each
+            // packet. When the two sides cancel, keep the same polarity.
+            let keep = channels == 2 ? 0 : loudest
+            for frame in mix.indices { mix[frame] = samples[frame * channels + keep] }
+        } else {
+            let active = power.filter { $0 > 0.001 * power[loudest] }.count
+            let scale = Float(max(1, active))
+            for frame in mix.indices { mix[frame] /= scale }
+        }
+        guard mix.allSatisfy(\.isFinite) else { throw SpeechFailure.emptyFile }
+        return mix
+    }
+}
