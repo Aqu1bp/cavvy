@@ -2,7 +2,7 @@
 
 Open **Dictate** beside the message box. Choose **Record** for live speech or **Audio file** for a voice note, meeting or video with an audio track. The words appear in a separate editor. Make corrections while more speech comes in. Cavvy may revise the last few words as it hears the rest of a sentence. Editing protects your changes from those revisions. **Stop** ends recording and lets the last words arrive. **Keep text** stops transcription early and keeps the words already shown. **Insert** puts the reviewed text at the cursor or replaces the selection. **Cancel** leaves the original message as it was.
 
-The audio stays out of message attachments. Once inserted, the text behaves like anything else you type. Check names, dates, numbers and who said what before you press **Send**. The transcript doesn't label speakers.
+The audio stays out of message attachments. Once inserted, the text behaves like anything else you type. Check names, dates, numbers and who said what before you press **Send**. The transcript doesn't label speakers. If Compact shows a time to check, review that part of the recording for missing words.
 
 ## Set up once
 

@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 public enum SpeechFailure: LocalizedError {
-    case missingModel, wrongPack, storage, engine, decode, emptyFile, unsupported, tooMuchAudio
+    case missingModel, wrongPack, storage, engine, decode, repetition, emptyFile, unsupported, tooMuchAudio
     public var errorDescription: String? {
         switch self {
         case .missingModel: return "Import a Compact speech model first."
@@ -10,6 +10,7 @@ public enum SpeechFailure: LocalizedError {
         case .storage: return "Check available space and try the import again."
         case .engine: return "Couldn’t open Compact. Try importing it again."
         case .decode: return "Couldn’t finish that recording. Try a shorter clip."
+        case .repetition: return "Some speech couldn’t be transcribed."
         case .emptyFile: return "Choose a local recording with an audio track."
         case .unsupported: return "Can’t read this format. Try an M4A or WAV file."
         case .tooMuchAudio: return "Transcription fell behind. Try a shorter recording."

@@ -79,6 +79,9 @@ import SwiftUI
             let update: @Sendable (SpeechPart) async -> Void = { [weak self] part in
                 await self?.append(part, token)
             }
+            let uncertain: @Sendable (Int) async -> Void = { [weak self] second in
+                await self?.markUncertain(second, token)
+            }
             do {
                 let channel: MacSpeech?
                 if let mac {
@@ -90,7 +93,7 @@ import SwiftUI
                 var omitted = false
                 if let file {
                     if let channel { omitted = try await channel.transcribe(.file(file), reader: reader, update: update) }
-                    else { try await reader.transcribe(file: file, update: update) }
+                    else { try await reader.transcribe(file: file, onUncertain: uncertain, update: update) }
                 } else {
                     let mic = SpeechRecorder()
                     recorder = mic
@@ -100,17 +103,23 @@ import SwiftUI
                     guard generation == token else { mic.stop(); return }
                     phase = .recording(Date())
                     if let channel { omitted = try await channel.transcribe(.microphone(stream), reader: reader, update: update) }
-                    else { try await reader.transcribe(live: stream, update: update) }
+                    else { try await reader.transcribe(live: stream, onUncertain: uncertain, update: update) }
                 }
                 guard generation == token else { return }
                 if omitted { warning = "Some speech could not be transcribed." }
-                else if !received { warning = quiet ? "No speech found." : "No speech found. Try Quiet speech." }
+                else if !received, warning.isEmpty { warning = quiet ? "No speech found." : "No speech found. Try Quiet speech." }
                 finish()
             } catch {
                 guard generation == token else { return }
                 fail(error)
             }
         }
+    }
+
+    private func markUncertain(_ second: Int, _ token: Int) {
+        guard token == generation, warning.isEmpty else { return }
+        let time = String(format: "%d:%02d", second / 60, second % 60)
+        warning = "Check for missing speech near \(time)."
     }
 
     private func begin(_ next: Phase) -> Int {

@@ -64,29 +64,70 @@ public struct SpeechWindows {
     public mutating func finish() -> [Float]? { samples.isEmpty ? nil : cut(samples.count) }
 }
 
-/// Keep one short phrase while its previews appear in the editor. A pause
-/// or a hard boundary can cut a word in two. Reread only unambiguous groups.
-private actor LivePhrase {
+/// A file or recording can outlast a single section the model can't read.
+/// Only live input needs to keep recent samples for the optional review.
+actor SpeechTranscript {
+    typealias Decode = @Sendable ([Float], Bool) async throws -> SpeechPart?
+    private let live: Bool
+    private let decode: Decode
+    private let update: @Sendable (SpeechPart) async -> Void
+    private let uncertain: (@Sendable (Int) async -> Void)?
+    private var offset = 0
     private var samples = [Float]()
     private var previews = [SpeechPart]()
     private var count = 0
 
-    func accept(_ window: [Float], reader: Transcriber, update: @Sendable (SpeechPart) async -> Void) async throws {
-        if samples.count + window.count > 25 * Transcriber.sampleRate {
-            try await finish(reader: reader, update: update)
+    init(live: Bool, decode: @escaping Decode, uncertain: (@Sendable (Int) async -> Void)?,
+         update: @escaping @Sendable (SpeechPart) async -> Void) {
+        self.live = live
+        self.decode = decode
+        self.uncertain = uncertain
+        self.update = update
+    }
+
+    func accept(_ window: [Float]) async throws {
+        try Task.checkCancellation()
+        let start = offset
+        offset += window.count
+        if live, samples.count + window.count > 25 * Transcriber.sampleRate { try await finish() }
+        let part: SpeechPart?
+        do {
+            part = try await decode(window, live)
+        } catch SpeechFailure.repetition {
+            guard let uncertain else { throw SpeechFailure.repetition }
+            // No later revision may reach across this boundary.
+            if live { try await finish() }
+            try Task.checkCancellation()
+            await uncertain(start / Transcriber.sampleRate)
+            try await recover(window)
+            return
         }
-        samples += window
-        count += 1
-        if let part = try await reader.decode(window, live: true) {
-            previews.append(part)
-            await update(part)
+        if live {
+            samples += window
+            count += 1
+            if let part { previews.append(part) }
         }
-        if samples.count >= 18 * Transcriber.sampleRate || count >= 24 {
-            try await finish(reader: reader, update: update)
+        if let part { await update(part) }
+        if samples.count >= 18 * Transcriber.sampleRate || count >= 24 { try await finish() }
+    }
+
+    /// Both searches repeated themselves. Try smaller, nonoverlapping pieces
+    /// once. A piece that still loops never becomes text or triggers recursion.
+    private func recover(_ window: [Float]) async throws {
+        try Task.checkCancellation()
+        var split = SpeechWindows(live: true)
+        var pieces = split.append(window)
+        if let end = split.finish() { pieces.append(end) }
+        guard pieces.count > 1 else { return }
+        for piece in pieces {
+            try Task.checkCancellation()
+            do {
+                if let part = try await decode(piece, live) { await update(part) }
+            } catch SpeechFailure.repetition { continue }
         }
     }
 
-    func finish(reader: Transcriber, update: @Sendable (SpeechPart) async -> Void) async throws {
+    func finish() async throws {
         defer {
             samples.removeAll(keepingCapacity: true)
             previews.removeAll()
@@ -97,22 +138,22 @@ private actor LivePhrase {
               previews.allSatisfy({ $0.language == first.language }) else { return }
         let bytes = previews.reduce(0) { $0 + $1.text.utf8.count }
         do {
-            guard let whole = try await reader.decode(samples, live: false), whole.text.utf8.count * 5 >= bytes * 3 else { return }
+            guard let whole = try await decode(samples, false), whole.text.utf8.count * 5 >= bytes * 3 else { return }
             try Task.checkCancellation()
             await update(SpeechPart(text: whole.text, language: whole.language, replaces: previews.count))
-        } catch SpeechFailure.decode {
+        } catch SpeechFailure.decode, SpeechFailure.repetition {
             // An optional second pass can fail, leaving usable previews in place.
         }
     }
 }
 
 extension Transcriber {
-    public func transcribe(live: AsyncThrowingStream<[Float], Error>, update: @Sendable (SpeechPart) async -> Void) async throws {
-        let phrase = LivePhrase()
-        try await windows(live: live) { window in
-            try await phrase.accept(window, reader: self, update: update)
-        }
-        try await phrase.finish(reader: self, update: update)
+    public func transcribe(live: AsyncThrowingStream<[Float], Error>, onUncertain: (@Sendable (Int) async -> Void)? = nil,
+                           update: @escaping @Sendable (SpeechPart) async -> Void) async throws {
+        let transcript = SpeechTranscript(live: true, decode: { try await self.decode($0, live: $1) },
+                                          uncertain: onUncertain, update: update)
+        try await windows(live: live) { try await transcript.accept($0) }
+        try await transcript.finish()
     }
 
     public func windows(live: AsyncThrowingStream<[Float], Error>, consume: @Sendable ([Float]) async throws -> Void) async throws {
@@ -125,10 +166,11 @@ extension Transcriber {
         if let window = pending.finish() { try await consume(window) }
     }
 
-    public func transcribe(file: URL, update: @Sendable (SpeechPart) async -> Void) async throws {
-        try await windows(file: file) { window in
-            if let part = try await self.decode(window, live: false) { await update(part) }
-        }
+    public func transcribe(file: URL, onUncertain: (@Sendable (Int) async -> Void)? = nil,
+                           update: @escaping @Sendable (SpeechPart) async -> Void) async throws {
+        let transcript = SpeechTranscript(live: false, decode: { try await self.decode($0, live: $1) },
+                                          uncertain: onUncertain, update: update)
+        try await windows(file: file) { try await transcript.accept($0) }
     }
 
     /// Decode the first audio track without creating a full-length PCM file.

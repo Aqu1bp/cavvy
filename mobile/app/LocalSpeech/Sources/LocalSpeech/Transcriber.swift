@@ -124,7 +124,7 @@ public actor Transcriber {
             if let retry = try recognize(context, samples, greedy: !live, retry: true), !Self.repeats(retry.text) {
                 return retry
             }
-            throw SpeechFailure.decode
+            throw SpeechFailure.repetition
         }
         return nil
     }
