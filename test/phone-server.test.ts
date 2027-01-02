@@ -148,10 +148,10 @@ function fake(answer: (method: string) => unknown) {
 }
 
 test("the user's servers let the phone in, under the names they have here", async () => {
-    const good = fake(() => ({ id: "b".repeat(64), name: "vps-1234", platform: "linux", relay: "https://relay.example.com/" }));
+    const good = fake(() => ({ id: "b".repeat(64), name: "vps-1234", platform: "linux", brings: true, relay: "https://relay.example.com/" }));
     const old = fake(() => Object.assign(new Error("?"), { code: "unknown_method" }));
     const r = await introduce(PHONE, ["fra", "old", "away"], new Map([["fra", good], ["old", old]]));
-    expect(r.machines).toEqual([{ id: "b".repeat(64), name: "fra", platform: "linux", relay: "https://relay.example.com/" }]);
+    expect(r.machines).toEqual([{ id: "b".repeat(64), name: "fra", platform: "linux", brings: true, relay: "https://relay.example.com/" }]);
     expect(r.names).toEqual(["fra", "old", "away"]);
     expect(r.waiting).toEqual(expect.arrayContaining([{ name: "old", why: "old" }, { name: "away", why: "away" }]));
 });

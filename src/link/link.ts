@@ -51,6 +51,7 @@ export interface MachineAddress {
 
 /** A machine as a phone lists it. */
 export interface MachineCard extends MachineAddress {
+    brings?: true;
     name: string;
     /** "darwin", "linux": its icon. */
     platform: string;
@@ -258,9 +259,9 @@ export class PhoneLink {
     // Pairing.
 
     /** Where this machine is, for a phone to find it: once a relay is known, or a moment on without one. */
-    async address(): Promise<MachineAddress> {
+    async address(waitForRelay = true): Promise<MachineAddress> {
         const ep = await this.endpoint();
-        if (!this.o.local && !ep.addr().relayUrl()) await within(ep.online(), 6000).catch(() => undefined);
+        if (waitForRelay && !this.o.local && !ep.addr().relayUrl()) await within(ep.online(), 6000).catch(() => undefined);
         const relay = ep.addr().relayUrl();
         return { id: ep.id().toString(), ...(relay ? { relay } : {}) };
     }
@@ -345,7 +346,7 @@ export class PhoneLink {
                     // Its code is used: this machine's screen doesn't go on showing it.
                     this.host.changed?.();
                 }
-                await say(s, phone ? { ok: true, machine: await this.card() } : { ok: false, why: this.full(id) ? "full" : "failed" });
+                await say(s, phone ? { ok: true, machine: await this.card(false) } : { ok: false, why: this.full(id) ? "full" : "failed" });
                 if (phone) this.host.log?.(`paired with ${phone.name}`);
             }
             await s.send.finish();
@@ -357,8 +358,10 @@ export class PhoneLink {
         }
     }
 
-    private async card(): Promise<MachineCard> {
-        return { ...(await this.address()), name: await this.host.name(), platform: process.platform };
+    // A phone already talking to us needs no relay lookup. An introduction
+    // still needs an address a different device can use for its first dial.
+    private async card(waitForRelay: boolean): Promise<MachineCard> {
+        return { ...(await this.address(waitForRelay)), brings: true, name: await this.host.name(), platform: process.platform };
     }
 
     private full = (id: string) => this.phones.filter((p) => p.id !== id).length >= MAX_PHONES;
@@ -413,7 +416,7 @@ export class PhoneLink {
             if (gone && !this.phones.some((p) => p.id === phone.id)) throw Object.assign(new Error("That phone was removed here."), { code: "removed" });
             if (!gone) this.add(phone.id, phoneName(phone.name), by ? { by: { [by.machine]: by.pairedAt } } : {});
         });
-        return this.card();
+        return this.card(true);
     }
 
     /** A phone is no longer let in, and what it has open here is cut now. `first`: done just before, once the list is this Cavvy's to change. */
@@ -558,7 +561,7 @@ export class PhoneLink {
                 const token = randomBytes(32).toString("hex");
                 this.admit(token, phone, c);
                 // `brings`: a sign-in the phone makes is taken with what it's for ("cavvy" below), so it needn't ask first.
-                await say(s, { ok: true, token, brings: true, machine: await this.card() });
+                await say(s, { ok: true, token, brings: true, machine: await this.card(false) });
                 return s.send.finish();
             }
             case "machines": {

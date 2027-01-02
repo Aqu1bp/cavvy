@@ -11,6 +11,7 @@ import { reconcile } from "solid-js/store";
 import type { MachineOverview, ServerEvent, SessionSummary } from "@shared/protocol";
 import { listable, mayTake, otherRows, relisted, routeOf } from "../lib/machine-rows";
 import { home, switchMachine } from "../lib/machines";
+import { linkOf } from "../lib/machine-links";
 import { serverBehind } from "../lib/server-update";
 import { focused, machine, notify } from "../lib/platform";
 import { RpcError } from "../lib/rpc";
@@ -262,7 +263,12 @@ export function watchMachines(hereName: string, view?: Sidebar) {
             machineChanges.heard(e);
             machineChanged(e);
         } else if (e.type === "servers.notify") tell(e);
-        else if (home && (e.type === "sessions.upsert" || e.type === "sessions.remove")) {
+        else if (e.type === "servers.link" && e.state === "connected") {
+            // The tunnel may come back in the same turn that closes the old socket.
+            // Wake only a retry that's waiting, never a handshake already under way.
+            const link = e.name === machine ? rpc : linkOf(e.name);
+            if (link) setTimeout(() => { if (link.idle) link.reconnectNow(); }, 0);
+        } else if (home && (e.type === "sessions.upsert" || e.type === "sessions.remove")) {
             macChanges.heard(e);
             if (!macHeld(e)) return;
             if (e.type === "sessions.upsert") put({ ...e.session, machine: undefined });

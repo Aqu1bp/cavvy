@@ -116,6 +116,28 @@ test("a server's error keeps its details and is distinct from losing the connect
     expect(await lost).toBeInstanceOf(ConnectionLost);
 });
 
+test("a dropped window retries immediately once, without replaying a lost call", async () => {
+    const { client, advance } = setup();
+    await client.connect();
+    const first = Socket.instances[0]!;
+    first.open();
+    const pending = client.call("settings.get", {}).catch((e) => e);
+    first.close();
+    expect(await pending).toBeInstanceOf(ConnectionLost);
+    advance(0);
+    await Promise.resolve();
+    const next = Socket.instances[1]!;
+    next.open();
+    expect(next.sent).toEqual([]);
+    next.close();
+    advance(0);
+    await Promise.resolve();
+    expect(Socket.instances).toHaveLength(2);
+    advance(1000);
+    await Promise.resolve();
+    expect(Socket.instances).toHaveLength(3);
+});
+
 test("one quick retry per connection, even if a flapping line keeps completing handshakes", () => {
     const { advance } = setup();
     const chat = quickRetry(), list = quickRetry();
@@ -126,6 +148,44 @@ test("one quick retry per connection, even if a flapping line keeps completing h
     expect(chat()).toBe(false);
     advance(1);
     expect(chat()).toBe(true);
+});
+
+test("a first-page hint stays with its request across the open event, even on an older server", async () => {
+    const { client } = setup();
+    const params = { id: "one", last: 100, budget: 65536, fold: true, historyCounts: true };
+    client.resume = () => params;
+    await client.connect();
+    const s = Socket.instances[0]!;
+    s.open();
+    // A panel can make a request before the click awaiting the connection resumes.
+    const settings = client.call("settings.get", {});
+    await Promise.resolve();
+    const opened = client.call("session.open", params);
+    expect(s.sent[0]!.id).not.toBe(0);
+    expect(s.sent[1]).toEqual({ id: 0, method: "session.open", params });
+    s.message({ id: 0, result: "one" });
+    s.message({ id: s.sent[0]!.id, result: {} });
+    await settings;
+    expect(await opened).toBe("one");
+    const again = client.call("session.open", params);
+    expect(s.sent[2]!.id).not.toBe(0);
+    s.message({ id: s.sent[2]!.id, result: "again" });
+    expect(await again).toBe("again");
+});
+
+test("a page that arrived before its opener was ready is requested again with a fresh id", async () => {
+    const { client } = setup();
+    const params = { id: "one", last: 100, budget: 65536, fold: true, historyCounts: true };
+    client.resume = () => params;
+    await client.connect();
+    const s = Socket.instances[0]!;
+    s.open();
+    s.message({ id: 0, result: "too soon" });
+    const opened = client.call("session.open", params);
+    const id = s.sent[0]!.id;
+    expect(id).not.toBe(0);
+    s.message({ id, result: "fresh" });
+    expect(await opened).toBe("fresh");
 });
 
 test("switching chats during the handshake can't hand the old chat's updates to the next", async () => {

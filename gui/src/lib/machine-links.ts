@@ -24,12 +24,12 @@ export class LinkError extends Error {
     }
 }
 
-function problemOf(name: string, r: Exclude<ConnectResult, { status: "connected" }>): LinkProblem {
+function problemOf(name: string, r: Exclude<ConnectResult, { status: "connected" }>): string {
     switch (r.status) {
-        case "failed": return { status: r.status, message: `Couldn't reach ${name}: ${r.problem.message}` };
-        case "unknown-host": return { status: r.status, message: `${name}'s host key isn't trusted yet.` };
-        case "other-version": return { status: r.status, message: `${name} runs another version of Cavvy.` };
-        case "stopped": return { status: r.status, message: `Cavvy is stopped on ${name}.` };
+        case "failed": return `Couldn't reach ${name}: ${r.problem.message}`;
+        case "unknown-host": return `${name}'s host key isn't trusted yet.`;
+        case "other-version": return `${name} runs another version of Cavvy.`;
+        case "stopped": return `Cavvy is stopped on ${name}.`;
     }
 }
 
@@ -45,26 +45,25 @@ function problemOf(name: string, r: Exclude<ConnectResult, { status: "connected"
 export function linkTo(name: string | undefined, via: Rpc, own: Rpc | undefined, heard: (e: Parameters<Parameters<Rpc["onEvent"]>[0]>[0], link: Rpc) => void): Rpc {
     if (name === undefined && own) return own;
     const key = name ?? "";
-    let link = links.get(key);
+    const link = links.get(key);
     if (link) return link;
     /** A sign-in was given and hasn't opened anything yet: the next one asked for is a new one (a restart there, an expiry). */
     let unproven = false;
     const credentials = async (): Promise<Credentials | undefined> => {
         if (name === undefined) return undefined;
-        const r = await via.call("servers.connect", { name, link: true, retry: true, ...(unproven ? { renew: true } : {}) });
+        const r = await via.call("servers.connect", { name, link: true, retry: true, renew: unproven || undefined });
         if (r.status !== "connected") {
-            const problem = problemOf(name, r);
+            const problem = { status: r.status, message: problemOf(name, r) };
             problems.set(made, problem);
             throw new LinkError(problem.message, problem);
         }
         problems.delete(made);
         unproven = true;
-        return { url: r.url, token: r.token };
+        return r;
     };
     // A server's shells left by a window that went are this window's now, under that window's key (lib/terminal.ts).
     if (name) takeLeftTabs(name, windowKey);
-    link = new Rpc(credentials, name ? () => keyOn(name, windowKey) : windowKey);
-    const made = link;
+    const made = new Rpc(credentials, name ? () => keyOn(name, windowKey) : windowKey);
     made.retriesCredentials = true;
     made.onState((s) => { if (s === "open") unproven = false; });
     made.onEvent((e) => heard(e, made));
