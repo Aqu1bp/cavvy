@@ -415,17 +415,41 @@ export const requestId = () => `cavvy-${Date.now().toString(36)}-${(++requestSeq
 /** The hooks Claude Code runs before it has a prompt. */
 const START_HOOKS = ["SessionStart", "InstructionsLoaded"];
 
-/** Whether a Claude Code settings file has hooks for as it starts; one that can't be read as JSON, if it names any. */
-function hasStartHook(file: string): boolean {
+/** Whether a Claude Code settings file has hooks for these events; one that can't be read as JSON, if it names any. */
+function hasHook(file: string, events: readonly string[]): boolean {
     let text = "";
     try {
         if (!statSync(file).isFile()) return false;
         text = readFileSync(file, "utf8");
         const hooks = JSON.parse(text)?.hooks;
-        return START_HOOKS.some((e) => Array.isArray(hooks?.[e]) && hooks[e].length > 0);
+        return events.some((e) => Array.isArray(hooks?.[e]) && hooks[e].length > 0);
     } catch {
-        return START_HOOKS.some((e) => text.includes(e));
+        return events.some((e) => text.includes(e));
     }
+}
+
+/** Whether a plugin Claude Code loads could have hooks for these events: one in `dirs`, or turned on in its settings `files` (as could one whose folder isn't known). */
+function pluginHasHook(dirs: readonly string[], files: string[], configDir: string, events: readonly string[]): boolean {
+    const json = (file: string) => {
+        try {
+            return JSON.parse(readFileSync(file, "utf8"));
+        } catch {
+            return undefined;
+        }
+    };
+    const has = (root: string) => [join(root, "hooks", "hooks.json"), join(root, ".claude-plugin", "plugin.json")].some((f) => {
+        const said = json(f)?.hooks;
+        // A manifest can name other files with hooks.
+        return typeof said === "string" || Array.isArray(said) || hasHook(f, events);
+    });
+    if (dirs.some(has)) return true;
+    const on = new Set(files.flatMap((f) => Object.entries(json(f)?.enabledPlugins ?? {}).flatMap(([id, v]) => (v ? [id] : []))));
+    if (!on.size) return false;
+    const installed = json(join(configDir, "plugins", "installed_plugins.json"))?.plugins ?? {};
+    return [...on].some((id) => {
+        const roots = [installed[id]].flat().flatMap((r) => (typeof r?.installPath === "string" ? [r.installPath as string] : []));
+        return !roots.length || roots.some(has);
+    });
 }
 
 export class ClaudeCodeBackend implements AgentBackendClient {
@@ -550,11 +574,22 @@ export class ClaudeCodeBackend implements AgentBackendClient {
     }
 
     holdsPrompt(cwd: string, accountId?: string): boolean {
+        return !this.hasHooks(START_HOOKS, cwd, accountId);
+    }
+
+    private hasHooks(events: readonly string[], cwd: string, accountId?: string, pluginDirs?: readonly string[]): boolean {
         const own = claudeConfigDir(this.def.id, { cwd, accountId }) ?? join(process.env.HOME || homedir(), ".claude");
         // A worktree's or subfolder's local settings can be the main checkout's.
         const root = claudeMemoryRoot(cwd);
         const projects = [...new Set([cwd, ...(root ? [root] : [])])];
-        return ![join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])].some(hasStartHook);
+        const files = [join(own, "settings.json"), ...projects.flatMap((d) => [join(d, ".claude", "settings.json"), join(d, ".claude", "settings.local.json")])];
+        return files.some((f) => hasHook(f, events)) || (pluginDirs !== undefined && pluginHasHook(pluginDirs, files, own, events));
+    }
+
+    async startAhead(t: BackendTurn): Promise<void> {
+        // Nor where a hook would run as it starts or ends: the prompt may never be sent.
+        if (t.liveSessions === false || t.untilQuiet || extraArgs(this.def.id).some((a) => /^--(plugin-dir|settings)\b/.test(a)) || this.hasHooks([...START_HOOKS, "SessionEnd"], t.cwd, t.accountId, t.pluginDirs ?? [])) return;
+        await this.live.startAhead(t);
     }
 
     /** Stop every live process (Cavvy is quitting). */

@@ -2113,6 +2113,17 @@ export class Runtime {
         void this.ready.then(() => this.agent?.warmSnapshots(), () => undefined);
     }
 
+    /** Made ahead of the first message, which is still being typed (Engine.readySession): no window or agent knows of it until it's taken. */
+    unsent = false;
+
+    /** Its folder's first snapshot and its agent CLI, ahead of the first message. */
+    async startAhead(): Promise<void> {
+        await this.ready.catch(() => undefined);
+        if (this.closed || !this.agent) return;
+        this.agent.warmSnapshots();
+        await this.agent.startAhead().catch((e) => this.engine.failed("couldn't start an agent ahead of its first message", e));
+    }
+
     /** Find in the turns before `before` and in its `gap` (those the window hasn't been sent): src/server/find.ts. */
     async find(client: object, query: string, before?: string, also?: readonly string[], gap?: { after: string; before: string }): Promise<SessionFindMatch[]> {
         this.flush();
