@@ -81,6 +81,7 @@ struct AsideScreen: View {
     @Environment(\.p) private var p
     @Environment(\.nav) private var nav
     @State private var talk: Talk?
+    @FocusState private var askingFirst: Bool
     @FocusState private var typing: Bool
     @State private var tight = false
     private var asking: Bool { store.asideAsked.contains(id) }
@@ -93,14 +94,20 @@ struct AsideScreen: View {
                         ToastView()
                         if talk.live.v.card.exists { RequestCard(session: talk.id, c: talk.live.v.card, compact: typing, picked: talk.box.v.picked.strings).putAway(tight && typing).id(talk.live.v.card.id.str) }
                         Composer(id: talk.id, v: talk.live.v, box: talk.box.v, typing: $typing, sent: { talk.sends += 1 }).putAway(tight && talk.live.v.card.exists && !typing)
+                            // Focus the field that will receive the first keystroke, once its draft has arrived.
+                            .onChange(of: talk.box.v.exists, initial: true) { _, ready in
+                                if ready, !asking { typing = true }
+                            }
                     }), pill: nil).environment(\.aside, true)
+                } else if !v.exists || v.id.exists || (v.opening.bool && !v.away.exists && !asking) {
+                    Late { Waiting(text: "Opening") }
                 } else if let error = v.error.string {
                     VStack(spacing: 12) {
                         Text(error).font(.ui(17)).foregroundStyle(p.fg2)
                         Button("Retry") { store.perform(v.retry, in: nav) }
                     }.padding(20)
                 } else {
-                    VStack { Spacer(); if asking || v.opening.bool && !v.away.exists { Waiting(text: "Opening") } else if v.opening.bool { EmptyView() } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
+                    VStack { Spacer(); if asking { Waiting(text: "Opening") } else if v.opening.bool { EmptyView() } else { Text("Ask about this session").font(.ui(17)).foregroundStyle(p.fg2) }; Spacer() }.frame(maxWidth: .infinity)
                         .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); first }.padding(.horizontal, 12).padding(.bottom, 6) }
                 }
             }
@@ -112,11 +119,12 @@ struct AsideScreen: View {
                     Button("End side chat", systemImage: "xmark", role: .destructive) { store.act("aside.close", ["id": id, "chat": v.id.str]); nav.back() }
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Side chat actions") } }
             }
-        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).roomToType($tight).onAppear { if talk == nil { typing = true } }
+        }.background { Floor() }.navigationBarTitleDisplayMode(.inline).roomToType($tight)
     }
     private var first: some View {
         HStack(alignment: .bottom, spacing: 6) {
-            TextField("Ask anything", text: .init(get: { text }, set: { store.asideText[id] = $0.isEmpty ? nil : $0 }), axis: .vertical).disabled(asking).font(.ui(17)).foregroundStyle(p.fg).tint(p.accent).lineLimit(1...8).focused($typing).padding(.leading, 18).padding(.vertical, 13).tapsToType { typing = true }
+            TextField("Ask anything", text: .init(get: { text }, set: { store.asideText[id] = $0.isEmpty ? nil : $0 }), axis: .vertical).disabled(asking).font(.ui(17)).foregroundStyle(p.fg).tint(p.accent).lineLimit(1...8).focused($askingFirst).padding(.leading, 18).padding(.vertical, 13).tapsToType { askingFirst = true }
+                .onAppear { if !asking { askingFirst = true } }
             Button { store.askAside(id) } label: { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(p.inkFg).frame(width: 36, height: 36).background(p.ink, in: .circle) }.buttonStyle(.plain).disabled(empty || asking).opacity(empty ? 0.35 : 1).padding(6).accessibilityLabel("Send")
         }.pane(26)
     }

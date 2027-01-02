@@ -48,6 +48,15 @@ The two sockets share the bandwidth in each direction. The clock starts after th
 
 Also check on iOS. Open a chat, type a draft, switch apps, and send a message from another window. Return to the chat and check that the new reply appears once and the draft remains. Repeat with a network interruption, then quit and relaunch. Check that a saved chat is readable before its machine answers and that it catches up once the connection returns.
 
+## Checking chat motion on iPhone
+
+Use an isolated project with the mock model and a nonzero chunk delay. Record the screen so you can step through the first frames after Send.
+
+- In a conversation longer than the screen, type a five-line prompt containing `perfreply 6000 32 55`. Send it once with a screenshot and once without. Watch the same line of the previous answer as the composer collapses. It should move smoothly into place, without dropping and jumping back. Check that the prompt appears once and its picture keeps its space.
+- Scroll up while the reply streams. The paragraph you stopped on should stay put. Tap **Latest**, then check that the end stays visible through the final line and copy button.
+- Open **Side chat**, type without tapping the field, send, go back, and reopen it. Type again without tapping. Check for a caret, an expanded composer, and an enabled Send button once you type. Go back with a draft and check that reopening restores it. Repeat from a parent session with the keyboard up.
+- On a fresh simulator, tap the software keys directly. Attach a screenshot, type a second line after leaving Photos, and send. The keyboard should stay open for a follow-up. Swipe down on the composer to dismiss it, then tap Reply and type again.
+
 ## Look
 
 - Colours are `gui/src/styles/tokens.css`; a theme's come from its three in `src/themes/builtin`. The scenes are Metal shaders (`App/Scenes.swift`), and hold still with Reduce Motion.

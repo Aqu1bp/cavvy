@@ -17,7 +17,10 @@ import SwiftUI
         if let l = turns[t] { return l }
         let l = Live("turn", ["session": id, "turn": t]); turns[t] = l; return l
     }
-    func keep(_ ids: [String]) { for k in turns.keys where !ids.contains(k) { turns[k] = nil } }
+    func keep(_ ids: [String]) {
+        let kept = Set(ids)
+        for k in turns.keys where !kept.contains(k) { turns[k] = nil }
+    }
 }
 
 struct SessionScreen: View {
@@ -192,17 +195,20 @@ struct Conversation: View {
     /// Something in it was just opened or closed: it grows where the reader is, not at its end.
     @State private var opening = 0
     @State private var near = true
-    /// A turn just ended: its last words and what goes under them come in as the rest did.
-    @State private var ending = false
+    /// The composer can empty before the first turn arrives, and the footer
+    /// can settle after streaming stops. Include both in the same glide.
+    @State private var gliding = false
     /// The container's height is what's between the bars; the offset starts above the top one.
     private static func end(_ g: ScrollGeometry) -> Bool { g.contentOffset.y + g.contentInsets.top + g.containerSize.height > g.contentSize.height - 36 }
     @State private var rising = 0
     @State private var turned = 0
     private struct End: Equatable { var at: Bool, tall: CGFloat, box: CGFloat, y: CGFloat, wide: CGFloat }
     private var v: J { t.live.v }
-    private var ids: [String] { v.turns.strings }
+    @State private var dockHeight: CGFloat?
 
     var body: some View {
+        let ids = v.turns.strings
+        let active = v.busy.bool || t.box.v.sending.bool
         let ready = t.ready || (v.turns.exists && ids.suffix(8).allSatisfy { t.turn($0).v.exists })
         Group { ScrollView {
             VStack(alignment: .leading, spacing: 30) {
@@ -213,7 +219,7 @@ struct Conversation: View {
                 }
                 if v.live.exists { LiveRow(r: v.live) }
                 if v.unsent.exists { Unsent(session: t.id, v: v.unsent).transition(.opacity) }
-            }.modifier(Glide(on: (v.busy.bool || ending) && low && opening == 0 && t.ready)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
+            }.modifier(Glide(on: (active || gliding) && low && opening == 0 && t.ready, dock: dockHeight ?? 0)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
                 .coordinateSpace(.named(Spot.space)).onPreferenceChange(Spot.self) { y in Task { @MainActor in spot = y } }
         }
         .overlay {
@@ -239,10 +245,21 @@ struct Conversation: View {
         // Where it's left, too: the end can be passed before the finger is known of.
         .onScrollPhaseChange { _, ph, c in held = ph == .interacting || ph == .decelerating; if held, opening == 0, !Self.end(c.geometry) { low = false } }
         .scrollEdgeEffectStyle(.soft, for: .all)
-        .task(id: v.busy.bool) { if v.busy.bool { ending = true } else if ending { try? await Task.sleep(for: .seconds(0.8)); if !Task.isCancelled { ending = false } } }
-        .onChange(of: ids) { was, now in t.keep(now); if now.last != was.last, !was.isEmpty, low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
+        .task(id: active ? nil : t.sends) {
+            if active { gliding = true }
+            else if gliding || t.sends > 0 {
+                try? await Task.sleep(for: .seconds(0.8))
+                if !Task.isCancelled { gliding = false }
+            }
+        }
+        .onChange(of: ids) { t.keep(ids) }
         // Sent from here: to what comes of it, wherever the reader was.
-        .onChange(of: t.sends) { low = true; withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } }
+        .onChange(of: t.sends) {
+            gliding = true
+            guard !low else { return }
+            low = true
+            withAnimation(.smooth) { pos.scrollTo(edge: .bottom) }
+        }
         .onChange(of: ready, initial: true) { _, r in if r, !t.ready { t.ready = true; pos.scrollTo(edge: .bottom) } }
         .onChange(of: v.card.id.str) { if low { withAnimation(.smooth) { pos.scrollTo(edge: .bottom) } } }
         // A move to the end can be lost under another (a card coming in as the keyboard goes): followed, it's gone to again.
@@ -262,7 +279,12 @@ struct Conversation: View {
                         .buttonStyle(.plain).pane().transition(.scale(0.6).combined(with: .opacity)).accessibilityLabel("Latest")
                 } else if let pill { pill.transition(.move(edge: .bottom).combined(with: .opacity)) }
                 dock
-            }.padding(.horizontal, 12).padding(.bottom, 4).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { docked($0) }.background { if !v.error.exists { Fade() } }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
+            }.padding(.horizontal, 12).padding(.bottom, 4)
+                // Apply the measured inset and its correction in Glide in the same layout.
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0; docked($0) }
+                .frame(height: dockHeight, alignment: .bottom)
+                .background { if !v.error.exists { Fade() } }.animation(.smooth(duration: 0.3), value: low).animation(.smooth(duration: 0.35), value: v.card.id.str)
         }
         .onChange(of: find.at.n.int) { _, n in
             guard n != nil else { return }
@@ -296,19 +318,22 @@ struct Links: ViewModifier {
 /// at a time: the room it's given goes after its own height, and the end is held at the room's.
 private struct Glide: ViewModifier {
     var on: Bool
-    @State private var tall: CGFloat?
+    var dock: CGFloat
     @State private var room: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var still
     func body(content: Content) -> some View {
+        // Follow the combined height. Sending trades space in the composer for
+        // space in the conversation. Animating just the latter makes the text
+        // drop first, then rise by the full height of the new message.
         content.fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, dock)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
-                tall = h
-                if on, !still { withAnimation(.smooth(duration: 0.32)) { room = h } } else if room != nil { room = h }
+                if on, !still, room != nil {
+                    withAnimation(.smooth(duration: 0.32)) { room = h }
+                } else { room = h }
             }
-            .frame(height: room, alignment: .top)
-            .task(id: on && !still) {
-                if on, !still { room = tall } else if room != nil { try? await Task.sleep(for: .seconds(on ? 0 : 0.4)); if !Task.isCancelled { room = nil } }
-            }
+            .frame(height: on && !still ? room : nil, alignment: .top)
+            .padding(.bottom, -dock)
     }
 }
 /// What's being found in the conversation, and the row its current match is in.
