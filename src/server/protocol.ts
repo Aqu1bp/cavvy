@@ -2520,6 +2520,8 @@ export interface ServerSummary {
     rented?: boolean;
     /** Kept in sync with this machine (ServerEntry.sync): on, off, or left out when it hasn't been asked. */
     syncOn?: boolean;
+    /** The user has allowed SSH to fall back to an encrypted relay. */
+    sshRelay?: boolean;
     /** Sync status when an error or pending sign-in needs attention. */
     sync?: ServerSyncStatus;
 }
@@ -2914,6 +2916,7 @@ export interface Methods {
     "servers.copy": { params: { name: string }; result: { took: string; left?: string } };
     "servers.sync": { params: { name?: string }; result: { results: ServerSyncItemResult[] } };
     "servers.setSync": { params: { name: string; on: boolean }; result: null };
+    "servers.setSshRelay": { params: { name: string; on: boolean }; result: null | { relayUnconfirmed: true } };
     "servers.check": { params: { name: string }; result: ServerCheck };
     /**
      * `retry`: the window's connection trying again by itself. `renew`: the sign-in it was last given opened nothing.

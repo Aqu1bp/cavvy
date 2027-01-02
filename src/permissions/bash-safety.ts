@@ -1711,6 +1711,7 @@ function dangerousArgv(argv0: string[], depth: number, server: boolean): string 
         // is `host` once the shell has expanded it.
         const first = args[0] ?? "";
         const isHost = first === "host" || /[$`]/.test(first) || (/[{}]/.test(first) && (braceWords(first)?.includes("host") ?? true));
+        if (runs(prog, "cavvy", "harness") && (first === "__ssh-proxy" || (first === "servers" && args[1] === "relay"))) return HOST_CONTROL;
         if ((runs(prog, "cavvy", "harness") || (/[$`]/.test(prog ?? "") && first === "host")) && isHost && !["", "status", "check", "version", "-h", "--help"].includes(args[1] ?? "")) {
             return HOST_CONTROL;
         }

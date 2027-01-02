@@ -24,6 +24,7 @@ export type SshFailure =
     | "identity"
     | "host-unknown"
     | "host-changed"
+    | "relay-revoked"
     | "other";
 
 export class SshError extends ServerError {
@@ -63,6 +64,7 @@ const ALIVE_SECONDS = 10;
 /** Options every connection gets. `forwardings`: the tunnel keeps the ones it asks for; a command drops any the config adds. */
 function baseOptions(e: ServerEntry, o: { forwardings?: boolean } = {}): string[] {
     const opts = [
+        ...transportOptions(e),
         "BatchMode=yes",
         "StrictHostKeyChecking=yes",
         "ConnectTimeout=10",
@@ -154,21 +156,74 @@ function sshLine(stderr: string): string | undefined {
     return (all.find((l) => /^ssh: |^ssh_|Permission denied|Host key verification failed|kex_|Connection (closed|reset|timed out|refused)|Too many authentication|Could not resolve|Bad (owner|configuration)|No such file|not accessible/i.test(l)) ?? all.at(-1))?.slice(0, 300);
 }
 
+const configArgs = (e: ServerEntry) => [sshBin(), "-G", ...(e.port ? ["-p", String(e.port)] : []), "--", e.destination];
+
+function settingsFrom(text: string): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const line of lines(text)) {
+        const i = line.indexOf(" ");
+        if (i <= 0) continue;
+        const key = line.slice(0, i).toLowerCase();
+        out.set(key, [...(out.get(key) ?? []), line.slice(i + 1).trim()]);
+    }
+    return out;
+}
+
 /** What ssh would do for this server, by its own account (`ssh -G`): each setting's values. Empty when ssh can't say. */
 function sshSettings(e: ServerEntry): Map<string, string[]> {
-    const out = new Map<string, string[]>();
     try {
-        const r = Bun.spawnSync([sshBin(), "-G", ...(e.port ? ["-p", String(e.port)] : []), "--", e.destination], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
-        for (const line of lines(r.stdout.toString())) {
-            const i = line.indexOf(" ");
-            if (i <= 0) continue;
-            const key = line.slice(0, i).toLowerCase();
-            out.set(key, [...(out.get(key) ?? []), line.slice(i + 1).trim()]);
-        }
+        const r = Bun.spawnSync(configArgs(e), { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv(), timeout: 2000 });
+        if (!r.exitCode) return settingsFrom(r.stdout.toString());
     } catch {
         // nothing known
     }
-    return out;
+    return new Map();
+}
+
+/** A ProxyCommand would replace these choices. Keep native SSH if the
+ * user's configuration changes, and refuse to enable it over a jump host. */
+function targetFor(e: ServerEntry, cfg: Map<string, string[]>) {
+    const get = (k: string) => cfg.get(k)?.[0];
+    const custom = (k: string) => ![undefined, "none", "false", "no", "any"].includes(get(k));
+    const host = get("hostname"), port = Number(get("port") ?? e.port ?? 22);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535 ||
+        ["proxycommand", "proxyjump", "proxyusefdpass", "bindaddress", "bindinterface", "checkhostip", "canonicalizehostname", "addressfamily"].some(custom)) return;
+    return { host, port };
+}
+
+/** A config can include Match exec. Never hold up other servers, and
+ * share one lookup between the command and tunnel of a single dial.
+ * A later connection must check for a newly configured jump host again. */
+const resolved = Symbol("SSH transport");
+type Destination = ServerEntry & { [resolved]?: ReturnType<typeof targetFor> };
+
+export async function relayTarget(e: ServerEntry) {
+    try {
+        const proc = Bun.spawn(configArgs(e), { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
+        const timer = setTimeout(() => proc.kill(), 2000);
+        try {
+            const [code, text] = await Promise.all([proc.exited, capped(proc.stdout)]);
+            if (code === 0) return targetFor(e, settingsFrom(text));
+        } finally {
+            clearTimeout(timer);
+        }
+    } catch { /* Native SSH handles unavailable or unreadable configuration. */ }
+}
+
+export async function prepareSsh(e: Destination): Promise<Destination> {
+    if (!e.sshRelay || resolved in e) return e;
+    return { ...e, [resolved]: await relayTarget(e) };
+}
+
+function transportOptions(e: Destination) {
+    if (!e.sshRelay || !/^[a-f0-9]{32}$/.test(e.sshRelay)) return [];
+    const target = resolved in e ? e[resolved] : targetFor(e, sshSettings(e));
+    if (!target) return [];
+    // Never interpolate a host name, ssh configuration text, or a secret
+    // into the user's shell. ssh itself expands % even in quoted paths.
+    const source = Bun.isStandaloneExecutable ? [] : ["--no-env-file", join(import.meta.dir, "../index.ts")];
+    const args = [process.execPath, ...source, "__ssh-proxy", e.sshRelay, Buffer.from(JSON.stringify(target)).toString("base64url")];
+    return ["ProxyCommand=" + args.map(shQuote).join(" ").replaceAll("%", "%%")];
 }
 
 /** The name ssh keeps this server's key under. */
@@ -231,6 +286,7 @@ export function sshFailure(stderr: string, e: ServerEntry): SshError {
         return new SshError("host-changed", `${host}'s identity changed.`, "If you rebuilt it, remove its old key, then add it again.", `ssh-keygen -R ${shQuote(knownName(e))}${standard ? "" : ` -f ${shQuote(file!)}`}`);
     }
     if (/Host key verification failed|No \S+ host key is known for|No host key is known for/.test(stderr)) return new SshError("host-unknown", `${host} isn't a server this machine has connected to before.`, detail);
+    if (e.sshRelay && /^cavvy: SSH relay revoked$/m.test(stderr)) return new SshError("relay-revoked", `Turn the SSH relay off and on again for ${e.name} over a direct connection.`);
     if (/Bad owner or permissions|UNPROTECTED PRIVATE KEY FILE|bad permissions/.test(stderr)) return new SshError("identity", e.identityFile ? `ssh won't use the key at ${e.identityFile}.` : "ssh won't use one of your SSH files.", detail);
     if (/no such identity|Identity file .* not accessible|Load key .*: (No such file|invalid format|error in libcrypto)/i.test(stderr) && e.identityFile) return new SshError("identity", `Can't read the key at ${e.identityFile}.`, detail);
     if (/Permission denied \(|Too many authentication failures|No more authentication methods|Authentication failed/.test(stderr)) {
@@ -301,7 +357,7 @@ async function capped(stream: ReadableStream<Uint8Array>, heard?: (text: string,
  * way throws an SshError saying which.
  */
 export async function ssh(e: ServerEntry, command: string, o: SshRunOptions = {}): Promise<SshResult> {
-    const argv = sshCommandArgv(e, command);
+    const argv = sshCommandArgv(e.sshRelay ? await prepareSsh(e) : e, command);
     if (o.signal?.aborted) throw new SshError("other", "Stopped.");
     let proc: Bun.Subprocess<"pipe" | "ignore", "pipe", "pipe">;
     try {
@@ -374,7 +430,7 @@ export async function offeredHostKey(e: ServerEntry, signal?: AbortSignal): Prom
     const file = join(dir, "known_hosts");
     try {
         const opts = ["BatchMode=yes", "StrictHostKeyChecking=no", `UserKnownHostsFile=${file}`, "GlobalKnownHostsFile=/dev/null", "PreferredAuthentications=none", "PubkeyAuthentication=no", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no", "ConnectTimeout=10", "ConnectionAttempts=1", "ClearAllForwardings=yes", "ForwardAgent=no", "UpdateHostKeys=no", "ControlMaster=no", "ControlPath=none", "RemoteCommand=none", "PermitLocalCommand=no"];
-        const argv = [sshBin(), ...opts.flatMap((x) => ["-o", x]), ...(e.port ? ["-p", String(e.port)] : []), "-T", "--", e.destination, "true"];
+        const argv = [sshBin(), ...[...transportOptions(await prepareSsh(e)), ...opts].flatMap((x) => ["-o", x]), ...(e.port ? ["-p", String(e.port)] : []), "-T", "--", e.destination, "true"];
         const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: childEnv() });
         const kill = () => proc.kill();
         const timer = setTimeout(kill, 30_000);

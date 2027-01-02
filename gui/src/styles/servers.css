@@ -282,7 +282,11 @@
     width: calc(74 * var(--sp));
 }
 
-/* Kept in sync with this computer: the sync button, on. */
+.machine-acts:has(> :nth-child(4)) {
+    width: calc(99 * var(--sp));
+}
+
+/* Sync and SSH relay settings. */
 .machine-act[aria-pressed="true"] {
     color: var(--accent);
 }
