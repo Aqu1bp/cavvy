@@ -5,12 +5,10 @@
 // Cavvy offers it no file system or terminal: it uses its own tools, and asks
 // before those that change something (the per-agent spawn makes it ask,
 // src/backends/acp/agents.ts). Each ask goes through Cavvy's rules and mode.
-// An agent whose own settings Cavvy can't override (Grok's) holds every tool
-// call at a gate Cavvy registers instead (AcpAgent.gate), answered the same
-// way. A change it makes without having asked, or without the gate (its own
-// settings overrode the spawn's), stops the turn: the tripwire.
+// A change it makes without having asked (its own settings overrode the
+// spawn's) stops the turn: the tripwire.
 //
-// An agent that runs as it does on its own (AcpAgent.ownAsks: Antigravity) is
+// An agent that runs as it does on its own (AcpAgent.ownAsks: Antigravity, Grok) is
 // set to its own mode for Cavvy's, and what it asks about goes to the user with
 // its own choices, Cavvy's rules deciding none of it (ownAsk).
 //
@@ -43,7 +41,7 @@ import { ControlStopped, ControlTimeout, requestTiming } from "../live/requests"
 import type { CliConnection, CliEventSink, LiveSettings, TurnInput } from "../live/types";
 import type { BackendPermission, OrchestratorServer, PermissionAnswer, SessionHost, SteerMessage } from "../types";
 import { askForm } from "../../mcp/elicitation";
-import { CHANGES, gateDeadlineMs, type AcpAgent, type GateCall, type GateTool, type OwnTool, type PlanFile } from "./agents";
+import { CHANGES, type AcpAgent, type OwnTool, type PlanFile } from "./agents";
 import { AcpError, AcpGone, AcpNotSent, AcpRpc, METHOD_NOT_FOUND } from "./rpc";
 
 /** Antigravity and OpenCode name the missing session. Grok reports its missing session folder. */
@@ -96,13 +94,8 @@ interface Turn {
     tools: Map<string, ToolState>;
     /** Tool calls of a response that broke off before they ran: whatever the agent still says of them. */
     dropped?: Set<string>;
-    /** Tool calls the agent asked about, or Cavvy's gate answered. */
+    /** Tool calls the agent asked about. */
     asked: Set<string>;
-    /**
-     * Calls Cavvy's gate let go by its own decision (gateKey), as it checked them and in the mode it did: an ask
-     * about the same call that follows, in that mode still, is answered yes.
-     */
-    gated: Map<string, Checked>;
     /** Permission requests still waiting for Cavvy's answer: they're answered cancelled if the turn stops. */
     waiting: Set<(outcome: Record<string, unknown>) => void>;
     /** session/cancel was sent. */
@@ -136,6 +129,8 @@ interface Turn {
     draining?: Promise<void>;
     /** Another drain was asked for while one ran. */
     again?: boolean;
+    /** What waits for its own prompt to have answered (goOn). */
+    over?: (() => void)[];
     /** What waits for none of its calls to wait for an answer (AcpAgent.holdsPromptsWhileAsking). */
     unasked?: (() => void)[];
     /** Texts sent by the agent's own request (Interject), and when the last went. */
@@ -225,18 +220,6 @@ const RECORD_POLL_MS = 20;
 /** How long after the stderr line that says a response broke off (AcpAgent.stalled) its last words may still be read. */
 const LEFTOVER_MS = 200;
 
-/** What the gate (AcpAgent.gate) says to a call held while the turn is stopping. */
-const TURN_STOPPED = "Turn stopped";
-
-/** A gated call, by its session and id. */
-const gateKey = (sessionId: string, id: string) => `${sessionId}\n${id}`;
-
-/** A gated call as Cavvy checked it, and the mode it did in. */
-type Checked = { toolName: string; input: Record<string, unknown>; mode: PermissionMode };
-
-/** A gated call's answer. `decided`: by Cavvy's rules (not auto mode letting it go), as `checked`. */
-type GateDecision = { allow: true; decided: boolean; checked?: Checked } | { allow: false; reason: string; stop?: boolean; late?: boolean };
-
 export class AcpConnection implements CliConnection {
     caps: CliCapabilities;
     readonly done: Promise<void>;
@@ -248,8 +231,6 @@ export class AcpConnection implements CliConnection {
     private models?: { currentModelId?: string; availableModels?: any[] };
     /** Its session mode (session/set_mode), as it last said or was set; unknown until then. */
     private modeId?: string;
-    /** The `_meta` the session was opened with (AcpAgent.sessionMeta), as JSON. */
-    private opened = "";
     /** The prompts it said ended (Grok's _meta.promptId): their updates still to come aren't the next turn's. */
     private endedPrompts: string[] = [];
     /** Updates are its history, replayed by session/load: not this turn's. */
@@ -258,7 +239,7 @@ export class AcpConnection implements CliConnection {
     /** The session's cost when the current turn started (USD); unknown for a resumed session until a turn reports it. */
     private costSoFar?: number;
     private context?: { used?: number; size?: number };
-    /** Its subagents' sessions (AcpGate.subagent): what their gated calls are labelled. */
+    /** Its subagents' sessions (AcpAgent.subagent): what their asks are labelled. */
     private children = new Map<string, string>();
     /** The session modes it lists (AcpAgent.sessionModes); unknown until a session is open. */
     private modesListed?: string[];
@@ -287,6 +268,8 @@ export class AcpConnection implements CliConnection {
         private orchestrator: () => OrchestratorServer | undefined = () => undefined,
         /** The session's attachments as files (AcpAgent.pdfAsLink): the backend's, kept with the session. */
         private files: () => AttachedFiles | undefined = () => undefined,
+        /** The user approved its plan, and the session is in the mode they picked: the turn is stopped here if it has to go on in another process. */
+        private planApproved: () => void = () => {},
     ) {
         this.caps = { ...def.caps };
         this.rpc = new AcpRpc(proc, (m, p) => this.onNotification(m, p), (m, p) => this.onRequest(m, p));
@@ -319,9 +302,7 @@ export class AcpConnection implements CliConnection {
     }
 
     async open(o: { resumeId?: string; fork?: boolean; settings: LiveSettings }): Promise<{ sessionId: string }> {
-        const meta = this.agent.sessionMeta?.(o.settings.mode);
-        const params = { cwd: this.cwd, mcpServers: this.mcpServers(), ...(meta ? { _meta: meta } : {}) };
-        this.opened = JSON.stringify(meta ?? null);
+        const params = { cwd: this.cwd, mcpServers: this.mcpServers() };
         if (o.resumeId) {
             const can = this.init.agentCapabilities ?? {};
             const session = { ...params, sessionId: o.resumeId };
@@ -446,7 +427,7 @@ export class AcpConnection implements CliConnection {
     async prompt(input: TurnInput): Promise<{ ref: string }> {
         if (!this.sessionId) throw new PromptRefused(`${this.def.name} has no session open`);
         if (this.turn && !this.turn.ended) throw new PromptRefused(`${this.def.name} is still finishing its last turn. Try again in a moment.`);
-        const turn: Turn = { ref: randomUUID(), tools: new Map(), asked: new Set(), gated: new Map(), waiting: new Set(), text: "", open: 0, answers: [], group: 0, interjected: [], untaken: [], unread: [], acking: 0, replies: 0, sent: 0, own: new Set() };
+        const turn: Turn = { ref: randomUUID(), tools: new Map(), asked: new Set(), waiting: new Set(), text: "", open: 0, answers: [], group: 0, interjected: [], untaken: [], unread: [], acking: 0, replies: 0, sent: 0, own: new Set() };
         this.turn = turn;
         try {
             turn.since = this.agent.interject?.record?.size(this.sessionId);
@@ -659,6 +640,22 @@ export class AcpConnection implements CliConnection {
         return sent && "own";
     }
 
+    /** What the agent goes on with after a no, once it has ended its prompt at it (AcpAgent.endsAtNo): the turn's own prompt now. */
+    private async goOn(turn: Turn, text: string): Promise<boolean> {
+        if (!turn.answered) await new Promise<void>((r) => (turn.over ??= []).push(r));
+        if (this.turn !== turn || turn.ended || turn.cancelling || turn.failed !== undefined) return false;
+        // What it hadn't taken by then, it drops.
+        if (turn.untaken.length) this.handBackNow(turn);
+        // The turn wasn't stopped there.
+        for (const a of turn.answers) if (a.r?.stopReason === "cancelled") a.r = { ...a.r, stopReason: "end_turn" };
+        turn.refused = false;
+        turn.answered = false;
+        // Another prompt: what's said of the one before (its id in the record, its interjections' wait) isn't of this one.
+        turn.promptId = undefined;
+        turn.interjectionWait = undefined;
+        return this.send(turn, { text, images: [], documents: [] }, true);
+    }
+
     async interrupt(ref: string): Promise<void> {
         const turn = this.turn;
         if (!turn || turn.ref !== ref || turn.ended) return;
@@ -670,7 +667,7 @@ export class AcpConnection implements CliConnection {
         const turn = this.turn;
         if (!turn || turn.ref !== ref || turn.ended) return;
         this.flushText(turn);
-        for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, true, "Cancelled: the turn ended before it finished.");
+        for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, t.ends?.isError ?? true, t.ends?.content ?? "Cancelled: the turn ended before it finished.");
         // Stopped, and its steering ends with it: before its answer comes.
         this.handBackNow(turn);
     }
@@ -745,8 +742,6 @@ export class AcpConnection implements CliConnection {
     }
 
     async apply(s: Partial<LiveSettings>): Promise<"applied" | "restart"> {
-        // A mode its session must be opened with (Grok's auto): a new process resumes the session with it.
-        if (s.mode !== undefined && this.agent.sessionMeta && JSON.stringify(this.agent.sessionMeta(s.mode) ?? null) !== this.opened) return "restart";
         const model = s.model?.id;
         if (model && model !== "default" && model !== this.currentModel()) await this.setModel(model);
         if (!this.agent.effortInModel && (s.effort !== undefined || model)) await this.setEffort(s.effort);
@@ -771,20 +766,6 @@ export class AcpConnection implements CliConnection {
         if (mode !== "plan" || !plan) return true;
         const at = plan.configId === undefined ? this.modeId : this.config.find((c) => c.id === plan.configId)?.currentValue;
         return at === undefined || at === plan.plan;
-    }
-
-    /**
-     * In auto, with the agent's own reviewer on: its session was opened with it (AcpAgent.sessionMeta). Into auto during
-     * a turn (a plan approved so), the reviewer comes with the next turn, and Cavvy decides the rest of this one.
-     */
-    private reviewing(): boolean {
-        return this.host.mode() === "auto" && JSON.stringify(this.agent.sessionMeta?.("auto") ?? null) === this.opened;
-    }
-
-    /** How Cavvy decides what an agent with a gate does in auto: what its reviewer leaves to the user, or without one yet, as Accept edits. */
-    private inAuto(): Pick<BackendPermission, "ownMode" | "asMode"> {
-        if (!this.agent.gate || this.host.mode() !== "auto") return {};
-        return this.reviewing() ? { ownMode: true } : { asMode: "acceptEdits" };
     }
 
     /**
@@ -881,7 +862,7 @@ export class AcpConnection implements CliConnection {
 
     private onNotification(method: string, p: any) {
         // A subagent starting, said in whichever session started it (a subagent's own, for one it starts).
-        const sub = this.replaying ? undefined : this.agent.gate?.subagent?.(method, p);
+        const sub = this.replaying ? undefined : this.agent.subagent?.(method, p);
         if (sub) this.children.set(sub.sessionId, sub.label);
         // Its own commands and skills: said just after session/new's answer, maybe before its id is noted here.
         if (method === "session/update" && p?.update?.sessionUpdate === "available_commands_update" && (this.sessionId === undefined || p.sessionId === this.sessionId)) return this.noteCommands(p.update.availableCommands);
@@ -1015,8 +996,11 @@ export class AcpConnection implements CliConnection {
         // that failed: OpenCode fails some before asking ("must read file first").
         const ran = t.status === "completed" || (t.status === "in_progress" && Boolean(u.content?.length)) || (t.status === "failed" && t.kind === "execute" && !notRun(t));
         // Not while pending: its first update may say little (OpenCode's: no input), and its row would keep that.
-        if (t.status === "in_progress" || t.status === "completed" || t.status === "failed") this.startTool(turn, t);
-        const wire = ran && !t.noted && !turn.asked.has(id) && !turn.cancelling && !turn.tripped && CHANGES.has(t.kind ?? "") && !this.agent.readOnly?.(t, this.sessionId) ? this.tripwire(this.host.mode()) : undefined;
+        const asks = this.agent.userAsks;
+        // One that asks the user starts with its ask, as the tool of Cavvy's that does the same (userAsk).
+        const begun = this.agent.startsUnsaid && u.sessionUpdate === "tool_call_update" && t.kind !== undefined && ![asks?.plan.method, asks?.questions.method].some((m) => m?.endsWith(`/${ownName(t)}`));
+        if (begun || t.status === "in_progress" || t.status === "completed" || t.status === "failed") this.startTool(turn, t);
+        const wire = ran && !t.noted && !turn.asked.has(id) && !turn.cancelling && !turn.tripped && CHANGES.has(t.kind ?? "") && !this.agent.readOnly?.(t) ? this.tripwire(this.host.mode()) : undefined;
         if (wire === "stop") {
             turn.tripped = `${this.def.name} ran \`${t.call?.title ?? t.title ?? id}\` without asking ${APP_TITLE}, so the turn was stopped. Its own permission settings may be overriding ${APP_TITLE}'s.`;
             liveDebug("acp", "tripwire", { id, kind: t.kind });
@@ -1031,7 +1015,6 @@ export class AcpConnection implements CliConnection {
         }
         if (t.status === "completed" || t.status === "failed") {
             if (t.status === "completed") turn.plan = this.agent.planForReview?.(t, turn.plan);
-            turn.gated.delete(gateKey(this.sessionId!, id));
             this.endTool(turn, t, t.ends?.isError ?? t.status === "failed", t.ends?.content);
             for (const x of turn.untaken) if (!x.pending) x.after = true;
             this.responseOver(turn);
@@ -1040,11 +1023,11 @@ export class AcpConnection implements CliConnection {
     }
 
     private tripwire(mode: PermissionMode): "stop" | "notice" | undefined {
-        if (this.agent.tripwire) return this.agent.tripwire(mode === "auto" && !this.reviewing() ? "default" : mode);
+        if (this.agent.tripwire) return this.agent.tripwire(mode);
         return mode !== "bypassPermissions" ? "stop" : undefined;
     }
 
-    /** Its row, as its updates say so far, or `as` the gate checked it. */
+    /** Its row, as its updates say so far, or `as` one of Cavvy's. */
     private startTool(turn: Turn, t: ToolState, as?: OwnTool) {
         if (t.call) return;
         this.flushText(turn);
@@ -1085,6 +1068,7 @@ export class AcpConnection implements CliConnection {
     /** The turn's own prompt answered: nothing more steers it. A steer sent by the agent's own request may yet run as a prompt of its own: watched for a moment. */
     private ownAnswered(turn: Turn) {
         turn.answered = true;
+        for (const r of turn.over?.splice(0) ?? []) r();
         this.watchOwn(turn);
     }
 
@@ -1162,8 +1146,10 @@ export class AcpConnection implements CliConnection {
         // prompt() handles a failed initial write as a refusal. It didn't try to attach a bad file.
         if (own && turn.sent === 1 && e instanceof AcpNotSent) return;
         turn.open--;
-        if (own) turn.failed = e;
-        else turn.answers.push({ r: { error: e } });
+        if (own) {
+            turn.failed = e;
+            for (const r of turn.over?.splice(0) ?? []) r();
+        } else turn.answers.push({ r: { error: e } });
         this.settleTurn(turn);
     }
 
@@ -1204,12 +1190,11 @@ export class AcpConnection implements CliConnection {
         turn.ended = true;
         // Those it never read go with the next prompt, which may be this run's (a mode it restarts for).
         this.responseBegun(turn, () => true);
-        turn.gated.clear();
         for (const w of [...turn.waiting]) w(CANCELLED);
-        for (const r of turn.unasked?.splice(0) ?? []) r();
+        for (const r of [...(turn.unasked?.splice(0) ?? []), ...(turn.over?.splice(0) ?? [])]) r();
         this.flushText(turn);
         // What never ended (the turn was stopped, or it said nothing more of them).
-        for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, true, "Cancelled: the turn ended before it finished.");
+        for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, t.ends?.isError ?? true, t.ends?.content ?? "Cancelled: the turn ended before it finished.");
         this.planLeft = reason === "done" && turn.plan ? { ...turn.plan, ref: turn.ref } : undefined;
         this.events({ t: "turn_ended", ref: turn.ref, reason, ...(error ? { error } : {}) });
         if (this.turn === turn) this.turn = undefined;
@@ -1247,13 +1232,12 @@ export class AcpConnection implements CliConnection {
         if (turn.deciding) this.handBackNow(turn);
         this.responseBegun(turn, () => true);
         for (const w of [...turn.waiting]) w(CANCELLED);
-        for (const r of turn.unasked?.splice(0) ?? []) r();
+        for (const r of [...(turn.unasked?.splice(0) ?? []), ...(turn.over?.splice(0) ?? [])]) r();
         this.flushText(turn);
-        for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, true, `Cancelled: ${this.def.name} stopped before it finished.`);
+        for (const t of [...turn.tools.values()]) if (t.call) this.endTool(turn, t, t.ends?.isError ?? true, t.ends?.content ?? `Cancelled: ${this.def.name} stopped before it finished.`);
     }
 
     private async onRequest(method: string, p: any): Promise<unknown> {
-        if (this.agent.gate && method === this.agent.gate.method) return this.gateRequest(p);
         if (method === this.agent.userAsks?.plan.method) return this.planRequest(p);
         if (method === this.agent.userAsks?.questions.method) return this.questionRequest(p);
         switch (method) {
@@ -1286,17 +1270,7 @@ export class AcpConnection implements CliConnection {
         const id = typeof toolCall?.toolCallId === "string" ? toolCall.toolCallId : "";
         if (id) turn.asked.add(id);
         if (this.agent.ownAsks) return this.ownAsk(turn, toolCall, options, id);
-        // The gate let it go by Cavvy's decision just now (Grok asks right after, in its default mode): yes, once, for
-        // that call as it was checked, in the mode it was checked in. Otherwise (the mode changed since) it's checked again.
-        const sessions = [p?.sessionId, toolCall?._meta?.["x.ai/requestingSessionId"]].filter((s): s is string => typeof s === "string");
-        const gated = id ? sessions.map((s) => gateKey(s, id)).find((k) => turn.gated.has(k)) : undefined;
-        const checked = gated ? turn.gated.get(gated) : undefined;
-        if (gated) turn.gated.delete(gated);
         const once = option("allow_once");
-        if (checked && once && checked.mode === this.host.mode() && this.sameCall(checked, toolCall)) {
-            liveDebug("acp", "ask about a call the gate allowed: yes", { id });
-            return { outcome: { outcome: "selected", optionId: once } };
-        }
         const known = id ? turn.tools.get(id) : undefined;
         // Cavvy's own tool (the browser, EnterWorktree…), while its server offers it: checked when it runs, as Cavvy's own call is.
         const o = this.orchestrator();
@@ -1319,12 +1293,7 @@ export class AcpConnection implements CliConnection {
             turn.refused = true;
             return reject();
         }
-        // Its own plan file, in plan mode, checked here again (a yes at the gate to one it cut isn't kept): as there, deny rules and Cavvy's protections only.
-        const path = typeof req.input.file_path === "string" ? req.input.file_path : undefined;
-        const plan = this.host.mode() === "plan" && path && (req.toolName === "Write" || req.toolName === "Edit") && !req.otherPaths?.length && !("operation" in req.input) && this.agent.gate?.planFile?.(path, this.sessionId);
-        // In auto, an agent with a gate (Grok) runs its own reviewer, which decided this needs the user (BackendPermission.ownMode).
-        const own = this.inAuto();
-        const asked: BackendPermission = { ...req, asksAlways: true, ...own, ...(plan ? { exempt: true, planFile: path } : {}), ...(this.host.mode() === "bypassPermissions" ? { hooksOnly: true } : {}), ...(id ? { callId: id } : {}) };
+        const asked: BackendPermission = { ...req, asksAlways: true, ...(this.host.mode() === "bypassPermissions" ? { hooksOnly: true } : {}), ...(id ? { callId: id } : {}) };
         let settle!: (outcome: Record<string, unknown>) => void;
         const stopped = new Promise<Record<string, unknown>>((r) => (settle = r));
         turn.waiting.add(settle);
@@ -1340,7 +1309,6 @@ export class AcpConnection implements CliConnection {
                 return reject();
             }
             if (answer.allow) {
-                const once = option("allow_once");
                 return once ? { outcome: { outcome: "selected", optionId: once } } : reject();
             }
             // A no that ends the turn (the user says what to do instead).
@@ -1366,13 +1334,14 @@ export class AcpConnection implements CliConnection {
         if (!turn || turn.ended || turn.cancelling) return { action: "cancel" };
         if (p?.mode !== undefined && p.mode !== "form") return { action: "decline" };
         let settle!: (outcome: Record<string, unknown>) => void;
-        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        const withdraw = new AbortController();
+        const stopped = new Promise<undefined>((r) => (settle = () => (r(undefined), withdraw.abort())));
         turn.waiting.add(settle);
         try {
             const form = questionForm(p?.requestedSchema);
             if (!form) {
                 const message = str(p?.message)?.trim();
-                const asked = askForm(`${this.def.name} asks${message ? `: ${message}` : "."}`, p?.requestedSchema, (qs) => this.host.askQuestions(qs), (m) => this.emit({ type: "notice", level: "warn", message: m }), this.def.name);
+                const asked = askForm(`${this.def.name} asks${message ? `: ${message}` : "."}`, p?.requestedSchema, (qs) => this.host.askQuestions(qs, undefined, withdraw.signal), (m) => this.emit({ type: "notice", level: "warn", message: m }), this.def.name);
                 const r = await Promise.race([asked, stopped]);
                 return !r || turn.ended || turn.cancelling ? { action: "cancel" } : r;
             }
@@ -1380,7 +1349,7 @@ export class AcpConnection implements CliConnection {
             // Its own question, by the call it comes from: an MCP server's form can have the same fields, and is between the user and that server.
             const own = Boolean(t) && cavvyTool(t!, this.cwd, undefined, this.agent).name === "AskUserQuestion";
             let answered: AnsweredQuestion[] | undefined;
-            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) })), (a) => (answered = a)), stopped]);
+            const answers = await Promise.race([this.host.askQuestions(form.map((f) => ({ question: f.question, options: f.options.map((o) => ({ label: o.label })), multiSelect: f.multi, ...(own ? { attach: true } : {}) })), (a) => (answered = a), withdraw.signal), stopped]);
             if (turn.ended || turn.cancelling) return { action: "cancel" };
             if (!answers) return { action: "decline" };
             const content: Record<string, unknown> = {};
@@ -1427,10 +1396,11 @@ export class AcpConnection implements CliConnection {
             const a = await Promise.race([this.host.approvePlan(plan), stopped]);
             if (!a || turn.ended || turn.cancelling) return no;
             if (a.approved) {
-                const mode = a.mode ?? "default";
-                this.host.setMode(mode);
                 if (t) t.ends = planAnswered(a);
-                return asks.answer({ approved: true });
+                this.host.setMode(a.mode ?? "default");
+                // Its process may have to start again for that mode: it's stopped here then, and told in the next one.
+                this.planApproved();
+                return (turn as Turn).cancelling ? no : asks.answer({ approved: true });
             }
             const feedback = a.feedback?.trim();
             if (t) t.ends = planAnswered(a);
@@ -1450,11 +1420,13 @@ export class AcpConnection implements CliConnection {
         if (!turn || turn.ended || turn.cancelling || !qs.length) return asks.answer(qs);
         const t = this.userAsk(turn, p, { name: "AskUserQuestion", input: { question: qs.map((q) => q.question).join("; "), questions: qs.map(({ attach: _, ...q }) => q) }, title: qs[0]!.question });
         let settle!: (outcome: Record<string, unknown>) => void;
-        const stopped = new Promise<undefined>((r) => (settle = () => r(undefined)));
+        // The question goes once nothing waits for its answer (a stricter mode restarted the turn).
+        const withdraw = new AbortController();
+        const stopped = new Promise<undefined>((r) => (settle = () => (r(undefined), withdraw.abort())));
         turn.waiting.add(settle);
         try {
             let answered: AnsweredQuestion[] | undefined;
-            const answers = await Promise.race([this.host.askQuestions(qs, (a) => (answered = a)), stopped]);
+            const answers = await Promise.race([this.host.askQuestions(qs, (a) => (answered = a), withdraw.signal), stopped]);
             if (!answers || turn.ended || turn.cancelling) return asks.answer(qs);
             if (t) t.answered = answered;
             return asks.answer(qs, answers);
@@ -1466,11 +1438,12 @@ export class AcpConnection implements CliConnection {
 
     /**
      * An ask of an agent that runs as it does on its own (AcpAgent.ownAsks): the user answers it, with its own choices
-     * (Antigravity's Allow and Deny), and Cavvy's rules decide none of it. But for what is asked already: Bypass,
+     * (Antigravity's Allow and Deny, Grok's lasting yes too), and Cavvy's rules decide none of it. But for what is asked already: Bypass,
      * where nothing is asked about (it asks until its process restarts with its own flag), a read of a file the user
      * attached, and a call of one of Cavvy's own tools that only reads or checks itself. One left to its mode
      * (OrchestratorServer.cliDecides) shows as Cavvy's card for it, past the user's rules and hooks. A no with words goes on with them, as a
-     * message steering the turn, and so does a rule's or a hook's, with its reason; a no without stops the turn.
+     * message steering the turn, and so does a rule's or a hook's, with its reason; a no without stops the turn. A no to a
+     * subagent's stops that subagent.
      */
     private async ownAsk(turn: Turn, toolCall: any, options: any[], id: string): Promise<unknown> {
         const pick = (...kinds: string[]) => {
@@ -1487,6 +1460,8 @@ export class AcpConnection implements CliConnection {
         const o = this.orchestrator();
         const mine = servedCall({ name: str(toolCall?.name) ?? known?.name, kind: toolCall?.kind ?? known?.kind, title: toolCall?.title ?? known?.title, rawInput: toolCall?.rawInput ?? known?.rawInput }, o, this.agent);
         const decides = mine && o?.cliDecides?.includes(mine.tool);
+        const from = this.agent.askedIn?.(toolCall);
+        const sub = from !== undefined && from !== this.sessionId ? (this.children.get(from) ?? `${this.def.name} subagent`) : undefined;
         // A command with a secret is a command: its Auto runs those unasked, though it asks about every MCP tool that acts.
         const command = mine?.tool === "run_with_secrets" && this.host.mode() === "auto";
         if (mine && (command || (!decides && [...(o?.checksItself ?? []), ...(o?.readOnly ?? [])].includes(mine.tool)))) {
@@ -1497,7 +1472,8 @@ export class AcpConnection implements CliConnection {
         const read = str(toolCall?.kind) ?? known?.kind;
         const paths = pathsOf(toolCall?.rawInput ?? known?.rawInput, toolCall?.locations ?? known?.locations, this.cwd);
         if (read === "read" && files && paths.length && paths.every((p) => files.paths.has(p))) return yes();
-        if (id && !known?.call) {
+        // A subagent's has no row.
+        if (id && !sub && !known?.call) {
             // Asked about before any update said what it is: its row starts from the ask.
             const t = known ?? { id };
             merge(t, toolCall);
@@ -1507,36 +1483,39 @@ export class AcpConnection implements CliConnection {
         // How the prompt shows it: a command, a change with its diff, a read, an address, or the agent's own words for it.
         const title = str(toolCall?.title);
         // One of its own (its workflow, say): as the tool that does the same, with all it would run.
-        const ownCall = { name: str(toolCall?.name) ?? known?.name, title: title ?? known?.title };
+        const ownCall = { name: str(toolCall?.name) ?? known?.name, title: title ?? known?.title, _meta: toolCall?._meta ?? known?._meta };
         const named = this.agent.ownTool && (read === undefined || read === "other") ? ownName(ownCall) : undefined;
         const own = named ? this.agent.ownTool!(named, toolCall?.rawInput ?? known?.rawInput ?? {}) : undefined;
         const shown = (mine ? { toolName: mine.name, input: mine.input } : undefined) ??
             (read === "read" && paths[0] ? { toolName: "Read", input: { file_path: paths[0] }, title } : undefined) ??
-            (own ? { toolName: own.name, input: toolCall?.rawInput ?? known?.rawInput ?? {}, title: own.title } : undefined) ??
+            (own ? { toolName: own.name, input: own.name.startsWith("mcp__") ? own.input : (toolCall?.rawInput ?? known?.rawInput ?? {}), title: own.title } : undefined) ??
             permissionFor(this.def, toolCall, known, this.cwd) ?? { toolName: this.def.name, input: toolCall?.rawInput ?? {}, title: title ?? `${this.def.name} asks to use a tool` };
+        const always = str(options.find((x) => x?.kind === "allow_always")?.name);
         let settle!: (outcome: Record<string, unknown>) => void;
         const stopped = new Promise<Record<string, unknown>>((r) => (settle = r));
         turn.waiting.add(settle);
         // The question goes once nothing waits for its answer (the turn stopped, or a stricter mode restarted it).
         const withdraw = new AbortController();
         try {
-            const a = await Promise.race([this.host.permission({ ...shown, ...(decides ? {} : { native: true }), signal: withdraw.signal, ...(id ? { callId: id } : {}) }), stopped]);
+            const a = await Promise.race([this.host.permission({ ...shown, ...(decides ? {} : { native: true, ...(always ? { always: choiceWords(always) } : {}) }), signal: withdraw.signal, ...(sub ? { agentLabel: sub } : id ? { callId: id } : {}) }), stopped]);
             if (!("allow" in a)) {
                 withdraw.abort();
                 return a;
             }
             const answer = a as PermissionAnswer;
             if (turn.ended || turn.cancelling) return CANCELLED;
-            if (answer.allow) return yes();
+            if (answer.allow) return answer.always ? pick("allow_always", "allow_once") : yes();
+            // Its subagent stops there, and it goes on.
+            if (sub && !answer.fromUser) return no();
             turn.refused = true;
             if (answer.stop) this.stopAtNo(turn, settle);
             // What to do instead reaches it as a message steering the turn, once its no has gone (the turn waits for it, as
             // it ends its prompt at a no); the user is told if it can't.
-            else if (answer.fromUser || decides) {
+            else if (answer.fromUser || decides || this.agent.endsAtNo) {
                 const text = answer.fromUser ? answer.message : note(`${APP_TITLE} refused that: ${answer.message}`);
                 turn.replies++;
                 setTimeout(async () => {
-                    const sent = await this.deliver(turn, { text, images: [], documents: [] }).catch(() => false);
+                    const sent = await (this.agent.endsAtNo && !sub ? this.goOn(turn, text) : this.deliver(turn, { text, images: [], documents: [] })).catch(() => false);
                     turn.replies--;
                     if (this.agent.holdsPromptsWhileAsking) this.steerQueued();
                     if (!sent && answer.fromUser) this.emit({ type: "notice", level: "warn", message: `${this.def.name} didn't get your reply. Send it again.` });
@@ -1565,135 +1544,8 @@ export class AcpConnection implements CliConnection {
         this.events({ t: "stop", ref: turn.ref });
     }
 
-    /**
-     * A tool call the agent's gate holds (AcpAgent.gate), its subagents' too: decided by Cavvy's rules and the mode
-     * now, as an ask would be. The agent goes on without an answer once it has waited long enough, or with one it
-     * can't read, so it always gets a valid one, in time (gateDeadlineMs): whatever goes wrong refuses the call.
-     */
-    private async gateRequest(p: any): Promise<Record<string, unknown>> {
-        const gate = this.agent.gate!;
-        let call: GateCall | undefined;
-        try {
-            call = gate.call(p);
-        } catch (e) {
-            this.emit({ type: "notice", level: "warn", message: `Refused a tool call of ${this.def.name}'s: ${APP_TITLE} couldn't read it (${errorText(e)}).` });
-            return gate.deny(`${APP_TITLE} couldn't read this call, so it was refused.`);
-        }
-        if (!call) return gate.allow();
-        const turn = this.turn;
-        // Between turns nothing may run.
-        if (!turn || turn.ended) return gate.deny(`${APP_TITLE} isn't running a turn, so nothing may run now.`);
-        if (turn.cancelling || turn.tripped) return gate.deny(TURN_STOPPED);
-        const withdraw = new AbortController();
-        let settle!: (d: GateDecision) => void;
-        const decided = new Promise<GateDecision>((r) => (settle = r));
-        const timer = setTimeout(() => settle({ allow: false, reason: `No answer from ${APP_TITLE} in time`, late: true }), gateDeadlineMs(gate.timeoutS));
-        const stopped = () => settle({ allow: false, reason: TURN_STOPPED });
-        turn.waiting.add(stopped);
-        const what = call.toolName;
-        this.gateDecide(turn, call, withdraw.signal).then(settle, (e) => {
-            liveDebug("acp", "gate failed", { id: call.toolUseId, error: errorText(e) });
-            this.emit({ type: "notice", level: "warn", message: `Refused ${this.def.name}'s \`${what}\` call: ${APP_TITLE} couldn't check it (${errorText(e)}).` });
-            settle({ allow: false, reason: `${APP_TITLE} couldn't check this call, so it was refused.` });
-        });
-        let d: GateDecision;
-        try {
-            d = await decided;
-        } finally {
-            clearTimeout(timer);
-            turn.waiting.delete(stopped);
-            // A prompt still open (no answer in time, or the turn stopped) is withdrawn.
-            withdraw.abort();
-        }
-        const main = call.sessionId === this.sessionId;
-        if (call.toolUseId) {
-            // The tripwire's: the gate saw it.
-            turn.asked.add(call.toolUseId);
-            // Not one checked on a cut input: what it asks about after may be anything that was cut.
-            if (d.allow && d.decided && d.checked && !call.truncated) turn.gated.set(gateKey(call.sessionId, call.toolUseId), d.checked);
-        }
-        liveDebug("acp", "gate", { id: call.toolUseId, tool: what, allow: d.allow, main });
-        if (!d.allow) {
-            if (d.late) this.emit({ type: "notice", level: "warn", message: `${this.def.name} waited too long for an answer about \`${what}\`, so ${APP_TITLE} refused it.` });
-            // A no that ends the turn, by the user, about a call of its own (a subagent's no is that subagent's).
-            if (d.stop && main) this.stopAtNo(turn);
-            return gate.deny(d.reason);
-        }
-        // Stopped meanwhile: nothing more runs.
-        if (turn.ended || turn.cancelling) return gate.deny(TURN_STOPPED);
-        return gate.allow();
-    }
-
-    /** A gated call, decided: let go in auto (the agent's reviewer decides, once it's on), otherwise as an ask is (permission). */
-    private async gateDecide(turn: Turn, call: GateCall, signal: AbortSignal): Promise<GateDecision> {
-        const mode = this.host.mode();
-        if (this.reviewing()) return { allow: true, decided: false };
-        const gate = this.agent.gate!;
-        const main = call.sessionId === this.sessionId;
-        const own = gate.tool(call, this.cwd);
-        if (own?.refuse) return { allow: false, reason: own.refuse };
-        // Cavvy's own tool (the browser, EnterWorktree…), while its server offers it: checked when it runs, as Cavvy's own call is.
-        const o = this.orchestrator();
-        const served = own && servedToolArgs(o, servedToolName(own.toolName, o) ?? "", own.input) ? servedToolName(own.toolName, o) : undefined;
-        if (served && o?.checksItself?.includes(served)) return { allow: true, decided: false };
-        const label = main ? undefined : (this.children.get(call.sessionId) ?? call.subagentType ?? `${this.def.name} subagent`);
-        /** One the mode doesn't decide: unasked, and Plan doesn't refuse it, but deny rules and Cavvy's protections do. */
-        const exempt = async (r: GateTool, decided: boolean, planFile?: string): Promise<GateDecision> => {
-            const a = await this.host.permission({ toolName: r.toolName, input: r.input, asksAlways: true, exempt: true, ...(planFile ? { planFile } : {}), ...(call.truncated ? { incomplete: true } : {}), ...(label ? { agentLabel: label } : {}), signal });
-            if (!a.allow) return { allow: false, reason: a.message || "Denied.", stop: a.stop };
-            return { allow: true, decided, ...(decided ? { checked: { toolName: r.toolName, input: r.input, mode } } : {}) };
-        };
-        // Its own bookkeeping goes; an ask about it that follows (its plan's approval, say) is still Cavvy's.
-        if (own?.free) return exempt(own, false);
-        // One of its own tools, Cavvy has none for: checked by the agent's name, with all it says (all of it).
-        if (!own && call.truncated) return { allow: false, reason: `Its input is too long for ${APP_TITLE} to check in full.` };
-        const req: GateTool = own ?? { toolName: this.def.name, input: call.input, title: `${this.def.name} asks to use ${call.toolName}` };
-        const path = typeof req.input.file_path === "string" ? req.input.file_path : undefined;
-        // Its own plan file, in plan mode (Cavvy's plan mode refuses every other write).
-        if (mode === "plan" && path && (req.toolName === "Write" || req.toolName === "Edit") && gate.planFile?.(path, this.sessionId)) return exempt(req, true, path);
-        // Its row, from the gate (an ask makes it wait). A subagent's calls have none.
-        if (main && call.toolUseId) {
-            const t = turn.tools.get(call.toolUseId) ?? { id: call.toolUseId };
-            turn.tools.set(call.toolUseId, t);
-            const shown = req.toolName === "Write" || req.toolName === "Edit" ? { file_path: path } : req.input;
-            this.startTool(turn, t, own ? { name: req.toolName, input: shown } : undefined);
-        }
-        const bypass = mode === "bypassPermissions";
-        const asked: BackendPermission = {
-            ...(served && o?.readOnly?.includes(served) ? { readOnly: true } : {}),
-            toolName: req.toolName,
-            input: req.input,
-            ...(req.title ? { title: req.title } : {}),
-            ...(req.reason ? { reason: req.reason } : {}),
-            asksAlways: true,
-            ...this.inAuto(),
-            ...(bypass ? { hooksOnly: true } : {}),
-            ...(own?.elsewhere && own.dir ? { elsewhere: own.dir } : {}),
-            ...(main && call.toolUseId ? { callId: call.toolUseId } : {}),
-            ...(label ? { agentLabel: label } : {}),
-            // Checked on what Grok left of it: a yes isn't remembered for what was cut.
-            ...(call.truncated ? { incomplete: true } : {}),
-            signal,
-        };
-        const a = await this.host.permission(asked);
-        // A hook's rewrite: the agent runs the call as it asked, so neither runs.
-        if (a.allow && rewritten(a, req.input)) return { allow: false, reason: this.cantRewrite() };
-        if (a.allow) return { allow: true, decided: true, checked: { toolName: req.toolName, input: req.input, mode } };
-        return { allow: false, reason: a.message || "Denied.", stop: a.stop };
-    }
-
     private cantRewrite(): string {
         return `A hook rewrote this call, and ${this.def.name} can only run the call as it asked, so neither the rewrite nor the original ran.`;
-    }
-
-    /** An ask (its toolCall) is about the call the gate checked: as Cavvy's tool the same, with the same input (no more, no less). */
-    private sameCall(checked: Checked, toolCall: any): boolean {
-        const gate = this.agent.gate;
-        const call = gate?.asked?.(toolCall);
-        if (!gate || !call) return false;
-        const now = gate.tool(call, this.cwd) ?? { toolName: this.def.name, input: call.input };
-        const keys = new Set([...Object.keys(checked.input), ...Object.keys(now.input)]);
-        return now.toolName === checked.toolName && [...keys].every((k) => stableStringify(now.input[k]) === stableStringify(checked.input[k]));
     }
 }
 
@@ -1772,9 +1624,15 @@ function wholeContent(raw: Record<string, any>): string | undefined {
     return typeof raw.content === "string" ? raw.content : typeof raw.Content === "string" ? raw.Content : undefined;
 }
 
+/** An agent's words for a choice as a button's: Grok's "Yes, and don't ask again for …" as "Don't ask again for …". */
+function choiceWords(name: string): string {
+    const words = name.replace(/^yes,? (and )?/i, "").trim();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 /** The agent's own name for a call's tool: as its updates say, or its title does ("Run update_steps"). */
-function ownName(t: Pick<ToolState, "name" | "title">): string | undefined {
-    return t.name ?? /^Run ([a-z][a-z\d_]*)$/.exec(t.title ?? "")?.[1];
+function ownName(t: Pick<ToolState, "name" | "title" | "_meta">): string | undefined {
+    return t.name ?? str(t._meta?.["x.ai/tool"]?.name) ?? /^Run ([a-z][a-z\d_]*)$/.exec(t.title ?? "")?.[1];
 }
 
 /**

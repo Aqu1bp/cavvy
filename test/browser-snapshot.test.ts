@@ -264,6 +264,10 @@ describe("what changed in an outline", () => {
         const diff = outlineDiff(lines(['  - textbox "Q" [e3]']), lines(['  - textbox "Q" [e3] value="shoes"']))!;
         expect(diff).toContain('+   - textbox "Q" [e3] value="shoes"');
         expect(diff).toContain('Gone:\n  - textbox "Q" [e3]');
+        const box = lines(['  - textbox "Q" [e3]']), filled = lines(['  - textbox "Q" [e3] (focused)']);
+        expect(outlineDiff(box, filled, { once: true })).not.toContain("Gone:");
+        // A ref in an element's own text isn't its ref.
+        expect(outlineDiff(lines(['  - row "Invoice [e42]" [e7]']), lines(['  - row "Receipt [e42]" [e8]']), { once: true })).toContain('Gone:\n  - row "Invoice [e42]" [e7]');
     });
 
     test("a change as large as the page is better told as the page", () => {

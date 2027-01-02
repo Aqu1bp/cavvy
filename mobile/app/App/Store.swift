@@ -295,7 +295,7 @@ struct Asked: Identifiable, Equatable {
         stand()
         // Wi-Fi to cellular, or a network at all again: tried at once, not when the next try is due.
         network.pathUpdateHandler = { [weak self] path in
-            let now = path.status == .satisfied ? path.availableInterfaces.map(\.name).joined(separator: " ") : ""
+            let now = path.status == .satisfied ? path.availableInterfaces.map { (path.usesInterfaceType($0.type) ? "+" : "-") + $0.name }.sorted().joined(separator: " ") : ""
             Task { @MainActor in
                 guard let self else { return }
                 let was = self.networkWas; self.networkWas = now

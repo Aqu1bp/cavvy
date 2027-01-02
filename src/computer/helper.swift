@@ -138,7 +138,7 @@ let TEXT_ROLES: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSea
 let WRAPPERS: Set<String> = ["AXGroup", "AXUnknown", "AXLayoutArea", "AXLayoutItem", "AXSplitGroup", "AXGenericElement", "AXSection", "AXScrollArea", "AXHostingView"]
 
 /// What a ref stands for: the element, and what it was, to tell when it has become something else.
-struct Known { let element: AXUIElement; let role: String; let label: String }
+struct Known { let element: AXUIElement; let role: String; let label: String; var window: CGWindowID = 0 }
 
 /// An element as a dictionary's key: the same one keeps its ref from one outline to the next.
 struct Same: Hashable {
@@ -190,6 +190,8 @@ final class App {
     /// A browser on Chrome's engine, which gives its pages only to a screen reader; whether it's been told there is one.
     var chrome = false
     var told = false
+    /// Its pages are drawn by Chrome's engine: a browser, or an Electron app.
+    var blink: Bool { web || chrome }
     var used = Date()
     /// Any browser: Cavvy's own page can be open in it.
     var browser = false
@@ -244,6 +246,8 @@ final class Helper {
     struct Place: Hashable { let session: String; let pid: pid_t }
     var refs: [Place: [String: Known]] = [:]
     var names: [Place: [Same: String]] = [:]
+    /// Those of parts read by their ref, out of view too: good until the element is gone.
+    var parts: [Place: [String: Known]] = [:]
     var nextRef = 0
     /// The app that has been told its window is active, though it isn't in front.
     var told: (pid: pid_t, window: CGWindowID)?
@@ -320,10 +324,25 @@ final class Helper {
         set(a.ax, "AXEnhancedUserInterface", kCFBooleanTrue)
         a.told = true
         for _ in 0..<35 where !cancelled {
-            pause(100)
-            // The rest of the page follows its first part by a moment.
-            if let p = page(w), !elements(p, "AXChildren").isEmpty { return pause(500) }
+            rest(100)
+            guard let p = page(w), !elements(p, "AXChildren").isEmpty else { continue }
+            // The rest of the page follows its first part by a moment: until it stops growing.
+            var had = 0
+            for _ in 0..<8 where !cancelled {
+                rest(60)
+                let has = count(p, 400)
+                if has == had { return }
+                had = has
+            }
+            return
         }
+    }
+
+    /// How many elements it has in it, up to `most`.
+    func count(_ e: AXUIElement, _ most: Int) -> Int {
+        var n = 1
+        for k in elements(e, "AXChildren") { if n >= most { return n }; n += count(k, most - n) }
+        return n
     }
 
     func hidePages(_ idle: TimeInterval = 0) {
@@ -331,6 +350,41 @@ final class Helper {
             a.told = false
             if !NSWorkspace.shared.isVoiceOverEnabled { set(a.ax, "AXEnhancedUserInterface", kCFBooleanFalse) }
         }
+    }
+
+    private var loaders: [CGWindowID: [AXUIElement]] = [:]
+    /// What Chrome's Reload button says it does: something else while a page is on its way (Stop), in any language.
+    func loading(_ a: App, _ w: AXUIElement) -> String? {
+        guard a.chrome else { return nil }
+        // Its text in a page's own way, and as Chrome's older toolbar has it.
+        func says(_ e: AXUIElement) -> String? {
+            if let h = str(e, "AXHelp"), !h.isEmpty { return h }
+            guard let d = attr(e, "AXCustomContent") as? Data, let p = try? PropertyListSerialization.propertyList(from: d, format: nil) as? [String: Any], let o = p["$objects"] as? [Any] else { return nil }
+            let words = o.compactMap { $0 as? String }.filter { !$0.hasPrefix("$") && !$0.hasPrefix("NS") && !$0.hasPrefix("AX") }
+            return words.isEmpty ? nil : words.joined(separator: " ")
+        }
+        let id = windowId(w)
+        if let known = loaders[id], known.contains(where: { str($0, "AXRole") != nil }) { return known.compactMap(says).joined(separator: "\n") }
+        var found: [AXUIElement] = []
+        func seek(_ e: AXUIElement, _ depth: Int) {
+            let role = str(e, "AXRole") ?? ""
+            if ["AXButton", "AXPopUpButton"].contains(role) {
+                let c = attr(e, "AXDOMClassList") as? [String] ?? []
+                if c.contains("ReloadButton") || c.contains("iph-visual-target") { found.append(e) }
+                return
+            }
+            // A page's own, not one the toolbar is drawn as.
+            if depth > 14 || role == "AXTabGroup" || (role == "AXWebArea" && !bar) { return }
+            let was = bar
+            if role == "AXToolbar" { bar = true }
+            defer { bar = was }
+            for k in elements(e, "AXChildren") { seek(k, depth + 1) }
+        }
+        var bar = false
+        seek(w, 0)
+        if loaders.count > 40 { loaders = [:] }
+        loaders[id] = found
+        return found.isEmpty ? nil : found.compactMap(says).joined(separator: "\n")
     }
 
     /// The app's window that lies over the whole of `w`, if one does.
@@ -351,7 +405,7 @@ final class Helper {
         guard a.chrome, let f = over(a, w), let me = frame(w) else { return false }
         if Sky.frontPid() != a.pid {
             set(w, "AXMain", kCFBooleanTrue)
-            for _ in 0..<20 where over(a, w) != nil { pause(20) }
+            for _ in 0..<20 where over(a, w) != nil { rest(20) }
         } else {
             let strip: CGFloat = 36, top = NSScreen.screens.first?.frame.maxY ?? 0
             let screens = NSScreen.screens.map { CGRect(x: $0.frame.minX, y: top - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) }
@@ -362,7 +416,7 @@ final class Helper {
             shifted[session, default: []].append((w, me.origin, to))
         }
         // Until it's drawn again.
-        pause(400)
+        rest(400)
         return over(a, w) != nil
     }
 
@@ -432,10 +486,41 @@ final class Helper {
         let until: Date
         let origin: CGPoint
         let limit: Int
+        /// Chrome's engine: its own dropdowns are told from a page's menu buttons another way than WebKit's.
+        let web: Bool
+        /// Text looked for in what's scrolled out of view too, and where the first of it is.
+        var find = ""
+        var found: [String: Any]?
+        var looks = 1500
+        /// The window it's of.
+        var window: CGWindowID = 0
+        /// The largest page in it.
+        var page: (element: AXUIElement, area: CGFloat)?
+        /// What has more out of view (a ref, or "" for the window), and which way.
+        var off: [String: Set<String>] = [:]
     }
 
-    func read(_ e: AXUIElement, _ out: inout Read, depth: Int, clip: CGRect, parentLabel: String, level: Int = 0) {
+    /// Whether a page's button opens something the page draws itself: a menu, a list. Its own dropdown (a select) has the
+    /// chosen item in it on Chrome's engine, and a value on WebKit, where the other has neither.
+    func opensOwn(_ e: AXUIElement, web: Bool) -> Bool {
+        guard attr(e, "AXDOMClassList") != nil else { return false }
+        return web ? !elements(e, "AXChildren").contains { str($0, "AXRole") == "AXMenuItem" } : (str(e, "AXValue") ?? "").isEmpty
+    }
+
+    /// The first text in an element that has what's looked for.
+    func seek(_ e: AXUIElement, _ out: inout Read, _ level: Int = 0) -> String? {
+        if level > 40 || out.looks <= 0 || Date() > out.until { return nil }
+        out.looks -= 1
+        if guarding != nil { onGuard() }
+        if str(e, "AXSubrole") != "AXSecureTextField" { for a in ["AXTitle", "AXDescription", "AXValue"] { if let t = str(e, a), t.range(of: out.find, options: .caseInsensitive) != nil { return t } } }
+        for k in elements(e, "AXChildren") { if let t = seek(k, &out, level + 1) { return t } }
+        return nil
+    }
+
+    /// `within`: the nearest thing around it with a ref that isn't a row or cell.
+    func read(_ e: AXUIElement, _ out: inout Read, depth: Int, clip: CGRect, parentLabel: String, within: String = "", level: Int = 0) {
         if out.cut || level > 80 { return }
+        if guarding != nil { onGuard() }
         if out.nodes.count >= out.limit || Date() > out.until { out.cut = true; return }
         var raw: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(e, Helper.ATTRS as CFArray, AXCopyMultipleAttributeOptions(), &raw) == .success, let v = raw as? [AnyObject], v.count == Helper.ATTRS.count else { return }
@@ -456,42 +541,72 @@ final class Helper {
         if let rect, rect.width > 0, rect.height > 0 {
             let seen = rect.intersection(clip)
             // A menu opens outside its window.
-            if (seen.isNull || seen.width < 1 || seen.height < 1), role != "AXMenu", role != "AXMenuItem" { out.hidden += 1; return }
-            if role == "AXScrollArea" || role == "AXWebArea" || role == "AXWindow" || role == "AXSheet" { inner = seen }
+            if (seen.isNull || seen.width < 1 || seen.height < 1), role != "AXMenu", role != "AXMenuItem" {
+                out.hidden += 1
+                let side = rect.minY >= clip.maxY ? "down" : rect.maxY <= clip.minY ? "up" : rect.minX >= clip.maxX ? "right" : "left"
+                // A pixel or none: text for screen readers alone.
+                if rect.width > 1, rect.height > 1 { out.off[within, default: []].insert(side) }
+                if !out.find.isEmpty, out.found == nil, let t = seek(e, &out) { out.found = ["in": within, "side": side, "text": String(t.prefix(200))] }
+                return
+            }
+            if !clip.isInfinite, role == "AXScrollArea" || role == "AXWebArea" || role == "AXWindow" || role == "AXSheet" { inner = seen }
             if role == "AXMenu" { inner = .infinite }
         }
+        if role == "AXWebArea", let rect, rect.width * rect.height > out.page?.area ?? 0 { out.page = (e, rect.width * rect.height) }
         let enabled = v[6] as? Bool ?? true, focused = v[7] as? Bool ?? false
         let wrapper = WRAPPERS.contains(role) && label.isEmpty
         let repeats = role == "AXStaticText" && (label.isEmpty || label == parentLabel)
         let unnamed = (role == "AXImage" || role == "AXHeading") && label.isEmpty
-        var next = depth
+        var next = depth, within = within
         if !wrapper && !repeats && !unnamed && role != "AXWebArea" {
             let same = Same(e: e)
             var ref = out.before[same] ?? ""
             if ref.isEmpty || out.known[ref] != nil { nextRef += 1; ref = "e\(nextRef)" }
             out.names[same] = ref
-            out.known[ref] = Known(element: e, role: role, label: label)
+            out.known[ref] = Known(element: e, role: role, label: label, window: out.window)
             var n: [String: Any] = ["ref": ref, "role": role, "depth": depth]
             if !sub.isEmpty { n["sub"] = sub }
             if !label.isEmpty { n["label"] = String(label.prefix(400)) }
             if !value.isEmpty, !secure {
-                n["value"] = String(value.prefix(600))
-                if value.count > 600 { n["length"] = value.count }
+                // The part that was asked for says more of its own.
+                let most = clip.isInfinite && level == 0 ? 8000 : 600
+                n["value"] = String(value.prefix(most))
+                if value.count > most { n["length"] = value.count }
             }
             if !enabled { n["disabled"] = true }
             if focused { n["focused"] = true }
             if v[8] as? Bool == true { n["selected"] = true }
             if let x = v[11] as? Bool { n["expanded"] = x }
-            if secure { n["secure"] = true }
+            // Chrome says a password it filled in itself isn't there, until something on the page has been clicked.
+            if secure { n["secure"] = true; if !value.isEmpty { n["filled"] = true } else if out.web, attr(e, "AXDOMClassList") != nil { n["unsure"] = true } }
+            if role == "AXPopUpButton", opensOwn(e, web: out.web) { n["opens"] = true }
             if let rect { n["x"] = Int(rect.midX - out.origin.x); n["y"] = Int(rect.midY - out.origin.y) }
             out.nodes.append(n)
             next += 1
+            if role != "AXRow", role != "AXCell" { within = ref }
         }
         // Only the rows that show, of a list that says which they are.
         var kids: [AXUIElement] = []
-        if role == "AXTable" || role == "AXOutline" { kids = elements(e, "AXVisibleRows") } else if role == "AXList" || role == "AXBrowser" { kids = elements(e, "AXVisibleChildren") }
+        if clip.isInfinite { if role == "AXTable" || role == "AXOutline" { kids = elements(e, "AXRows") } } else if role == "AXTable" || role == "AXOutline" { kids = elements(e, "AXVisibleRows") } else if role == "AXList" || role == "AXBrowser" { kids = elements(e, "AXVisibleChildren") }
+        // It has more than those: which way, by the first and last that show.
+        if !kids.isEmpty, !clip.isInfinite, role == "AXTable" || role == "AXOutline" {
+            var total: CFIndex = 0
+            if AXUIElementGetAttributeValueCount(e, "AXRows" as CFString, &total) == .success, total > kids.count {
+                let first = attr(kids[0], "AXIndex") as? Int ?? 0, last = attr(kids[kids.count - 1], "AXIndex") as? Int ?? 0
+                out.hidden += total - kids.count
+                if first > 0 { out.off[within, default: []].insert("up") }
+                if last < total - 1 { out.off[within, default: []].insert("down") }
+                if !out.find.isEmpty, out.found == nil {
+                    // Its own share of what's looked at: what comes after it is looked through all the same.
+                    let looks = out.looks
+                    defer { out.looks = looks }
+                    out.looks = 1500
+                    for (i, row) in elements(e, "AXRows").enumerated() where i < first || i > last { if let t = seek(row, &out) { out.found = ["in": within, "side": i < first ? "up" : "down", "text": String(t.prefix(200))]; break } }
+                }
+            }
+        }
         if kids.isEmpty, !isText || role == "AXComboBox" { kids = elements(e, "AXChildren") }
-        for k in kids { read(k, &out, depth: next, clip: inner, parentLabel: label, level: level + 1) }
+        for k in kids { read(k, &out, depth: next, clip: inner, parentLabel: label, within: within, level: level + 1) }
     }
 
     func snapshot(_ c: [String: Any]) throws -> [String: Any] {
@@ -502,29 +617,57 @@ final class Helper {
         showPages(a, w)
         let under = uncover(session, a, w)
         guard let f = frame(w) else { throw Failure("The window can't be read.") }
-        // One part, in full.
+        let place = Place(session: session, pid: a.pid)
+        // One part, in full: what's scrolled out of view too.
         if let ref = c["ref"] as? String {
-            let k = try known(session, a, ref)
-            let text = str(k.element, "AXSubrole") == "AXSecureTextField" ? "" : str(k.element, "AXValue") ?? ""
-            return ["text": String(text.prefix(30_000)), "length": text.count, "role": k.role, "label": k.label]
+            let k = try known(session, a, w, ref)
+            let secure = str(k.element, "AXSubrole") == "AXSecureTextField"
+            if !secure, !TEXT_ROLES.contains(k.role), k.role != "AXStaticText" {
+                var out = Read(before: names[place] ?? [:], until: Date().addingTimeInterval(5), origin: f.origin, limit: 700, web: a.blink)
+                out.window = windowId(w)
+                read(k.element, &out, depth: 0, clip: .infinite, parentLabel: "")
+                if out.nodes.count > 1 {
+                    if parts[place, default: [:]].count > 3000 { parts[place] = [:] }
+                    parts[place, default: [:]].merge(out.known) { $1 }
+                    names[place, default: [:]].merge(out.names) { $1 }
+                    return ["nodes": out.nodes, "cut": out.cut]
+                }
+            }
+            let value = secure ? "" : str(k.element, "AXValue") ?? ""
+            // What isn't a field has its text as its name.
+            let text = value.isEmpty && !secure && !TEXT_ROLES.contains(k.role) ? k.label : value
+            return ["text": String(text.prefix(30_000)), "length": text.count, "role": k.role, "label": k.label, "secure": secure, "filled": secure && !(str(k.element, "AXValue") ?? "").isEmpty]
         }
         // From here on, what the user does there is news to the agent.
         // `aim`: read only to act in, the agent isn't shown it.
-        let n = uses(a, w), before = looked[session]?[windowId(w)], place = Place(session: session, pid: a.pid)
+        let n = uses(a, w), before = looked[session]?[windowId(w)]
         if before == nil || c["aim"] as? Bool != true { looked[session, default: [:]][windowId(w)] = n }
-        var out = Read(before: names[place] ?? [:], until: Date().addingTimeInterval(5), origin: f.origin, limit: 700)
+        var out = Read(before: names[place] ?? [:], until: Date().addingTimeInterval(5), origin: f.origin, limit: 700, web: a.blink)
+        out.find = c["find"] as? String ?? ""
+        out.window = windowId(w)
         for k in elements(w, "AXChildren") { read(k, &out, depth: 0, clip: f, parentLabel: "") }
         refs[place] = out.known
         names[place] = out.names
         let menus = element(a.ax, "AXMenuBar").map { elements($0, "AXChildren").dropFirst().compactMap { str($0, "AXTitle") } } ?? []
-        return ["nodes": out.nodes, "hidden": out.hidden, "cut": out.cut, "menus": Array(menus), "windows": windowList(a), "window": Int(windowId(w)), "title": str(w, "AXTitle") ?? "", "width": Int(f.width), "height": Int(f.height),
+        return ["nodes": out.nodes, "hidden": out.hidden, "off": out.off.map { ["ref": $0.key, "sides": $0.value.sorted()] }, "found": out.found ?? [:], "cut": out.cut, "menus": Array(menus), "windows": windowList(a), "window": Int(windowId(w)), "title": str(w, "AXTitle") ?? "", "width": Int(f.width), "height": Int(f.height),
                 "minimized": attr(w, "AXMinimized") as? Bool ?? false, "front": Sky.frontPid() == a.pid,
-                "used": before != nil && before != n, "under": under]
+                "used": before != nil && before != n, "under": under].merging(news(session, a, w)) { $1 }.merging(out.page.map { ["page": Int(CFHash($0.element) % 1_000_000_007)] } ?? [:]) { $1 }
+    }
+
+    /// What a read says besides what's in the window, when there's something to say.
+    func news(_ session: String, _ a: App, _ w: AXUIElement) -> [String: Any] {
+        var r: [String: Any] = [:]
+        if let l = loading(a, w) { r["reload"] = l }
+        if shutFor == session { r["shut"] = true; shutFor = nil }
+        return r
     }
 
     /// The element a ref stands for, if it's still that.
-    func known(_ session: String, _ a: App, _ ref: String) throws -> Known {
-        guard let k = refs[Place(session: session, pid: a.pid)]?[ref] else { throw Failure("STALE") }
+    func known(_ session: String, _ a: App, _ w: AXUIElement, _ ref: String) throws -> Known {
+        let place = Place(session: session, pid: a.pid)
+        guard let k = refs[place]?[ref] ?? parts[place]?[ref] else { throw Failure("STALE") }
+        // Of the window it's used in: that's the one checked for the user's own use.
+        guard k.window == 0 || k.window == windowId(w) else { throw Failure("STALE") }
         guard let role = str(k.element, "AXRole"), role == k.role else { throw Failure("STALE") }
         if !TEXT_ROLES.contains(role), !k.label.isEmpty {
             let now = [str(k.element, "AXTitle"), str(k.element, "AXDescription"), str(k.element, "AXValue")].compactMap { $0 }
@@ -712,19 +855,72 @@ final class Helper {
     }
 
     /// Keeps the user's app in front, and their windows above, when what was done made the other one come forward.
+    /// It can come a moment after: that's watched for (Guard) while the agent already reads what it did.
     func keepingFront(_ a: App, _ body: () throws -> Void) rethrows {
         let before = Sky.frontPid()
         if covered?.pid != a.pid { covered = (a.pid, Array(stack(a.pid).windows.prefix { $0.pid != a.pid })) }
-        defer { restoreOrder(a) }
-        try body()
-        guard before != 0, before != a.pid else { return }
+        do { try body() } catch { restoreOrder(a); throw error }
+        guard before != 0, before != a.pid else { return restoreOrder(a) }
         restoreOrder(a, early: true)
-        for _ in 0..<8 {
-            pause(40)
-            giveKeys(a)
-            // The user's own click or shortcut brought it there.
-            if Sky.frontPid() == a.pid { if !switching() { Sky.bringFront(before) }; return }
+        guarding = Guard(app: a, before: before, left: 8, next: Date().addingTimeInterval(Helper.WATCH))
+        later(Helper.WATCH) { self.watch() }
+    }
+
+    /// A pause with the user's app and keyboard watched over meanwhile.
+    func rest(_ ms: Int) {
+        let until = Date().addingTimeInterval(Double(ms) / 1000)
+        while Date() < until { onGuard(); pause(min(20, max(1, Int(until.timeIntervalSinceNow * 1000)))) }
+    }
+
+    static let WATCH = 0.04
+    struct Guard { let app: App; let before: pid_t; var left: Int; var next: Date; var tells: String? }
+    /// The user's app and keyboard, watched over for a third of a second after an action.
+    var guarding: Guard?
+    /// Runs something on the queue commands run on, that many seconds later.
+    var later: (Double, @escaping () -> Void) -> Void = { _, _ in }
+    /// A menu on its way out, watched over with the rest.
+    var fading: (menu: AXUIElement, until: Date)?
+    /// The session whose action opened a menu that was closed only once the action had been answered: it's told with its next read.
+    var shutFor: String?
+
+    func watch() {
+        guard guarding != nil else { return }
+        onGuard()
+        if guarding != nil { later(Helper.WATCH) { self.watch() } }
+    }
+
+    /// One look at whether the app has come forward or taken the keyboard, when it's time for one.
+    func onGuard() {
+        guard var g = guarding, Date() >= g.next else { return }
+        let was = shut
+        giveKeys(g.app)
+        if shut, !was, let s = g.tells { shutFor = s }
+        // A menu that was chosen from fades out for a third of a second, with the keyboard in it.
+        if let f = fading {
+            if !stack(g.app.pid).menu { fading = nil } else if Date() > f.until { fading = nil; close(g.app, f.menu) } else { g.left = max(g.left, 2) }
         }
+        g.left -= 1
+        g.next = Date().addingTimeInterval(Helper.WATCH)
+        let came = Sky.frontPid() == g.app.pid
+        // The user's own click or shortcut brought it there.
+        if came, !switching() { Sky.bringFront(g.before) }
+        if came || g.left <= 0 { guarding = nil; restoreOrder(g.app) } else { guarding = g }
+    }
+
+    /// Before something else is done: seen through for another app. For the same one a last look is enough, as what's
+    /// done next has a watch of its own.
+    @discardableResult func endGuard(_ next: pid_t = 0) -> Guard? {
+        while let g = guarding {
+            if fading != nil { pause(max(1, Int(g.next.timeIntervalSinceNow * 1000))); onGuard(); continue }
+            if g.app.pid == next { guarding?.next = .distantPast; guarding?.left += 1 } else { pause(max(1, Int(g.next.timeIntervalSinceNow * 1000))) }
+            onGuard()
+            guard g.app.pid == next else { continue }
+            // Sent back just now: until it is, it would pass for the app the user is in.
+            if guarding == nil, !switching() { for _ in 0..<20 where Sky.frontPid() == next { pause(10) } }
+            defer { guarding = nil }
+            return guarding
+        }
+        return nil
     }
 
     // MARK: Events
@@ -752,6 +948,10 @@ final class Helper {
     /// The keys held with another, pressed as a keyboard does: what passes keys on (a phone's screen) goes by them.
     static let HELD: [(CGEventFlags, CGKeyCode)] = [(.maskCommand, 55), (.maskControl, 59), (.maskAlternate, 58), (.maskShift, 56)]
 
+    /// Between keys, in microseconds. What's typed into a field takes them faster (measured, none lost, also by a page
+    /// that spends 6 ms on each); a phone's screen has a pace of its own.
+    var pace: UInt32 = 4000
+
     func key(_ a: App, _ w: CGWindowID, _ code: CGKeyCode, _ flags: CGEventFlags = [], text: String? = nil) {
         var now: CGEventFlags = []
         func hold(_ k: CGKeyCode, _ down: Bool) {
@@ -759,7 +959,7 @@ final class Helper {
             e.type = .flagsChanged
             e.flags = now
             post(e, a, w)
-            pause(4)
+            usleep(pace)
         }
         let held = Helper.HELD.filter { flags.contains($0.0) }
         for (f, k) in held { now.insert(f); hold(k, true) }
@@ -769,7 +969,7 @@ final class Helper {
             if let text { let u = Array(text.utf16); e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
             e.flags = flags
             post(e, a, w)
-            pause(4)
+            usleep(pace)
         }
     }
 
@@ -793,26 +993,44 @@ final class Helper {
 
     /// The middle of what shows of an element in its window.
     func middle(_ k: Known, in f: CGRect) throws -> CGPoint {
-        if actions(k.element).contains("AXScrollToVisible") { AXUIElementPerformAction(k.element, "AXScrollToVisible" as CFString); pause(60) }
-        guard let r = frame(k.element) else { throw Failure("STALE") }
+        guard var r = frame(k.element) else { throw Failure("STALE") }
         // The part that shows: a scrolled document's own frame goes on past what it's scrolled in.
-        var seen = r.intersection(f)
+        var clip = f, inside = true
         var up = element(k.element, "AXParent")
         for _ in 0..<60 {
             guard let e = up, let role = str(e, "AXRole"), role != "AXWindow" else { break }
-            if role == "AXScrollArea" || role == "AXWebArea", let c = frame(e) { seen = seen.intersection(c) }
+            if let c = frame(e) {
+                if role == "AXScrollArea" || role == "AXWebArea" { clip = clip.intersection(c) }
+                // Out of the box it's in: a page can scroll any of them.
+                if c.width > 0, c.height > 0, !c.insetBy(dx: -1, dy: -1).contains(r) { inside = false }
+            }
             up = element(e, "AXParent")
         }
+        if !inside || !clip.contains(r), actions(k.element).contains("AXScrollToVisible") {
+            AXUIElementPerformAction(k.element, "AXScrollToVisible" as CFString)
+            // Until it has moved and stopped, or didn't have to.
+            let from = r
+            for i in 1...12 {
+                pause(15)
+                guard let now = frame(k.element) else { throw Failure("STALE") }
+                if now == r, now != from || i >= 4 { break }
+                r = now
+            }
+        }
+        let seen = r.intersection(clip)
         guard !seen.isNull, seen.width >= 1, seen.height >= 1 else { throw Failure("It's scrolled out of the window: scroll to it first.") }
         return CGPoint(x: seen.midX, y: seen.midY)
     }
 
     func act(_ c: [String: Any]) throws -> [String: Any] {
-        let a = try app(pid(c))
+        let cut = endGuard(try pid(c))
+        guard let a = try? app(pid(c)) else { guarding = cut; throw Failure("The app has quit.") }
+        // The last one's watch goes on when this one ends before it has its own.
+        defer { if guarding == nil { if let cut { guarding = cut; later(Helper.WATCH) { self.watch() } } else { restoreOrder(a) } } }
         let session = c["session"] as? String ?? ""
         let w = try window(a, (c["window"] as? Int).map { CGWindowID($0) })
         guard let f = frame(w) else { throw Failure("The window can't be read.") }
-        let target = try (c["ref"] as? String).map { try known(session, a, $0) }
+        let target = try (c["ref"] as? String).map { try known(session, a, w, $0) }
         var at: CGPoint?
         if let x = c["x"] as? Double, let y = c["y"] as? Double { at = CGPoint(x: f.minX + x, y: f.minY + y) }
         func center(_ k: Known) throws -> CGPoint { try middle(k, in: f) }
@@ -828,7 +1046,7 @@ final class Helper {
         if action != "restore" { try stillMine() }
         let chosen = action == "menu" ? [] : c["menu"] as? [String] ?? []
         func said(_ r: (chose: Bool, items: [String])?) throws -> String {
-            guard let r else { if chosen.isEmpty { return "" }; throw Failure("No menu of the app's opened there. If the window draws its own, it's in a new ComputerSnapshot.") }
+            guard let r else { if chosen.isEmpty { return "" }; throw Failure("No menu of the app's opened there. If the window draws its own, it's in a new snapshot.") }
             if r.chose { return "" }
             let has = r.items.prefix(60).joined(separator: ", ")
             if !chosen.isEmpty { throw Failure("There's no \"\(chosen.joined(separator: " > "))\" to choose in its menu. It has: \(has)") }
@@ -908,6 +1126,8 @@ final class Helper {
             }
         }
         giveKeys(a)
+        if note.isEmpty, chosen.isEmpty, action != "select", action != "menu" { guarding?.tells = session }
+        shutFor = nil
         if note.isEmpty, shut, chosen.isEmpty, action != "select", action != "menu" { note = "A menu opened and was closed again. To choose in it, do the same with menu, the item's name: any name lists what it has." }
         return note.isEmpty ? [:] : ["note": note]
     }
@@ -1007,6 +1227,7 @@ final class Helper {
         // It's chosen by now: what's left is the menu's fading out, a third of a second with the keyboard still in it.
         pause(20)
         giveKeys(a)
+        if Sky.frontPid() != a.pid { fading = (menu, Date().addingTimeInterval(0.6)); return (true, names) }
         for _ in 0..<60 where stack(a.pid).menu { pause(10) }
         if stack(a.pid).menu { close(a, menu) }
         giveKeys(a)
@@ -1032,7 +1253,7 @@ final class Helper {
             pause(30)
             return attr(k.element, "AXFocused") as? Bool == true
         }
-        if k.role == "AXPopUpButton" { throw Failure("It's a dropdown: use select with the option's text.") }
+        if k.role == "AXPopUpButton", !opensOwn(k.element, web: a.blink) { throw Failure("It's a dropdown: use select with the option's text.") }
         if k.role == "AXRow" || k.role == "AXCell" {
             guard let row = k.role == "AXRow" ? k.element : element(k.element, "AXParent"), str(row, "AXRole") == "AXRow", settable(row, "AXSelected"), let list = element(row, "AXParent") else { return false }
             set(list, "AXSelectedRows", [row] as CFArray)
@@ -1059,6 +1280,7 @@ final class Helper {
     func select(_ a: App, _ w: AXUIElement, _ k: Known, _ want: String) throws {
         // Anything else would be pressed.
         if !["AXPopUpButton", "AXMenuButton", "AXComboBox"].contains(k.role) { throw Failure("It isn't a dropdown, so nothing was done.") }
+        if k.role == "AXPopUpButton", opensOwn(k.element, web: a.blink) { throw Failure("It opens a menu the page draws itself, so nothing was done: click it, then click the item.") }
         // Opening a page's dropdown brings its window in front of the user's: typing chooses without opening it.
         if a.web, k.role == "AXPopUpButton" {
             func now() -> String { str(k.element, "AXValue") ?? "" }
@@ -1153,6 +1375,8 @@ final class Helper {
                 try ready()
                 let area = str(field, "AXRole") == "AXTextArea"
                 let chars = Array(text.replacingOccurrences(of: "\r\n", with: "\n"))
+                if !blind { pace = 1000 }
+                defer { pace = 4000 }
                 var i = 0
                 while i < chars.count {
                     let end = min(chars.count, i + 40)
@@ -1180,8 +1404,16 @@ final class Helper {
             }
         }
         if secure || submit { return "" }
-        pause(60)
-        let now = str(field, "AXValue") ?? ""
+        // The app takes the keys up in its own time: until they're all there, or no more come.
+        var now = str(field, "AXValue") ?? "", since = Date()
+        if !blind, !text.isEmpty, !same {
+            let until = Date().addingTimeInterval(3)
+            while !cancelled, Date() < until, !(now != before && now.contains(text)), Date().timeIntervalSince(since) < 0.15 {
+                pause(15)
+                let v = str(field, "AXValue") ?? ""
+                if v != now { now = v; since = Date() }
+            }
+        } else { pause(60); now = str(field, "AXValue") ?? "" }
         if blind {
             return "Take a screenshot to see whether the text arrived." + (missed.isEmpty ? "" : " Left out, as no key types them: \(missed)")
         }
@@ -1292,6 +1524,7 @@ final class Helper {
         func named(_ u: URL) -> Bool { plain(u.lastPathComponent) == l || plain(FileManager.default.displayName(atPath: u.path)) == l }
         let exact = l.isEmpty ? [] : running().filter { $0.bundleIdentifier?.lowercased() == q.lowercased() || plain($0.localizedName ?? "") == l || $0.bundleURL.map(named) == true }
         if let r = exact.first(where: { $0.activationPolicy == .regular }) ?? exact.first { return describe(r) }
+        endGuard()
         var url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: q)
         if url == nil, !l.isEmpty {
             for dir in ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities", NSHomeDirectory() + "/Applications", "/System/Library/CoreServices", "/System/Library/CoreServices/Applications"] where url == nil {
@@ -1313,6 +1546,7 @@ final class Helper {
     }
 
     func open(_ c: [String: Any]) throws -> [String: Any] {
+        endGuard()
         guard let id = c["bundleId"] as? String, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { throw Failure("NO_APP") }
         let before = Sky.frontPid()
         let above = stack(0).windows
@@ -1361,6 +1595,8 @@ final class Helper {
         guard AXIsProcessTrusted() else { throw Failure("NO_CONTROL") }
         // Locked, macOS hides every app's windows from accessibility: what's read then would be an app without any.
         if cmd != "release", cmd != "rest", (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true { throw Failure("LOCKED") }
+        // What can take long, or is another app's, doesn't hold up the watch: only reading the same app has it going on inside.
+        if let g = guarding, cmd != "act", cmd != "snapshot" || c["pid"] as? Int != Int(g.app.pid) { endGuard() }
         switch cmd {
         case "open": return try open(c)
         case "snapshot": return try snapshot(c)
@@ -1370,7 +1606,7 @@ final class Helper {
             let s = c["session"] as? String ?? ""
             DispatchQueue.main.async { Marks.shared.off(s) }
             unshift(s)
-            if cmd == "release" { release(); refs = refs.filter { $0.key.session != s }; names = names.filter { $0.key.session != s }; looked[s] = nil }
+            if cmd == "release" { release(); refs = refs.filter { $0.key.session != s }; names = names.filter { $0.key.session != s }; parts = parts.filter { $0.key.session != s }; looked[s] = nil }
             return [:]
         default: throw Failure("Unknown command")
         }
@@ -1570,13 +1806,13 @@ final class Marks {
     }
 
     /// It's about to do this at `p` (from the window's top left). The cursor goes there as a hand would, along a slight
-    /// curve and longer for further, from the middle of the window the first time. How long that takes.
+    /// curve and a little longer for further, from the middle of the window the first time. How long that takes.
     func at(_ session: String, _ p: CGPoint, _ doing: String, press: Bool) -> Double {
         guard let m = marks[session], m.shown else { return 0 }
         let to = m.place(p), hidden = m.cursor.opacity == 0
         let from = hidden ? m.place(CGPoint(x: m.frame.width / 2, y: m.frame.height / 2)) : m.cursor.presentation()?.position ?? m.cursor.position
         let dx = to.x - from.x, dy = to.y - from.y, far = hypot(dx, dy)
-        let time = still || far < 2 ? 0 : min(0.5, 0.16 + Double(far) / 1600)
+        let time = still || far < 2 ? 0 : min(0.14, 0.08 + Double(far) / 8000)
         m.steps += 1
         now {
             m.cursor.position = to
@@ -1841,6 +2077,7 @@ let nsapp = NSApplication.shared
 nsapp.setActivationPolicy(.accessory)
 let helper = Helper()
 let work = DispatchQueue(label: "work")
+helper.later = { s, body in work.asyncAfter(deadline: .now() + s, execute: body) }
 var paging = false
 let quiet = DispatchSource.makeTimerSource(queue: work), pages = DispatchSource.makeTimerSource(queue: work)
 quiet.setEventHandler { helper.release() }
@@ -1876,7 +2113,7 @@ Thread.detachNewThread {
         }
     }
     // Cavvy has gone.
-    work.async { helper.release(); helper.hidePages(); for s in helper.shifted.keys { helper.unshift(s) }; exit(0) }
+    work.async { helper.endGuard(); helper.release(); helper.hidePages(); for s in helper.shifted.keys { helper.unshift(s) }; exit(0) }
 }
 reply(["event": "ready"])
 nsapp.run()

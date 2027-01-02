@@ -56,9 +56,15 @@ export interface FakeServer {
     trust(host: string): void;
     knownHosts(): string;
     /** Every ssh command line so far. */
-    calls(): { opts: Record<string, string>; flags: string[]; separated: boolean; dest: string; command?: string; forward?: string; dynamic?: string }[];
+    calls(): { opts: Record<string, string>; flags: string[]; separated: boolean; dest: string; command?: string; forward?: string; pairForward?: string; dynamic?: string }[];
+    /** sshd refuses stream-local channels, but still permits TCP forwarding. */
+    refuseSocket(refuse?: boolean): void;
     /** Ends the tunnel that's up, as a dropped connection would. */
-    dropTunnel(): boolean;
+    dropTunnel(linger?: boolean): boolean;
+    /** The running ssh still accepts connections but no more bytes arrive from it. */
+    silenceTunnel(): void;
+    /** Send new forwards to this loopback test listener instead of the service. */
+    tunnelTo(port?: number): void;
     /**
      * Connections made from now on cross a slow network (none: a fast one again): `rttMs` round trip, `kbps` each way
      * shared by a connection's channels, `handshakeRtts` round trips to connect (8), `queueBytes` buffered each way
@@ -71,7 +77,7 @@ export interface FakeServer {
      * Connections started from now on are slow to be made: each waits, signed in and with nothing run yet, until
      * `release()`. After `only()`, ones started later go straight through while those already waiting still wait.
      */
-    hold(): { only(): void; release(): void };
+    hold(commandsOnly?: "commands"): { only(): void; release(): void };
     /** Lets every waiting connection through, and no later one waits. */
     unhold(): void;
     /**
@@ -188,10 +194,11 @@ export function fakeSsh(o: { systemd?: boolean; mac?: boolean } = {}): FakeServe
             if (mb === undefined) rmSync(join(dir, "bin", "df"), { force: true });
             else shim("df", `echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/fake 100000000 1 ${mb * 1024} 1% /"`);
         },
-        hold() {
+        hold(commandsOnly) {
             const file = join(dir, `release-${++rebuilt}`);
             held.push(file);
             behavior.holdUntil = file;
+            behavior.holdCommandsOnly = commandsOnly === "commands";
             save();
             const only = () => {
                 if (behavior.holdUntil === file) delete behavior.holdUntil;
@@ -218,6 +225,14 @@ export function fakeSsh(o: { systemd?: boolean; mac?: boolean } = {}): FakeServe
         },
         link(l) {
             behavior.link = l && { handshakeRtts: 8, queueBytes: 512 * 1024, ...l };
+            save();
+        },
+        refuseSocket(refuse) {
+            behavior.refuseSocket = refuse;
+            save();
+        },
+        tunnelTo(port) {
+            behavior.tunnelTo = port;
             save();
         },
         dropSessions(afterMs) {
@@ -268,9 +283,13 @@ export function fakeSsh(o: { systemd?: boolean; mac?: boolean } = {}): FakeServe
                       .filter(Boolean)
                       .map((l) => JSON.parse(l))
                 : [],
-        dropTunnel() {
+        silenceTunnel() {
+            const pid = readFileSync(join(dir, "tunnel.pid"), "utf-8");
+            writeFileSync(join(dir, `silent-${pid}`), "");
+        },
+        dropTunnel(linger) {
             try {
-                process.kill(Number(readFileSync(join(dir, "tunnel.pid"), "utf-8")), "SIGKILL");
+                process.kill(Number(readFileSync(join(dir, "tunnel.pid"), "utf-8")), linger ? "SIGUSR2" : "SIGKILL");
                 rmSync(join(dir, "tunnel.pid"), { force: true });
                 return true;
             } catch {

@@ -839,7 +839,7 @@ export class App {
                 emit: (e) => this.onAgentEvent(e),
                 askPermission: (req) => this.askPermission(req),
                 ui: {
-                    askQuestion: (q, opts, multi) => this.askQuestion(q, opts, multi),
+                    askQuestion: (q, opts, multi, _, withdrawn) => this.askQuestion(q, opts, multi, withdrawn),
                     approvePlan: (plan) => this.approvePlan(plan),
                     requestSecret: (name, purpose, signal) => this.requestSecret(name, purpose, signal),
                     requestSignIn: (req, signal) => this.requestSignIn(req, signal),
@@ -1717,7 +1717,12 @@ export class App {
         return sessionAsker(this, (q, opts, multi) => this.askQuestion(q, opts, multi));
     }
 
-    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean): Promise<string[] | undefined> {
+    private async askQuestion(question: string, options: { label: string; description?: string }[], multi: boolean, withdrawn?: AbortSignal): Promise<string[] | undefined> {
+        const show = <T>(d: Dialog & { done: Promise<T>; cancel(): void }): Promise<T> => {
+            const withdraw = () => d.cancel();
+            withdrawn?.addEventListener("abort", withdraw, { once: true });
+            return this.showDialog(d).finally(() => withdrawn?.removeEventListener("abort", withdraw));
+        };
         const OTHER = "\u0000other";
         // A title is one line: the rest (an MCP server's form puts its message and the field on separate lines) goes under it.
         const [title = "", ...more] = redact(question).split("\n");
@@ -1725,17 +1730,17 @@ export class App {
         void this.notifier.notify("question");
         if (!options.length) {
             // Nothing to pick from: straight to typing the answer.
-            const text = await this.showDialog(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
+            const text = await show(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
             return text === undefined ? undefined : questionAnswers([], text);
         }
         const items: SelectItem<string>[] = options.map((o) => ({ label: redact(o.label), value: o.label, description: o.description && redact(o.description) }));
         items.push({ label: theme.muted("Type something else…"), value: OTHER });
         const d = new SelectDialog<string>({ title, header, items, multi, numbers: true, color: theme.info });
-        const r = await this.showDialog(d);
+        const r = await show(d);
         if (r === undefined) return undefined;
         const arr = Array.isArray(r) ? r : [r];
         if (arr.includes(OTHER)) {
-            const text = await this.showDialog(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
+            const text = await show(new InputDialog({ title, header, placeholder: "Your answer", color: theme.info }));
             if (text === undefined) return undefined;
             return questionAnswers(arr.filter((x) => x !== OTHER), text);
         }

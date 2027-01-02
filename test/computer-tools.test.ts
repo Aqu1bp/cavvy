@@ -315,7 +315,7 @@ describe("a session's work in an app", () => {
     });
 
     test("a ref or a place from before it has looked (a resumed session's) does nothing, however often it's tried", async () => {
-        for (const at of [{ ref: "e1" }, { ref: "e1" }, { x: 5, y: 5 }, { x: 5, y: 5 }]) expect(await use(ComputerActTool, { app: "Notes", action: "click", ...at })).toMatchObject({ isError: true, content: expect.stringMatching(/nothing was done\. Take a ComputerSnapshot/) });
+        for (const at of [{ ref: "e1" }, { ref: "e1" }, { x: 5, y: 5 }, { x: 5, y: 5 }]) expect(await use(ComputerActTool, { app: "Notes", action: "click", ...at })).toMatchObject({ isError: true, content: expect.stringMatching(/nothing was done\. Take a snapshot/) });
         expect(acts()).toEqual([]);
         // Nor one a refused action read for itself, in this window or another.
         for (const window of [undefined, "Work"]) {
@@ -326,7 +326,7 @@ describe("a session's work in an app", () => {
         plan({ act: { error: "USER_BUSY" } });
         await use(ComputerActTool, { app: "Notes", action: "press", key: "Return" });
         plan();
-        expect(await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" })).toMatchObject({ isError: true, content: expect.stringMatching(/nothing was done\. Take a ComputerSnapshot/) });
+        expect(await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" })).toMatchObject({ isError: true, content: expect.stringMatching(/nothing was done\. Take a snapshot/) });
         expect((await use(ComputerActTool, { app: "Notes", action: "press", key: "Return" })).content).toContain('- text field "Title"');
         expect((await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" })).isError).toBeUndefined();
     });
@@ -364,7 +364,7 @@ describe("a session's work in an app", () => {
 
     test("a window the user has used since is said to be, once, and an action on it does nothing until it's read again", async () => {
         await use(ComputerSnapshotTool, { app: "Notes" });
-        for (const [error, words] of [["USER_USED", /has used this window since you last looked, so nothing was done.*Take a new ComputerSnapshot/], ["USER_STOPPED", /stopped partway/], ["CAVVY_PAGE", /Cavvy's own page/]] as const) {
+        for (const [error, words] of [["USER_USED", /has used this window since you last looked, so nothing was done.*Take a new snapshot/], ["USER_STOPPED", /stopped partway/], ["CAVVY_PAGE", /Cavvy's own page/]] as const) {
             plan({ act: { error } });
             expect(await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" })).toMatchObject({ isError: true, content: expect.stringMatching(words) });
         }
@@ -424,7 +424,7 @@ describe("a session's work in an app", () => {
         await use(ComputerSnapshotTool, { app: "Notes", screenshot: true });
         stopHelper();
         // Tried again it's no better: the new helper gives its refs from e1 on too.
-        for (const at of [{ x: 5, y: 5 }, { ref: "e1" }, { ref: "e1" }]) expect(await use(ComputerActTool, { app: "Notes", action: "click", ...at })).toMatchObject({ isError: true, content: expect.stringMatching(/Take a new ComputerSnapshot first/) });
+        for (const at of [{ x: 5, y: 5 }, { ref: "e1" }, { ref: "e1" }]) expect(await use(ComputerActTool, { app: "Notes", action: "click", ...at })).toMatchObject({ isError: true, content: expect.stringMatching(/Take a new snapshot first/) });
         expect(acts()).toEqual([]);
         await use(ComputerSnapshotTool, { app: "Notes" });
         expect((await use(ComputerActTool, { app: "Notes", action: "click", x: 5, y: 5 })).isError).toBeUndefined();
@@ -446,13 +446,145 @@ describe("a session's work in an app", () => {
         expect(r.content).toEndWith("No screenshot: The window can't be captured.");
     });
 
-    test("a wait without text is a pause, and gives a picture where one's asked for", async () => {
-        const from = Date.now();
-        const r = await use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs: 300, screenshot: true });
-        expect(Date.now() - from).toBeGreaterThanOrEqual(290);
+    test("a wait without text ends once the window has changed and is still; with no change it's as long as it says", async () => {
+        const wait = (timeoutMs: number) => use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs, screenshot: true });
+        const from = Date.now(), r = await wait(400);
+        expect(Date.now() - from).toBeGreaterThanOrEqual(390);
         expect(r.isError).toBeUndefined();
         expect(r.content).toContain("Screenshot, 1400×500");
         expect((r as any).images).toHaveLength(1);
+        setTimeout(() => plan({ snapshot: { ...LOOK, nodes: [...NODES, { ref: "e4", role: "AXStaticText", label: "Saved", depth: 0 }] } }), 200);
+        const t = Date.now();
+        expect((await wait(20_000)).content).toContain('text "Saved" [e4]');
+        expect(Date.now() - t).toBeLessThan(5000);
+    });
+
+    test("a pause sent along with an action that has shown its change ends soon; one after an action that showed nothing doesn't", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, { ref: "e4", role: "AXStaticText", label: "Saved", depth: 0 }] } });
+        await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" });
+        const t = Date.now();
+        const r = await use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs: 20_000 });
+        expect(Date.now() - t).toBeLessThan(6000);
+        expect(r.content).toStartWith("Waited: the window was done, so not the whole time.");
+        const from = Date.now();
+        await use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs: 1500 });
+        expect(Date.now() - from).toBeGreaterThanOrEqual(1490);
+    });
+
+    test("calls sent at once run one after another", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        const click = (ref: string) => use(ComputerActTool, { app: "Notes", action: "click", ref });
+        await Promise.all([click("e1"), click("e2"), click("e1")]);
+        const done = asked().filter((c) => c.cmd === "act" || c.cmd === "snapshot").map((c) => c.ref ?? "read");
+        expect(done.filter((d) => d !== "read")).toEqual(["e1", "e2", "e1"]);
+        // Each was read after before the next was done.
+        expect(done.join(" ")).toMatch(/^read e1 read.* e2 read.* e1 read/);
+    });
+
+    test("a window the user used while another was read isn't acted in before the model is told", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        const other = { ...LOOK, window: 8, title: "Work" };
+        // Used while the action settled, and then another window is in front.
+        plan({ snapshot: { ...LOOK, used: true, nodes: [...NODES, { ref: "e4", role: "AXBusyIndicator", depth: 0 }] } });
+        setTimeout(() => plan({ snapshot: other }), 400);
+        expect((await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" })).content).toContain('window "Work"');
+        plan();
+        const n = acts().length;
+        expect(await use(ComputerActTool, { app: "Notes", action: "press", key: "Return", window: "Shopping" })).toMatchObject({ isError: true, content: expect.stringMatching(/^The user has used this window/) });
+        expect(acts()).toHaveLength(n);
+        expect((await use(ComputerSnapshotTool, { app: "Notes" })).content).toContain("The user has used this window");
+        expect((await use(ComputerActTool, { app: "Notes", action: "press", key: "Return" })).isError).toBeUndefined();
+    });
+
+    test("turned off while a call waited for its turn, it isn't done", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        let on = true;
+        const c = { ...ctx, settingsNow: () => ({ computerUse: { enabled: on } }) };
+        setTimeout(() => (on = false), 50);
+        const [, b] = await Promise.all([use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs: 400 }, c), use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" }, c)]);
+        expect(b).toMatchObject({ isError: true, content: "The user has turned Computer use off." });
+        expect(acts()).toEqual([]);
+    });
+
+    test("a password field read as part of the window keeps its text out of cards and results, also once it's out of view", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { nodes: [{ ref: "e40", role: "AXGroup", label: "Form", depth: 0 }, { ref: "e41", role: "AXTextField", sub: "AXSecureTextField", label: "Code", depth: 1, secure: true }], cut: false } });
+        await use(ComputerSnapshotTool, { app: "Notes", ref: "e1" });
+        plan();
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        const input = { app: "Notes", action: "type" as const, ref: "e41", text: "hunter2" };
+        expect(JSON.stringify(await ComputerActTool.preview!(input, ctx))).not.toContain("hunter2");
+        const r = await use(ComputerActTool, input);
+        expect(r.content).toStartWith('Typed "•••" into password field "Code"');
+        expect(r.content).not.toContain("hunter2");
+        // Nor for a field that isn't known any more, as after the helper has started anew.
+        expect(JSON.stringify(await ComputerActTool.preview!({ ...input, ref: "e99" }, ctx))).not.toContain("hunter2");
+        plan({ snapshot: { text: "", length: 0, role: "AXTextField", label: "Code", secure: true, filled: true } });
+        expect((await use(ComputerSnapshotTool, { app: "Notes", ref: "e41" })).content).toBe(`password field "Code" (filled in; what's in it isn't shown)`);
+    });
+
+    test("a wait goes by what the window says, not by what's said of it, and by the window it names", async () => {
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, { ref: "e6", role: "AXTextField", sub: "AXSecureTextField", label: "Pin", depth: 0, secure: true, unsure: true }] } });
+        expect((await use(ComputerActTool, { app: "Notes", action: "wait", text: "saved", timeoutMs: 0 })).isError).toBe(true);
+        plan();
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        // Another window's looking different isn't a change in it.
+        plan({ snapshot: { ...LOOK, window: 8, title: "Work", nodes: [{ ref: "e70", role: "AXStaticText", label: "Plans", depth: 0 }] } });
+        const t = Date.now();
+        await use(ComputerActTool, { app: "Notes", action: "wait", window: "Work", timeoutMs: 700 });
+        expect(Date.now() - t).toBeGreaterThanOrEqual(690);
+        // Gone meanwhile: said so, and not looked for in the one that's left.
+        setTimeout(() => plan({ snapshot: { error: "That window is gone." } }), 150);
+        expect(await use(ComputerActTool, { app: "Notes", action: "wait", window: "Work", text: "Saved", timeoutMs: 5000 })).toMatchObject({ isError: true, content: expect.stringMatching(/has been closed/) });
+    });
+
+    test("menu on a page's own menu button clicks the button, and the item in what opens", async () => {
+        const more = { ref: "e5", role: "AXPopUpButton", label: "More", depth: 0, opens: true }, menu = [{ ref: "e6", role: "AXMenu", label: "Pay", depth: 0 }, { ref: "e7", role: "AXMenuItem", label: "Pay now", depth: 1 }];
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more] } });
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...menu] } });
+        // A heading of the same name isn't chosen.
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, menu[0], { ref: "e9", role: "AXHeading", label: "Pay now", depth: 1 }, menu[1]] } });
+        const r = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e5", menu: "pay now" });
+        expect(r.content).toStartWith('Chose pay now in the menu of menu button "More" [e5]');
+        expect(acts().map((c) => [c.ref, c.menu])).toEqual([["e5", undefined], ["e7", undefined]]);
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more] } });
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...menu] } });
+        // Something else of that name that came at the same time isn't chosen.
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...menu, { ref: "e1", role: "AXGroup", label: "Panel", depth: 0 }, { ref: "e8", role: "AXButton", label: "Delete", depth: 1 }] } });
+        const no = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e5", menu: "Delete" });
+        expect(acts().at(-1).ref).toBe("e5");
+        expect(no.content).toStartWith('Clicked menu button "More" [e5]\nNothing called "Delete" opened, so nothing was chosen');
+        expect(no.content).toContain('menu item "Pay now" [e7]');
+    });
+
+    test("in a list a page opens, a button is chosen before text of its name, and a menu in it opens", async () => {
+        const more = { ref: "e5", role: "AXPopUpButton", label: "More", depth: 0, opens: true };
+        const list = [{ ref: "e6", role: "AXList", label: "", depth: 0 }, { ref: "e7", role: "AXStaticText", label: "Archive", depth: 1 }, { ref: "e8", role: "AXButton", label: "Archive", depth: 1 }, { ref: "e9", role: "AXPopUpButton", label: "Export", depth: 1, opens: true }];
+        for (const [menu, ref] of [["Archive", "e8"], ["Export", "e9"]] as const) {
+            plan({ snapshot: { ...LOOK, nodes: [...NODES, more] } });
+            await use(ComputerSnapshotTool, { app: "Notes" });
+            plan({ snapshot: { ...LOOK, nodes: [...NODES, more, ...list] } });
+            await use(ComputerActTool, { app: "Notes", action: "click", ref: "e5", menu });
+            expect(acts().at(-1).ref).toBe(ref);
+        }
+    });
+
+    test("an empty ref is none: what's typed is shown on the card", async () => {
+        const preview = await ComputerActTool.preview!({ app: "Notes", action: "type", ref: "", text: "I accept", submit: true }, ctx);
+        expect(preview.summary).toContain("I accept");
+        expect(await ComputerActTool.validate!({ app: "Notes", action: "click", ref: "" }, ctx)).toBe("click needs a ref, or both x and y");
+    });
+
+    test("a menu that was closed only after its action was answered is told of with the read after it", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, shut: true } });
+        const r = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e1" });
+        expect(r.content).toContain("A menu opened and was closed again.");
+        plan();
+        expect((await use(ComputerSnapshotTool, { app: "Notes" })).content).not.toContain("A menu opened");
     });
 
     test("a wait looks for the text in the window alone, and ends with the turn", async () => {
@@ -463,6 +595,42 @@ describe("a session's work in an app", () => {
         const t = Date.now();
         expect(await use(ComputerActTool, { app: "Notes", action: "wait", timeoutMs: 20_000 }, { ...ctx, signal: stop.signal })).toMatchObject({ isError: true });
         expect(Date.now() - t).toBeLessThan(3000);
+    });
+
+    test("a wait gives only what changed since the last look", async () => {
+        const rows = Array.from({ length: 30 }, (_, i) => ({ ref: `e${i + 10}`, role: "AXStaticText", label: `Row ${i}`, depth: 0 }));
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, ...rows] } });
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, ...rows, { ref: "e4", role: "AXStaticText", label: "Saved", depth: 0 }] } });
+        const r = await use(ComputerActTool, { app: "Notes", action: "wait", text: "saved", timeoutMs: 1000 });
+        expect(r.content).toStartWith('Waited for "saved"\n');
+        expect(r.content).toContain('text "Saved" [e4]');
+        expect(r.content).not.toContain("Row 3");
+        // A ref in what it left out is still good.
+        expect((await use(ComputerActTool, { app: "Notes", action: "click", ref: "e10" })).isError).toBeUndefined();
+    });
+
+    test("text that's there but scrolled out of view ends a wait, which says where it is", async () => {
+        const table = { ref: "e9", role: "AXTable", label: "Bills", depth: 0 };
+        plan({ snapshot: { ...LOOK, nodes: [...NODES, table], hidden: 4, off: [{ ref: "e9", sides: ["right"] }, { ref: "", sides: ["down"] }], found: { in: "e9", side: "right", text: "Unpaid" } } });
+        const t = Date.now();
+        const r = await use(ComputerActTool, { app: "Notes", action: "wait", text: "Unpaid", timeoutMs: 8000 });
+        expect(Date.now() - t).toBeLessThan(4000);
+        expect(r.isError).toBeUndefined();
+        expect(r.content).toStartWith(`Waited for "Unpaid": it's there, scrolled out of view, further right in table "Bills" [e9].`);
+        expect(r.content).toEndWith(`(More is scrolled out of view: the window down; table "Bills" [e9] right. A part's ref gives all of it.)`);
+        expect(asked().filter((c) => c.cmd === "snapshot" && c.find === "Unpaid").length).toBeGreaterThan(0);
+    });
+
+    test("a part read by its ref is given whole, and what's in it can be acted on", async () => {
+        await use(ComputerSnapshotTool, { app: "Notes" });
+        plan({ snapshot: { nodes: [{ ref: "e9", role: "AXTable", label: "Bills", depth: 0 }, { ref: "e50", role: "AXButton", label: "Pay", depth: 1 }], cut: false } });
+        expect((await use(ComputerSnapshotTool, { app: "Notes", ref: "e1" })).content).toBe('- table "Bills" [e9]\n  - button "Pay" [e50]');
+        plan();
+        const r = await use(ComputerActTool, { app: "Notes", action: "click", ref: "e50" });
+        expect(r.content).toStartWith('Clicked button "Pay" [e50]');
+        plan({ snapshot: { text: "All of it", length: 9, role: "AXTextArea", label: "Body" } });
+        expect((await use(ComputerSnapshotTool, { app: "Notes", ref: "e2" })).content).toBe('text area "Body":\nAll of it');
     });
 
     test("a window covered whole by another of its app says its page may be missing", async () => {
@@ -489,7 +657,7 @@ describe("a session's work in an app", () => {
 
     test("an app that isn't open is said to be, and nothing is done", async () => {
         const r = await use(ComputerActTool, { app: "Chess", action: "press", key: "Return" });
-        expect(r).toMatchObject({ isError: true, content: "Chess isn't open. Open it with ComputerAct action=open." });
+        expect(r).toMatchObject({ isError: true, content: "Chess isn't open. Open it with action open." });
         expect(acts()).toEqual([]);
     });
 
@@ -585,6 +753,9 @@ describe("the outline", () => {
             { ref: "e5", role: "AXButton", sub: "AXCloseButton", depth: 0 },
         ]);
         expect(text).toBe(['- checkbox "Bold" [e1] (on)', '  - dropdown "Size" = "Large" [e2] (disabled)', '- button "Close window" [e5]'].join("\n"));
+        // A password is only said to be there, and a page's menu button isn't a dropdown to select in.
+        expect(outlineText([{ ref: "e6", role: "AXTextField", sub: "AXSecureTextField", label: "Code", depth: 0, secure: true, filled: true }, { ref: "e7", role: "AXPopUpButton", label: "More", depth: 0, opens: true }]).text).toBe('- password field "Code" [e6] (filled in)\n- menu button "More" [e7]');
+        expect(outlineText([{ ref: "e6", role: "AXTextField", sub: "AXSecureTextField", label: "Code", depth: 0, secure: true, unsure: true }]).text).toBe('- password field "Code" [e6] (looks empty: a password the browser saved shows once it\'s clicked)');
         const many = outlineText(Array.from({ length: 5000 }, (_, i) => ({ ref: `e${i}`, role: "AXStaticText", label: "a line of text", depth: 0 })));
         expect(many.text.length).toBeLessThanOrEqual(OUTLINE_MAX);
         expect(many.left).toBeGreaterThan(0);
