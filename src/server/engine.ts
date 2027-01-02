@@ -4768,6 +4768,7 @@ export class Engine {
         if (!this.serverLinks) {
             const { ServerLinks } = await import("../servers/manager");
             this.serverLinks = new ServerLinks({
+                onRelayUnconfirmed: (name) => this.broadcast({ type: "toast", level: "warn", message: `${name} didn't confirm SSH relay removal.` }),
                 source: this.o.serverBuilds,
                 onProgress: (e) => this.serverAskers.get(e.name)?.send({ type: "servers.progress", ...e }),
                 onLink: (e) => this.broadcast({ type: "servers.link", ...e }),
@@ -5404,10 +5405,10 @@ export class Engine {
                         if (this.o.away) throw new RpcError("A server's sign-in is started from your own machine.", "unsupported");
                         const def = agentCli(provider);
                         if (!def || !validAccountId(accountId)) throw new RpcError("Invalid login selector", "invalid");
-                        const [{ requireServer }, { remoteSh, sshCommandArgv }, { LOGIN }] = await Promise.all([import("../servers/store"), import("../servers/ssh"), import("../servers/remote")]);
+                        const [{ requireServer }, { prepareSsh, remoteSh, sshCommandArgv }, { LOGIN }] = await Promise.all([import("../servers/store"), import("../servers/ssh"), import("../servers/remote")]);
                         const entry = requireServer(str(p.login.server, "server"));
                         const script = installCommand ? remoteSh(installCommand) : remoteSh(LOGIN, [def.id, accountId === "default" ? "" : accountId]);
-                        const argv = sshCommandArgv(entry, script, { tty: true });
+                        const argv = sshCommandArgv(await prepareSsh(entry), script, { tty: true });
                         const name = typeof p.login.name === "string" ? cleanTitle(p.login.name) || def.name : def.name;
                         return this.terminals.open(client, str(p.id, "id"), homedir(), p.cols, p.rows, { command: { argv, env: childEnv() }, login: { provider, accountId, name, server: entry.name, ...(install ? { install } : {}) } });
                     }
@@ -6622,6 +6623,10 @@ export class Engine {
                 if (typeof p.on !== "boolean") throw new RpcError("Say on or off", "invalid");
                 (await this.servers(client)).setSync(str(p.name, "name"), p.on);
                 return null;
+            case "servers.setSshRelay":
+                if (client.far || client.phone || client.signedInAs) throw new RpcError("Change the SSH relay on your own computer.", "unsupported");
+                if (typeof p.on !== "boolean") throw new RpcError("Say on or off", "invalid");
+                return await (await this.servers(client)).setSshRelay(str(p.name, "name"), p.on);
             case "servers.check":
                 return await (await this.servers(client, str(p.name, "name"))).check(str(p.name, "name"));
             case "servers.connect": {

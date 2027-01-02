@@ -144,6 +144,7 @@ describe("servers, from a window", () => {
         expect(await remote.opened.promise).toBe(true);
         expect(await remote.call("hello", { client: "browser" })).toMatchObject({ protocol: expect.any(Number) });
         await expect(remote.call("servers.list")).rejects.toThrow("Servers are managed from your own machine.");
+        await expect(remote.call("servers.setSshRelay", { name: "box", on: true })).rejects.toThrow("Change the SSH relay on your own computer.");
         // Asked again, with the connection up: the same address and sign-in, and no second connection.
         const calls = fake.calls().length;
         expect(await here.call("servers.connect", { name: "box" })).toEqual(r);

@@ -675,6 +675,10 @@ async function main() {
     const installDir = dirname(import.meta.dir);
     const env = loadCavvyEnv([join(cavvyHome(), ".env"), join(installDir, ".env")]);
     const sub = argv[0];
+    // OpenSSH's byte stream, and the independent server it can reach.
+    // No CLI output or keychain access on either path.
+    if (sub === "__ssh-proxy") process.exit(await (await import("./servers/ssh-proxy")).sshProxy(argv.slice(1)));
+    if (sub === "host" && argv[1] === "relay") process.exit(await (await import("./servers/relay-host")).hostRelay(argv.slice(2)));
     // Reads a file, or a server's: no keys, and its own --server.
     if (sub === "problems") process.exit(await (await import("./problems-cli")).problemsCommand(argv.slice(1)));
     // What a server runs for others keeps its keys in the 0600 file: a keyring there is only reachable while someone

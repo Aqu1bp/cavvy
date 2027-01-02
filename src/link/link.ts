@@ -12,7 +12,7 @@
 // `ok` to "cavvy" or "port", its bytes are that port's.
 
 import { randomBytes, timingSafeEqual } from "crypto";
-import type { Socket } from "bun";
+import { configureRelays, firstLine, refuse, say, splice, within } from "./transport";
 import { forgetFreshSecret, registerFreshSecret } from "../util/redact";
 import type { Introductions } from "./introduce";
 import { loadIroh, type BiStream, type Connection, type Endpoint, type Iroh } from "./native";
@@ -25,7 +25,6 @@ const CODE_TTL_MS = 120_000;
 const REST_MS = 2 * 60_000;
 /** Wrong codes in a row that end the one on screen. */
 const MAX_WRONG = 5;
-const MAX_LINE = 4096;
 /** What the first line of a stream is waited for, and a connection's handshake. */
 const LINE_MS = 15_000;
 /** Streams a phone may have open at once: its window, its picture stream, and pages' requests to a port. */
@@ -35,10 +34,6 @@ const REPLACED_MS = 4000;
 const MAX_CONNECTIONS = 64;
 /** Sign-ins one connection may hold: it asks for one each time its window connects again. */
 const MAX_TOKENS = 16;
-const CHUNK = 64 * 1024;
-/** What waits here for a phone's slow link before this machine's end is read no further. */
-const HIGH_WATER = 1024 * 1024;
-
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -100,34 +95,12 @@ const same = (a: string, b: string) => {
     return x.length === y.length && timingSafeEqual(x, y);
 };
 
-/** The first line of a stream, and the bytes that came with it after. */
-async function firstLine(s: BiStream): Promise<{ line: string; rest: Uint8Array }> {
-    let got: Uint8Array = new Uint8Array(0);
-    for (;;) {
-        const d = await s.recv.read(MAX_LINE);
-        if (!d.length) throw new Error("ended early");
-        const all: Uint8Array = new Uint8Array(got.length + d.length);
-        all.set(got);
-        all.set(d, got.length);
-        got = all;
-        const at = got.indexOf(10);
-        if (at >= 0) return { line: dec.decode(got.subarray(0, at)), rest: got.subarray(at + 1) };
-        if (got.length >= MAX_LINE) throw new Error("too long a line");
-    }
-}
-
-function within<T>(p: Promise<T>, ms: number): Promise<T> {
-    let timer: ReturnType<typeof setTimeout>;
-    return Promise.race([p, new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error("no answer in time")), ms)))]).finally(() => clearTimeout(timer));
-}
-
 /** A machine's name as its code carries it: a long one would make more squares than a code has. */
 function codeName(name: string): string {
     let n = [...name];
     while (encodeURIComponent(n.join("")).length > 150) n = n.slice(0, -1);
     return n.join("");
 }
-const say = (s: BiStream, v: unknown) => s.send.writeAll(enc.encode(JSON.stringify(v) + "\n"));
 
 export class PhoneLink {
     private ep?: Endpoint;
@@ -199,9 +172,7 @@ export class PhoneLink {
                 iroh.presetN0DisableRelay(b);
                 b.bindAddr("127.0.0.1:0");
             } else iroh.presetN0(b);
-            // Relays of the user's own, when they run some: "https://relay.example.com", comma separated.
-            const own = process.env.CAVVY_RELAYS?.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//.test(u));
-            if (own?.length && !this.o.local) b.relayMode(iroh.RelayMode.customFromUrls(own));
+            if (!this.o.local) configureRelays(iroh, b);
             b.secretKey(machineKey());
             b.alpns([enc.encode(LINK_ALPN), enc.encode(PAIR_ALPN)]);
             const ep = await b.bind();
@@ -591,78 +562,4 @@ export class PhoneLink {
                 return refuse(s, "This machine's Cavvy is older than the app. Update it.");
         }
     }
-}
-
-async function refuse(s: BiStream, why: string) {
-    await say(s, { ok: false, why });
-    await s.send.finish();
-}
-
-/** A stream and a port on this machine's loopback, each the other's bytes until both are done. */
-async function splice(s: BiStream, port: number, first: Uint8Array, addresses: string[], ok: object = { ok: true }, priorityBytes = 0): Promise<void> {
-    let over!: () => void;
-    const ended = new Promise<void>((r) => (over = r));
-    /** Bytes on their way out to the phone, and what's told once the socket takes more. */
-    let open!: () => void;
-    let out = new Promise<void>((r) => (open = r));
-    let queued = 0;
-    let drained: (() => void) | undefined;
-    const connect = (hostname: string) =>
-        Bun.connect({
-            hostname,
-            port,
-            allowHalfOpen: true,
-            socket: {
-                data(k, d) {
-                    const copy = new Uint8Array(d);
-                    queued += copy.length;
-                    if (queued > HIGH_WATER) k.pause();
-                    if (priorityBytes > 0) {
-                        priorityBytes -= copy.length;
-                        if (priorityBytes <= 0) out = out.then(() => s.send.setPriority(0));
-                    }
-                    out = out.then(() => s.send.writeAll(copy)).then(
-                        () => {
-                            queued -= copy.length;
-                            if (queued <= HIGH_WATER / 2) k.resume();
-                        },
-                        () => void k.terminate(),
-                    );
-                },
-                drain: () => drained?.(),
-                end: () => void (out = out.then(() => s.send.finish()).catch(() => undefined)),
-                close: () => {
-                    drained?.();
-                    void out.then(() => s.send.finish()).catch(() => undefined).finally(over);
-                },
-                error: () => undefined,
-            },
-        });
-    let sock: Socket | undefined;
-    // A dev server may be on only one of the two.
-    for (const at of addresses) if ((sock = await connect(at).catch(() => undefined))) break;
-    if (!sock) return refuse(s, `Nothing is listening on port ${port}.`);
-    const write = async (d: Uint8Array) => {
-        for (let at = 0; at < d.length; ) {
-            const n = sock.write(d, at, d.length - at);
-            if (n < 0) throw new Error("closed");
-            at += n;
-            if (at < d.length) await Promise.race([new Promise<void>((r) => (drained = r)), ended]);
-        }
-    };
-    try {
-        // A port that speaks first waits for this.
-        await say(s, ok).finally(open);
-        if (first.length) await write(first);
-        for (;;) {
-            const d = await s.recv.read(CHUNK);
-            if (!d.length) break;
-            await write(d);
-        }
-        sock.end();
-    } catch {
-        // The phone's connection went, or this machine's end did.
-        sock.terminate();
-    }
-    await ended;
 }

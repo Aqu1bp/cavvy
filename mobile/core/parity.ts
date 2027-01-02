@@ -14,6 +14,7 @@ export const NOT_ON_PHONE: Record<string, string> = {
     "phones.state": PHONES, "phones.showCode": PHONES, "phones.hideCode": PHONES, "phones.remove": PHONES,
     "phones.allow": BETWEEN, "phones.leave": BETWEEN,
     "servers.copy": UNASKED, "servers.disconnect": UNASKED, "servers.stop": UNASKED,
+    "servers.setSshRelay": "only the computer making the SSH connection can enable its relay",
     "server.lag": UNASKED, "server.memory": UNASKED, "server.unsaved": "asked before the desktop app quits",
     "mcp.callback": "a sign-in's page comes back to the machine that asked",
     "browser.watch": PICTURES, "browser.unwatch": PICTURES, "browser.ack": PICTURES, "browser.typing": PICTURES, "browser.input": PICTURES,
