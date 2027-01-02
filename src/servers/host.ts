@@ -23,10 +23,9 @@
 // agents may act freely.
 
 import { createHash, randomBytes } from "crypto";
-import { chmodSync, closeSync, existsSync, openSync, readFileSync, rmSync, statSync, unlinkSync } from "fs";
+import { chmodSync, existsSync, readFileSync, rmSync } from "fs";
 import { homedir, totalmem } from "os";
 import { join } from "path";
-import { hold, SessionInUseError } from "../agent/session";
 import { loginCommand } from "../backends/account-login";
 import { AGENT_CLIS, agentCli } from "../backends/defs";
 import { findCli } from "../backends/cli";
@@ -44,6 +43,9 @@ import { childEnv } from "../util/env";
 import { redact, registerSecret, unregisterSecret } from "../util/redact";
 import { thisBuild, thisBuildTime } from "./build";
 import { LOGIN_EXIT } from "./remote";
+import { claimService, processStart } from "./service-lock";
+
+export { processStart };
 
 export const hostDir = () => join(cavvyHome(), "server");
 const lockTarget = () => join(hostDir(), "host");
@@ -86,36 +88,6 @@ export interface HostStatus extends HostState {
     gui: boolean;
 }
 
-/** When a process started, in whatever form the system has: only ever compared with itself. */
-export function processStart(pid: number): string | undefined {
-    try {
-        if (process.platform === "linux") {
-            const stat = readFileSync(`/proc/${pid}/stat`, "utf-8");
-            // "pid (name) state …": the name may hold spaces and brackets, so count from the last ")". Start time is field 22.
-            return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] || undefined;
-        }
-        const r = Bun.spawnSync(["/bin/ps", "-o", "lstart=", "-p", String(pid)], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: childEnv() });
-        return (r.exitCode === 0 && r.stdout.toString().trim()) || undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-function readState(): HostState | undefined {
-    try {
-        const s = JSON.parse(readFileSync(stateFile(), "utf-8")) as Partial<HostState>;
-        return typeof s.pid === "number" && typeof s.port === "number" ? (s as HostState) : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-/** The pid is the server the state file describes, not some other program that has its number now. */
-function isHost(pid: number): boolean {
-    const s = readState();
-    return s?.pid === pid && s.start !== undefined && processStart(pid) === s.start;
-}
-
 // ---------------------------------------------------------------------------
 // Sign-ins.
 
@@ -134,6 +106,10 @@ interface Grant {
     machine: string;
     client?: string;
     expires: number;
+    /** A desktop can offer its own random token over SSH. Only the digest goes in the command. */
+    offered?: string;
+    /** Both routes of a single desktop offer return the same one-use code. */
+    code?: string;
     /** A token's own text, so it stops being redacted once it's no good. */
     secret?: string;
 }
@@ -156,12 +132,21 @@ export class MachineSignIns implements SignIns {
     }
 
     /** A code that signs `machine` in, once, within two minutes. `client`: which of its connections asks. */
-    pair(machine: string, client?: string): string {
+    pair(machine: string, client?: string, offered?: string): string {
         this.prune();
+        if (offered && client) {
+            // A late reply on the other route must not create a second
+            // grant, even after the window has redeemed the first one.
+            const used = this.tokens.get(offered);
+            if (used?.machine === machine && used.client === client && used.code) return used.code;
+            for (const g of this.codes.values()) {
+                if (g.machine === machine && g.client === client && g.offered === offered && g.code) return g.code;
+            }
+        }
         // Each is made by someone already signed in over SSH; the oldest go so they can't pile up.
         while (this.codes.size >= MAX_CODES) this.codes.delete(this.codes.keys().next().value!);
         const code = randomBytes(24).toString("base64url");
-        this.codes.set(digest(code), { machine, client, expires: this.now() + CODE_TTL_MS });
+        this.codes.set(digest(code), { machine, client, offered, code: offered ? code : undefined, expires: this.now() + CODE_TTL_MS });
         return code;
     }
 
@@ -171,19 +156,33 @@ export class MachineSignIns implements SignIns {
         const grant = this.codes.get(key);
         if (!grant) return undefined;
         this.codes.delete(key);
-        while (this.tokens.size >= MAX_TOKENS) this.drop(this.tokens.keys().next().value!);
         const token = randomBytes(32).toString("hex");
+        this.signIn(grant, token);
+        return token;
+    }
+
+    private signIn(grant: Grant, token: string) {
+        while (this.tokens.size >= MAX_TOKENS) this.drop(this.tokens.keys().next().value!);
         // Kept out of transcripts and tool output, like the desktop app's own token.
         registerSecret(token, "sign-in");
-        this.tokens.set(digest(token), { machine: grant.machine, client: grant.client, expires: this.now() + TOKEN_TTL_MS, secret: token });
-        return token;
+        this.tokens.set(digest(token), { machine: grant.machine, client: grant.client, code: grant.code, expires: this.now() + TOKEN_TTL_MS, secret: token });
     }
 
     check(token: string): { machine: string; client?: string } | undefined {
         if (!/^[0-9a-f]{64}$/.test(token)) return undefined;
         const key = digest(token);
         const grant = this.tokens.get(key);
-        if (!grant) return undefined;
+        if (!grant) {
+            // Redeem the very same grant with the first WebSocket. Until then it
+            // has the code's short lifetime and counts against the same limit.
+            for (const [id, pending] of this.codes) {
+                if (pending.offered !== key || pending.expires < this.now()) continue;
+                this.codes.delete(id);
+                this.signIn(pending, token);
+                return { machine: pending.machine, client: pending.client };
+            }
+            return undefined;
+        }
         if (grant.expires < this.now()) {
             this.drop(key);
             return undefined;
@@ -258,71 +257,6 @@ function die(msg: string): never {
     process.exit(1);
 }
 
-/**
- * Makes this process the server here, or says which process already is
- * (-1: one that's claiming it this moment and never finished).
- *
- * A lock can name a process that's running and isn't the server: the server
- * died without letting go (the machine lost power, it was killed), and after
- * a reboot some other program has its pid. The session lock this builds on
- * only gives way to a pid that's gone, so that lock is removed here, under the
- * same guard file that keeps two starters from each removing the other's.
- */
-function claim(): number | undefined {
-    const lock = `${lockTarget()}.lock`;
-    for (let attempt = 0; attempt < 6; attempt++) {
-        try {
-            hold(lockTarget());
-            return undefined;
-        } catch (e) {
-            if (!(e instanceof SessionInUseError)) throw e;
-            // Another is claiming it this moment.
-            if (e.pid < 0) {
-                Bun.sleepSync(400);
-                continue;
-            }
-            if (isHost(e.pid)) return e.pid;
-            // One that's only just started hasn't written what it is yet.
-            if (attempt < 2) {
-                Bun.sleepSync(400);
-                continue;
-            }
-            removeForeignLock(lock, e.pid);
-        }
-    }
-    return -1;
-}
-
-/** Removes the lock if it still names `pid` and that still isn't the server. */
-function removeForeignLock(lock: string, pid: number) {
-    const guard = `${lock}.takeover`;
-    let fd: number;
-    try {
-        fd = openSync(guard, "wx", 0o600);
-    } catch {
-        // Another starter is at it; one that crashed doing so left this behind.
-        try {
-            if (Date.now() - statSync(guard).mtimeMs > 10_000) unlinkSync(guard);
-        } catch {
-            // gone meanwhile
-        }
-        return;
-    }
-    try {
-        const named = Number((JSON.parse(readFileSync(lock, "utf-8")) as { pid?: unknown }).pid);
-        if (named === pid && !isHost(pid)) unlinkSync(lock);
-    } catch {
-        // gone, or not a lock: the next attempt sees what's there
-    } finally {
-        closeSync(fd);
-        try {
-            unlinkSync(guard);
-        } catch {
-            // already gone
-        }
-    }
-}
-
 export interface HostRunEnv {
     fallbackModel?: string;
     notes: string[];
@@ -341,7 +275,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     }
     const dir = ensureDir(hostDir());
     chmodSync(dir, 0o700);
-    const other = claim();
+    const other = claimService(lockTarget(), stateFile());
     if (other !== undefined && other > 0) {
         process.stderr.write(`${APP_NAME}: a server is already running here (pid ${other}).\n`);
         process.exit(0);
@@ -379,6 +313,8 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
 
     let stopping = false;
     let controlServer: ReturnType<typeof Bun.serve> | undefined;
+    let pairing: ReturnType<typeof Bun.serve> | undefined;
+    const pairPath = join(dir, "pair.sock");
     const shutdown = async (code = 0) => {
         if (stopping) return;
         stopping = true;
@@ -386,10 +322,12 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
         // Sessions get the time to close their CLIs and shells; systemd's own limit is longer (service.ts).
         const timer = setTimeout(() => process.exit(code), 20_000);
         controlServer?.stop(true);
+        pairing?.stop(true);
         await srv.stop().catch(() => undefined);
         wake?.stop();
         clearTimeout(timer);
         rmSync(socketPath(), { force: true });
+        if (pairing) rmSync(pairPath, { force: true });
         rmSync(stateFile(), { force: true });
         process.exit(code);
     };
@@ -402,6 +340,49 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
         const labels = machineLabels();
         return { running: true, ...base, port: srv.port, ...srv.engine.activity(), machines: [...srv.machines()].map(([id, connections]) => ({ id, label: labels[id]?.label ?? "a machine", connections })), gui: Boolean(staticDir) };
     };
+    // Only the sign-in request may travel over a forwarded socket. The
+    // socket that can stop the service or change accounts stays here.
+    const pair = (body: Record<string, unknown>): Response => {
+        const machine = typeof body.machine === "string" && MACHINE_ID.test(body.machine) ? body.machine : undefined;
+        if (!machine) return Response.json({ error: "A machine id is 32 hex digits." }, { status: 400 });
+        const client = typeof body.client === "string" && CLIENT_ID.test(body.client) ? body.client : undefined;
+        const offered = client && typeof body.offered === "string" && /^[a-f0-9]{64}$/.test(body.offered) ? body.offered : undefined;
+        noteMachine(machine, cleanLabel(body.label));
+        return Response.json({
+            code: signIns.pair(machine, client, offered), ...(offered && { admitted: true, pairSocket: pairEndpoint() }),
+            port: srv.port, run, gui: Boolean(staticDir), ...hostVersion(),
+        });
+    };
+    function pairEndpoint(): string | undefined {
+        if (pairing) return pairPath;
+        if (Buffer.byteLength(pairPath) >= 104) return;
+        try {
+            rmSync(pairPath, { force: true });
+            pairing = Bun.serve({
+                unix: pairPath,
+                maxRequestBodySize: 8192,
+                async fetch(req) {
+                    if (req.method !== "POST" || new URL(req.url).pathname !== "/pair") return new Response(null, { status: 404 });
+                    const data = await req.json().catch(() => undefined);
+                    const body = data && typeof data === "object" ? data as Record<string, unknown> : {};
+                    const response = pair(body);
+                    // Like the login command, this private SSH forward can
+                    // renew only the matching, still-active relay grant.
+                    if (response.ok && typeof body.machine === "string" && typeof body.relayHash === "string" && /^[a-f0-9]{64}$/.test(body.relayHash)) {
+                        (await import("./relay-host")).renewRelay(body.machine, body.relayHash);
+                    }
+                    return response;
+                },
+            });
+            chmodSync(pairPath, 0o600);
+        } catch {
+            // A long home path can exceed the Unix socket limit. The regular
+            // SSH command works independently of this optional shortcut.
+            pairing?.stop(true);
+            pairing = undefined;
+        }
+        return pairing && pairPath;
+    }
     rmSync(socketPath(), { force: true });
     controlServer = Bun.serve({
         unix: socketPath(),
@@ -409,6 +390,10 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
             const path = new URL(req.url).pathname;
             if (req.method === "GET" && path === "/status") return Response.json(status());
             if (req.method !== "POST") return new Response("Not found", { status: 404 });
+            if (path === "/relay") {
+                (await import("./relay-host")).watchRelay(log);
+                return new Response(null, { status: 204 });
+            }
             let body: Record<string, unknown> = {};
             try {
                 const parsed: unknown = await req.json();
@@ -418,11 +403,7 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
             }
             const machine = typeof body.machine === "string" && MACHINE_ID.test(body.machine) ? body.machine : undefined;
             const client = typeof body.client === "string" && CLIENT_ID.test(body.client) ? body.client : undefined;
-            if (path === "/pair") {
-                if (!machine) return Response.json({ error: "A machine id is 32 hex digits." }, { status: 400 });
-                noteMachine(machine, cleanLabel(body.label));
-                return Response.json({ code: signIns.pair(machine, client), port: srv.port, run, gui: Boolean(staticDir), ...hostVersion() });
-            }
+            if (path === "/pair") return pair(body);
             if (path === "/revoke") {
                 if (!machine) return Response.json({ error: "A machine id is 32 hex digits." }, { status: 400 });
                 signIns.revoke(machine, client);
@@ -463,6 +444,9 @@ export async function hostRun(args: string[], env: HostRunEnv): Promise<void> {
     });
     chmodSync(socketPath(), 0o600);
     writeState(srv.port);
+    if (existsSync(join(dir, "ssh-relay"))) {
+        void import("./relay-host").then((r) => r.watchRelay(log)).catch(() => log("Couldn't restart the SSH relay."));
+    }
     log(`running (pid ${process.pid}, build ${base.build})`);
 }
 
@@ -657,8 +641,10 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
     if (sub === "pair") {
         const machine = flag("--machine");
         if (!machine || !MACHINE_ID.test(machine)) die("pair needs --machine <id>");
-        const r = await control<Record<string, unknown>>("/pair", { machine, label: flag("--label"), client: flag("--client") });
+        const r = await control<Record<string, unknown>>("/pair", { machine, label: flag("--label"), client: flag("--client"), offered: flag("--token-hash") });
         if (!r) return NOT_RUNNING;
+        const digest = flag("--relay-hash");
+        if (process.env.SSH_CONNECTION && digest) (await import("./relay-host")).renewRelay(machine, digest);
         print(r);
         return 0;
     }
@@ -666,6 +652,7 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         const machine = flag("--machine");
         if (!machine || !MACHINE_ID.test(machine)) die("revoke needs --machine <id>");
         const r = await control<Record<string, unknown>>("/revoke", { machine, client: flag("--client") });
+        if (!flag("--client") && existsSync(join(hostDir(), "ssh-relay"))) await (await import("./relay-host")).revokeRelay(machine);
         // With no server running, nothing signs that machine in anyway: only its phones are still on the list.
         let phones = typeof r?.phones === "string" ? r.phones : undefined;
         try {
@@ -673,7 +660,7 @@ export async function hostCommand(args: string[], env: HostRunEnv): Promise<numb
         } catch (e) {
             phones = (e as Error).message;
         }
-        print(r ?? { closed: 0 });
+        print({ ...(r ?? { closed: 0 }), ...(!flag("--client") && rest.includes("--relay") && { relayOff: true }) });
         if (phones) process.stderr.write(`Its phones are still let in: ${phones}\n`);
         return phones ? PHONES_KEPT : 0;
     }

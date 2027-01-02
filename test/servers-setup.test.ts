@@ -23,7 +23,7 @@ const { setUpServer, ServerBusy } = await import("../src/servers/install");
 const { probeServer } = await import("../src/servers/remote");
 const { offeredHostKey, trustHostKey, SshError } = await import("../src/servers/ssh");
 const { ServerLink, exchangeCode } = await import("../src/servers/connect");
-const { previousBuild, remoteStatus, revokeOverSsh, setUpService, stopRemote, serviceTiming, StoppedThere, UpdateFailed } = await import("../src/servers/service");
+const { pairOverSsh, previousBuild, remoteStatus, revokeOverSsh, setUpService, stopRemote, serviceTiming, StoppedThere, UpdateFailed } = await import("../src/servers/service");
 const { thisDesktop } = await import("../src/servers/store");
 import type { BuildSource } from "../src/servers/build";
 import type { LinkState } from "../src/servers/connect";
@@ -277,7 +277,14 @@ describe("setting a server up", () => {
         expect(readdirSync(join(serverDir, "builds"))).toEqual([A]);
         // Its folder is the user's alone, and so is what's in it.
         expect(lstatSync(serverDir).mode & 0o077).toBe(0);
-        for (const f of ["state.json", "control.sock", "host.lock"]) expect(lstatSync(join(serverDir, f)).mode & 0o077).toBe(0);
+        expect(existsSync(join(serverDir, "pair.sock"))).toBe(false);
+        const login = await pairOverSsh(entry, { ...thisDesktop(), client: "a".repeat(16) }, { desktop: true });
+        expect(login.pairSocket).toBe(join(serverDir, "pair.sock"));
+        for (const f of ["state.json", "control.sock", "pair.sock", "host.lock"]) expect(lstatSync(join(serverDir, f)).mode & 0o077).toBe(0);
+        for (const path of ["/stop", "/revoke", "/connect-cli", "/status"]) {
+            const r = await fetch(`http://cavvy${path}`, { unix: join(serverDir, "pair.sock"), method: path === "/status" ? "GET" : "POST" } as RequestInit);
+            expect(r.status).toBe(404);
+        }
     });
 
     test("set up again on the same build, nothing is copied or restarted", async () => {
@@ -1098,6 +1105,7 @@ describe("updating a server", () => {
             expect(await remoteStatus(entry)).toBeUndefined();
             expect(existsSync(join(serverDir, "state.json"))).toBe(false);
             expect(existsSync(join(serverDir, "control.sock"))).toBe(false);
+            expect(existsSync(join(serverDir, "pair.sock"))).toBe(false);
 
             // A connection that was open doesn't start it again by coming back: it was stopped on purpose.
             await until("the link to give up", () => link.state.state === "stopped");

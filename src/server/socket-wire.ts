@@ -56,6 +56,9 @@ export function isListAsk(text: string): boolean {
 }
 
 export function listSocket(port: number, path: string, first?: string): string {
-    const url = loopbackSocket(port, path);
-    return first && isListAsk(first) ? url + "?first=" + encodeURIComponent(first) : url;
+    return loopbackSocket(port, listPath(path, first));
+}
+
+export function listPath(path: string, first?: string): string {
+    return first && isListAsk(first) ? path + "?first=" + encodeURIComponent(first) : path;
 }

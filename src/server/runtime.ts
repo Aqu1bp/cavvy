@@ -9,6 +9,7 @@ import { NO_SCHEDULES, scheduleReady, SessionSchedules, type ScheduleAction } fr
 import { jobLine } from "../agent/schedule-tools";
 import { pastTool, sessionTools } from "../agent/tool-list";
 import type { ThemeEntry } from "../themes/format";
+import { OPEN_BYTES, OPEN_TURNS } from "./resume-wire";
 import type { ThemeReplaced } from "./protocol";
 import { applyAction, knownNote, knownRefusal, pendingCount, refusal, shownSuggestions, SUGGEST_LIMITS, SuggestionError, type SuggestionInput, type SuggestionRecord } from "../agent/suggestions";
 import type { SuggestionAction, SuggestionState } from "./protocol";
@@ -1891,6 +1892,17 @@ export class Runtime {
         return { resumed: true, seq: this.batch, ops: this.sentLately.slice(at).flatMap((b) => b.ops) };
     }
 
+    /** A window's first page only when it needs no history read or wait.
+     * A normal open handles unread turns and any store errors. */
+    loadedPage(fold: boolean): SessionSnapshot | undefined {
+        if (this.unread || this.earlierBuilt) return;
+        try {
+            return this.snapshot(OPEN_TURNS, OPEN_BYTES, fold);
+        } catch {
+            return;
+        }
+    }
+
     snapshot(last?: number, budget?: number | { maximum: number }, fold = false, upTo?: number): SessionSnapshot {
         this.flush();
         // Those up to a turn (forkPreview), or all.
@@ -2100,6 +2112,17 @@ export class Runtime {
     /** Its folder's first snapshot taken ahead of the first prompt (Agent.warmSnapshots), once its agent is there. */
     warmSnapshots() {
         void this.ready.then(() => this.agent?.warmSnapshots(), () => undefined);
+    }
+
+    /** Made ahead of the first message, which is still being typed (Engine.readySession): no window or agent knows of it until it's taken. */
+    unsent = false;
+
+    /** Its folder's first snapshot and its agent CLI, ahead of the first message. */
+    async startAhead(): Promise<void> {
+        await this.ready.catch(() => undefined);
+        if (this.closed || !this.agent) return;
+        this.agent.warmSnapshots();
+        await this.agent.startAhead().catch((e) => this.engine.failed("couldn't start an agent ahead of its first message", e));
     }
 
     /** Find in the turns before `before` and in its `gap` (those the window hasn't been sent): src/server/find.ts. */

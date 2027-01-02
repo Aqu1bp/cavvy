@@ -42,8 +42,8 @@ interface Entry {
     run: () => void;
 }
 
-/** Entries of one section: each its id, its label, what it does, and the rest. (In the startup bundle: kept short.) */
-const under = (section: string, entries: [id: string, label: string, run: () => void, more?: Partial<Entry>][]): Entry[] => entries.map(([id, label, run, more]) => ({ section, id, label, run, ...more }));
+/** Entries of one section, each a list of its fields. (In the startup bundle: kept short.) */
+const under = (section: string, entries: [id: string, label: string, run: () => void, keywords?: string, kbd?: string, meta?: string][]): Entry[] => entries.map(([id, label, run, keywords, kbd, meta]) => ({ section, id, label, run, keywords, kbd, meta }));
 
 const MAX_ENTRIES = 40;
 /** With a query, the results' groups in this order (the mockup's Sessions, Messages, Actions); the rest follow. */
@@ -92,8 +92,8 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
     const entries = createMemo<Entry[]>(() => {
         if (!paletteOpen()) return [];
         const out = under("Actions", [
-            ["new", "New session", () => newSession(app.homeCwd), { kbd: shortcut("app:newSession") }],
-            ["none", newSessionIn(NO_PROJECT), () => void openNoProject(), { keywords: "no project chat" }],
+            ["new", "New session", () => newSession(app.homeCwd), "", shortcut("app:newSession")],
+            ["none", newSessionIn(NO_PROJECT), () => void openNoProject(), "no project chat"],
             [
                 "open",
                 "Open project…",
@@ -102,26 +102,26 @@ export function CommandPalette(p: { files: (mode: "files" | "search") => void })
                     if (p) void openProject(p);
                 },
             ],
-            ["clone", "Clone a repository…", () => void homeMenus().then((m) => m.openClone(), reportError), { keywords: "git url github" }],
-            ["branch", "Switch branch…", () => openGit("openBranches"), { keywords: "git checkout pull", kbd: shortcut("app:switchBranch") }],
-            ["pulls", "Pull requests", () => openGithub({ page: "pulls" }), { keywords: "github pr review merge" }],
-            ["issues", "Issues", () => openGithub({ page: "issues" }), { keywords: "github bugs" }],
-            ["suggested", "Suggested tasks", () => openGithub({ page: "suggested" }), { keywords: "agents bugs todo" }],
-            ["pr", "Work on a pull request…", () => openGit("openPullRequests"), { keywords: "github pr checkout" }],
-            ["model", "Switch model…", () => setModelPickerOpen(true), { kbd: shortcut("chat:modelPicker") }],
-            ["sidebar", "Toggle sidebar", toggleSidebar, { kbd: shortcut("app:toggleSidebar") }],
-            ["terminal", "Toggle terminal", () => setTerminalOpen(!terminalOpen()), { kbd: shortcut("app:toggleTerminal") }],
-            ["panel", "Toggle side panel", () => togglePanel(), { kbd: shortcut("app:togglePanel") }],
-            ["settings", "Settings", () => setSettingsTab("general"), { kbd: shortcut("app:settings") }],
-            ["providers", "Add an API key…", () => setSettingsTab("providers"), { keywords: "providers login keys" }],
-            ["usage", "Usage and plan limits", () => setSettingsTab("usage"), { keywords: "cost tokens spend limits plan quota" }],
+            ["clone", "Clone a repository…", () => void homeMenus().then((m) => m.openClone(), reportError), "git url github"],
+            ["branch", "Switch branch…", () => openGit("openBranches"), "git checkout pull", shortcut("app:switchBranch")],
+            ["pulls", "Pull requests", () => openGithub({ page: "pulls" }), "github pr review merge"],
+            ["issues", "Issues", () => openGithub({ page: "issues" }), "github bugs"],
+            ["suggested", "Suggested tasks", () => openGithub({ page: "suggested" }), "agents bugs todo"],
+            ["pr", "Work on a pull request…", () => openGit("openPullRequests"), "github pr checkout"],
+            ["model", "Switch model…", () => setModelPickerOpen(true), "", shortcut("chat:modelPicker")],
+            ["sidebar", "Toggle sidebar", toggleSidebar, "", shortcut("app:toggleSidebar")],
+            ["terminal", "Toggle terminal", () => setTerminalOpen(!terminalOpen()), "", shortcut("app:toggleTerminal")],
+            ["panel", "Toggle side panel", () => togglePanel(), "", shortcut("app:togglePanel")],
+            ["settings", "Settings", () => setSettingsTab("general"), "", shortcut("app:settings")],
+            ["providers", "Add an API key…", () => setSettingsTab("providers"), "providers login keys"],
+            ["usage", "Usage and plan limits", () => setSettingsTab("usage"), "cost tokens spend limits plan quota"],
         ]);
         if (id()) {
             for (const [m, label, key] of [["files", "Go to file…", "app:goToFile"], ["search", "Search in project…", "app:searchFiles"]] as const) out.push({ id: m, section: "Session", label, kbd: shortcut(key), run: () => p.files(m) });
             out.push(...under("Session", [
-                ["changes", "Review changes", () => openReview(), { kbd: shortcut("app:toggleReview") }],
+                ["changes", "Review changes", () => openReview(), "", shortcut("app:toggleReview")],
                 ["rewind", "Rewind…", () => setRewindOpen(true)],
-                ["fork", "Fork session", () => void fork(id()!), { meta: "From the latest response", keywords: "branch copy duplicate" }],
+                ["fork", "Fork session", () => void fork(id()!), "branch copy duplicate", undefined, "From the latest response"],
                 ["compact", "Compact conversation", () => void rpc.call("session.compact", { id: id()! }).catch(reportError)],
                 ["export", "Copy conversation as Markdown", () => void exportSession(id()!)],
                 ["archive", "Archive session", () => void archive(id()!, true)],

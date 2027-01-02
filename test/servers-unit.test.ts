@@ -3,6 +3,7 @@
 // is signed in, and what a settings copy carries.
 
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { FAKE, isolate, tempDir } from "./helpers/isolate";
@@ -207,6 +208,27 @@ describe("trusting a server's key", () => {
 });
 
 describe("the command line ssh gets", () => {
+    test("the optional sign-in forward is a private socket with one plain path at each end", async () => {
+        const { pairForward } = await import("../src/servers/pair-forward");
+        for (const path of [undefined, "relative/server/pair.sock", "/home/../server/pair.sock", "/x/server/control.sock",
+            "/home:%h/server/pair.sock", "/home/%u/server/pair.sock", "/home/[x]/server/pair.sock", `/${"x".repeat(99)}/server/pair.sock`]) {
+            expect(pairForward(path)).toBeUndefined();
+        }
+        const path = "/home/me/.cavvy/server/pair.sock";
+        const forward = pairForward(path);
+        if (!forward) throw new Error("no private socket");
+        try {
+            expect(lstatSync(join(forward.local, "..")).mode & 0o077).toBe(0);
+            const ssh = sshTunnelArgv(entry, 5001, 6001, forward);
+            expect(ssh).toContain("StreamLocalBindMask=0177");
+            expect(ssh).toContain(`${forward.local}:${path}`);
+        } finally {
+            forward.close();
+        }
+        expect(await forward.ready).toBe(false);
+        expect(existsSync(join(forward.local, ".."))).toBe(false);
+    });
+
     test("the destination comes after --, nothing asks or accepts a key, and the user's shared connections aren't used", () => {
         {
             const argv = sshCommandArgv({ ...entry, port: 2222, identityFile: "/keys/box" }, "true");
@@ -427,6 +449,32 @@ describe("signing a machine in", () => {
         expect(s.redeem(late)).toBeUndefined();
         expect(s.check(token)?.machine).toBe(M);
         now += 12 * 3600_000;
+        expect(s.check(token)).toBeUndefined();
+    });
+
+    test("a token offered over SSH takes the same single grant as the browser code", () => {
+        let now = 100;
+        const s = new MachineSignIns(() => now);
+        const client = "aaaaaaaaaaaaaaaa";
+        const token = "b".repeat(64);
+        const offer = () => s.pair(M, client, createHash("sha256").update(token).digest("hex"));
+        const code = offer();
+        expect(offer()).toBe(code);
+        expect(s.check("a".repeat(64))).toBeUndefined();
+        expect(s.check(token)).toEqual({ machine: M, client });
+        expect(offer()).toBe(code);
+        expect(s.redeem(code)).toBeUndefined();
+        now += 120_001;
+        expect(s.check(token)?.machine).toBe(M);
+        now += 12 * 3600_000;
+        expect(s.check(token)).toBeUndefined();
+        expect(s.redeem(offer())).toBeDefined();
+        expect(s.check(token)).toBeUndefined();
+        offer();
+        now += 120_001;
+        expect(s.check(token)).toBeUndefined();
+        offer();
+        s.revoke(M, client);
         expect(s.check(token)).toBeUndefined();
     });
 

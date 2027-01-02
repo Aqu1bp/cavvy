@@ -1,5 +1,18 @@
 import { expect, test } from "bun:test";
+import { resumePosition, resumeProtocol } from "../src/server/resume-wire";
 import { HOST_PATH, listSocket, localCredentials, loopbackSocket, socketOffer, socketProtocols, STREAM_PATH, validWindowKey } from "../src/server/socket-wire";
+
+test("a first-page hint names only the session and whether its work is folded", () => {
+    const page = { id: "one", last: 100, budget: 65536, fold: true, historyCounts: true };
+    expect(resumeProtocol(page)).toBe("resume.one.1");
+    expect(resumePosition("resume.one.0")).toEqual({ id: "one", fold: false });
+    expect(resumePosition("resume.one.epoch.1")).toEqual({ id: "one", epoch: "epoch", seq: 1 });
+    for (const fields of [{ id: "one.two" }, { budget: 16384 }, { last: 200 }, { historyCounts: false }, { fold: undefined }]) {
+        expect(resumeProtocol({ ...page, ...fields })).toBeUndefined();
+    }
+    expect(resumePosition("resume.one.2")).toBeUndefined();
+    expect(resumePosition("resume.one.epoch.9007199254740992")).toBeUndefined();
+});
 
 test("installed windows and phones put their credentials in the upgrade, in wire order", () => {
     const where = { port: 39123, token: "example-token" };

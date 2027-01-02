@@ -74,7 +74,7 @@ test("a code pairs one phone, once, and it's let in from then on", async () => {
     const { url } = await link.showCode();
     expect(url.startsWith("cavvy://pair?")).toBe(true);
     const r = await pair(p, codeOf(url));
-    expect(r).toMatchObject({ ok: true, machine: { name: "studio", platform: process.platform } });
+    expect(r).toMatchObject({ ok: true, machine: { name: "studio", platform: process.platform, brings: true } });
     expect(link.state().code).toBeUndefined();
     expect(readPhones().map((x) => [x.id, x.name])).toEqual([[p.id, "Ada's iPhone"]]);
     expect(statSync(join(home, "server", "link", "key")).mode & 0o777).toBe(0o600);
@@ -86,6 +86,34 @@ test("a code pairs one phone, once, and it's let in from then on", async () => {
     const hello = await ask(c, { open: "hello" });
     expect(link.check(hello.token)).toEqual({ machine: p.id });
     expect(link.state().phones[0]!.connected).toBe(true);
+});
+
+test("a phone already here gets its pairing answer and sign-in without waiting for a relay", async () => {
+    const native = loadIroh();
+    let lookups = 0;
+    const iroh = {
+        ...native,
+        presetN0(b: ReturnType<typeof native.Endpoint.builder>) {
+            native.presetN0DisableRelay(b);
+            b.bindAddr("127.0.0.1:0");
+            const bind = b.bind.bind(b);
+            b.bind = async () => {
+                const ep = await bind();
+                ep.online = async () => { lookups++; };
+                return ep;
+            };
+        },
+    };
+    const link = new PhoneLink({ port: () => 1, name: () => "test", dropped() {} }, { iroh });
+    cleanup.push(() => link.stop());
+    const p = await phone(link);
+    const before = lookups;
+    const { url } = await link.showCode();
+    expect(lookups).toBe(before + 1);
+    expect((await pair(p, codeOf(url))).ok).toBe(true);
+    const c = await p.connect(LINK_ALPN);
+    expect((await ask(c, { open: "hello" })).ok).toBe(true);
+    expect(lookups).toBe(before + 1);
 });
 
 test("a phone that isn't paired is hung up on, and gets no sign-in", async () => {

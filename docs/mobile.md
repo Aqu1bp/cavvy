@@ -12,6 +12,8 @@ A server is added through a Mac you've paired, which reaches it over SSH with it
 
 There's no account and nothing to set up on your network. Phone and machine find each other by their keys over [iroh](https://iroh.computer), and connect directly where the networks between them let them. Where they don't, iroh's public relays pass the traffic on. It's encrypted between the phone and the machine, so a relay can't read it, but it does see that the two are talking and from which addresses.
 
+The phone connects independently of the [desktop SSH relay](servers.md#when-wi-fi-blocks-ssh). Changing that setting doesn't pair or unpair a phone. On a computer running Cavvy, `CAVVY_RELAYS` can specify a comma-separated list of iroh relay URLs. Use HTTPS for the SSH relay. The phone learns the computer's relay address during pairing.
+
 A machine that can't be reached says **Offline**, and its sessions stay listed as they were last heard.
 
 ## What a phone may do

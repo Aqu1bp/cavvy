@@ -8,6 +8,7 @@
 // SSH tunnel). No extensions (so nothing is compressed), no binary messages.
 
 import { createHash, randomBytes } from "crypto";
+import { listPath } from "../server/socket-wire";
 
 export interface BoundedSocket {
     send(text: string): void;
@@ -41,7 +42,7 @@ export function openBoundedSocket(o: {
     port: number;
     path: string;
     protocols: string[];
-    /** What's sent first (onOpen sends it): a phone's socket asks it in the address too (mobile/core/src/bounded-socket.ts). */
+    /** What's sent first (onOpen sends it): ask for the list with the upgrade too. Older servers ignore it. */
     first?: string;
     /** A phone can hear events while the answer it's waiting for is still in flight. */
     waiting?: () => boolean;
@@ -242,7 +243,7 @@ export function openBoundedSocket(o: {
             open(s) {
                 socket = s;
                 if (state === "closed") return void s.terminate();
-                write(Buffer.from(`GET ${o.path} HTTP/1.1\r\nHost: 127.0.0.1:${o.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ${o.protocols.join(", ")}\r\n\r\n`, "latin1"));
+                write(Buffer.from(`GET ${listPath(o.path, o.first)} HTTP/1.1\r\nHost: 127.0.0.1:${o.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ${o.protocols.join(", ")}\r\n\r\n`, "latin1"));
             },
             data(_s, chunk) {
                 if (state === "closed") return;

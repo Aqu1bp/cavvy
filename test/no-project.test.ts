@@ -137,6 +137,13 @@ describe("the chats root", () => {
             await expect(call("runs.start", { path: at, models: ["mock:mock-opus", "mock:mock-haiku"], text: "hi" })).rejects.toMatchObject({ code: "not_git" });
             await expect(call("projects.createWorktree", { path: at, branch: "x" })).rejects.toMatchObject({ code: "not_git" });
             expect(git(outer, "worktree", "list").split("\n")).toHaveLength(1);
+            // Nor does a message being typed there (session.ready), which makes no folder before it's sent either.
+            const folders = readdirSync(at);
+            await call("session.ready", { cwd: at });
+            await call("session.ready", { cwd: link });
+            expect((engines[0] as unknown as { readied?: unknown }).readied).toBeUndefined();
+            expect(readdirSync(at)).toEqual(folders);
+            expect(git(outer, "worktree", "list").split("\n")).toHaveLength(1);
             // Nor does an agent there starting another session.
             const engine = engines[0]!;
             const next = await engine.peerHost().create(state.cwd, { mode: "default", accounts: {}, startedBy: state.id, ownWorktree: { about: "rename them" } });

@@ -144,11 +144,70 @@ describe("servers, from a window", () => {
         expect(await remote.opened.promise).toBe(true);
         expect(await remote.call("hello", { client: "browser" })).toMatchObject({ protocol: expect.any(Number) });
         await expect(remote.call("servers.list")).rejects.toThrow("Servers are managed from your own machine.");
+        await expect(remote.call("servers.setSshRelay", { name: "box", on: true })).rejects.toThrow("Change the SSH relay on your own computer.");
         // Asked again, with the connection up: the same address and sign-in, and no second connection.
         const calls = fake.calls().length;
         expect(await here.call("servers.connect", { name: "box" })).toEqual(r);
         expect(fake.calls().length).toBe(calls);
         remote.ws.close();
+    });
+
+    test("a signed-in desktop resumes the visible session with the upgrade, answering the fallback request only once", async () => {
+        const remote = new Window(there.url, there.token);
+        await remote.opened.promise;
+        try {
+            const cwd = join(iso.home, "resume-project");
+            mkdirSync(cwd);
+            const { state: { id }, epoch, seq } = await remote.call("session.create", { cwd });
+            const ws = new WebSocket(there.url, ["cavvy.v1", `auth.${there.token}`, `window.${"a".repeat(32)}`, `resume.${id}.${epoch}.${seq}`]);
+            const replies: any[] = [];
+            ws.onmessage = (e) => {
+                const m = JSON.parse(String(e.data));
+                if (m.id !== undefined) replies.push(m);
+            };
+            try {
+                await until("the resume without another round trip", () => replies.length > 0);
+                expect(replies[0]).toMatchObject({ id: 0, result: { resumed: true, seq, ops: [] } });
+                ws.send(JSON.stringify({ id: 0, method: "session.open", params: { id, since: { epoch, seq } } }));
+                ws.send(JSON.stringify({ id: 1, method: "sessions.lists", params: { since: "" } }));
+                await until("the list", () => replies.some((m) => m.id === 1));
+                expect(replies.map((m) => m.id)).toEqual([0, 1]);
+                expect(replies[1].result.version).toBeString();
+            } finally {
+                ws.close();
+            }
+        } finally {
+            remote.ws.close();
+        }
+    });
+
+    test("a desktop can get the first page of a loaded chat with the upgrade, even with another request in front", async () => {
+        const remote = new Window(there.url, there.token);
+        await remote.opened.promise;
+        try {
+            const cwd = join(iso.home, "first-page");
+            mkdirSync(cwd);
+            const { state: { id } } = await remote.call("session.create", { cwd });
+            const ws = new WebSocket(there.url, ["cavvy.v1", `auth.${there.token}`, `window.${"b".repeat(32)}`, `resume.${id}.1`]);
+            const replies: any[] = [];
+            ws.onmessage = (e) => {
+                const m = JSON.parse(String(e.data));
+                if (m.id !== undefined) replies.push(m);
+            };
+            try {
+                await until("a first page before a second request", () => replies.length > 0);
+                expect(replies[0]).toMatchObject({ id: 0, result: { state: { id } } });
+                ws.send(JSON.stringify({ id: 1, method: "settings.get", params: {} }));
+                ws.send(JSON.stringify({ id: 0, method: "session.open", params: { id, last: 100, budget: 65536, historyCounts: true, fold: true } }));
+                ws.send(JSON.stringify({ id: 2, method: "sessions.lists", params: {} }));
+                await until("both other answers", () => replies.some((m) => m.id === 1) && replies.some((m) => m.id === 2));
+                expect(replies.map((m) => m.id).sort()).toEqual([0, 1, 2]);
+            } finally {
+                ws.close();
+            }
+        } finally {
+            remote.ws.close();
+        }
     });
 
     test("a tunnel that drops comes back on the same address, and every window is told both", async () => {
@@ -160,6 +219,35 @@ describe("servers, from a window", () => {
             ["box", "connected"],
         ]);
         // The Cavvy there didn't restart, so what signed the window in still does.
+        expect(await here.call("servers.connect", { name: "box" })).toEqual(there);
+        const remote = new Window(there.url, there.token);
+        expect(await remote.opened.promise).toBe(true);
+        remote.ws.close();
+    });
+
+    test("a retry after the forward closed but before ssh exited waits for the new tunnel", async () => {
+        const old = new Window(there.url, there.token);
+        expect(await old.opened.promise).toBe(true);
+        const before = fake.calls().length;
+        const closed = new Promise<void>((resolve) => old.ws.addEventListener("close", () => resolve()));
+        expect(fake.dropTunnel(true)).toBe(true);
+        await closed;
+        const result = await here.call("servers.connect", { name: "box", retry: true });
+        expect(result).toEqual(there);
+        expect(fake.calls().slice(before).filter((c) => c.forward)).toHaveLength(1);
+        const remote = new Window(result.url, result.token);
+        expect(await remote.opened.promise).toBe(true);
+        remote.ws.close();
+    });
+
+    test("back online with a silent tunnel, a verified replacement takes its place once", async () => {
+        const before = fake.calls().filter((c) => c.forward).length;
+        here.events.length = 0;
+        fake.silenceTunnel();
+        mine.engine.networkReturned();
+        mine.engine.networkReturned();
+        await until("the replacement to answer", () => here.events.some((e) => e.type === "servers.link" && e.state === "connected"));
+        expect(fake.calls().filter((c) => c.forward).length).toBe(before + 1);
         expect(await here.call("servers.connect", { name: "box" })).toEqual(there);
         const remote = new Window(there.url, there.token);
         expect(await remote.opened.promise).toBe(true);
@@ -244,6 +332,37 @@ describe("servers, from a window", () => {
         there = r;
     });
 
+    test("a window waiting through a drop gets a due renewal from that same SSH login", async () => {
+        const { ServerLinks } = await import("../src/servers/manager");
+        const reconnecting = Promise.withResolvers<void>();
+        const own = new ServerLinks({ source, renewAfterMs: 0, onLink: (e) => {
+            if (e.state === "reconnecting") reconnecting.resolve();
+        } });
+        try {
+            const first = await own.connect("box");
+            if (first.status !== "connected") throw new Error("not connected");
+            const login = fake.hold("commands");
+            const calls = fake.calls().length;
+            expect(fake.dropTunnel()).toBe(true);
+            await reconnecting.promise;
+            const waiting = own.connect("box", { retry: true });
+            login.release();
+            const next = await waiting;
+            if (next.status !== "connected") throw new Error("not reconnected");
+            expect(next.url).toBe(first.url);
+            expect(next.token).not.toBe(first.token);
+            const logins = fake.calls().slice(calls);
+            expect(logins.filter((c) => c.command?.includes("host pair"))).toHaveLength(1);
+            expect(logins.filter((c) => c.forward)).toHaveLength(1);
+            const w = new Window(next.url, next.token);
+            expect(await w.opened.promise).toBe(true);
+            w.ws.close();
+        } finally {
+            fake.unhold();
+            await own.stopAll();
+        }
+    });
+
     test("a sign-in that's getting old is replaced before it's handed out again, so a window is never given one that has run out", async () => {
         const { ServerLinks } = await import("../src/servers/manager");
         const own = new ServerLinks({ source, renewAfterMs: 0 });
@@ -284,6 +403,32 @@ describe("servers, from a window", () => {
             await until("the list to be connected again", () => states.at(-1) === "connected");
             expect(Date.now() - back).toBeLessThan(2_000);
         } finally {
+            await links.stopAll();
+        }
+    });
+
+    test("a quick quit keeps the last remote row available before the next login", async () => {
+        const { ServerLinks } = await import("../src/servers/manager");
+        const links = new ServerLinks({ source });
+        const next = new ServerLinks({ source });
+        try {
+            const server = await links.connect("box");
+            if (server.status !== "connected") throw new Error("not connected");
+            const remote = new Window(server.url, server.token);
+            await remote.opened.promise;
+            const cwd = join(iso.home, "returning-project");
+            mkdirSync(cwd);
+            const { state: { id } } = await remote.call("session.create", { cwd });
+            await remote.call("session.send", { id, text: "Remember this conversation" });
+            remote.ws.close();
+            const listed = (app: typeof links) =>
+                app.watchAll().some((m) => m.name === "box" && m.sessions.some((s) => s.id === id));
+            await until("the new session in the sidebar", () => listed(links));
+            links.stopWatching();
+            fake.fail("dns");
+            expect(listed(next)).toBe(true);
+        } finally {
+            await next.stopAll();
             await links.stopAll();
         }
     });

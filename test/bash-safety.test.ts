@@ -1009,6 +1009,9 @@ describe("dangerousReason on one of the user's servers", () => {
             ["cat ~/.cavvy/providers.json", /credential store/],
             ["cat ~/.cavvy/server/machines.json", /credential store/],
             ["cavvy host run", /controls who can connect/],
+            ["cavvy servers relay box --on", /controls who can connect/],
+            ["cavvy servers relay box --off", /controls who can connect/],
+            ["cavvy __ssh-proxy ref target", /controls who can connect/],
             ["sh -c 'cavvy host pair'", /controls who can connect/],
         ] as const) {
             expect([cmd, there(cmd) ?? ""]).toEqual([cmd, expect.stringMatching(why)]);
