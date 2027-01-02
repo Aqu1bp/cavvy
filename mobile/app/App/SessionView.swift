@@ -208,6 +208,7 @@ struct Conversation: View {
 
     var body: some View {
         let ids = v.turns.strings
+        let active = v.busy.bool || t.box.v.sending.bool
         let ready = t.ready || (v.turns.exists && ids.suffix(8).allSatisfy { t.turn($0).v.exists })
         Group { ScrollView {
             VStack(alignment: .leading, spacing: 30) {
@@ -218,7 +219,7 @@ struct Conversation: View {
                 }
                 if v.live.exists { LiveRow(r: v.live) }
                 if v.unsent.exists { Unsent(session: t.id, v: v.unsent).transition(.opacity) }
-            }.modifier(Glide(on: (v.busy.bool || gliding) && low && opening == 0 && t.ready, dock: dockHeight ?? 0)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
+            }.modifier(Glide(on: (active || gliding) && low && opening == 0 && t.ready, dock: dockHeight ?? 0)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 24).opacity(ready ? 1 : 0)
                 .coordinateSpace(.named(Spot.space)).onPreferenceChange(Spot.self) { y in Task { @MainActor in spot = y } }
         }
         .overlay {
@@ -244,8 +245,8 @@ struct Conversation: View {
         // Where it's left, too: the end can be passed before the finger is known of.
         .onScrollPhaseChange { _, ph, c in held = ph == .interacting || ph == .decelerating; if held, opening == 0, !Self.end(c.geometry) { low = false } }
         .scrollEdgeEffectStyle(.soft, for: .all)
-        .task(id: v.busy.bool ? nil : t.sends) {
-            if v.busy.bool { gliding = true }
+        .task(id: active ? nil : t.sends) {
+            if active { gliding = true }
             else if gliding || t.sends > 0 {
                 try? await Task.sleep(for: .seconds(0.8))
                 if !Task.isCancelled { gliding = false }

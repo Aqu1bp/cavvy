@@ -50,7 +50,7 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 0) {
             if !picks.isEmpty { menu }
             if let problem = choices.error.string { Text(problem).font(.ui(13)).foregroundStyle(p.warn) }
-            if !box.attachments.list.isEmpty || !box.comments.list.isEmpty || box.blocked.exists { attached }
+            if !box.attachments.list.isEmpty || !box.comments.list.isEmpty || box.blocked.exists { attached.transition(.identity) }
             if let reason = v.compareBlocked.string, reason != v.several.string {
                 Text(reason).font(.ui(13.5)).foregroundStyle(p.warn).padding(.horizontal, 18).padding(.top, 8)
             }
@@ -236,7 +236,9 @@ struct Composer: View {
             if r.home.bool { store.home() } else if let made = r.id.string, id == nil, store.writingOn == from, store.nav.path.last == .new { store.made(made) }
         }
         if !carded, box.blocked.string == nil { sent?() }
-        if id != nil { typing = false }
+        // Keep the keyboard in place for follow-ups. Dismissing it on Send
+        // pulls the chat down before the new message moves it back up.
+        if id != nil, carded { typing = false }
     }
     private var canSend: Bool { ready && !nowhere && !v.compareBlocked.exists && !(v.several.exists && box.blocked.exists) }
     @ViewBuilder private var send: some View {

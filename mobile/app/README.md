@@ -55,6 +55,7 @@ Use an isolated project with the mock model and a nonzero chunk delay. Record th
 - In a conversation longer than the screen, type a five-line prompt containing `perfreply 6000 32 55`. Send it once with a screenshot and once without. Watch the same line of the previous answer as the composer collapses. It should move smoothly into place, without dropping and jumping back. Check that the prompt appears once and its picture keeps its space.
 - Scroll up while the reply streams. The paragraph you stopped on should stay put. Tap **Latest**, then check that the end stays visible through the final line and copy button.
 - Open **Side chat**, type without tapping the field, send, go back, and reopen it. Type again without tapping. Check for a caret, an expanded composer, and an enabled Send button once you type. Go back with a draft and check that reopening restores it. Repeat from a parent session with the keyboard up.
+- On a fresh simulator, tap the software keys directly. Attach a screenshot, type a second line after leaving Photos, and send. The keyboard should stay open for a follow-up. Swipe down on the composer to dismiss it, then tap Reply and type again.
 
 ## Look
 
