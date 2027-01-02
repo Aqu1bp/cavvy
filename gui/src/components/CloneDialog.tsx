@@ -51,7 +51,7 @@ export function CloneDialog(p: { request: CloneRequest }) {
                     </button>
                     <Show when={c.there()?.copy}>
                         {(name) => (
-                            <button type="button" class="btn clone-copy" title={name()} onClick={() => void c.clone(name())}>
+                            <button type="button" class="btn clone-copy" title={name().length > 16 ? name() : undefined} onClick={() => void c.clone(name())}>
                                 <span class="truncate">Clone as {name()}</span>
                             </button>
                         )}
