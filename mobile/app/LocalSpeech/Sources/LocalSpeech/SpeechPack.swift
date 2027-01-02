@@ -22,7 +22,7 @@ public enum SpeechFailure: LocalizedError {
 public struct SpeechPack: Sendable {
     static let models: Set<String> = [
         "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", // Whisper large-v3-turbo Q5_0
-        "1e2a5222e36c5651c77103ddd3daddc318312252ace4d3ccba8a8872ba1e017e", // Compact
+        "2d362d9cc64cf79d98a1e8349b95f9472b26b36fde847276bdc5c9384402ef77", // Compact
     ]
     static let detector = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
     static let speechBytes = 574_041_195, detectorBytes = 885_098

@@ -9,7 +9,7 @@ The audio stays out of message attachments. Once inserted, the text behaves like
 This build requires a matching, separately supplied model pack. The public repository and the app download contain no trained weights. Keep the installation on local storage. Choosing a file from an online storage provider may require that provider to download it.
 
 - **Apple silicon Mac** — In the desktop app choose or drop the entire `LocalSpeech` folder. Keep it in place. Choose **Accuracy** or **Compact**. You can drop a recording into the editor. The browser version doesn't have these controls.
-- **iPhone and iPad** — Put `Mobile/Compact.cavvyspeech` in Files, then choose **Import Compact**. The app checks the file before replacing an existing model. With no Mac paired, use **Draft offline** on the first screen and copy your finished note. Once imported, Compact runs on the device even when the Mac is off.
+- **iPhone and iPad** — Put `Mobile/Compact.cavvyspeech` in Files, then choose **Import Compact**. The app checks the file before replacing an existing model. If you haven't paired a Mac, open **Draft offline** on the first screen. If your paired Mac is offline, open **New session** and tap **Dictate**. After import, Compact works in both cases.
 
 For voice notes on iPhone or iPad, try M4A, WAV, MP3 or an MP4 with an audio track. The importer also reads WebM notes with a mono or stereo Opus track and one packet per block. If a file won’t open, export it as M4A or WAV on your device. Cavvy uses the first audio track.
 

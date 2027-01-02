@@ -10,7 +10,7 @@ export async function compactSpeech(model: string, detector: string, destination
         for (const [file, size, digests] of [
             [model, 574041195, [
                 "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-                "1e2a5222e36c5651c77103ddd3daddc318312252ace4d3ccba8a8872ba1e017e",
+                "2d362d9cc64cf79d98a1e8349b95f9472b26b36fde847276bdc5c9384402ef77",
             ]],
             [detector, 885098, ["2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"]],
         ] as const) {
