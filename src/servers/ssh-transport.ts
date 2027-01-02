@@ -144,13 +144,13 @@ export async function relayStream(route: SshRoute, machine: string, token: strin
     const addr = new native.EndpointAddr(native.EndpointId.fromString(route.id), route.relay, route.local ? [route.local] : []);
     const ep = await bind(randomBytes(32), !!route.local, false);
     let conn: Connection | undefined;
-    let stopped = false;
+    let closing: Promise<void> | undefined;
     const stop = () => {
-        if (stopped) return;
-        stopped = true;
+        if (closing) return closing;
         signal.removeEventListener("abort", stop);
         if (conn) close(conn);
-        void ep.close().catch(() => undefined);
+        closing = ep.close().catch(() => undefined);
+        return closing;
     };
     signal.addEventListener("abort", stop, { once: true });
     try {

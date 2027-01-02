@@ -9,6 +9,7 @@ import { letGo } from "../agent/session";
 import { cavvyHome, ensureDir } from "../config/paths";
 import { writeJson } from "../config/settings";
 import { childEnv } from "../util/env";
+import { runBounded } from "../util/run-bounded";
 import { thisBuild } from "./build";
 import { claimService, processStart } from "./service-lock";
 import { SshListener, validGrant, type SshGrant, type SshRoute } from "./ssh-transport";
@@ -58,7 +59,7 @@ async function control(path: string, ms = 2000): Promise<Response | undefined> {
     if (!existsSync(socket())) return;
     const signal = ms ? AbortSignal.timeout(ms) : undefined;
     try {
-        return await fetch("http://cavvy/" + path, { unix: socket(), signal });
+        return await fetch("http://cavvy/" + path, { unix: socket(), signal, timeout: false });
     } catch {
         if (signal?.aborted) throw new Error("The SSH relay didn't respond.");
     }
@@ -80,7 +81,7 @@ export async function revokeRelay(machine: string, digest?: string) {
     await control("recheck");
 }
 
-function launch() {
+async function launch() {
     const bin = join(cavvyHome(), "server", "current", "cavvy");
     const argv = [bin, "host", "relay", "listen"];
     // A systemd restart also kills detached children in the service's
@@ -97,9 +98,17 @@ function launch() {
     // first, with the same detached fallback as the Cavvy service.
     const opts = ["--user", "--collect", "--unit=cavvy-ssh-relay", "--property=Restart=on-failure", "--setenv=CAVVY_NO_KEYCHAIN=1"];
     if (env.CAVVY_RELAYS) opts.push("--setenv=CAVVY_RELAYS");
-    const child = spawn(systemd, [...opts, ...argv], { detached: true, stdio: "ignore", env });
-    child.once("error", detached);
-    child.once("exit", (code) => { if (code !== 0) detached(); });
+    if (!await requestRelayUnit([systemd, ...opts, ...argv], env)) detached();
+}
+
+/** A failed start can mean systemd is already restarting the named unit.
+ * Racing it with a detached child would put the relay in cavvy.service,
+ * where the next service restart cuts its SSH connection. Only fall back
+ * when the user manager itself is unavailable. */
+export async function requestRelayUnit(command: string[], env: Record<string, string>): Promise<boolean> {
+    const runs = (argv: string[]) => runBounded(argv, { cwd: cavvyHome(), env, timeoutMs: 1500 })
+        .then((r) => r.code === 0, () => false);
+    return await runs(command) || await runs(["systemctl", "--user", "show", "--property=Version"]);
 }
 
 /** Only on an opted-in host. A service restart can install a new build
@@ -119,7 +128,7 @@ export function watchRelay(log: (message: string) => void) {
             // host immediately, with no polling while both are healthy.
             const r = await control("service?build=" + encodeURIComponent(thisBuild()), 0);
             if (!r && active()) {
-                launch();
+                await launch();
                 delay = Math.min(delay * 2, 10_000);
             } else delay = r?.status === 202 ? 250 : 1000;
         } catch {
@@ -138,7 +147,7 @@ async function allow(g: SshGrant) {
     let there = await address();
     if (!there) {
         for (let i = 0; i < 80 && !there; i++) {
-            if (i % 20 === 0) launch();
+            if (i % 20 === 0) await launch();
             await Bun.sleep(50);
             there = await address();
         }
@@ -182,14 +191,16 @@ async function listen() {
             if (active()) timer = setTimeout(check, 60_000);
             else timer = setTimeout(() => active() ? check() : done.resolve(), 2000);
         };
+        // Bun 1.4.4 accepts idleTimeout on Unix sockets but only types it on TCP.
+        // Its per-request override still disconnects a quiet supervisor.
+        const options = { unix: socket(), idleTimeout: 0 };
         const control = Bun.serve({
-            unix: socket(),
-            async fetch(req, srv) {
+            ...options as Bun.Serve.UnixServeOptions<undefined>,
+            async fetch(req) {
                 const url = new URL(req.url);
                 const path = url.pathname;
                 if (path === "/service") {
                     if (url.searchParams.get("build") === build) {
-                        srv.timeout(req, 0);
                         if (!req.signal.aborted) await new Promise<void>((end) => req.signal.addEventListener("abort", () => end(), { once: true }));
                     } else if (!server.busy) {
                         // The new host restarts us once this socket closes.

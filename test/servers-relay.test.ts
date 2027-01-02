@@ -2,12 +2,12 @@
 // carry test bytes to a stand-in SSH listener on loopback.
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { randomBytes } from "crypto";
-import { existsSync, readFileSync, statSync, utimesSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "fs";
 import { createServer, type Socket } from "net";
 import { join } from "path";
 import type { BuildSource } from "../src/servers/build";
 import { fakeSsh } from "./helpers/fake-ssh";
-import { isolate } from "./helpers/isolate";
+import { isolate, tempDir } from "./helpers/isolate";
 
 const iso = isolate();
 const { SshListener, relayDigest, relayStream, RelayDenied } = await import("../src/servers/ssh-transport");
@@ -55,8 +55,33 @@ async function fixture() {
         cleanup.push(() => control.abort());
         return relayStream(route, who, key, control.signal);
     };
-    return { port, route, token, dial, calls: () => calls, revoke() { allowed = false; host.recheck(); } };
+    return { port, route, token, dial, calls: () => calls, busy: () => host.busy, revoke() { allowed = false; host.recheck(); } };
 }
+
+test("when OpenSSH hangs up its proxy the listener is free to update", async () => {
+    const f = await fixture();
+    const home = tempDir();
+    mkdirSync(join(home, "server-keys"));
+    const ref = randomBytes(16).toString("hex");
+    writeFileSync(join(home, "server-keys", `${ref}.relay`), JSON.stringify({ machine, route: f.route, token: f.token }), { mode: 0o600 });
+    const target = Buffer.from(JSON.stringify({ host: "127.0.0.1", port: await listening(() => {}) })).toString("base64url");
+    const proxy = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../src/index.ts"), "__ssh-proxy", ref, target], {
+        stdin: "pipe", stdout: "pipe", stderr: "pipe",
+        env: { ...process.env, CAVVY_HOME: home, CAVVY_TEST_SSH_RELAY: "local" },
+    });
+    cleanup.push(async () => {
+        if (proxy.exitCode === null && proxy.signalCode === null) proxy.kill();
+        await proxy.exited;
+    });
+    const first = await proxy.stdout.getReader().read();
+    expect(first.value?.length).toBeGreaterThan(0);
+    expect(f.busy()).toBe(true);
+    proxy.kill("SIGHUP");
+    await proxy.exited;
+    const until = Date.now() + 2000;
+    while (f.busy() && Date.now() < until) await Bun.sleep(20);
+    expect(f.busy()).toBe(false);
+}, 12_000);
 
 test("two SSH processes carry the greeting and arbitrary binary data independently", async () => {
     const f = await fixture();
@@ -309,6 +334,34 @@ function listenerState(folder: string): { pid: number; build: string } | undefin
         return undefined;
     }
 }
+
+test("a racing unit restart never puts the relay inside the service it carries", async () => {
+    const { requestRelayUnit } = await import("../src/servers/relay-host");
+    const bin = tempDir();
+    const checked = join(bin, "manager-checked");
+    writeFileSync(join(bin, "systemctl"), '#!/bin/sh\n[ "$*" = "--user show --property=Version" ] || exit 2\necho checked > "$CHECKED"\nexit "$MANAGER_STATUS"\n', { mode: 0o700 });
+    const env = { PATH: bin, CHECKED: checked, MANAGER_STATUS: "0" };
+    expect(await requestRelayUnit(["/bin/sh", "-c", "exit 0"], env)).toBe(true);
+    expect(existsSync(checked)).toBe(false);
+    const alreadyRunning = ["/bin/sh", "-c", "exit 1"];
+    expect(await requestRelayUnit(alreadyRunning, env)).toBe(true);
+    expect(existsSync(checked)).toBe(true);
+    // A host without a user manager still needs the detached fallback.
+    expect(await requestRelayUnit(alreadyRunning, { ...env, MANAGER_STATUS: "1" })).toBe(false);
+});
+
+test("a quiet listener keeps its supervisor connected until the host leaves", async () => {
+    const { folder, entry } = await installed();
+    await setSshRelay(entry.name, true);
+    const { build } = listenerState(folder)!;
+    // Outlast Bun's default ten-second idle cutoff, including the timer's rounding.
+    const signal = AbortSignal.timeout(16_000);
+    const watching = fetch("http://cavvy/service?build=" + encodeURIComponent(build), {
+        unix: join(folder, "control"), timeout: false, signal,
+    });
+    await expect(watching).rejects.toHaveProperty("name", "TimeoutError");
+    expect(signal.aborted).toBe(true);
+}, 35_000);
 
 test("the host recovers its listener after a crash, stale socket and reused pid without changing its identity", async () => {
     const { folder, entry } = await installed();

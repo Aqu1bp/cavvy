@@ -3,6 +3,8 @@
 // remote command can never be replayed by a transport retry.
 import { connect } from "net";
 import { once } from "events";
+import { closeSync } from "fs";
+import { within } from "../link/transport";
 import { readRelay, type RelayProfile } from "./relay-profile";
 import { RelayDenied, relayStream } from "./ssh-transport";
 
@@ -10,6 +12,7 @@ interface Pipe {
     read(): Promise<Uint8Array>;
     write(data: Uint8Array): Promise<void>;
     end(): Promise<void>;
+    close?(): Promise<void>;
 }
 
 interface Target { host: string; port: number }
@@ -26,7 +29,7 @@ function tcp(target: Target, signal: AbortSignal): Pipe {
 
 async function forwarded(p: RelayProfile | undefined, signal: AbortSignal): Promise<Pipe> {
     if (!p) throw new RelayDenied();
-    const { stream, rest } = await relayStream(p.route, p.machine, p.token, signal);
+    const { stream, rest, stop } = await relayStream(p.route, p.machine, p.token, signal);
     let first = rest;
     return {
         read() {
@@ -37,6 +40,7 @@ async function forwarded(p: RelayProfile | undefined, signal: AbortSignal): Prom
         },
         write: (d) => stream.send.writeAll(d),
         end: () => stream.send.finish(),
+        close: stop,
     };
 }
 
@@ -102,6 +106,11 @@ export async function sshProxy([ref, encoded]: string[]): Promise<number> {
         const target: Target = JSON.parse(Buffer.from(encoded, "base64url").toString());
         if (typeof target.host !== "string" || !target.host || !Number.isInteger(target.port) || target.port < 1 || target.port > 65535) return 1;
         const { pipe, bytes, stop } = await chooseSshRoute(ref, { host: target.host, port: target.port });
+        // OpenSSH sends SIGHUP when it's done with its ProxyCommand. Give
+        // iroh a chance to send the close before this process exits, or
+        // sshd and the listener stay busy until the connection times out.
+        const hangup = Promise.withResolvers<void>();
+        if (pipe.close) process.on("SIGHUP", hangup.resolve);
         try {
             const out = Bun.stdout.writer();
             const download = async () => {
@@ -115,10 +124,19 @@ export async function sshProxy([ref, encoded]: string[]): Promise<number> {
                 await pipe.end();
             };
             // ssh closed its pipes or the far end went away.
-            await Promise.race([download(), upload()]);
+            await Promise.race([download(), upload(), hangup.promise]);
+            // This helper inherited ssh's stderr. Cavvy reads it to EOF,
+            // so release our copy before waiting for iroh to shut down.
+            if (pipe.close) {
+                try { closeSync(2); } catch { /* already closed */ }
+            }
             return 0;
         } finally {
             stop();
+            if (pipe.close) {
+                await within(pipe.close(), 500).catch(() => undefined);
+                process.off("SIGHUP", hangup.resolve);
+            }
         }
     } catch (e) {
         process.stderr.write(e instanceof RelayDenied ? "cavvy: SSH relay revoked\n" : "cavvy: SSH connection failed\n");
