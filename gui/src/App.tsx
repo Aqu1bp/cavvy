@@ -1,6 +1,6 @@
 import { RenderBoundary } from "./components/ui/ErrorBoundary";
 import { watchCodeMetrics } from "./lib/code-metrics";
-import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from "solid-js";
 import { PanelRight, Unplug } from "lucide-solid";
 import { ErrorCards } from "./components/ErrorCards";
 import { activate, app, attentionCount, awayUnopened, themeEvents, connFor, connNote, handleFor, homeOn, linkedMachine, machineLink, problemFor, reportError, restoreActiveSession, rowOf, rpc, rpcFor, serversUi, type SessionHandle } from "./state/app";
@@ -345,6 +345,7 @@ const CommitDialog = lazy(() => import("./components/CommitDialog").then((m) => 
 const RecentlyDeleted = lazy(() => import("./components/RecentlyDeleted").then((m) => ({ default: m.RecentlyDeleted })));
 const GitDialogs = lazy(() => gitModule().then((m) => ({ default: m.GitDialogs })));
 const FolderPicker = lazy(() => import("./components/FolderPicker").then((m) => ({ default: m.FolderPicker })));
+const Dictation = lazy(() => import("./components/Dictation"));
 const QuitDialog = lazy(() => import("./components/QuitDialog").then((m) => ({ default: m.QuitDialog })));
 
 export function App() {
@@ -490,6 +491,14 @@ export function App() {
         const focused = document.activeElement as HTMLElement | null;
         if (focused?.closest?.("[data-covered], .keep.covered")) focused.blur();
     }, { defer: true }));
+
+    const [dictation, setDictation] = createSignal(false);
+    onMount(() => {
+        const off = electron?.speech?.onShortcut(() => {
+            if (!document.querySelector('[role="dialog"], [aria-modal="true"]')) setDictation(true);
+        });
+        if (off) onCleanup(off);
+    });
 
     // The desktop app's question before it quits, in the window rather than the system's box (QuitDialog.tsx).
     const [quitAsk, setQuitAsk] = createSignal<QuitAsk>();
@@ -823,6 +832,7 @@ export function App() {
             <CommandPalette files={openFinder} />
             <Show when={rewindShown()}><RewindDialog /></Show>
             <Show when={mcpShown()}><McpDialog /></Show>
+            {electron?.speech && <Show when={dictation()}><Suspense><Dictation speech={electron.speech} close={() => setDictation(false)} /></Suspense></Show>}
             <Show when={folderShown()}><FolderPicker /></Show>
             <TrustDialog />
             <Show when={planShown()}><PlanDialogs /></Show>

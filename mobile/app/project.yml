@@ -1,14 +1,16 @@
 name: Cavvy
 options:
+  preGenCommand: bash LocalSpeech/prepare.sh
   bundleIdPrefix: dev.cavvy.prototype
   deploymentTarget: { iOS: "26.0" }
 packages:
+  LocalSpeech: { path: LocalSpeech }
   IrohLib: { url: "https://github.com/n0-computer/iroh-ffi", exactVersion: 2.0.0 }
   SwiftTerm: { url: "https://github.com/migueldeicaza/SwiftTerm", exactVersion: 1.99.6 }
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    TARGETED_DEVICE_FAMILY: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
     # The simulator's needs a signature too, if only its own, to have a Keychain.
     CODE_SIGN_IDENTITY[sdk=iphonesimulator*]: "-"
     MARKETING_VERSION: "0.1"
@@ -18,7 +20,7 @@ targets:
     type: application
     platform: iOS
     sources: [App, Core, Shared, Fonts, Assets.xcassets, { path: Script, type: folder, buildPhase: resources, optional: true }]
-    dependencies: [{ target: CavvyActivity }, { package: IrohLib }, { package: SwiftTerm }]
+    dependencies: [{ target: CavvyActivity }, { package: IrohLib }, { package: SwiftTerm }, { package: LocalSpeech }]
     preBuildScripts:
       - name: Core
         script: |
@@ -38,6 +40,7 @@ targets:
         CFBundleDisplayName: Cavvy
         UILaunchScreen: { UIColorName: Launch }
         NSSupportsLiveActivities: true
+        NSMicrophoneUsageDescription: Dictate a draft and review it before sending.
         NSCameraUsageDescription: To scan the code your Mac shows.
         NSLocalNetworkUsageDescription: To reach your Mac directly when it's on the same network.
         NSPhotoLibraryAddUsageDescription: To save a picture you share from here.
@@ -46,6 +49,7 @@ targets:
         BGTaskSchedulerPermittedIdentifiers: [dev.cavvy.look, $(PRODUCT_BUNDLE_IDENTIFIER).work.*]
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIAppFonts: [Geist-Regular.ttf, Geist-Medium.ttf, Geist-SemiBold.ttf, GeistMono-Regular.ttf, GeistMono-Medium.ttf]
   CavvyActivity:
     type: app-extension

@@ -446,6 +446,24 @@ actor Link {
         return d.port
     }
 
+    /// Only the offer uses this existing authenticated connection. Never put a
+    /// sample or a transcript on it, even if it currently has a direct path.
+    func speechOffer(_ id: String, peer: String) async throws -> (String, [String]) {
+        let away = LinkError(message: "The paired Mac is offline.")
+        guard let task = up[id], let connection = try? await task.value, connection.closeReason() == nil else { throw away }
+        let answer = try await within(10) { try await Self.ask(connection, ["open": "speech", "peer": peer]) }
+        guard task == up[id], connection.closeReason() == nil else { throw away }
+        guard answer["ok"] as? Bool == true, let key = answer["id"] as? String,
+              let addresses = answer["addresses"] as? [String] else {
+            switch answer["why"] as? String {
+            case "network": throw LinkError(message: "Connect both devices to the same local network.")
+            case "busy": throw LinkError(message: "That Mac is transcribing another recording.")
+            default: throw LinkError(message: "Allow paired devices in Dictation settings on the Mac.")
+            }
+        }
+        return (key, addresses)
+    }
+
     /// One question and its answer, on a stream of its own.
     private static func ask(_ c: Connection, _ q: [String: Any]) async throws -> [String: Any] {
         let s = try await c.openBi()

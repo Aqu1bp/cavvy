@@ -2,6 +2,8 @@
 
 Your sessions on your Mac and your servers, on your iPhone, from anywhere. It's another Cavvy window: what the desktop app's window does with a session, it does too. It isn't in the App Store yet; [mobile/app](../mobile/app/README.md) says how to build it.
 
+With the separate Compact model, [offline dictation](dictation.md) works on iPhone and iPad without pairing. Tap **Draft offline** to start.
+
 ## Connecting
 
 In the desktop app, open **Settings → Phone** and scan the code with the iPhone app. A code lets in one phone, and is good for two minutes and only while that page is open.

@@ -1,7 +1,8 @@
 // The GUI's bridge to the Electron shell: window.cavvyDesktop (gui/src/lib/platform.ts, ElectronBridge).
 
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { letsThrough } from "./window-state";
+import type { SpeechBridge, SpeechEvent } from "../../src/transcript/speech";
 
 /**
  * The window loads again to show another machine (gui/src/lib/machines.ts). Left to itself that's a window gone
@@ -167,7 +168,31 @@ let leaving = 0;
 
 window.addEventListener("online", () => ipcRenderer.send("network_returned"));
 
+const speech: SpeechBridge | undefined = process.platform === "darwin" && process.arch === "arm64" ? {
+    info: () => ipcRenderer.invoke("speech_info"),
+    configure: (key, on) => ipcRenderer.invoke("speech_configure", key, on),
+    onShortcut: (fn) => {
+        const listener = () => fn();
+        ipcRenderer.on("speech_open", listener);
+        return () => { ipcRenderer.removeListener("speech_open", listener); };
+    },
+    choose: (id, folder) => ipcRenderer.invoke("speech_start", id, "choose", undefined, folder && webUtils.getPathForFile(folder)),
+    save: (rules) => ipcRenderer.invoke("speech_save", rules),
+    start: (id, input, options) => input === "microphone"
+        ? ipcRenderer.invoke("speech_start", id, "microphone", options)
+        : ipcRenderer.invoke("speech_start", id, "file", options, webUtils.getPathForFile(input)),
+    write: (id, data) => ipcRenderer.invoke("speech_write", id, data),
+    finish: (id) => ipcRenderer.send("speech_finish", id),
+    cancel: (id) => ipcRenderer.send("speech_cancel", id),
+    listen: (receive) => {
+        const handler = (_: unknown, message: SpeechEvent) => receive(message);
+        ipcRenderer.on("speech_event", handler);
+        return () => { ipcRenderer.removeListener("speech_event", handler); };
+    },
+} : undefined;
+
 contextBridge.exposeInMainWorld("cavvyDesktop", {
+    speech,
     /** Loads the window again, keeping its picture on screen until the new page is ready (showHeld). */
     reloadHeld: () => {
         // Where the window opens there, as it's written now: the page goes on living while the picture is taken, and

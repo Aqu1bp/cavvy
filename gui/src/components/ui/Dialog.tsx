@@ -1,6 +1,7 @@
 import { children, createSignal, createUniqueId, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { X } from "lucide-solid";
+import { composingKey } from "../../lib/composer-menu";
 import { focusMoved, tabWrap, userMovedFocus } from "../../lib/focus-trap";
 
 export interface DialogProps {
@@ -57,7 +58,7 @@ function DialogInner(p: DialogProps) {
         setDialogOpen(true);
         document.documentElement.toggleAttribute("data-dialog", true);
         const onKey = (e: KeyboardEvent) => {
-            if (stack[stack.length - 1] !== me || !box) return;
+            if (stack[stack.length - 1] !== me || !box || composingKey(e)) return;
             if (e.key === "Escape") {
                 // A menu opened from the dialog closes first, on its own.
                 if (document.querySelector(".popover.over-dialog")) return;

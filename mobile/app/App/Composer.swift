@@ -12,6 +12,7 @@ struct Composer: View {
     var box: J
     @FocusState.Binding var typing: Bool
     var open = false
+    var offline = false
     var sent: (() -> Void)?
     @Environment(\.p) private var p
     @State private var text = ""
@@ -31,6 +32,14 @@ struct Composer: View {
     @State private var choosing = false
     @State private var files = false
     @State private var camera = false
+    private struct Place: Identifiable {
+        let id = UUID()
+        let draft: String
+        let folder: String
+        let original: String
+        let range: Range<Int>
+    }
+    @State private var dictating: Place?
     /// Where the text is, once there's more of it than shows.
     @State private var long = CGRect.zero
     private var store: Store { .shared }
@@ -44,7 +53,7 @@ struct Composer: View {
     }
     /// A new one with no machine yet: it can be written, not sent or given files.
     private var nowhere: Bool { id == nil && (!v.on.exists || v.going.bool) }
-    private var hint: String { box.placeholder.string ?? (id == nil ? "Describe the work" : "Reply") }
+    private var hint: String { offline ? "Write a note" : box.placeholder.string ?? (id == nil ? "Describe the work" : "Reply") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -59,17 +68,18 @@ struct Composer: View {
                 TextField(hint, text: $text, selection: $spot, prompt: Text(hint).foregroundStyle(p.fg3), axis: .vertical).font(.ui(17)).foregroundStyle(p.fg).lineLimit(1...7).focused($typing).tint(p.accent)
                     .padding(.leading, full ? 18 : 2).padding(.vertical, 14).tapsToType { typing = true }
                     .onGeometryChange(for: CGRect.self) { $0.size.height > 172 ? $0.frame(in: .named("box")) : .zero } action: { long = $0 }
-                if !full { send }
+                if !full { microphone; send }
             }.padding(.trailing, full ? 16 : 7).padding(.leading, full ? 0 : 5)
             if full {
                 HStack(spacing: 2) {
-                    plus
-                    if !carded {
+                    if !offline { plus }
+                    if !carded && !offline {
                         Button { store.sheet("models", at) } label: { HStack(spacing: 6) { AgentMark(agent: v.model.provider.str, size: 15); if !(busy && ready && !carded && box.other.exists) { Text(v.several.string ?? v.model.name.str).foregroundStyle(p.fg) } }.chip() }.accessibilityLabel(v.several.string ?? v.model.name.str).opacity(nowhere ? 0 : 1).disabled(nowhere)
                         modes.opacity(nowhere ? 0 : 1).disabled(nowhere)
                     }
+                    if offline { microphone }
                     Spacer(minLength: 0)
-                    send
+                    if offline { copy } else { microphone; send }
                 }.padding(.leading, 5).padding(.trailing, 7).padding(.bottom, 7).transition(.opacity)
             }
         }
@@ -79,16 +89,67 @@ struct Composer: View {
         .animation(.smooth(duration: 0.28), value: full).animation(.smooth(duration: 0.22), value: picks.count).animation(.smooth(duration: 0.22), value: box.attachments)
         .photosPicker(isPresented: $choosing, selection: $photos, maxSelectionCount: 8, matching: .images)
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in let to = box.draft.str; Task { for u in (try? r.get()) ?? [] { attach(await Picked.file(u), u.lastPathComponent, to) } } }
+        .sheet(item: $dictating) { place in
+            Dictation { speech in await insert(speech, at: place) }
+        }
         .fullScreenCover(isPresented: $camera) { Camera { im in let to = box.draft.str; Task { attach(await Picked.taken(im), "that picture", to) } }.ignoresSafeArea() }
         .onChange(of: photos) { _, items in guard !items.isEmpty else { return }; photos = []; let to = box.draft.str; Task { for i in items { let d = try? await i.loadTransferable(type: Data.self); attach(d == nil ? nil : await Picked.photo(d!), "that picture", to) } } }
         .onChange(of: box.rev.int, initial: true) { _, n in if let n, n != rev { rev = n; if box.text.str != text { given = box.text.str; text = box.text.str; spot = .init(insertionPoint: text.endIndex) } } }
         .onChange(of: text) { was, now in changed(was, now) }
         .task(id: text) { caughtUp() }
-        .onDisappear(perform: caughtUp)
+        .onDisappear { dictating = nil; caughtUp() }
         .onChange(of: spot) { held = marked; look() }
         // Another machine's box: what's offered is the one before it's.
-        .onChange(of: box.draft.str) { look() }
+        .onChange(of: box.draft.str) { dictating = nil; look() }
+        .onChange(of: v.cwd.str) { dictating = nil }
         .onChange(of: typing) { look() }
+    }
+
+    private var copy: some View {
+        Button {
+            copyNote(text)
+            store.act("say", ["text": "Copied", "level": "info"])
+        } label: {
+            Label("Copy", systemImage: "doc.on.doc").font(.ui(15, .medium)).chip()
+        }.disabled(!ready).opacity(ready ? 1 : 0.45)
+    }
+
+    @ViewBuilder private var microphone: some View {
+        if !carded {
+            Button {
+                caughtUp()
+                let end = text.utf16.count
+                dictating = Place(draft: box.draft.str, folder: v.cwd.str, original: text, range: marked ?? end..<end)
+                typing = false
+            } label: {
+                Image(systemName: "mic").font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(p.fg2).frame(width: 40, height: 42).contentShape(.circle)
+            }.accessibilityLabel("Dictate").disabled(box.sending.bool)
+        }
+    }
+
+    private func insert(_ speech: String, at place: Place) async -> Bool {
+        func stillHere() -> Bool {
+            dictating?.id == place.id && place.draft == box.draft.str && place.folder == v.cwd.str &&
+                place.original == text && !carded && !box.sending.bool
+        }
+        guard stillHere() else { return false }
+        var request = at
+        request["draft"] = place.draft
+        request["text"] = place.original
+        request["speech"] = speech
+        request["start"] = place.range.lowerBound
+        request["end"] = place.range.upperBound
+        let result = await store.run("insertSpeech", request)
+        guard stillHere(), let next = result.text.string,
+              let cursor = result.cursor.int else { return false }
+        // A long transcript is reviewed text, never a pasted file.
+        given = next
+        heard = next
+        text = next
+        spot = .init(insertionPoint: String.Index(utf16Offset: cursor, in: next))
+        store.tell("typed", says(next))
+        return true
     }
 
     // MARK: Typing

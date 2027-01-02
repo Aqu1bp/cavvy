@@ -74,6 +74,25 @@ describe("the core on its own", () => {
         expect(JSON.stringify(views.get("v2"))).toContain("Mac");
     });
 
+    test("dictation cannot choose between paired Macs with the same display name", async () => {
+        const destinations = async () => (await call("speechMacs"))?.v;
+        const id = "f".repeat(64);
+        answers.pair = () => ({ id, platform: "macos", name: "Mac" });
+        const key = (await call("pair", { url: "second" }))?.v.key;
+        try {
+            const both = await destinations();
+            expect(both).toHaveLength(2);
+            expect(both).toMatchObject([{ ambiguous: true, online: false }, { ambiguous: true, online: false }]);
+            await call("machine.rename", { key, name: "Ｍa\u200Bc" });
+            expect(await destinations()).toMatchObject([{ ambiguous: true }, { ambiguous: true }]);
+            await call("machine.rename", { key, name: "Kitchen" });
+            expect(await destinations()).toMatchObject([{ name: "Mac", ambiguous: false }, { id, name: "Kitchen", ambiguous: false }]);
+        } finally {
+            await call("machine.remove", { key });
+            delete answers.pair;
+        }
+    });
+
     test("a server two computers brought stays while one has it, and one removed here stays away", async () => {
         const card = (name: string, c: string) => ({ name, id: c.repeat(64), platform: c === "b" || c === "d" ? "linux" : "darwin" });
         const names = () => views.get("v1").machines.map((m: any) => m.name);
@@ -137,6 +156,8 @@ describe("the core on its own", () => {
         await call("machine.ask", { key: "Mac" });
         expect(names()).toEqual(["Mac", "Box"]);
         expect(JSON.parse(kept.get("phone.machines")!).map((m: any) => m.id[0])).toEqual(["a", "e"]);
+        // Even a Mac brought by another computer can't receive a recording.
+        expect((await call("speechMacs"))?.v).toMatchObject([{ name: "Mac", ambiguous: false }]);
         // Removed while it was being asked: what it still says brings nothing back.
         delete answers.machines;
         const asking = call("machine.ask", { key: "Mac" });
@@ -174,6 +195,35 @@ describe("the core on its own", () => {
         // Put over what was written since, not in its place.
         await call("giveBack", { text: "the question" });
         expect(views.get("v3").text).toBe("the question\nhalf a thought");
+    });
+
+    test("reviewing speech is local and only the same, unchanged draft can accept it", async () => {
+        const before = views.get("v3");
+        const askedBefore = asked.length;
+        const req = { draft: before.draft, text: before.text, speech: "note\n".repeat(500), start: 0, end: 3 };
+        const languages = (await call("speechMacLanguages"))?.v;
+        expect(languages).toContain("es");
+        expect(languages).toContain("wo");
+        const rules = (await call("speechRules", { rules: [{ heard: "Kay", write: "K" }] }))?.v;
+        const hint = { spoken: "For Kay", edited: "For Kaye" };
+        expect((await call("speechSuggestion", hint))?.v).toEqual({ heard: "Kay", write: "Kaye" });
+        const zh = { spoken: "我们在上海开会", edited: "我们在北京开会" };
+        const name = (await call("speechSuggestion", zh))?.v;
+        expect(name).toEqual({ heard: "上海", write: "北京" });
+        const change = { before: "明天", recent: [], part: { text: zh.spoken, language: "zh" }, rules: [name] };
+        expect((await call("speechPatch", change))?.v?.add).toBe(zh.edited);
+        const part = { language: "en", text: "Kay" };
+        const preview = (await call("speechPatch", { before: "for", recent: [], part, rules }))?.v;
+        expect(preview).toEqual({ erase: "", add: " K", recent: [" K"] });
+        const review = { before: "for K", recent: preview.recent, part: { ...part, text: "Kay and me", replaces: 1 }, rules };
+        expect((await call("speechPatch", review))?.v).toEqual({ erase: " K", add: " K and me", recent: [] });
+        expect((await call("speechPatch", { ...review, recent: [] }))?.v).toEqual({ skipped: true });
+        const proposal = (await call("insertSpeech", req))?.v;
+        expect(proposal).toEqual({ text: req.speech + before.text.slice(3), cursor: req.speech.length });
+        expect((await call("insertSpeech", { ...req, draft: "elsewhere" }))?.v?.text).toBeUndefined();
+        expect((await call("insertSpeech", { ...req, text: "another edit" }))?.v?.text).toBeUndefined();
+        expect(views.get("v3")).toEqual(before);
+        expect(asked.length).toBe(askedBefore);
     });
 
     test("what's written for a machine that hasn't answered is that machine's", async () => {

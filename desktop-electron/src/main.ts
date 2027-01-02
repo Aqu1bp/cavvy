@@ -5,7 +5,7 @@
 // source with `bun`, so server changes need no rebuild.
 
 import { loopbackSocket, socketProtocols, type SocketAddress } from "../../src/server/socket-wire";
-import { CANCEL_RESTART, NETWORK_RETURNED, QUIT, readSidecarMessages } from "../../src/server/sidecar";
+import { CANCEL_RESTART, NETWORK_RETURNED, QUIT, readSidecarMessages, shareSpeech } from "../../src/server/sidecar";
 import { canOpenExternal } from "../../src/util/web-url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -14,6 +14,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowserHost } from "./browser-host";
+import { abandonSpeech, phoneActivity, speechBridge, speechPermissions, speechServer } from "./dictation";
 import { mark, startMetrics } from "./metrics";
 import { consoleProblem, problem, problemsReady, record as recordProblem, watchProblems, windowProblem } from "./problems";
 import { askInPage, quitQuestion, type PageAsk, type QuitQuestion } from "./quit-ask";
@@ -95,6 +96,10 @@ function startServer() {
         if (child !== server) return;
         // A downloaded update asks to quit. A cancelled quit is said back, so nothing is applied.
         if (h.type === "quit-for-update") return void quitForUpdate();
+        if (h.type === "speech-active") return phoneActivity(win, h.busy);
+        speechServer((folder) => {
+            if (server === child && child.stdin.writable) child.stdin.write(shareSpeech(folder));
+        });
         mark("serverReady");
         console.error(`[cavvy] server ready on port ${h.port}`);
         // What the window signs in with never reaches the problems log. What
@@ -109,6 +114,8 @@ function startServer() {
         said = (said + chunk.toString("utf8")).slice(-SAID_CHARS);
     });
     server.on("exit", (code, signal) => {
+        speechServer();
+        phoneActivity(win, false);
         info = undefined;
         server = undefined;
         if (quitting) return;
@@ -296,6 +303,7 @@ function createWindow() {
         },
     });
     host.watch(win.webContents);
+    speechPermissions(win, PAGE_ORIGIN);
     win.on("resize", () => host.windowSized());
     // Whether the window can be seen and has the focus, for the page's looping motion (gui/src/lib/loops.ts): macOS
     // keeps drawing a minimized window, and a window behind a locked screen, still "visible" and focused.
@@ -304,6 +312,7 @@ function createWindow() {
         const tell = () => {
             if (w.isDestroyed()) return;
             const seen = !screenAway && w.isVisible() && !w.isMinimized();
+            if (!seen) abandonSpeech(true);
             w.webContents.send("window_state", { seen, focused: seen && w.isFocused() });
         };
         for (const e of ["minimize", "restore", "hide", "show", "focus", "blur"] as const) w.on(e as "focus", tell);
@@ -327,7 +336,10 @@ function createWindow() {
     });
     // A new page hasn't said yet that it tells the app of its own problems: until it does, the console's word is kept.
     win.webContents.on("did-start-navigation", (e) => {
-        if (e.isMainFrame && !e.isSameDocument) pageTellsProblems = false;
+        if (e.isMainFrame && !e.isSameDocument) {
+            abandonSpeech();
+            pageTellsProblems = false;
+        }
     });
     // The GUI never navigates away from itself, nor opens windows: links go to the system browser.
     win.webContents.setWindowOpenHandler(({ url }) => {
@@ -338,6 +350,7 @@ function createWindow() {
         if (!url.startsWith(`${PAGE_ORIGIN}/`)) e.preventDefault();
     });
     win.webContents.on("render-process-gone", (_e, { reason }) => {
+        abandonSpeech();
         if (reason === "clean-exit") return void console.error("[cavvy] the window's page is gone (clean-exit)");
         problem(`the window's page is gone (${reason})`);
         void pageGone();
@@ -349,6 +362,7 @@ function createWindow() {
         app.quit();
     });
     win.on("closed", () => {
+        abandonSpeech();
         win = undefined;
         host.windowGone();
     });
@@ -522,6 +536,7 @@ const HELD_MS = 5000;
 const fromGui = (e: IpcMainEvent | IpcMainInvokeEvent) => win !== undefined && e.sender === win.webContents && e.senderFrame?.url.startsWith(`${PAGE_ORIGIN}/`) === true;
 
 function bridge() {
+    speechBridge(() => win, fromGui, raiseWindow, () => screenAway || powerMonitor.getSystemIdleState(1) === "locked");
     ipcMain.handle("sidecar_info", (e) => (fromGui(e) ? sidecarInfo() : Promise.reject(new Error("refused"))));
     ipcMain.on("window_ready", (e) => fromGui(e) && showWindow());
     ipcMain.on("network_returned", (e) => fromGui(e) && networkReturned());

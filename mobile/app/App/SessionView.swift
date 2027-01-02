@@ -387,11 +387,15 @@ struct StartScreen: View {
     @State private var begun = false
     var body: some View {
         let v = home?.v ?? J()
+        let offline = store.machines.isEmpty
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 let asks = v.trust.exists || !v.connect.list.isEmpty || v.error.exists
-                if !tight { Text(asks || low ? "What should we work on?" : "What should we\nwork on?").font(.ui(asks || low ? 26 : 34, .semibold)).tracking(asks || low ? -0.6 : -0.9).foregroundStyle(p.fg).minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true) }
-                if v.exists {
+                if offline {
+                    Text("Offline draft").font(.ui(30, .semibold)).foregroundStyle(p.fg)
+                    Text("Type or dictate, then copy your text.").font(.ui(17)).foregroundStyle(p.fg2)
+                } else if !tight { Text(asks || low ? "What should we work on?" : "What should we\nwork on?").font(.ui(asks || low ? 26 : 34, .semibold)).tracking(asks || low ? -0.6 : -0.9).foregroundStyle(p.fg).minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true) }
+                if v.exists && !offline {
                     (low ? AnyLayout(HStackLayout(spacing: 18)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))) {
                         pick("on", v.name.string ?? "a machine") { ForEach(v.machines.list, id: \.key.str) { m in Button { store.act("homeOn", ["machine": m["key"].str]) } label: { MenuLine(m.name.str, m.note.string, m["key"].str == v.on.str ? "checkmark" : m.kind.str == "mac" ? "laptopcomputer" : "server.rack") }.disabled(!m.up.bool) } }
                         // Another machine's, while the one picked hasn't answered: held in place, not shown.
@@ -412,11 +416,11 @@ struct StartScreen: View {
             }.padding(.horizontal, 24).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8).frame(minHeight: room, alignment: .leading).contentShape(.rect).onTapGesture { typing = false }.swipesAway($typing)
         }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.hidden).onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { room = max(0, $1) }
             .background { Ground(veil: .open) }
-            .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true) }.padding(.horizontal, 12).padding(.bottom, 4) }
+            .safeAreaBar(edge: .bottom) { VStack(spacing: 10) { ToastView(); Composer(v: v, box: box?.v ?? J(), typing: $typing, open: true, offline: offline) }.padding(.horizontal, 12).padding(.bottom, 4) }
             .navigationBarTitleDisplayMode(.inline).roomToType($tight)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "arrow.turn.down.right") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Browser", systemImage: "globe") { Task { if let b = await store.run("browser.folder").id.string { go(.browser(b)) } } }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", icon: "git.branch") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists || v.going.bool).accessibilityLabel("This folder") } }
-            .onAppear { if home == nil { home = Live("home"); box = Live("box"); typing = true; store.writingOn += 1 } }
-            .task { await begin() }
+            .toolbar { if !offline { ToolbarItem(placement: .topBarTrailing) { Menu { Button("Continue from a terminal…", systemImage: "arrow.turn.down.right") { store.sheet("cli-sessions") }; Button("Terminal", systemImage: "terminal") { go(.terminal(jsonText(["on": v.on.str, "cwd": v.cwd.str]))) }; Button("Changes", systemImage: "plus.forwardslash.minus") { go(.changes("")) }; Button("Files", systemImage: "folder") { go(.files(nil)) }; Button("Search in folder", systemImage: "text.magnifyingglass") { go(.search(nil)) }; Button("Browser", systemImage: "globe") { Task { if let b = await store.run("browser.folder").id.string { go(.browser(b)) } } }; Button("Scripts", systemImage: "play") { store.sheet("scripts") }; Button("Git", icon: "git.branch") { store.sheet("git", ["cwd": v.cwd.str]) } } label: { Image(systemName: "ellipsis") }.disabled(!v.cwd.exists || v.going.bool).accessibilityLabel("This folder") } } }
+            .onAppear { if home == nil { home = Live("home"); box = Live("box"); typing = !offline; store.writingOn += 1 } }
+            .task(id: offline) { if !offline { await begin() } }
             .onDisappear { if !begun { store.act("start.leave") } }
     }
     @Environment(\.nav) private var nav

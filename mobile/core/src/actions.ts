@@ -1,6 +1,8 @@
 // What the app does, by name: the window's own actions, called from Swift and from the pages' rows (act.ts).
 
 import { batch } from "solid-js";
+import { correctionHint, insertSpeech, speechPatch, vocabulary } from "../../../src/transcript/dictation";
+import { accuracyLanguages } from "../../../src/transcript/speech";
 import type { EffortLevel, InteractionResponse, MachineCardInfo, PermissionModeId, SignInAction } from "@shared/protocol";
 import { changeSchedule, continueAfterLimit } from "../../../gui/src/state/schedules";
 import { neverSettle, regenerateTitle, wakeSessions } from "../../../gui/src/state/row-actions";
@@ -280,6 +282,28 @@ act({
     resumeAfterLimit: (p) => continueAfterLimit(p.id),
 
     // ---- the message box
+    speechMacLanguages: () => accuracyLanguages,
+    speechMacs() {
+        // The name is the user's only way to identify the recipient in the consent dialog.
+        // An offline namesake could be the Mac they meant, too.
+        const macs = machineList().filter((m) => !m.via && !m.removed && (m.platform === "darwin" || m.platform === "macos"));
+        const labels = macs.map((m) => m.name.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim().toLowerCase());
+        return macs.flatMap((m, i) => {
+            if (m.old) return [];
+            const label = labels[i]!;
+            const ambiguous = !label || labels.indexOf(label) !== labels.lastIndexOf(label);
+            const online = !ambiguous && overviewOf(m.key) === "connected" && !cutOff(m.key);
+            return [{ id: m.id, name: m.name, online, ambiguous }];
+        });
+    },
+    speechPatch: (p) => speechPatch(p.before, p.recent, p.part, p.rules) ?? { skipped: true },
+    speechRules: (p) => vocabulary(p.rules),
+    speechSuggestion: (p) => correctionHint(p.spoken, p.edited),
+    insertSpeech(p) {
+        const box = boxFor(p.id);
+        if (box.key() !== p.draft || box.draft.text() !== p.text || box.card() || box.sending()) return;
+        return insertSpeech(p.text, p.speech, p.start, p.end);
+    },
     typed(p) {
         const result = typed(p.id, p.text, p.ask, p.draft);
         // Resuming an existing draft sends no session.draft. Let its connection

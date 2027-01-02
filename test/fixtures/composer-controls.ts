@@ -57,7 +57,7 @@ const renderer = {
 const sourceOf = (name: string) => readFileSync(new URL(`../../gui/src/components/${name}.tsx`, import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
 /** With its menu, which the app loads when one first opens. */
 const queueActions = readFileSync(new URL("../../gui/src/state/queue.ts", import.meta.url), "utf8").replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, "");
-const source = queueActions + readFileSync(new URL("../../gui/src/state/completions.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace("export function", "function") + sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const ComposerMenu = lazy.*\n/m, "");
+const source = queueActions + readFileSync(new URL("../../gui/src/state/completions.ts", import.meta.url), "utf8").replace(/^import .*;\n/gm, "").replace("export function", "function") + sourceOf("ComposerMenu").replace("export default function", "function").replace(/^export type/gm, "type") + sourceOf("Composer").replace(/^const (?:ComposerMenu|AttachmentChips|Dictation) = lazy.*\n/gm, "");
 const compiled = transformSync(source, { filename: "Composer.tsx", parserOpts: { plugins: ["typescript", "jsx"] }, presets: [[solidPreset, { generate: "universal", moduleName: "test-renderer" }]], configFile: false, babelrc: false })!.code!;
 const js = new Bun.Transpiler({ loader: "ts" }).transformSync(compiled).replace(/import \{ ([\w$]+) as ([\w$]+) \} from "test-renderer";/g, "const $2 = renderer.$1;").replace("export function Composer", "function Composer");
 const [session, setSession] = solid.createSignal<string | undefined>("a");
@@ -92,10 +92,12 @@ let holdCommands = false;
 let holdSend: Promise<void> | undefined;
 const commentStore = createReviewCommentStore(() => undefined);
 const noop = () => undefined;
-const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "Lightbulb", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "AttachmentChips", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
+const components = Object.fromEntries(["ArrowUp", "CornerDownRight", "QueueTab", "GoalTab", "FileText", "Folder", "Lightbulb", "Mic", "ListEnd", "Paperclip", "Pencil", "Plus", "Slash", "Sparkles", "SquareTerminal", "X", "ModelPicker", "EffortPicker", "ModePicker", "ComposerMeter", "Popover", "Ring", "ReviewCommentChips", "Maximize2", "Minimize2", "Square", "KeyRound", "Database", "ProviderIcon", "ScheduleTab", "StashTray"].map((key) => [key, noop]));
 /** The box as the request card over it sees it (lib/card-answer.ts): the card stands in for the dock. */
 const ComposerBoxContext = solid.createContext<any>();
 let cardBox: any;
+type SpeechSheet = { selection: { text: string; start: number; end: number }; insert: (result: { text: string; cursor: number }) => boolean; close: () => void };
+let speechSheet: SpeechSheet | undefined;
 let chips: { blocked?: string; readsPdf: boolean; onRemove: (i: number) => void };
 const InteractionTab = () => void (cardBox = solid.useContext(ComposerBoxContext));
 /** What the Steps strip was given: the session it's in and that session's view (StepsTray.tsx decides when it shows). */
@@ -135,6 +137,11 @@ const deps = { ...solid, ...components, tagsFor: () => undefined, ComposerBoxCon
     contextCardOpen: () => false, setContextCardOpen: noop, contextView: () => ({ ring: false }),
     usePane: () => ({ focused: () => !parked(), parked, split: () => false, rightmost: () => true, share: () => 1, wasFocused: () => true }), focusComposer: () => 0, composerAdd, setComposerAdd, modelPickerOpen: () => false, modePickerOpen: () => false, settingsTab: () => undefined, columnHeight: () => "800px",
     setModelPickerOpen: noop, setModePickerOpen: noop, answerText, composerFileProblem, takesPdf,
+    electron: { speech: {} },
+    Dictation: (p: SpeechSheet) => {
+        speechSheet = p;
+        solid.onCleanup(() => { speechSheet = undefined; });
+    },
     AttachmentChips: (p: typeof chips) => void (chips = p),
     readAttachment: async (f: { name: string }) => f.name.endsWith(".pdf")
         ? { kind: "pdf", name: f.name, size: 3, data: "cGRm" }
@@ -162,6 +169,32 @@ const input = (text: string) => { ta.selectionStart = text.length; ta.selectionE
 const key = (key: string, extra = {}) => { const event = { key, isComposing: false, keyCode: 0, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}, ...extra }; ta.props.onKeyDown(event); return event; };
 tick();
 assert.equal(focused, ta);
+// Opening Dictate captures the selection. Parking this pane must close it and invalidate late results.
+{
+    const dictate = nodes.find((n) => n.props["aria-label"] === "Dictate");
+    input("a word");
+    ta.selectionStart = 2;
+    dictate.props.onClick();
+    const first = speechSheet!;
+    assert.equal(first.selection.text, "a word");
+    assert.deepEqual([first.selection.start, first.selection.end], [2, 6]);
+    setParked(true);
+    assert.equal(speechSheet, undefined);
+    setParked(false);
+    tick();
+    dictate.props.onClick();
+    assert.equal(first.insert({ text: "stale", cursor: 5 }), false);
+    assert.equal(speechSheet!.insert({ text: "a sentence", cursor: 10 }), true);
+    assert.equal(ta.selectionStart, 10);
+    assert.equal(speechSheet, undefined);
+    dictate.props.onClick();
+    assert.equal(speechSheet!.selection.text, "a sentence");
+    speechSheet!.close();
+    assert.equal(speechSheet, undefined);
+    assert.equal(sends, 0);
+    input("");
+    tick();
+}
 // A mouse press can start the focus fade before the click parks the pane. The transition event can also
 // arrive after parking. Only the box's own shadow should be cancelled in either order.
 {

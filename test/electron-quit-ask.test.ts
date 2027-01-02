@@ -174,7 +174,11 @@ test("the app asks through it, closing the window asks too, and the bridge carri
 
 test("the page says it has the question before loading or drawing the dialog", () => {
     const appSrc = readFileSync(join(import.meta.dir, "../gui/src/App.tsx"), "utf8");
-    const listener = appSrc.slice(appSrc.indexOf("electron?.onQuitAsk?.("), appSrc.indexOf("if (off) onCleanup(off);"));
+    const start = appSrc.indexOf("electron?.onQuitAsk?.(");
+    const end = appSrc.indexOf("if (off) onCleanup(off);", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const listener = appSrc.slice(start, end);
     const ack = listener.indexOf('electron?.quitReply?.(q.id, "asked")');
     expect(ack).toBeGreaterThan(0);
     expect(ack).toBeLessThan(listener.indexOf("QuitDialog.preload()"));

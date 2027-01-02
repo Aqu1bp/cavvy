@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, lazy, on, onCleanup, onMount, Show, Suspense, type JSX } from "solid-js";
-import { isMod, machine, mod } from "../lib/platform";
-import { ArrowUp, CornerDownRight, KeyRound, ListEnd, Maximize2, Minimize2, Square, SquareTerminal, Plus, X } from "lucide-solid";
+import { electron, isMod, machine, mod } from "../lib/platform";
+import { ArrowUp, CornerDownRight, KeyRound, ListEnd, Maximize2, Minimize2, Mic, Square, SquareTerminal, Plus, X } from "lucide-solid";
 import type { CommandInfo, FollowUpMode, PermissionModeId } from "@shared/protocol";
 import { app, awayMachine, clearHomeChoice, connFor, handleFor, homeDraftKey, homeSettings, homeShownMode, homeStartsFrom, modelsFor, reportError, rpc, rpcFor, serversUi, showSending, startPicked, toast, wasDeleted } from "../state/app";
 import { far, interrupt, send, setMode } from "../state/actions";
@@ -25,7 +25,6 @@ import { ScheduleTab } from "./ScheduleTab";
 import { GoalTab } from "./GoalTab";
 import { ComposerMeter } from "./ComposerMeter";
 import { refModel } from "../lib/limits";
-import { AttachmentChips } from "./AttachmentChips";
 import { ReviewCommentChips } from "./ReviewCommentChips";
 import { takesComments, withComments } from "../../../src/transcript/review-comments";
 import { fitComposerBar } from "../lib/composer-fit";
@@ -54,6 +53,10 @@ import { tagsFor } from "../lib/tags-slot";
 import type { TagPlace } from "../lib/tags";
 import { completionEdit, completionToken, createCompletions, type MenuItem, type MenuStatus } from "../lib/completions";
 
+// Both audio and attachments bring their own preview. Keep that work out of
+// a plain text composer and load it only when the respective input is used.
+const AttachmentChips = lazy(() => import("./AttachmentChips").then((m) => ({ default: m.AttachmentChips })));
+const Dictation = lazy(() => import("./Dictation"));
 const ComposerMenu = lazy(() => import("./ComposerMenu"));
 
 /** Joins a composer's draft key and a card's id: that card's answer's draft (below). */
@@ -125,6 +128,20 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
     const st = () => h()?.view.state;
     /** The folder its @ menu searches: the session's, a side chat's session's, or Home's. */
     const cwd = () => st()?.cwd ?? (p.aside ? handleFor(p.aside.of)?.view.state.cwd : app.homeCwd);
+    type SpeechPlace = { key: string; folder?: string; text: string; start: number; end: number };
+    const [dictating, setDictating] = createSignal<SpeechPlace>();
+    function dictate() {
+        if (!ta || answering() || sending()) return;
+        dismissMenu();
+        setDictating({ key: draftKey(), folder: cwd(), text: text(), start: ta.selectionStart, end: ta.selectionEnd });
+    }
+    // A parked pane is still mounted. Its portal and microphone must not survive it.
+    const here = (target: SpeechPlace) => target.key === draftKey() && target.folder === cwd() &&
+        !pane.parked() && !settingsTab() && !sending() && !answering();
+    if (electron?.speech) createEffect(() => {
+        const target = dictating();
+        if (target && !here(target)) setDictating(undefined);
+    });
     const busy = () => Boolean(st()?.busy);
     // Home's are its machine's (another's, in a folder of its).
     const settings = () => (p.sessionId ? app.settings : homeSettings());
@@ -824,7 +841,9 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     />
                 </Show>
                 <Show when={attachments().length}>
-                    <AttachmentChips items={attachments()} readsPdf={readsPdf()} blocked={blocked()} onRemove={(i) => setAttachments((list) => list.filter((_, j) => j !== i))} onToText={toText} />
+                    <Suspense fallback={<div role="status">{plural(attachments().length, "attachment")}</div>}>
+                        <AttachmentChips items={attachments()} readsPdf={readsPdf()} blocked={blocked()} onRemove={(i) => setAttachments((list) => list.filter((_, j) => j !== i))} onToText={toText} />
+                    </Suspense>
                 </Show>
                 <div class="composer-field" classList={{ marked: Boolean(marked()) }}>
                     <Show when={shell()}>
@@ -911,6 +930,11 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                     </button>
                     {pickers()}
                     <span class="composer-spacer" />
+                    {electron?.speech && <Show when={!answering()}>
+                        <button class="icon-btn" title="Dictate" aria-label="Dictate" disabled={sending()} onClick={dictate}>
+                            <Mic size={16} />
+                        </button>
+                    </Show>}
                     <span class="send-wrap">
                     <Show when={sendHint()}>
                         {(rows) => (
@@ -953,6 +977,18 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
                 </div>
             </div>
             </div>
+            {electron?.speech && <Show when={dictating()} keyed>
+                {(place) => <Suspense>
+                    <Dictation speech={electron!.speech!} selection={place} close={() => setDictating(undefined)} insert={(result) => {
+                        if (place !== dictating() || !here(place) || place.text !== text() || !ta) return false;
+                        setText(result.text);
+                        setDictating(undefined);
+                        ta.focus();
+                        ta.setSelectionRange(result.cursor, result.cursor);
+                        return true;
+                    }} />
+                </Suspense>}
+            </Show>}
             {/* How full the context is (Home: only a plan near its limit), a few quiet words under the card; then what Home puts at its far end. */}
             <div class="composer-under">
                 {meter()}
@@ -961,4 +997,3 @@ export function Composer(p: { sessionId?: string; placeholder?: string; autofocu
         </div>
     );
 }
-
