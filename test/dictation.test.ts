@@ -88,3 +88,30 @@ test("opening Vocabulary can suggest the exact local edit without learning it", 
     expect(correctionHint("Day", "x".repeat(101))).toBeUndefined();
     expect(correctionHint("a".repeat(4100), "a")).toBeUndefined();
 });
+
+test("corrections can target a complete word in continuous speech without replacing its neighbors", () => {
+    for (const [phrase, heard, write] of [
+        ["我们在上海开会。", "上海", "北京"],
+        ["田中さんと東京で会う", "東京", "京都"],
+        ["ไปกรุงเทพพรุ่งนี้", "กรุงเทพ", "เชียงใหม่"],
+        ["今日はAlexです", "Alex", "Alice"],
+    ] as const) {
+        const rule = { heard, write };
+        expect(correctSpeech(phrase, [rule])).toBe(phrase.replace(heard, write));
+        expect(correctionHint(phrase, phrase.replace(heard, write))).toEqual(rule);
+    }
+    expect(correctSpeech("我们在上海开会。", [{ heard: "上", write: "下" }])).toBe("我们在上海开会。");
+    expect(correctSpeech("今日はAlexisです", [{ heard: "Alex", write: "Alice" }])).toBe("今日はAlexisです");
+    expect(correctionHint("我来上海开会", "晚上去北京吃饭")).toBeUndefined();
+});
+
+test("corrections handle combining accents without changing surrounding words", () => {
+    const rule = { heard: "René", write: "Renée" };
+    expect(correctSpeech("At Jose\u0301’s, Rene\u0301 arrived.", [rule])).toBe("At Jose\u0301’s, Renée arrived.");
+    expect(correctSpeech("Rene\u0301", [{ heard: "Rene", write: "x" }])).toBe("Rene\u0301");
+    expect(correctionHint("Rene\u0301", "René")).toBeUndefined();
+    const newRule = { heard: "rene\u0301", write: "Ren" };
+    expect(vocabulary([rule, newRule])).toEqual([newRule]);
+    const full = Array.from({ length: 127 }, (_, i) => ({ heard: String(i), write: "number" }));
+    expect(vocabulary([rule, ...full, newRule])).toEqual([newRule, ...full]);
+});

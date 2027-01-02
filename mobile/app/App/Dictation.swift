@@ -353,7 +353,10 @@ private struct VocabularySheet: View {
             defer { saving = false }
             let result = await Store.shared.run("speechRules", ["rules": next])
             guard let clean = result.v as? SpeechVocabulary.Rules else { message = "Couldn’t save this correction."; return }
-            if next.count > rules.count, clean == rules { message = "Use a new phrase of up to 100 characters."; return }
+            if next.count > rules.count, clean == rules {
+                message = rules.count == 128 ? "Edit or remove a correction first." : "Use a new phrase of up to 100 characters."
+                return
+            }
             do {
                 try SpeechVocabulary.save(clean)
                 previous = restoring ? nil : rules

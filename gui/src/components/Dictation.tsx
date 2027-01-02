@@ -298,7 +298,9 @@ function Corrections(p: { rules: Correction[]; suggestion?: Correction; save: (r
         if (busy()) return;
         const before = p.rules;
         const clean = vocabulary(next);
-        if (JSON.stringify(clean) === JSON.stringify(before)) return setProblem("Enter a new correction of up to 100 characters.");
+        if (JSON.stringify(clean) === JSON.stringify(before)) {
+            return setProblem(before.length === 128 ? "Edit or remove a correction first." : "Enter a new correction of up to 100 characters.");
+        }
         setBusy(true);
         try {
             if (!await p.save(clean)) throw new Error();

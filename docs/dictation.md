@@ -19,7 +19,7 @@ Cavvy asks for microphone access when you record. You can still use files if you
 
 **Automatic** can pick up a language change across a pause. For a short clip or a language the model keeps misidentifying, choose the spoken language. A switch inside a continuous phrase can be missed. If it drops a whisper, try **Quiet speech** and check that pauses haven't turned into extra words.
 
-Open **Vocabulary** on the Mac or **Dictation options → Vocabulary** on mobile. Enter what the model writes and the spelling you prefer. If you just corrected a word in recent speech, choose the suggested change to fill in both fields. Only **Save** adds a rule for future speech on that device. Remove a rule with its × on Mac or swipe left on mobile. Use **Undo** to reverse a change.
+Open **Vocabulary** on the Mac or **Dictation options → Vocabulary** on mobile. Enter what the model writes and the spelling you prefer. If you just corrected a word in recent speech, choose the suggested change to fill in both fields. Only **Save** adds a rule for future speech on that device. Corrections match whole words, including in languages such as Japanese or Thai where a name may have no spaces around it. If the word breaks are ambiguous, save a longer phrase. To update a correction, enter the same phrase with the new spelling. Each device holds up to 128 corrections. Remove a rule with its × on Mac or swipe left on mobile. Use **Undo** to reverse a change.
 
 On iPhone and iPad, **Dictation options → Copy transcript** copies a finished draft to that device’s clipboard and keeps the editor open.
 

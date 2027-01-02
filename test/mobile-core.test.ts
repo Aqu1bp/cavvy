@@ -186,6 +186,11 @@ describe("the core on its own", () => {
         const rules = (await call("speechRules", { rules: [{ heard: "Kay", write: "K" }] }))?.v;
         const hint = { spoken: "For Kay", edited: "For Kaye" };
         expect((await call("speechSuggestion", hint))?.v).toEqual({ heard: "Kay", write: "Kaye" });
+        const zh = { spoken: "我们在上海开会", edited: "我们在北京开会" };
+        const name = (await call("speechSuggestion", zh))?.v;
+        expect(name).toEqual({ heard: "上海", write: "北京" });
+        const change = { before: "明天", recent: [], part: { text: zh.spoken, language: "zh" }, rules: [name] };
+        expect((await call("speechPatch", change))?.v?.add).toBe(zh.edited);
         const part = { language: "en", text: "Kay" };
         const preview = (await call("speechPatch", { before: "for", recent: [], part, rules }))?.v;
         expect(preview).toEqual({ erase: "", add: " K", recent: [" K"] });
