@@ -23,7 +23,8 @@ function typed(text: string) {
     void (there?.link ?? rpc).call("session.ready", { cwd, mode, from }).catch(() => undefined);
 }
 
-document.addEventListener("input", (e) => {
+// The phone runs this code without a page.
+globalThis.document?.addEventListener?.("input", (e) => {
     const box = e.target;
     if (box instanceof HTMLTextAreaElement && box.matches(".home .composer-input:not([data-shell])")) typed(box.value);
 });
