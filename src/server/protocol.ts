@@ -3363,14 +3363,17 @@ export interface Methods {
     "projects.inspect": { params: { path: string; home?: boolean }; result: ProjectInfo };
     /** The folder that stands for "No project", made when it isn't there. A session.create in it gets a new folder of its own. */
     "projects.none": { params: Record<string, never>; result: ProjectInfo };
-    /** Where a clone goes unless the user picks another folder: beside the project used last, else ~/Projects. Refused with "bad_url". */
-    "projects.cloneTarget": { params: { url: string; parent?: string }; result: { name: string; parent: string; path: string; /** `path` as the errors of projects.clone write it (~ for that machine's home). An older server doesn't say. */ shown?: string } };
     /**
-     * Clones into `parent`/<name>. `id`: the caller's, for progress (projects.cloning) and cancelling. Refused with
+     * Where a clone goes unless the user picks another folder: beside the project used last, else ~/Projects. Refused with
+     * "bad_url". `copy`: that repository is there already, and this is a free name for another (projects.clone `name`).
+     */
+    "projects.cloneTarget": { params: { url: string; parent?: string }; result: { name: string; parent: string; path: string; copy?: string; /** `path` as the errors of projects.clone write it (~ for that machine's home). An older server doesn't say. */ shown?: string } };
+    /**
+     * Clones into `parent`/<name>. `name`: the `copy` projects.cloneTarget gave. `id`: the caller's, for progress (projects.cloning) and cancelling. Refused with
      * "bad_url", "cloned" (that repository is there already, in `folder`), "exists" (something else is, `folder`),
      * "no_access", "sign_in" (GitHub, with `gh` signed out), "ssh", "cancelled" or "clone_failed"; nothing is left then.
      */
-    "projects.clone": { params: { id: string; url: string; parent?: string }; result: ProjectInfo };
+    "projects.clone": { params: { id: string; url: string; parent?: string; name?: string }; result: ProjectInfo };
     /** Answered once nothing of it is left. */
     "projects.cloneCancel": { params: { id: string }; result: null };
     /** Folders the user's Claude Code and Codex history names, newest first: a first project to offer when there are none. */

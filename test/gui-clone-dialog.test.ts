@@ -68,7 +68,7 @@ function dialog(o: { on?: string; machine?: string; answers?: Record<string, Ans
         return {
             title: shown.props.title, field, button, buttons: elements(shown.props.footer, "button").map(text), leave: shown.props.onClose,
             alert: elements(tree, "span").filter((s) => s.props.role === "alert").map(text)[0],
-            where: elements(tree, "bdi").map(text)[0], bar: bar && { now: bar.props["aria-valuenow"], says: text(bar), busy: elements(bar, "Spinner").length },
+            where: elements(tree, "bdi").map(text)[0], there: elements(tree, "span").filter((s) => s.props.role === "status").map(text)[0], bar: bar && { now: bar.props["aria-valuenow"], says: text(bar), busy: elements(bar, "Spinner").length },
             submit: () => elements(tree, "form")[0]!.props.onSubmit({ preventDefault() {} }),
             type: (value: string) => field.onInput({ currentTarget: { value } }),
         };
@@ -187,7 +187,7 @@ test("cancelled too late: it stays in the form, and can be opened", async () => 
     d.see().button("Cancel")!.props.onClick();
     clone.resolve(project("/home/me/code/repo"));
     await tick();
-    expect([d.did, d.see().alert, d.see().buttons]).toEqual([[], "It finished before it could be cancelled.", ["Cancel", "Open it"]]);
+    expect([d.did, d.see().there, d.see().buttons]).toEqual([[], "It finished before it could be cancelled.", ["Cancel", "Open it"]]);
 });
 
 test("why it couldn't, in the server's words, until the URL changes", async () => {
@@ -212,9 +212,72 @@ test("there already: Open it, with Enter too", async () => {
     d.see().type("o/repo");
     d.see().submit();
     await tick();
-    expect([d.see().alert, d.see().buttons, d.see().button("Open it")!.props.type]).toEqual(["Already cloned in ~/code/repo.", ["Cancel", "Open it"], "submit"]);
+    expect([d.see().there, d.see().alert, d.see().buttons, d.see().button("Open it")!.props.type]).toEqual(["Already cloned in ~/code/repo.", undefined, ["Cancel", "Open it"], "submit"]);
     d.see().submit();
     expect([d.open(), d.did, d.asked("projects.clone").length]).toEqual([false, [["openProject", "/home/me/code/repo", true]], 1]);
+});
+
+/** A machine that has the repository, and says so as it says where a clone would go. */
+const has = ({ url, parent = "/home/me/code" }: any) => ({ name: "repo", parent, path: `${parent}/repo`, shown: `${parent.replace("/home/me", "~")}/repo`, ...(url === "o/repo" && parent === "/home/me/code" ? { copy: "repo-2" } : {}) });
+
+test("there already, said as the URL is in: Open it, or another copy beside it", async () => {
+    const clone = held();
+    const d = dialog({ answers: { "projects.cloneTarget": has, ...clone.answers } });
+    d.see().type("o/repo");
+    await typed();
+    expect([d.see().there, d.see().where, d.see().alert, d.see().buttons, d.asked("projects.clone")]).toEqual(["Already cloned in ~/code/repo.", undefined, undefined, ["Cancel", "Clone as repo-2", "Open it"], []]);
+    // Another URL, or another folder: it isn't there.
+    d.see().type("o/other");
+    await typed();
+    expect([d.see().there, d.see().buttons]).toEqual([undefined, ["Cancel", "Clone"]]);
+    d.see().type("o/repo");
+    await typed();
+    d.see().button("Clone as repo-2")!.props.onClick();
+    await tick();
+    expect(d.asked("projects.clone")[0]!.params).toMatchObject({ url: "o/repo", name: "repo-2" });
+    expect([d.see().there, d.see().where, d.see().buttons]).toEqual([undefined, "~/code/repo-2", ["Cancel"]]);
+    clone.resolve(project("/home/me/code/repo-2"));
+    await tick();
+    expect([d.open(), d.did]).toEqual([false, [["openProject", "/home/me/code/repo-2", true]]]);
+});
+
+test("Enter right after another URL is put in clones that one: it never opens the one before", async () => {
+    const clone = held();
+    const d = dialog({ answers: { "projects.cloneTarget": has, ...clone.answers } });
+    d.see().type("o/repo");
+    await typed();
+    expect(d.see().buttons).toContain("Open it");
+    d.see().type("o/other");
+    expect([d.see().there, d.see().buttons]).toEqual([undefined, ["Cancel", "Clone"]]);
+    d.see().submit();
+    await tick();
+    expect([d.did, d.asked("projects.clone").map((c) => [c.params.url, c.params.name])]).toEqual([[], [["o/other", undefined]]]);
+});
+
+test("another copy that fails says why, with both choices still there", async () => {
+    const d = dialog({ answers: { "projects.cloneTarget": has, "projects.clone": refused("Couldn't reach github.com.", "clone_failed") } });
+    d.see().type("o/repo");
+    await typed();
+    d.see().button("Clone as repo-2")!.props.onClick();
+    await tick();
+    expect([d.see().alert, d.see().there, d.see().buttons]).toEqual(["Couldn't reach github.com.", "Already cloned in ~/code/repo.", ["Cancel", "Clone as repo-2", "Open it"]]);
+    // Enter opens the one that's there, and never makes a copy.
+    d.see().submit();
+    expect([d.did, d.asked("projects.clone").length]).toEqual([[["openProject", "/home/me/code/repo", true]], 1]);
+});
+
+test("a machine that only looks on Clone offers the copy then", async () => {
+    let looked = false;
+    const d = dialog({ answers: {
+        "projects.cloneTarget": (p) => ({ ...has(p), copy: looked ? "repo-2" : undefined }),
+        "projects.clone": () => { looked = true; throw new RpcError("Already cloned in ~/code/repo.", "cloned", "/home/me/code/repo"); },
+    } });
+    d.see().type("o/repo");
+    await typed();
+    expect([d.see().where, d.see().buttons]).toEqual(["~/code/repo", ["Cancel", "Clone"]]);
+    d.see().submit();
+    await tick();
+    expect([d.see().there, d.see().alert, d.see().buttons]).toEqual(["Already cloned in ~/code/repo.", undefined, ["Cancel", "Clone as repo-2", "Open it"]]);
 });
 
 test("where it goes is spelled as that machine spells it, like its error; an older server's is as before", async () => {
@@ -225,7 +288,7 @@ test("where it goes is spelled as that machine spells it, like its error; an old
     d.see().type("o/x");
     d.see().submit();
     await tick();
-    expect([d.see().where, d.see().alert]).toEqual(["~/Projects/x", "Already cloned in ~/Projects/x."]);
+    expect([d.see().where, d.see().there]).toEqual([undefined, "Already cloned in ~/Projects/x."]);
     d.see().submit();
     expect(d.did).toEqual([["openProject", "/home/dev/Projects/x", true]]);
     const old = dialog({ on: "box", answers: { "projects.cloneTarget": d.answers["projects.cloneTarget"]! } });

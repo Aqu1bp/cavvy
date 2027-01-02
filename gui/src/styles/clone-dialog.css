@@ -17,6 +17,16 @@
     min-width: 0;
 }
 
+.clone-there {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.clone-copy {
+    min-width: 0;
+    max-width: calc(220 * var(--sp));
+}
+
 .clone-progress {
     display: flex;
     flex-direction: column;

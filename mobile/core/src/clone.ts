@@ -16,7 +16,8 @@ export interface Clone {
     on: string;
     form: CloneForm;
     change: () => Promise<void>;
-    start: () => Promise<void>;
+    /** `name`: as another copy, by that name. */
+    start: (name?: string) => Promise<void>;
     open: (path: string) => Promise<void>;
 }
 
@@ -61,13 +62,13 @@ function make(on: string, link: Rpc, end: () => void) {
         toast(`Cloned ${project.name}`, "success", { label: "Open", run: () => openFolder(on, project.path) });
         void machineProjectsAgain(on, link);
     }
-    async function start() {
+    async function start(name?: string) {
         const url = form.url().trim(), sent = link.state === "open";
-        await form.clone();
-        const e = form.error();
+        await form.clone(name);
+        const e = form.error(), to = form.target()?.path;
         if (!e || clone() !== c) return;
         if (up() === undefined) toast(e.message, "error");
-        if (e.code === "disconnected" && sent) void look(url, form.target()?.path);
+        if (e.code === "disconnected" && sent) void look(url, name ? to?.replace(/[^/]*$/, name) : to);
     }
     /**
      * The connection went while it cloned (iOS suspends the app). The machine goes on with it, and has it among its

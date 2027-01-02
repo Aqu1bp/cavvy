@@ -386,7 +386,7 @@ test("a clone goes in the folder picked on that machine, and New session is in i
             await f.run(folder().buttons[0]);
             await changing;
             f.p.tell("close", "folder");
-            await until(() => f.row("to")?.detail.endsWith("/code/tools"));
+            await until(() => f.row("to")?.detail?.endsWith("/code/tools") || f.row("there"));
             expect(f.sheet("folder")).toBeUndefined();
         };
         await change();
@@ -407,12 +407,20 @@ test("a clone goes in the folder picked on that machine, and New session is in i
         await f.type(`http://127.0.0.1:${web.port}/tools.git`);
         await until(() => f.row("to"));
         await change();
-        await f.run(f.button());
         await until(() => f.button().label === "Open it");
-        expect(f.row("error").label).toBe(`Already cloned in ${f.row("to").detail}.`);
+        expect([f.row("there").label, f.row("error"), f.page().buttons.map((b: any) => b.label)]).toEqual([expect.stringMatching(/^Already cloned in .*\/code\/tools\.$/), undefined, ["Open it", "Clone as tools-2"]]);
         await f.run(f.button());
         await until(() => f.home().cwd === made);
-        expect(f.sheet("clone")).toBeUndefined();
+        expect([f.sheet("clone"), f.asked("projects.clone").length]).toEqual([undefined, 1]);
+        // Or another copy beside it.
+        await f.ask();
+        await f.type(`http://127.0.0.1:${web.port}/tools.git`);
+        await until(() => f.row("to"));
+        if (!f.row("there")) await change();
+        await until(() => f.page().buttons[1]);
+        await f.run(f.page().buttons[1]);
+        await until(() => f.home().cwd === `${made}-2`, 15_000);
+        expect([f.asked("projects.clone")[1].name, f.sheet("clone"), existsSync(join(`${made}-2`, ".git"))]).toEqual(["tools-2", undefined, true]);
     } finally {
         void web.stop(true);
         await f.end();

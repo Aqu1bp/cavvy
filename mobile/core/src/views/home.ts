@@ -171,7 +171,7 @@ page("cli-sessions", () => {
 page<{ seq: number }>("clone", () => {
     const c = cloning();
     if (!c) return () => undefined;
-    const { url, setUrl, target, error, step, cancelling, cancel } = c.form;
+    const { url, setUrl, goes, there, failed, step, cancelling, cancel } = c.form;
     const action = formActions();
     act({
         [action("clone.url")]: (p) => setUrl(p.text),
@@ -179,11 +179,12 @@ page<{ seq: number }>("clone", () => {
         // Not waited for: it can take minutes.
         [action("clone.start")]: () => void c.start(),
         [action("clone.cancel")]: () => cancel(),
-        [action("clone.open")]: () => { const e = error(); if (e?.code === "cloned" && e.folder) return c.open(e.folder); },
+        [action("clone.copy")]: () => void c.start(there()?.copy),
+        [action("clone.open")]: () => { const at = there(); if (at) return c.open(at.folder); },
     });
     return () => {
         if (cloning() !== c) return undefined;
-        const s = step(), e = error(), to = target(), off = Boolean(s);
+        const s = step(), e = failed(), at = there(), to = goes(), off = Boolean(s);
         const words = cancelling() ? "Cancelling…" : `${s?.step ?? "Cloning"}…`, percent = cancelling() ? undefined : s?.percent;
         return {
             title: "Clone a repository", sub: nameOn(c.on),
@@ -191,14 +192,16 @@ page<{ seq: number }>("clone", () => {
                 { rows: [
                     { k: "field", id: "url", label: "Git URL", mono: true, value: url(), placeholder: "https://github.com/owner/repo", draft: true, off, tone: e ? "danger" : undefined, do: [action("clone.url")] },
                     Boolean(e) && { k: "note", id: "error", tone: "danger", label: e!.message },
+                    Boolean(at) && { k: "note", id: "there", label: at!.message },
                 ] },
-                Boolean(to) && { rows: [{ k: "row", id: "to", icon: "folder", label: "Goes in", detail: to!.shown ?? short(to!.path), value: "Change…", off, do: [action("clone.change")] }] },
+                Boolean(to) && { rows: [{ k: "row", id: "to", icon: "folder", ...(at ? { label: "Clone somewhere else" } : { label: "Goes in", detail: to!.shown ?? short(to!.path) }), value: "Change…", off, do: [action("clone.change")] }] },
                 Boolean(s) && { rows: [percent === undefined ? { k: "wait", id: "step", label: words } : { k: "meter", id: "percent", label: words, value: `${percent}%`, pct: percent }] },
             ],
             buttons: [
                 s ? { k: "button", id: "cancel", label: "Cancel", off: cancelling(), do: [action("clone.cancel")] }
-                    : e?.code === "cloned" ? { k: "button", id: "open", label: "Open it", tone: "accent", do: [action("clone.open")] }
+                    : at ? { k: "button", id: "open", label: "Open it", tone: "accent", do: [action("clone.open")] }
                     : { k: "button", id: "clone", label: "Clone", tone: "accent", off: !url().trim(), do: [action("clone.start")] },
+                Boolean(at?.copy) && { k: "button", id: "copy", label: `Clone as ${at!.copy}`, do: [action("clone.copy")] },
             ],
         };
     };

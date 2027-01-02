@@ -13,7 +13,7 @@ export interface CloneStep {
     step?: string;
     percent?: number;
 }
-/** `folder`: with "cloned", where it is. */
+/** `folder`: with "cloned" (it was there already) and "finished" (before Cancel got there), where it is. */
 export interface CloneError {
     message: string;
     code?: string;
@@ -25,11 +25,34 @@ export function createCloneForm(link: Pick<Rpc, "state" | "call" | "onEvent">, o
     const [url, write] = createSignal("");
     /** The folder the user picked for it to go in. */
     const [parent, setParent] = createSignal<string>();
-    const [target, setTarget] = createSignal<{ parent: string; path: string; shown?: string }>();
+    /** The server's answer, with what it was asked: shown until the next one is in, but acted on only for the same. */
+    const [target, setTarget] = createSignal<{ parent: string; path: string; shown?: string; copy?: string; asked: { url: string; parent?: string } }>();
     const [error, setError] = createSignal<CloneError>();
     /** Set while cloning. */
     const [step, setStep] = createSignal<CloneStep>();
     const [cancelling, setCancelling] = createSignal(false);
+    /** The name of the other copy being made, when that's what is cloning. */
+    const [copying, setCopying] = createSignal<string>();
+    /**
+     * The repository is in `folder`: to open, or to make another copy of, called `copy` (none once it's this clone that
+     * is there). Known as the URL is put in, or only from Clone where the machine doesn't look before.
+     */
+    const there = (): { folder: string; message: string; copy?: string } | undefined => {
+        const e = error(), last = target();
+        const t = last?.asked.url === url().trim() && last.asked.parent === parent() ? last : undefined;
+        if (step()) return undefined;
+        if (e?.folder && (e.code === "cloned" || e.code === "finished")) return { folder: e.folder, message: e.message, copy: e.code === "cloned" ? t?.copy : undefined };
+        return t?.copy ? { folder: t.path, message: `Already cloned in ${t.shown ?? t.path}.`, copy: t.copy } : undefined;
+    };
+    /** Where the clone goes, or is going. */
+    const goes = () => {
+        const t = target(), name = step() && copying();
+        if (!t || !name) return t;
+        const as = (p: string) => p.slice(0, p.lastIndexOf("/") + 1) + name;
+        return { ...t, path: as(t.path), shown: t.shown && as(t.shown) };
+    };
+    /** What went wrong, besides that it's there already. */
+    const failed = () => (there()?.message === error()?.message ? undefined : error());
     let id = "";
     let asks = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -47,10 +70,10 @@ export function createCloneForm(link: Pick<Rpc, "state" | "call" | "onEvent">, o
     async function ask() {
         clearTimeout(timer);
         timer = undefined;
-        const mine = ++asks;
+        const mine = ++asks, asked = { url: url().trim(), parent: parent() };
         try {
-            const at = await link.call("projects.cloneTarget", { url: url().trim(), parent: parent() });
-            if (mine === asks) setTarget(at);
+            const at = await link.call("projects.cloneTarget", asked);
+            if (mine === asks) setTarget({ ...at, asked });
         } catch (e) {
             if (mine !== asks) return;
             // Half-typed, it isn't a URL yet: that's said when Clone is pressed.
@@ -73,12 +96,14 @@ export function createCloneForm(link: Pick<Rpc, "state" | "call" | "onEvent">, o
         setError(undefined);
         return ask();
     }
-    async function clone() {
+    /** `name`: as another copy, by that name. */
+    async function clone(name?: string) {
         if (step() || !url().trim()) return;
         if (timer) void ask();
         const mine = (id = crypto.randomUUID());
         setError(undefined);
         setCancelling(false);
+        setCopying(name);
         setStep({});
         const sent = link.state === "open";
         const off = link.onEvent((e) => {
@@ -87,7 +112,7 @@ export function createCloneForm(link: Pick<Rpc, "state" | "call" | "onEvent">, o
         let project: ProjectInfo | undefined;
         let why: CloneError | undefined;
         try {
-            project = await link.call("projects.clone", { id: mine, url: url().trim(), parent: parent() });
+            project = await link.call("projects.clone", { id: mine, url: url().trim(), parent: parent(), name });
         } catch (e) {
             why = said(e);
             if (why.code === "disconnected") why.message = sent ? "Disconnected. It may still be cloning, and will be in the project menu when it's done." : "Not connected. Try again in a moment.";
@@ -96,9 +121,14 @@ export function createCloneForm(link: Pick<Rpc, "state" | "call" | "onEvent">, o
         const stopped = cancelling();
         setStep(undefined);
         setCancelling(false);
-        if (!project) return void setError(stopped && why?.code === "cancelled" ? undefined : why);
+        if (!project) {
+            setError(stopped && why?.code === "cancelled" ? undefined : why);
+            // It has been looked at now: what another copy would be called.
+            if (why?.code === "cloned") void ask();
+            return;
+        }
         // It was done before Cancel got there: the user stays in the form, and is told.
-        if (stopped) return void setError({ code: "cloned", message: "It finished before it could be cancelled.", folder: project.path });
+        if (stopped) return void setError({ code: "finished", message: "It finished before it could be cancelled.", folder: project.path });
         o.done(project);
     }
     /** Stops the clone: the form is back once nothing of it is left. */
@@ -113,5 +143,5 @@ export function createCloneForm(link: Pick<Rpc, "state" | "call" | "onEvent">, o
             if (id === mine) setCancelling(false);
         }
     }
-    return { url, setUrl, target, setFolder, error, step, cancelling, clone, cancel };
+    return { url, setUrl, target, goes, there, setFolder, error, failed, step, cancelling, clone, cancel };
 }

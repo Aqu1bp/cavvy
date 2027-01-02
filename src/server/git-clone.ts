@@ -197,6 +197,8 @@ interface CloneRequest {
     id: string;
     url: string;
     parent?: string;
+    /** Another name for its folder: the `copy` look() gave. */
+    name?: string;
     used: () => readonly UsedFolder[];
     onStep: (step: CloneStep) => void;
 }
@@ -207,19 +209,40 @@ const cancelled = () => new RpcError("Cancelled.", "cancelled");
 export class GitClones {
     private jobs = new Map<string, Job>();
     private stopped = false;
+    /** Folders a clone was asked for in, so macOS has asked the user about them by now. */
+    private looked = new Set<string>();
 
-    constructor(private o: { home?: string; temp?: string[]; /** Apple's developer tools are there (macOS). */ developerTools?: () => Promise<boolean> } = {}) {}
+    constructor(private o: { home?: string; temp?: string[]; /** Apple's developer tools are there (macOS). */ developerTools?: () => Promise<boolean>; /** The folder macOS asks about before a path in it is looked at. */ guarded?: typeof guardedFolder } = {}) {}
 
     private get projects(): string {
         return join(this.o.home ?? homedir(), "Projects");
     }
 
     /** Where `url` would go. Looks at nothing there yet. */
-    target(url: string, parent: string | undefined, used: () => readonly UsedFolder[]): { name: string; parent: string; path: string } {
+    target(url: string, parent: string | undefined, used: () => readonly UsedFolder[], name?: string): { name: string; parent: string; path: string } {
         const at = parseSource(url);
         if (!at) throw new RpcError("That isn't a Git URL.", "bad_url");
+        if (name !== undefined && !(name.startsWith(`${at.name}-`) && /^[1-9]\d{0,3}$/.test(name.slice(at.name.length + 1)))) throw new RpcError("name isn't one for that repository", "invalid");
         const into = parent === undefined ? besideLastUsed(used(), this.o) ?? this.projects : this.chosen(parent);
-        return { name: at.name, parent: into, path: join(into, at.name) };
+        return { name: name ?? at.name, parent: into, path: join(into, name ?? at.name) };
+    }
+
+    /**
+     * Where `url` would go, and when that repository is there already, a free name for another (`copy`). Said only of a
+     * folder the user picked or Cavvy has been in: macOS would ask about their Desktop for a URL just typed.
+     */
+    async look(url: string, parent: string | undefined, used: () => readonly UsedFolder[]): Promise<{ name: string; parent: string; path: string; copy?: string }> {
+        const at = this.target(url, parent, used);
+        const guarded = this.o.guarded ?? guardedFolder, guard = guarded(at.path);
+        if (parent === undefined && guard !== undefined && !this.looked.has(at.parent) && !used().some((u) => u.seen && guarded(u.path) === guard)) return at;
+        const there = await checkFree(at.path, parseSource(url)!).then(() => undefined, (e) => (e instanceof RpcError ? e.code : undefined));
+        if (there !== "cloned") return at;
+        const cloning = new Set([...this.jobs.values()].map((j) => j.target));
+        for (let n = 2; n <= 999; n++) {
+            const path = join(at.parent, `${at.name}-${n}`);
+            if (!cloning.has(path.toLowerCase()) && !lstatSync(path, { throwIfNoEntry: false })) return { ...at, copy: `${at.name}-${n}` };
+        }
+        return at;
     }
 
     private chosen(parent: string): string {
@@ -233,7 +256,7 @@ export class GitClones {
         if (!r.id || this.jobs.has(r.id)) throw new RpcError("id must be new", "invalid");
         if (this.stopped) throw cancelled();
         const at = parseSource(r.url);
-        const { parent, path } = this.target(r.url, r.parent, r.used);
+        const { parent, path } = this.target(r.url, r.parent, r.used, r.name);
         if (this.jobs.size >= AT_ONCE) throw failed("Too many clones are running. Wait for one to finish.");
         const key = path.toLowerCase();
         if ([...this.jobs.values()].some((j) => j.target === key)) throw failed(`${tildePath(path)} is being cloned already.`);
@@ -267,6 +290,7 @@ export class GitClones {
         if (isInside(parent, cavvyHome())) throw failed("Cavvy keeps its own files there. Choose another place.");
         const env = cloneEnv();
         const git = await this.gitProgram(env);
+        this.looked.add(parent);
         await checkFree(path, source, signal);
         if (signal.aborted) throw cancelled();
         let madeParent = false;

@@ -42,7 +42,7 @@ It takes `https://`, `http://` and `ssh://` URLs, `git@host:owner/repo`, `github
 | Cloning | How far it is, and **Cancel**. |
 | Cancelled | The dialog is as it was before Clone. Nothing is left on the disk. |
 | Not a Git URL | "That isn't a Git URL." under the field, and nothing is run. |
-| That repository is there already | "Already cloned in *folder*." with **Open it**. |
+| That repository is there already | "Already cloned in *folder*.", as soon as the URL is in. **Open it** (Enter) opens that one; **Clone as *name*-2** makes another beside it. In a folder macOS would ask you about first, it's said when you press Clone. |
 | Something else has that name | "*folder* already exists. Choose another place." |
 | Not found, or private | "Couldn't get that repository. Check the URL, and that you have access." On GitHub over https, with `gh` signed out: "If it's private, run `gh auth login` in a terminal." |
 | SSH has no key for the host, or doesn't know it | What's wrong, and that the https URL may work. |

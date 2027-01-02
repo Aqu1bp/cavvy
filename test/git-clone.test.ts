@@ -17,7 +17,7 @@ const base = realpathSync(tempDir("clone-test-"));
 const globalConfig = join(base, "gitconfig");
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" });
 
-const { besideLastUsed, cloneSource, cloneStep, cloneTiming, sameRepositoryUrl } = await import("../src/server/git-clone");
+const { besideLastUsed, GitClones, cloneSource, cloneStep, cloneTiming, sameRepositoryUrl } = await import("../src/server/git-clone");
 const { Engine } = await import("../src/server/engine");
 const { isTrusted, trustedByUser, trustFolder, trustIsOwn } = await import("../src/config/trust");
 const { chatsRoot } = await import("../src/config/paths");
@@ -255,6 +255,44 @@ describe("where it goes", () => {
         const there = await call<{ shown: string }>("projects.cloneTarget", { url, parent });
         expect((await refused(clone(url))).message).toBe(`Already cloned in ${there.shown}.`);
         expect(await refused(call("projects.cloneTarget", { url: "nope" }))).toEqual({ code: "bad_url", message: "That isn't a Git URL.", folder: undefined });
+    });
+
+    test("projects.cloneTarget: that repository there already, and a free name for another, which projects.clone takes", async () => {
+        const { call, clone } = start();
+        const url = at("plain.git");
+        await clone(url);
+        mkdirSync(join(parent, "plain-2"));
+        for (const u of [url, at("plain"), url.replace("://", "://me:pw@")]) expect(await call<unknown>("projects.cloneTarget", { url: u, parent })).toMatchObject({ path: join(parent, "plain"), copy: "plain-3" });
+        // Beside the project used last, which has been looked at, without the folder being picked.
+        expect(await call<unknown>("projects.cloneTarget", { url })).toMatchObject({ parent, copy: "plain-3" });
+        // Something else by that name isn't it.
+        mkdirSync(join(parent, "other"));
+        expect(await call<object>("projects.cloneTarget", { url: at("other.git"), parent })).not.toHaveProperty("copy");
+
+        const made = await call<ProjectInfo>("projects.clone", { id: "copy", url, parent, name: "plain-3" });
+        expect(made).toMatchObject({ path: join(parent, "plain-3"), name: "plain-3", exists: true });
+        expect([trustedByUser(made.path), readdirSync(join(parent, "plain-2")), readdirSync(parent).sort()]).toEqual([false, [], ["other", "plain", "plain-2", "plain-3"]]);
+        // Taken by then: nothing is replaced.
+        expect(await refused(call("projects.clone", { id: "again", url, parent, name: "plain-2" }))).toMatchObject({ code: "exists", folder: join(parent, "plain-2") });
+        for (const name of ["../plain-4", "plain", "plain-", "plain-0", "plain-4/x", "elsewhere", "-4", ".."]) expect(await refused(call("projects.clone", { id: name, url, parent, name }))).toMatchObject({ code: "invalid" });
+        expect(readdirSync(parent)).toHaveLength(4);
+    });
+
+    test("a folder macOS guards isn't looked in for a URL just typed, until the user has been there or picks it", async () => {
+        const desktop = join(home, "Desktop"), url = at("plain.git"), there = join(desktop, "plain");
+        mkdirSync(desktop);
+        git(base, "clone", "-q", join(served, "plain.git"), there);
+        git(there, "remote", "set-url", "origin", url);
+        const used = (seen: boolean) => () => [{ path: join(desktop, "app"), seen }];
+        mkdirSync(join(desktop, "app"));
+        const clones = () => new GitClones({ home, temp: [], guarded: (p) => (p.startsWith(desktop) ? desktop : undefined) });
+        expect(await clones().look(url, undefined, used(false))).toEqual({ name: "plain", parent: desktop, path: there });
+        expect(await clones().look(url, undefined, used(true))).toMatchObject({ path: there, copy: "plain-2" });
+        expect(await clones().look(url, desktop, used(false))).toMatchObject({ path: there, copy: "plain-2" });
+        // Clone looks, so what it found is said from then on.
+        const pressed = clones();
+        expect(await refused(pressed.clone({ id: "a", url, used: used(false), onStep() {} }))).toMatchObject({ code: "cloned", folder: there });
+        expect(await pressed.look(url, undefined, used(false))).toMatchObject({ copy: "plain-2" });
     });
 
     test("~/Projects is made when it isn't there, and goes again when the clone fails; another folder isn't made", async () => {

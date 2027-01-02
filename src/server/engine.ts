@@ -1815,6 +1815,7 @@ export class Engine {
             id,
             url: str(p.url, "url"),
             parent: optText(p.parent, "parent", 4096),
+            name: optText(p.name, "name", 300),
             used: this.lastUsed,
             onStep: (at) => void (this.clients.has(client) && client.send({ type: "projects.cloning", id, ...at })),
         });
@@ -7061,7 +7062,7 @@ export class Engine {
                 }
                 return this.noProject(true);
             case "projects.cloneTarget": {
-                const at = this.clones.target(str(p.url, "url"), optText(p.parent, "parent", 4096), this.lastUsed);
+                const at = await this.clones.look(str(p.url, "url"), optText(p.parent, "parent", 4096), this.lastUsed);
                 return { ...at, shown: tildePath(at.path) };
             }
             case "projects.clone":

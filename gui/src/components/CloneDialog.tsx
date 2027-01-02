@@ -25,7 +25,6 @@ export function CloneDialog(p: { request: CloneRequest }) {
     let progress: HTMLDivElement | undefined;
     const c = createClone(p.request);
     const formId = "clone-form";
-    const there = () => (c.error()?.code === "cloned" ? c.error()!.folder : undefined);
     // The field can't keep the keyboard while it's off: on the progress, a second Enter does nothing (on Cancel it would cancel).
     createEffect(on(() => Boolean(c.step()), (busy) => (busy ? progress : field)?.focus(), { defer: true }));
     const change = async () => {
@@ -35,8 +34,8 @@ export function CloneDialog(p: { request: CloneRequest }) {
     };
     const submit = (e: Event) => {
         e.preventDefault();
-        const folder = there();
-        if (folder) c.open(folder);
+        const there = c.there();
+        if (there) c.open(there.folder);
         else void c.clone();
     };
     return (
@@ -50,9 +49,16 @@ export function CloneDialog(p: { request: CloneRequest }) {
                     <button type="button" class="btn" disabled={c.cancelling()} onClick={c.leave}>
                         Cancel
                     </button>
+                    <Show when={c.there()?.copy}>
+                        {(name) => (
+                            <button type="button" class="btn clone-copy" title={name()} onClick={() => void c.clone(name())}>
+                                <span class="truncate">Clone as {name()}</span>
+                            </button>
+                        )}
+                    </Show>
                     <Show when={!c.step()}>
                         <button type="submit" form={formId} class="btn btn-primary" disabled={!c.url().trim()}>
-                            {there() ? "Open it" : "Clone"}
+                            {c.there() ? "Open it" : "Clone"}
                         </button>
                     </Show>
                 </>
@@ -61,17 +67,21 @@ export function CloneDialog(p: { request: CloneRequest }) {
             <form id={formId} class="form-stack" onSubmit={submit}>
                 <div class="field">
                     <label class="field-label" for="clone-url">Git URL</label>
-                    <input ref={field} id="clone-url" class="input mono" autofocus placeholder="https://github.com/owner/repo" spellcheck={false} autocomplete="off" autocapitalize="off" disabled={Boolean(c.step())} value={c.url()} onInput={(e) => c.setUrl(e.currentTarget.value)} aria-invalid={Boolean(c.error()) || undefined} aria-describedby={c.error() ? "clone-error" : undefined} />
-                    <Show when={c.error()}>{(e) => <span id="clone-error" class="field-hint field-error clone-error" role="alert">{e().message}</span>}</Show>
+                    <input ref={field} id="clone-url" class="input mono" autofocus placeholder="https://github.com/owner/repo" spellcheck={false} autocomplete="off" autocapitalize="off" disabled={Boolean(c.step())} value={c.url()} onInput={(e) => c.setUrl(e.currentTarget.value)} aria-invalid={Boolean(c.failed()) || undefined} aria-describedby={c.failed() ? "clone-error" : c.there() ? "clone-there" : undefined} />
+                    <Show when={c.failed()}>{(e) => <span id="clone-error" class="field-hint field-error clone-error" role="alert">{e().message}</span>}</Show>
                     {/* Its line is there before it's known: nothing moves as it comes. */}
-                    <Show when={c.target() || !c.error()}>
+                    <Show when={c.goes() || c.there() || !c.failed()}>
                         <div class="clone-to">
-                            <Show when={c.target()}>
+                            <Show when={c.goes()} fallback={<Show when={c.there()}>{(t) => <span id="clone-there" class="field-hint clone-there" role="status">{t().message}</span>}</Show>}>
                                 {(t) => (
                                     <>
-                                        <span class="field-hint clone-path truncate path-end" title={t().path}>
-                                            <bdi dir="ltr">{t().shown ?? tildify(t().path, app.hello?.homeDir)}</bdi>
-                                        </span>
+                                        <Show when={c.there()} fallback={
+                                            <span class="field-hint clone-path truncate path-end" title={t().path}>
+                                                <bdi dir="ltr">{t().shown ?? tildify(t().path, app.hello?.homeDir)}</bdi>
+                                            </span>
+                                        }>
+                                            {(it) => <span id="clone-there" class="field-hint clone-there" role="status">{it().message}</span>}
+                                        </Show>
                                         <button type="button" class="link-btn" disabled={Boolean(c.step())} onClick={() => void change()}>
                                             Change…
                                         </button>
