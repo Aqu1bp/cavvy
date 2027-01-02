@@ -222,8 +222,8 @@ export interface EngineOptions {
     unloadAfterMs?: number;
     /** How long a session made for a message being typed waits for it (tests). */
     readyKeepMs?: number;
-        /** The machine is short of memory (memoryShort by default): no session is made ahead. */
-        memoryShort?: () => boolean;
+    /** The machine is short of memory (memoryShort by default): no session is made ahead. */
+    memoryShort?: () => boolean;
     /** For tests: TASK_VERDICT_MAX_MS. */
     taskVerdictMaxMs?: number;
     /** For tests: GUEST_IDLE_MS. */
