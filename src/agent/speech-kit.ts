@@ -7,7 +7,7 @@ import { isAbsolute, join } from "node:path";
 
 // SHA-256 of Evidence/Support.json. It covers the executable, model weights,
 // libraries and Python modules. The folder's own checksums alone cannot grant trust.
-export const SPEECH_INDEX = "4b8eab2222d7250e916233a35f2a59af53fa519655e083e0a77ba2b64c158c05";
+export const SPEECH_INDEX = "d561a3d4becfcdc9312eb3d31541b44ec985c59594f47c5fbe9afcfd5981cc9a";
 const changed = () => new Error("Choose an intact LocalSpeech folder for this version of Cavvy.");
 type Manifest = Record<string, [number, string]>;
 
